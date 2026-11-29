@@ -28,7 +28,14 @@ app.on("window-all-closed", () => {});
 
 const suppliedDocument = "/desktop/auth/migrate-onboarding";
 const bundledDocument = `${BUNDLED_RENDERER_BASE_URL}/renderer-migration`;
-const textKey = "grida.composer-draft.v1:first";
+const workspaceId = "ba78b16aaeb120c8";
+const legacySelection = {
+  selected: null,
+  sessions: ["previous-chat"],
+  draftId: "f94d5741-de78-4fc9-a1fd-320c879cecdd",
+  profileId: "a".repeat(64),
+};
+const textKey = `grida.composer-draft.v1:${workspaceId}:draft/${legacySelection.draftId}`;
 let sourceLoads = 0;
 let sourceUnavailable = false;
 const server = createServer(async (request, response) => {
@@ -105,6 +112,18 @@ async function readState(withStore, key) {
   };
 }
 
+function readRememberedDraft(_withStore, workspace) {
+  const selection = JSON.parse(
+    localStorage.getItem(`grida.nativeChat.${workspace}`)
+  );
+  const draft = JSON.parse(
+    localStorage.getItem(
+      `grida.composer-draft.v1:${workspace}:draft/${selection?.draftId}`
+    )
+  );
+  return { selection, text: draft?.doc.content[0].content[0].text ?? null };
+}
+
 function draftText(text) {
   return JSON.stringify({
     doc: {
@@ -133,6 +152,13 @@ async function run() {
     assert.equal(state.byteLength, 262145);
     assert.deepEqual(state.file, ["example.png", "image/png", 1701]);
     assert.equal(state.inputId, "same-request");
+    assert.deepEqual(
+      await inWindow(restored, readRememberedDraft, workspaceId),
+      {
+        selection: legacySelection,
+        text: "new work",
+      }
+    );
     restored.destroy();
     await writeFile(resultPath, "relaunch passed\n");
     return;
@@ -167,8 +193,17 @@ async function run() {
   );
   await inWindow(
     source,
-    async (withStore, key, draft) => {
+    async (withStore, key, draft, workspace, selection) => {
       localStorage.setItem(key, draft);
+      localStorage.setItem(
+        `grida.nativeChat.${workspace}`,
+        JSON.stringify({
+          ...selection,
+          sessions: [...selection.sessions, "invalid session"],
+          unrelatedField: "do not move",
+        })
+      );
+      localStorage.setItem("grida.nativeChat.other", JSON.stringify(selection));
       localStorage.setItem(
         "grida.lastWorkspace",
         '{"version":2,"surface":"home"}'
@@ -232,7 +267,9 @@ async function run() {
       });
     },
     textKey,
-    draftText("draft from the old renderer")
+    draftText("draft from the old renderer"),
+    workspaceId,
+    legacySelection
   );
   assert.equal(
     await source.webContents.executeJavaScript(
@@ -283,6 +320,16 @@ async function run() {
   assert.equal(hosted.last, 30);
   assert.deepEqual(hosted.raw, [70, 60, 50]);
   assert.equal(hosted.inputId, "same-request");
+  assert.deepEqual(await inWindow(target, readRememberedDraft, workspaceId), {
+    selection: legacySelection,
+    text: "draft from the old renderer",
+  });
+  assert.equal(
+    await inWindow(target, () =>
+      localStorage.getItem("grida.nativeChat.other")
+    ),
+    null
+  );
   assert.equal(await inWindow(target, () => document.cookie), "");
   assert.equal(
     (await source.webContents.session.cookies.get({ url: base })).length,

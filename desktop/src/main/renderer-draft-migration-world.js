@@ -18,6 +18,7 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     "grida.desktop.browser.openWebIn",
     "grida.desktop.browser.openLocalIn",
   ]);
+  const chatSelectionKey = /^grida\.nativeChat\.[a-f0-9]{16}$/;
   const themes = new Set(["system", "light", "dark"]);
   let database;
   let readable = [];
@@ -29,8 +30,42 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     return (
       key === "theme" ||
       navigationKeys.has(key) ||
+      chatSelectionKey.test(key) ||
       draftPrefixes.some((prefix) => key.startsWith(prefix))
     );
+  }
+
+  function chatSelection(value) {
+    let selection;
+    try {
+      selection = JSON.parse(value);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(selection?.sessions)) return null;
+    // Match the hosted NativeChatController selection format. The draft ID
+    // identifies the blank chat's composer state, even before a chat exists.
+    const sessions = selection.sessions
+      .filter(
+        (id) => typeof id === "string" && /^[A-Za-z0-9_.:@/-]{1,256}$/.test(id)
+      )
+      .slice(0, 12);
+    return JSON.stringify({
+      selected: sessions.includes(selection.selected)
+        ? selection.selected
+        : null,
+      sessions,
+      ...(typeof selection.draftId === "string" &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(
+          selection.draftId
+        ) && {
+          draftId: selection.draftId,
+        }),
+      ...(typeof selection.profileId === "string" &&
+        /^[a-f0-9]{64}$/.test(selection.profileId) && {
+          profileId: selection.profileId,
+        }),
+    });
   }
 
   async function openDatabase() {
@@ -134,7 +169,8 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     },
     readLocal(key) {
       if (!allowedKey(key)) throw new Error("Unknown draft storage key");
-      return localStorage.getItem(key);
+      const value = localStorage.getItem(key);
+      return chatSelectionKey.test(key) ? chatSelection(value) : value;
     },
     async readRow(key) {
       readable = [];
