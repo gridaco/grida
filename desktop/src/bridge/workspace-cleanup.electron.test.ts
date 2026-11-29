@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { BUNDLED_RENDERER_BASE_URL } from "../main/bundled-renderer-origin";
 
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -44,6 +45,7 @@ it.skipIf(process.env.GRIDA_DESKTOP_TEST_ELECTRON !== "1")(
           ),
           path.join(directory, "preload.cjs"),
           directory,
+          BUNDLED_RENDERER_BASE_URL,
         ],
         { env: environment, timeout: 15_000, killSignal: "SIGKILL" }
       );
