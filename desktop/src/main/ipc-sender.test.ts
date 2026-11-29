@@ -90,6 +90,30 @@ describe("ipc_sender.isAllowed", () => {
   ])("rejects a sender outside the Desktop origin/path: %s", (url) => {
     expect(ipc_sender.isAllowed(url, "https://grida.co")).toBe(false);
   });
+
+  it("admits exact packaged routes without relying on URL.origin", () => {
+    const renderer = "grida-app://desktop";
+    expect(new URL(renderer).origin).toBe("null");
+    expect(ipc_sender.isAllowed(`${renderer}/desktop/welcome`, renderer)).toBe(
+      true
+    );
+    expect(
+      ipc_sender.isSameOrigin(`${renderer}/desktop/welcome`, renderer)
+    ).toBe(true);
+    for (const url of [
+      "grida-app://other/desktop/welcome",
+      "grida-app://desktop:42/desktop/welcome",
+      "grida-app://user@desktop/desktop/welcome",
+      "grida-other://desktop/desktop/welcome",
+      "https://desktop/desktop/welcome",
+      "https://grida.co/desktop/welcome",
+      `${renderer}/desktop/unsupported`,
+      `${renderer}/assets/web.js`,
+    ]) {
+      expect(ipc_sender.isAllowed(url, renderer)).toBe(false);
+      expect(ipc_sender.isAllowed(url, "null")).toBe(false);
+    }
+  });
 });
 
 describe("ipc_sender.pathname", () => {

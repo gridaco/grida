@@ -1,11 +1,10 @@
 # @grida/desktop-bridge
 
 Private contract for Grida Desktop's `window.grida` bridge and public
-hosted-editor compatibility metadata.
+Desktop support policy.
 
-This package exists so the Electron preload and the URL-loaded `/desktop/*`
-renderer compile against the same bridge protocol without the editor importing
-Desktop source files directly.
+The Electron preload and bundled renderer use the same bridge contract. The
+editor also uses the package for its hosted Desktop endpoints.
 
 ## Contract
 
@@ -20,10 +19,11 @@ means no matches. `null` indicates a profile without native search.
 - Re-exports shared AgentHost DTOs from `@grida/ai-host` where the bridge forwards
   package-owned HTTP contracts.
 
-`DesktopCompatibility` validates the `desktopVersion` published by the
-hosted editor. It requires an update for installed apps on an older major or
-minor version and resolves installer links to exact stable release tags.
-Desktop Main owns update checks, installation, and restart.
+`DesktopCompatibility` validates the independently configured
+`minimumVersion` and `installerVersion` from `/desktop/support-policy`, and
+resolves installer links to exact stable release tags. Desktop Main compares
+the full installed SemVer against the minimum and owns update checks,
+installation, and restart.
 [Desktop release runbook](https://grida.co/docs/contributing/desktop-release)
 
 `chatgpt.connect()` preserves the secret-free

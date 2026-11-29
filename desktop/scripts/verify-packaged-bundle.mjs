@@ -24,6 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyBundledPrograms } from "./bundled-programs.mjs";
 import { verifyNativeAgentRuntime } from "./native-agent-package.mjs";
+import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -147,6 +148,12 @@ const mainBundle = bundles.find((file) => path.basename(file) === "main.js");
 const shipsUpdatePage =
   mainBundle !== undefined &&
   fs.readFileSync(mainBundle, "utf8").includes("grida-desktop-update-page");
+let rendererFailure;
+try {
+  verifyRendererBundle(path.join(tmp, ".vite", "renderer", "desktop"));
+} catch (error) {
+  rendererFailure = String(error);
+}
 
 // Verify the FULL transitive closure of every external is present in the
 // packaged tree — not just the top-level requires. A direct external can
@@ -233,6 +240,11 @@ if (!shipsUpdatePage) {
   console.error(
     "✖ GRIDA-DESKTOP-BUILD-GUARD: the main bundle is missing the local Desktop update page."
   );
+  process.exit(1);
+}
+
+if (rendererFailure) {
+  console.error(`✖ GRIDA-DESKTOP-BUILD-GUARD: ${rendererFailure}`);
   process.exit(1);
 }
 

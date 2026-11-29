@@ -10,6 +10,8 @@ import type {
 } from "./account-session";
 import type { DesktopPreferences } from "./desktop-preferences";
 import type { DesktopIpcRole } from "./ipc-admission";
+import { ipc_sender } from "./ipc-sender";
+import type { HostedAccountWindows } from "./hosted-account-windows";
 
 export type DesktopEntryRole = "booting" | "sign-in" | "onboarding" | "main";
 export type DesktopAuthControlPath = "sign-in" | "complete";
@@ -21,7 +23,13 @@ const LEGACY_RENDERER_ONBOARDING_MIGRATION_PATH =
 type DesktopEntryWindowOptions = {
   app: App;
   base_url: string;
-  account: Pick<DesktopAccountSession, "status" | "signOut">;
+  account: Pick<DesktopAccountSession, "status" | "signOut"> &
+    Partial<Pick<DesktopAccountSession, "currentSubject">>;
+  hosted_account?: Pick<
+    HostedAccountWindows,
+    "readLegacyOnboarding" | "closeAccount"
+  > &
+    Pick<DesktopAccountSession, "exchange"> & { base_url: string };
   preferences: Pick<
     DesktopPreferences,
     | "isOnboardingComplete"
@@ -61,7 +69,7 @@ export class DesktopEntryWindow {
     } catch {
       return null;
     }
-    if (url.origin !== new URL(baseUrl).origin) return null;
+    if (!ipc_sender.isSameOrigin(rawUrl, baseUrl)) return null;
     if (url.pathname === "/desktop/auth/sign-in") return "sign-in";
     if (url.pathname === "/desktop/auth/complete") return "complete";
     return null;
@@ -85,6 +93,7 @@ export class DesktopEntryWindow {
   #hasPresentedMain = false;
   #transitioning = false;
   #admissionBlocked = false;
+  #accountSubject?: string;
   #canonicalNavigationRequired = false;
   #authControlNavigationRevision = 0;
   #pendingAuthControlNavigation: {
@@ -257,7 +266,9 @@ export class DesktopEntryWindow {
         this.#expectedEntryAuthPaths = expectedAuthPaths;
         try {
           try {
-            await window.loadURL(callbackUrl);
+            if (this.#options.hosted_account)
+              await this.#options.hosted_account.exchange(callbackUrl);
+            else await window.loadURL(callbackUrl);
           } finally {
             if (this.#expectedEntryAuthPaths === expectedAuthPaths) {
               this.#expectedEntryAuthPaths = null;
@@ -304,6 +315,7 @@ export class DesktopEntryWindow {
           focus: true,
           auth_control_revision: authControlRevision,
         });
+        this.#accountSubject = this.#options.account.currentSubject?.();
       } catch (error) {
         // Callback loading hides the entry before the account probe. Restore the
         // last earned presentation on every failure, including an unavailable
@@ -336,7 +348,7 @@ export class DesktopEntryWindow {
       }
       const senderUrl = new URL(entry.webContents.getURL());
       if (
-        senderUrl.origin !== new URL(this.#options.base_url).origin ||
+        !ipc_sender.isSameOrigin(senderUrl.href, this.#options.base_url) ||
         senderUrl.pathname !== "/desktop/onboarding"
       ) {
         throw new Error(
@@ -402,7 +414,7 @@ export class DesktopEntryWindow {
       }
       const senderUrl = new URL(sender.webContents.getURL());
       if (
-        senderUrl.origin !== new URL(this.#options.base_url).origin ||
+        !ipc_sender.isSameOrigin(senderUrl.href, this.#options.base_url) ||
         senderUrl.pathname !== "/desktop/settings"
       ) {
         throw new Error("sign-out is only available from Settings");
@@ -497,6 +509,18 @@ export class DesktopEntryWindow {
     if (this.#shuttingDown) return;
     const account = await this.#options.account.status();
     if (this.#isAuthControlSuperseded(authControlRevision)) return;
+    const subject = this.#options.account.currentSubject?.();
+    const identityChanged =
+      this.#options.hosted_account !== undefined &&
+      account === "signed-in" &&
+      subject !== undefined &&
+      this.#accountSubject !== undefined &&
+      subject !== this.#accountSubject;
+    if (identityChanged) {
+      this.#admissionBlocked = true;
+      this.#destroySecondaryWindows();
+      await this.#clearHostedSession();
+    }
     const role = await this.#roleForAccount(account);
     if (!role) throw new DesktopEntryWindow.AccountUnavailableError();
     if (role !== "sign-in") {
@@ -513,6 +537,7 @@ export class DesktopEntryWindow {
       !this.#transitioning &&
       !this.#canonicalNavigationRequired &&
       !forceNavigation &&
+      !identityChanged &&
       !restoreCanonicalRole
     ) {
       // A failed sign-out request remains fail-closed until an authoritative
@@ -537,6 +562,7 @@ export class DesktopEntryWindow {
       focus,
       auth_control_revision: authControlRevision,
     });
+    this.#accountSubject = subject;
   }
 
   async #transition(
@@ -645,6 +671,18 @@ export class DesktopEntryWindow {
    */
   async #migrateLegacyRendererOnboarding(): Promise<void> {
     if (!this.#options.preferences.needsLegacyRendererOnboardingMigration()) {
+      return;
+    }
+    if (this.#options.hosted_account) {
+      let completed: boolean;
+      try {
+        completed = await this.#options.hosted_account.readLegacyOnboarding();
+      } catch {
+        throw new DesktopEntryWindow.LegacyOnboardingMigrationError();
+      }
+      await this.#options.preferences.completeLegacyRendererOnboardingMigration(
+        completed
+      );
       return;
     }
 
@@ -801,7 +839,9 @@ export class DesktopEntryWindow {
 
   #assertAuthCallbackUrl(raw: string): void {
     const callback = new URL(raw);
-    const base = new URL(this.#options.base_url);
+    const base = new URL(
+      this.#options.hosted_account?.base_url ?? this.#options.base_url
+    );
     if (
       callback.origin !== base.origin ||
       callback.pathname !== "/desktop/auth/callback"
@@ -825,6 +865,7 @@ export class DesktopEntryWindow {
   }
 
   async #clearHostedSession(): Promise<void> {
+    this.#options.hosted_account?.closeAccount();
     try {
       await this.#options.clear_hosted_session?.();
     } catch {

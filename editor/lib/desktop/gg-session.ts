@@ -3,12 +3,13 @@
 /**
  * Grida Cloud session — the renderer-side token lifecycle owner.
  *
- * The webview cookie session is the only durable credential
+ * The Electron cookie session is the only durable credential
  * (GRIDA-SEC-005). This module turns it into hosted-AI access: it mints
  * the short-lived scoped token from the same-origin
  * `POST /desktop/auth/token` route and PUSHES it to the sidecar daemon
  * (`bridge.gg.set_session`), keeping only `{expires_at, organization}`
  * renderer-side — the token itself is never retained here after the push.
+ * The bundled renderer delegates both mint and delivery to Main.
  *
  * Contract for callers: `ensureFresh()` before anything that may use the
  * hosted provider (the agent transport pre-send hook, the playgrounds'
@@ -18,17 +19,11 @@
  * Sign-out paths call `clear()`.
  */
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import type { DesktopGatewayMediaState } from "@grida/desktop-bridge";
 
 export type GridaGatewaySessionState =
   | { kind: "unsupported" } // no bridge.gg (web, or an older binary)
-  | { kind: "signed_out" }
-  | { kind: "no_organization" }
-  | {
-      kind: "active";
-      expires_at: number;
-      organization: { id: number; name: string };
-    }
-  | { kind: "error" };
+  | DesktopGatewayMediaState;
 
 /** Re-mint when less than this remains — well inside the 15-min token. */
 const REFRESH_SLACK_MS = 5 * 60_000;
@@ -118,6 +113,13 @@ async function mintAndPush(
 ): Promise<GridaGatewaySessionState> {
   const startedAt = epoch;
   try {
+    if (bridge.ensure_session) {
+      const result = await bridge.ensure_session();
+      return epoch === startedAt
+        ? setCached(result)
+        : (cached ?? { kind: "signed_out" });
+    }
+    if (!bridge.set_session) return setCached({ kind: "unsupported" });
     const res = await fetch("/desktop/auth/token", { method: "POST" });
     if (res.status === 401) {
       await clear();

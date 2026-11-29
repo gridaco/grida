@@ -2,11 +2,9 @@
 /**
  * Desktop AI-credits summary, same-origin.
  *
- * The `/desktop/*` CSP keeps `connect-src` closed to `'self'` (+ loopback),
- * so the desktop renderer reads billing state through this route — never
- * from Supabase or Metronome directly. Read-only: every billing CONTROL
- * lives on the web billing page (`manage_path` in the payload), which the
- * app opens in the OS browser.
+ * Electron Main calls this route using the hosted account cookie jar.
+ * Billing controls live on the web billing page (`manage_path` in the
+ * payload), which the app opens in the system browser.
  *
  * Signed-out is an expected state, not an error: responds 200 with
  * `{ state: "signed_out" }` (the `/desktop/auth/me` philosophy). The org

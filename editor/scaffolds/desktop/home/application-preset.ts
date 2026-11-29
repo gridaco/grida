@@ -12,6 +12,10 @@ import {
   VideoIcon,
   WorkflowIcon,
 } from "lucide-react";
+import imageArt from "./artwork/image.svg";
+import slidesArt from "./artwork/slides.svg";
+import videoArt from "./artwork/video.svg";
+import workflowsArt from "./artwork/workflows.svg";
 
 export type ApplicationPresetId =
   | "general"
@@ -35,7 +39,7 @@ export interface ApplicationPresetSpec {
    */
   description: string;
   /**
-   * Public path to the hover card's 16:9 artwork. Presets without artwork use a plain tooltip.
+   * URL of the hover card's 16:9 artwork. Presets without artwork use a plain tooltip.
    */
   art?: string;
   /** Tone of the artwork behind the hover-card caption. */
@@ -71,9 +75,9 @@ export namespace ApplicationPreset {
       icon: PresentationIcon,
       composerQuestion: "What deck are we making",
       description: "Create editable decks.",
-      art: "/assets/desktop-home/presets/slides.svg",
+      art: slidesArt,
       artTone: "light",
-      reducedMotionArt: "/assets/desktop-home/presets/slides.svg#still",
+      reducedMotionArt: `${slidesArt}#still`,
       promptPrefix: "Create an editable slide deck.",
     },
     {
@@ -83,8 +87,8 @@ export namespace ApplicationPreset {
       icon: ImageIcon,
       composerQuestion: "What image should we make",
       description: "Generate images from a prompt.",
-      art: "/assets/desktop-home/presets/image.svg",
-      reducedMotionArt: "/assets/desktop-home/presets/image.svg#still",
+      art: imageArt,
+      reducedMotionArt: `${imageArt}#still`,
     },
     {
       id: "workflows",
@@ -93,8 +97,8 @@ export namespace ApplicationPreset {
       icon: WorkflowIcon,
       composerQuestion: "What should we automate",
       description: "Build and run FX workflows.",
-      art: "/assets/desktop-home/presets/workflows.svg",
-      reducedMotionArt: "/assets/desktop-home/presets/workflows.svg#still",
+      art: workflowsArt,
+      reducedMotionArt: `${workflowsArt}#still`,
     },
     {
       id: "video",
@@ -103,8 +107,8 @@ export namespace ApplicationPreset {
       icon: VideoIcon,
       composerQuestion: "What should we bring to life",
       description: "Generate short video loops.",
-      art: "/assets/desktop-home/presets/video.svg",
-      reducedMotionArt: "/assets/desktop-home/presets/video.svg#still",
+      art: videoArt,
+      reducedMotionArt: `${videoArt}#still`,
       comingSoon: true,
     },
   ];

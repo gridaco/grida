@@ -58,6 +58,29 @@ const EDITOR_ORIGIN = new URL(EDITOR_BASE_URL).origin;
 const REFERER = `${EDITOR_ORIGIN}/desktop`;
 
 export namespace servicesSidecarClient {
+  export function readSelectedDocument(docId: string) {
+    return client().files.read(docId);
+  }
+
+  export function writeSelectedDocument(docId: string, content: string) {
+    return client().files.write(docId, content);
+  }
+
+  /** Main-owned transport methods bound to the current sidecar launch. */
+  export function media(): Pick<
+    MediaTransport.Client,
+    | "handshake"
+    | "secrets"
+    | "providers"
+    | "images"
+    | "video"
+    | "threeD"
+    | "rigging"
+    | "modelGeneration"
+    | "audio"
+  > {
+    return client();
+  }
   let catalog: NativeWorkspaceCatalog | undefined;
   let workspaceWorkers: WorkspaceFileWorkers | undefined;
   let workspaceProtectedRoots: Pick<ProtectedRoots, "overlaps"> | undefined;
@@ -323,6 +346,12 @@ export namespace servicesSidecarClient {
   export async function clearGridaGatewaySession(): Promise<void> {
     await client().gg.clear_session();
   }
+
+  export const gridaGatewaySession = {
+    set: (session: Parameters<MediaTransport.Client["gg"]["set_session"]>[0]) =>
+      client().gg.set_session(session),
+    status: () => client().gg.status(),
+  };
 
   /**
    * Low-level authenticated fetch against the sidecar from the main process —

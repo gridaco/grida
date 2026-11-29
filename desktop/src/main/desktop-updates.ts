@@ -2,7 +2,7 @@ import { DesktopCompatibility } from "@grida/desktop-bridge";
 import { DesktopUpdateFeed } from "./desktop-update-feed";
 import { DesktopUpdateWindow } from "./desktop-update-window";
 
-const HANDSHAKE_TIMEOUT_MS = 5_000;
+const SUPPORT_POLICY_TIMEOUT_MS = 5_000;
 const INSTALLER_FALLBACK_MS = 45_000;
 const UPDATE_TIMEOUT_MS = 10 * 60 * 1_000;
 const CHECK_INTERVAL_MS = 10 * 60 * 1_000;
@@ -10,7 +10,7 @@ const RELEASES_URL = "https://github.com/gridaco/grida/releases/latest";
 const REQUIRED_TITLE = "Update to continue";
 
 /**
- * Owns production compatibility admission and the user-visible updater.
+ * Enforces the hosted support floor and owns the user-visible updater.
  * See test/desktop-update-required.md for packaged-app verification.
  */
 export class DesktopUpdates {
@@ -20,7 +20,7 @@ export class DesktopUpdates {
   #foregroundCheck?: AbortController;
   #generation = 0;
   #open = false;
-  #hostedDesktopVersion?: string;
+  #supportPolicy?: DesktopCompatibility.SupportPolicy;
   #downloadUrl?: string;
   #restartVersion?: string;
   #lastNotification?: string;
@@ -46,7 +46,7 @@ export class DesktopUpdates {
   checkFromMenu(): void {
     if (this.#foregroundCheck || this.#restartVersion) {
       if (this.#open) this.focus();
-      else this.#showCompatibilityCheck();
+      else this.#showChecking();
       return;
     }
     this.focus();
@@ -123,19 +123,19 @@ export class DesktopUpdates {
     this.#generation++;
     this.#restartVersion = undefined;
     this.#downloadUrl = undefined;
-    if (showProgress) this.#showCompatibilityCheck();
+    if (showProgress) this.#showChecking();
 
     try {
-      const hostedVersion = await this.#fetchHostedVersion(signal);
+      const policy = await this.#fetchSupportPolicy(signal);
       if (signal.aborted) return;
-      if (hostedVersion === null) {
-        this.#showCheckFailure(this.#hostedReleaseDownload());
+      if (!policy) {
+        this.#showCheckFailure(this.#policyReleaseDownload());
         return;
       }
 
-      this.#hostedDesktopVersion = hostedVersion;
+      this.#supportPolicy = policy;
       const requiredVersion = this.#requiresUpdate(this.#options.version)
-        ? hostedVersion
+        ? policy.installerVersion
         : undefined;
       if (this.#startup && !requiredVersion) {
         const startup = this.#startup;
@@ -165,7 +165,7 @@ export class DesktopUpdates {
     }
   }
 
-  #showCompatibilityCheck(): void {
+  #showChecking(): void {
     void this.#show({ title: "Checking for updates…", busy: true });
   }
 
@@ -184,7 +184,7 @@ export class DesktopUpdates {
     requiredVersion: string | undefined,
     signal: AbortSignal
   ): Promise<void> {
-    const pending = feed.check(this.#hostedDesktopVersion);
+    const pending = feed.check(this.#supportPolicy?.minimumVersion);
     let elapsedMs = feed.checkElapsedMs;
     let downloading = false;
     const showProgress = () => {
@@ -256,12 +256,13 @@ export class DesktopUpdates {
     } else if (result.kind === "available") {
       this.#showInstaller(result.version);
     } else if (result.kind === "current" && !required) {
+      const installerVersion = this.#supportPolicy?.installerVersion;
       if (
         this.#options.feed &&
-        this.#hostedDesktopVersion &&
-        this.#hostedReleaseDownload()
+        installerVersion &&
+        this.#policyReleaseDownload()
       ) {
-        this.#showInstaller(this.#hostedDesktopVersion);
+        this.#showInstaller(installerVersion);
         return;
       }
       this.#downloadUrl = undefined;
@@ -278,7 +279,7 @@ export class DesktopUpdates {
             ? "The automatic update failed."
             : "Automatic updates did not find a compatible version.",
         detail: required
-          ? `Installed ${this.#options.version} · Required ${this.#hostedDesktopVersion}`
+          ? `Installed ${this.#options.version} · Required ${this.#supportPolicy?.minimumVersion}`
           : undefined,
         action: "retry",
         installerLink: true,
@@ -300,20 +301,20 @@ export class DesktopUpdates {
   #fallbackDownload(version?: string): string {
     return (
       (version && DesktopCompatibility.releaseUrl(version)) ||
-      this.#hostedReleaseDownload() ||
+      this.#policyReleaseDownload() ||
       RELEASES_URL
     );
   }
 
   #requiresUpdate(version: string): boolean {
-    return (
-      this.#hostedDesktopVersion !== undefined &&
-      DesktopCompatibility.requiresUpdate(version, this.#hostedDesktopVersion)
-    );
+    const minimum = this.#supportPolicy?.minimumVersion;
+    if (!minimum) return false;
+    const order = DesktopCompatibility.compare(version, minimum);
+    return order === null || order < 0;
   }
 
-  #hostedReleaseDownload(): string | undefined {
-    const target = this.#hostedDesktopVersion;
+  #policyReleaseDownload(): string | undefined {
+    const target = this.#supportPolicy?.installerVersion;
     if (!target) return undefined;
     const order = DesktopCompatibility.compare(target, this.#options.version);
     return order === 1 || order === null
@@ -325,7 +326,9 @@ export class DesktopUpdates {
     if (this.#backgroundCheck || this.#open || !this.#options.feed) return;
     this.#backgroundCheck = true;
     try {
-      const result = await this.#options.feed.check(this.#hostedDesktopVersion);
+      const result = await this.#options.feed.check(
+        this.#supportPolicy?.minimumVersion
+      );
       if (
         this.#timer &&
         !this.#open &&
@@ -357,36 +360,26 @@ export class DesktopUpdates {
     }
   }
 
-  /** undefined is the previous renderer without a handshake; null is a failed check. */
-  async #fetchHostedVersion(
+  async #fetchSupportPolicy(
     signal: AbortSignal
-  ): Promise<string | undefined | null> {
+  ): Promise<DesktopCompatibility.SupportPolicy | null> {
     try {
-      const response = await this.#options.requestCompatibility(
-        new URL("/desktop/compatibility", this.#options.origin).href,
-        AbortSignal.any([signal, AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS)])
+      const response = await this.#options.requestSupportPolicy(
+        new URL("/desktop/support-policy", this.#options.origin).href,
+        AbortSignal.any([
+          signal,
+          AbortSignal.timeout(SUPPORT_POLICY_TIMEOUT_MS),
+        ])
       );
-      // A candidate must also launch against the previous hosted deployment.
-      const location = response.headers.get("location");
-      const legacyRedirect =
-        response.status === 307 &&
-        location &&
-        new URL(location, this.#options.origin).href ===
-          new URL("/sign-in?next=/desktop", this.#options.origin).href;
-      if (response.status === 404 || legacyRedirect) {
-        void response.body?.cancel().catch(() => {});
-        return undefined;
-      }
       if (
-        !response.ok ||
+        response.status !== 200 ||
         !response.headers.get("content-type")?.startsWith("application/json") ||
         !response.body
       ) {
         void response.body?.cancel().catch(() => {});
         return null;
       }
-      const handshake = DesktopCompatibility.parse(await response.json());
-      return handshake?.desktopVersion ?? null;
+      return DesktopCompatibility.parseSupportPolicy(await response.json());
     } catch {
       return null;
     }
@@ -397,7 +390,7 @@ export namespace DesktopUpdates {
   export type Options = {
     origin: string;
     version: string;
-    requestCompatibility: (
+    requestSupportPolicy: (
       url: string,
       signal: AbortSignal
     ) => Promise<Response>;

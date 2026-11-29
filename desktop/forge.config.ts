@@ -118,6 +118,15 @@ function nativeArtifactRoot(): string {
 
 let packageVerified = false;
 
+async function buildDesktopRenderer(mode: "development" | "production") {
+  const { build } = await import("vite");
+  await build({
+    configFile: path.join(__dirname, "vite.renderer.config.ts"),
+    logLevel: "warn",
+    mode,
+  });
+}
+
 const config: ForgeConfig = {
   packagerConfig: {
     extraResource: [
@@ -359,11 +368,19 @@ const config: ForgeConfig = {
           target: "main",
         },
       ],
-      // URL-loaded model — main BrowserWindow `loadURL`s
-      // `${EDITOR_BASE_URL}/desktop/...` directly. The deletion confirmation
-      // above is a separate, bundled surface. GRIDA-SEC-004.
       renderer: [],
     }),
+    {
+      name: "bundled-desktop-renderer",
+      __isElectronForgePlugin: true,
+      init() {},
+      getHooks: () => ({
+        // Run after Forge Vite clears .vite. Both launches serve the compiled
+        // renderer through the same grida-app protocol in Main.
+        preStart: () => buildDesktopRenderer("development"),
+        prePackage: () => buildDesktopRenderer("production"),
+      }),
+    },
     // Fuses are used to enable/disable various Electron functionality
     // at package time, before code signing the application
     new FusesPlugin({

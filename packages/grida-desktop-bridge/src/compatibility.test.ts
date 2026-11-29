@@ -1,51 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { DesktopCompatibility } from "./compatibility";
 
-describe("Desktop compatibility handshake", () => {
-  const handshake = { desktopVersion: "0.8.1" };
-
-  it("keeps the exact patch version for the installer link", () => {
-    expect(DesktopCompatibility.parse(handshake)).toEqual(handshake);
+describe("Desktop support policy", () => {
+  it("keeps the exact minimum and installer versions", () => {
+    const policy = { minimumVersion: "0.8.2", installerVersion: "0.8.10" };
+    expect(DesktopCompatibility.parseSupportPolicy(policy)).toEqual(policy);
   });
-
-  it("derives the hosted compatibility version from a release candidate", () => {
-    expect(DesktopCompatibility.fromBuildVersion("0.11.0-rc.1")).toEqual({
-      desktopVersion: "0.11.0",
-    });
-    expect(DesktopCompatibility.fromBuildVersion("0.8.1")).toEqual(handshake);
-    expect(DesktopCompatibility.fromBuildVersion("0.11.0-rc.01")).toBeNull();
-  });
-
-  it.each([
-    ["0.7.99", "0.8.1", true],
-    ["0.99.99", "1.0.0", true],
-    ["0.8.0", "0.8.1", false],
-    ["0.8.0-rc.2", "0.8.1", false],
-    ["0.8.2", "0.8.1", false],
-    ["0.10.0", "0.8.1", false],
-    ["1.0.0", "0.8.1", false],
-    ["", "0.8.1", true],
-  ])(
-    "checks installed Desktop %s against hosted version %s",
-    (installed, hosted, required) => {
-      expect(DesktopCompatibility.requiresUpdate(installed, hosted)).toBe(
-        required
-      );
-    }
-  );
 
   it.each([
     null,
     {},
-    { desktopVersion: null },
-    { desktopVersion: "0.8.0-rc.1" },
-    { desktopVersion: "0.8.0+build" },
-    { desktopVersion: "0.8.0\n" },
-    { desktopVersion: "https://example.com" },
-    { desktopVersion: "0.08.0" },
-    { desktopVersion: "9007199254740992.8.0" },
-  ])("rejects an invalid handshake %j", (value) => {
-    expect(DesktopCompatibility.parse(value)).toBeNull();
+    { minimumVersion: "0.8.1" },
+    { minimumVersion: "0.8.0-rc.1", installerVersion: "0.8.1" },
+    { minimumVersion: "0.8.0", installerVersion: "0.8.1+build" },
+    { minimumVersion: "0.8.0\n", installerVersion: "0.8.1" },
+    { minimumVersion: "0.8.0", installerVersion: "https://example.com" },
+    { minimumVersion: "0.08.0", installerVersion: "0.8.1" },
+    { minimumVersion: "0.8.0", installerVersion: "9007199254740992.8.0" },
+    { minimumVersion: "0.8.2", installerVersion: "0.8.1" },
+  ])("rejects an invalid policy %j", (value) => {
+    expect(DesktopCompatibility.parseSupportPolicy(value)).toBeNull();
   });
 
   it("orders versions by SemVer precedence", () => {

@@ -16,7 +16,6 @@ import { WebPreviewService } from "./web-preview";
 import { WebPreviewProviders } from "./web-preview-providers";
 import type { BrowserHistory } from "./browser-history";
 import type { BrowserDownloads } from "./browser-downloads";
-import { URL } from "node:url";
 import type { RecentStore } from "@grida/daemon/server";
 import {
   IPC_CHANNELS,
@@ -34,10 +33,8 @@ import {
 } from "@grida/desktop-bridge";
 import { isSafeExternalUrl } from "../window";
 import { servicesSidecarClient } from "./services-sidecar-client";
-import {
-  agentProviderEndpointSettings,
-  getServicesSidecarInfo,
-} from "./services-sidecar-supervisor";
+import { agentProviderEndpointSettings } from "./services-sidecar-supervisor";
+import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
 import type {
   EndpointProviderConfig,
   ProbedEndpointModel,
@@ -92,12 +89,14 @@ import type { DesktopChatCatalog } from "./native-desktop-chat-catalog";
 import type { NativeArchives } from "./native-archives";
 import type { NativeChatSelections } from "./native-chat-selections";
 import type { VoiceService } from "./voice";
+import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
 
 type RegisterIpcHandlersOptions = {
-  profile: Pick<
-    DesktopProfile,
-    "editorBaseUrl" | "mediaRoot" | "nativeChat" | "resourcesPath"
-  >;
+  start_account_sign_in?: () => Promise<void>;
+  open_account?: () => Promise<void>;
+  open_organization_setup?: () => Promise<void>;
+  workbench_services?: DesktopWorkbenchServices;
+  profile: Pick<DesktopProfile, "mediaRoot" | "nativeChat" | "resourcesPath">;
   browser_history?: BrowserHistory;
   browser_downloads?: BrowserDownloads;
   on_browser_tools?: (tools: DesktopBrowserTools) => void;
@@ -117,6 +116,7 @@ type RegisterIpcHandlersOptions = {
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
   document_files?: NativeDocumentFiles;
   resolve_document_window?: (id: string) => BrowserWindow | undefined;
+  resolve_sidecar_document_window?: (id: string) => BrowserWindow | undefined;
   resolve_native_chat?: (
     window: BrowserWindow,
     workspaceId: string,
@@ -168,7 +168,7 @@ type RegisterIpcHandlersOptions = {
 };
 
 export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
-  const editorOrigin = new URL(options.profile.editorBaseUrl).origin;
+  const editorOrigin = BUNDLED_RENDERER_BASE_URL;
   const mediaHost = new DesktopMediaHost({
     root: options.profile.mediaRoot,
     reveal: (nativePath) => shell.showItemInFolder(nativePath),
@@ -523,21 +523,141 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     archives.openRestored(event, id)
   );
 
-  guarded(IPC_CHANNELS.AGENT_SERVER_INFO, () => {
-    const info = getServicesSidecarInfo();
-    if (!info) throw new Error("services sidecar not ready");
-    return info;
-  });
-
-  guarded(IPC_CHANNELS.DOCUMENT_READ, (event, id: unknown) =>
-    documentRequest(event, id, (files, docId, owner) =>
-      files.read(docId, owner)
-    )
+  // GRIDA-SEC-004 — the bundled preload carries fixed capabilities only.
+  // Main resolves the current credential and the renderer supplies no URL.
+  type BundledMedia = ReturnType<typeof servicesSidecarClient.media>;
+  function bundledService<A extends unknown[], R>(
+    channel: IpcChannel,
+    operation: (media: BundledMedia, ...args: A) => Promise<R>
+  ) {
+    guarded(channel, (event, ...args: A) => {
+      return windowRequest(event, "The Desktop service is unavailable.", () =>
+        operation(servicesSidecarClient.media(), ...args)
+      );
+    });
+  }
+  bundledService(IPC_CHANNELS.SERVICE_HANDSHAKE, (media) => media.handshake());
+  bundledService(IPC_CHANNELS.SERVICE_HAS_KEY, (media, id: string) =>
+    media.secrets.has(id)
   );
-  guarded(IPC_CHANNELS.DOCUMENT_WRITE, (event, id: unknown, content: unknown) =>
-    documentRequest(event, id, (files, docId, owner) =>
-      files.write(docId, content, owner)
-    )
+  bundledService(
+    IPC_CHANNELS.SERVICE_SET_KEY,
+    (media, id: string, key: string) => media.secrets.set(id, key)
+  );
+  bundledService(IPC_CHANNELS.SERVICE_DELETE_KEY, (media, id: string) =>
+    media.secrets.delete(id)
+  );
+  bundledService(IPC_CHANNELS.SERVICE_GATEWAY_MODELS, (media) =>
+    media.providers.gg_models()
+  );
+  bundledService(IPC_CHANNELS.SERVICE_VISUAL_MODELS, (media) =>
+    media.providers.visual_models()
+  );
+  bundledService(IPC_CHANNELS.SERVICE_LIST_ENDPOINTS, (media) =>
+    media.providers.list_endpoints()
+  );
+  bundledService(IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION, (media) =>
+    media.providers.info()
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_IMAGE,
+    (media, request: Parameters<BundledMedia["images"]["generate"]>[0]) =>
+      media.images.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_VIDEO,
+    (media, request: Parameters<BundledMedia["video"]["generate"]>[0]) =>
+      media.video.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_3D,
+    (media, request: Parameters<BundledMedia["threeD"]["generate"]>[0]) =>
+      media.threeD.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_CHECK_RIG,
+    (media, request: Parameters<BundledMedia["rigging"]["check"]>[0]) =>
+      media.rigging.check(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_RIG,
+    (media, request: Parameters<BundledMedia["rigging"]["generate"]>[0]) =>
+      media.rigging.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_MODEL,
+    (
+      media,
+      request: Parameters<BundledMedia["modelGeneration"]["generate"]>[0]
+    ) => media.modelGeneration.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_MUSIC,
+    (
+      media,
+      request: Parameters<BundledMedia["audio"]["music"]["generate"]>[0]
+    ) => media.audio.music.generate(request)
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_SOUND,
+    (
+      media,
+      request: Parameters<BundledMedia["audio"]["soundEffects"]["generate"]>[0]
+    ) => media.audio.soundEffects.generate(request)
+  );
+  bundledService(IPC_CHANNELS.SERVICE_LIST_VOICES, (media) =>
+    media.audio.textToSpeech.listVoices()
+  );
+  bundledService(
+    IPC_CHANNELS.SERVICE_GENERATE_SPEECH,
+    (
+      media,
+      request: Parameters<BundledMedia["audio"]["textToSpeech"]["generate"]>[0]
+    ) => media.audio.textToSpeech.generate(request)
+  );
+
+  guarded(IPC_CHANNELS.DOCUMENT_READ, (event, id: unknown) => {
+    if (
+      typeof id === "string" &&
+      options.resolve_sidecar_document_window?.(id)?.webContents ===
+        event.sender
+    ) {
+      return windowRequest(
+        event,
+        "The selected document is unavailable.",
+        () => servicesSidecarClient.readSelectedDocument(id),
+        (window, url) =>
+          options.resolve_sidecar_document_window?.(id) === window &&
+          ipc_sender.isDocument(url, id)
+      );
+    }
+    return documentRequest(event, id, (files, docId, owner) =>
+      files.read(docId, owner)
+    );
+  });
+  guarded(
+    IPC_CHANNELS.DOCUMENT_WRITE,
+    (event, id: unknown, content: unknown) => {
+      if (
+        typeof id === "string" &&
+        options.resolve_sidecar_document_window?.(id)?.webContents ===
+          event.sender
+      ) {
+        if (typeof content !== "string")
+          throw new Error("The selected document is unavailable.");
+        return windowRequest(
+          event,
+          "The selected document is unavailable.",
+          () => servicesSidecarClient.writeSelectedDocument(id, content),
+          (window, url) =>
+            options.resolve_sidecar_document_window?.(id) === window &&
+            ipc_sender.isDocument(url, id)
+        );
+      }
+      return documentRequest(event, id, (files, docId, owner) =>
+        files.write(docId, content, owner)
+      );
+    }
   );
 
   function documentRequest<T>(
@@ -1870,6 +1990,61 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       throw new Error("account sign-out is unavailable");
     }
     await options.on_account_sign_out({ window });
+  });
+
+  guarded(IPC_CHANNELS.ACCOUNT_START_SIGN_IN, async () => {
+    if (!options.start_account_sign_in)
+      throw new Error("account sign-in is unavailable");
+    await options.start_account_sign_in();
+  });
+  guarded(IPC_CHANNELS.ACCOUNT_OPEN, async () => {
+    if (!options.open_account) throw new Error("account window is unavailable");
+    await options.open_account();
+  });
+  guarded(IPC_CHANNELS.ACCOUNT_OPEN_ORGANIZATION_SETUP, async () => {
+    if (!options.open_organization_setup)
+      throw new Error("organization setup is unavailable");
+    await options.open_organization_setup();
+  });
+
+  const workbench = options.workbench_services;
+  guarded(IPC_CHANNELS.ACCOUNT_PROFILE, (event) => {
+    if (!workbench) throw new Error("account_unavailable");
+    return windowRequest(event, "account_unavailable", (signal) =>
+      workbench.profile(signal)
+    );
+  });
+  guarded(IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY, (event) => {
+    if (!workbench) throw new Error("summary_failed");
+    return windowRequest(event, "summary_failed", (signal) =>
+      workbench.billingSummary(signal)
+    );
+  });
+  guarded(IPC_CHANNELS.LIBRARY_PAGE, (event, input: unknown) => {
+    if (!workbench) throw new Error("library_page_unavailable");
+    return windowRequest(event, "library_page_unavailable", (signal) =>
+      workbench.libraryPage(input, signal)
+    );
+  });
+  guarded(IPC_CHANNELS.LIBRARY_ATTACHMENT, (event, id: unknown) => {
+    if (!workbench) throw new Error("library_image_unavailable");
+    return windowRequest(event, "library_image_unavailable", (signal) =>
+      workbench.libraryAttachment(id, signal)
+    );
+  });
+  guarded(IPC_CHANNELS.GG_ENSURE_SESSION, (event) => {
+    if (!workbench) throw new Error("gateway_grant_unavailable");
+    return windowRequest(event, "gateway_grant_unavailable", (signal) =>
+      workbench.ensureGateway(signal)
+    );
+  });
+  guarded(IPC_CHANNELS.GG_CLEAR_SESSION, () => {
+    if (!workbench) throw new Error("gateway_grant_unavailable");
+    return workbench.clearGateway();
+  });
+  guarded(IPC_CHANNELS.GG_SESSION_STATUS, () => {
+    if (!workbench) throw new Error("gateway_grant_unavailable");
+    return workbench.gatewayStatus();
   });
 
   guarded(IPC_CHANNELS.DIALOG_CONFIRM, async (event, opts: ConfirmOptions) => {

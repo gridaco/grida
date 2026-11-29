@@ -31,14 +31,13 @@ import type { NativeChatNotificationFocus } from "@grida/desktop-bridge";
 import { agent_notifications } from "./agent-notifications-policy";
 import { IPC_CHANNELS } from "../bridge/contract";
 import { open_workspace_window } from "../window";
-import { EDITOR_BASE_URL } from "../env";
+import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
+import { ipc_sender } from "./ipc-sender";
 import type {
   NativeChatCompletionPreview,
   NativeChatLifecycle,
   NativeChatSession,
 } from "./native-agent-chat";
-
-const EDITOR_ORIGIN = new URL(EDITOR_BASE_URL).origin;
 
 type PendingFocus = Readonly<{
   workspaceId: string;
@@ -50,7 +49,10 @@ const pendingFocus = new WeakMap<WebContents, PendingFocus>();
 
 function workspaceFor(raw: string): string | undefined {
   const url = URL.parse(raw);
-  if (url?.origin !== EDITOR_ORIGIN || url.pathname !== "/desktop/workspace")
+  if (
+    url?.pathname !== "/desktop/workspace" ||
+    !ipc_sender.isAllowed(raw, BUNDLED_RENDERER_BASE_URL)
+  )
     return;
   const [id, duplicate] = url.searchParams.getAll("id");
   return id && duplicate === undefined ? id : undefined;
@@ -230,7 +232,7 @@ export function focusNativeChat(
   }
   const window = open_workspace_window({
     app,
-    base_url: EDITOR_BASE_URL,
+    base_url: BUNDLED_RENDERER_BASE_URL,
     workspace_id: workspaceId,
     session_id: intent.sessionId,
     ...(intent.profileId && { profile_id: intent.profileId }),

@@ -3,11 +3,8 @@
  *
  * Desktop session read, same-origin.
  *
- * The `/desktop/*` CSP keeps `connect-src` closed to `'self'` (+ loopback),
- * so the desktop renderer cannot call Supabase directly (no supabase-js
- * `getUser`/refresh from the page). All session reads go through this
- * route; the proxy middleware refreshes the session cookies on every
- * same-origin request, so no client-side refresh is needed either.
+ * Electron Main calls this route using the hosted account cookie jar.
+ * The editor proxy refreshes session cookies before handling the request.
  *
  * Signed-out is an expected state, not an error: responds 200 with
  * `{ user: null }`.

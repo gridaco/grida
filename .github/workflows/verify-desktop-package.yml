@@ -24,6 +24,28 @@ on:
       - "data/ai/**"
       - "packages/grida-desktop-bridge/**"
       - "packages/grida-home/**"
+      - "packages/ui/**"
+      - "editor/app/desktop/**"
+      - "editor/app/editor.css"
+      - "editor/app/ui.css"
+      - "editor/scaffolds/desktop/**"
+      - "editor/lib/desktop/**"
+      - "editor/lib/agent-chat/**"
+      - "editor/kits/**"
+      - "editor/grida-canvas*/**"
+      - "editor/components/cursor/**"
+      - "editor/components/pdf-viewer/**"
+      - "editor/lib/static-image-url.ts"
+      - "editor/resources.ts"
+      - "editor/public/assets/css-cursors-grida/**"
+      - "editor/public/assets/macos/**"
+      - "editor/public/assets/motions/**"
+      - "public/slides-templates/**"
+      - "editor/public/brand/grida-symbol-240.png"
+      - "editor/public/brand/grida-symbol-240.svg"
+      - "editor/public/brands/figma/symbol-outline.svg"
+      - "editor/public/onboarding/*.webp"
+      - "fixtures/fonts/Inter/**"
       - ".github/workflows/realease-desktop-app.yml"
       - ".github/workflows/verify-desktop-package.yml"
   workflow_dispatch:
@@ -78,11 +100,8 @@ jobs:
         shell: bash
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm turbo run build \
-            --filter=@grida/desktop-bridge \
-            --filter=@grida/ai-host \
-            --filter=@grida/daemon \
-            --filter=@grida/home
+          pnpm --dir desktop run build:linked-packages
+          pnpm --dir desktop run build:renderer-packages
 
       - name: Verify package and make unsigned installers
         run: pnpm run make --arch="${{ matrix.arch }}"
@@ -99,6 +118,7 @@ jobs:
           pnpm exec install-electron
           # Electron fixtures share the macOS desktop and assert window focus.
           pnpm exec vitest run --maxWorkers 1 \
+            src/main/bundled-renderer-assets.electron.test.ts \
             src/bridge/workspace-cleanup.electron.test.ts \
             src/main/browser-automation.electron.test.ts \
             src/main/live-chat-catalog.test.ts \
@@ -113,4 +133,5 @@ jobs:
             src/main/native-editor-mcp-export.test.ts \
             src/main/native-editor-surfaces.test.ts \
             src/main/native-gateway-connection.test.ts \
+            src/main/renderer-draft-migration.electron.test.ts \
             src/main/native-gateway-svg-text.test.ts

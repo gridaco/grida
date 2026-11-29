@@ -15,19 +15,18 @@ Linux uses DEB and RPM packages.
 
 ## Cutting a release
 
-1. **Stage the hosted release.** Coordinate with the editor deploy owner
-   before the Desktop version bump reaches `main`. In the editor's Vercel
-   project, open **Settings → Environments → Production → Branch Tracking**
-   and disable **Auto-assign Custom Production Domains**. This keeps the
-   current hosted editor live while the release commit builds. Record the
-   prior setting and coordinate any other editor promotions during this
-   window. [Staged production deployments](https://vercel.com/docs/deployments/promoting-a-deployment#staging-and-promoting-a-production-deployment)
+1. **Verify the live support policy.** Confirm that `GET /desktop/support-policy`
+   on the hosted app returns a valid minimum and installer version. Keep
+   both values on already published stable releases while preparing a
+   candidate. Coordinate the first bundled release with the web deploy
+   owner so the endpoint is live before that release is published.
+   [Desktop support policy](#desktop-support-policy)
 
-2. **Bump the version and merge.** Set a new stable SemVer version such as
-   `0.7.0` in the Desktop manifest and merge the release commit to `main`.
-   The Electron build and the hosted editor both use this version. Check
-   that the editor deployment for the release commit is staged and that
-   the production domain still serves the previous deployment.
+2. **Bump the version and merge.** Set a new stable SemVer version in the
+   Desktop manifest and merge the release commit to `main`. The installer
+   bundles the renderer, preload, Main, and native services from this
+   revision. A Desktop version bump does not require a matching web
+   deployment.
    [Desktop manifest](https://github.com/gridaco/grida/blob/main/desktop/package.json)
 
 3. **Trigger the workflow from `main`.**
@@ -36,9 +35,9 @@ Linux uses DEB and RPM packages.
    gh workflow run realease-desktop-app.yml -R gridaco/grida --ref main -f prerelease=false
    ```
 
-   Or via UI: **Actions → Publish Desktop App → Run workflow**. Confirm
-   the run uses the commit selected for the staged editor. If `main`
-   advances, review and match both builds to the new release commit.
+   Or via **Actions → Publish Desktop App → Run workflow**. Confirm the run
+   uses the reviewed Desktop release commit. If `main` advances, review
+   the new release commit before running the workflow.
 
 4. **Approve in the environment gate.** The five platform jobs pause at the
    `release` environment. Open the run in Actions and choose
@@ -66,65 +65,64 @@ Linux uses DEB and RPM packages.
 
    If the old-client request returns 204, either the release is marked prerelease or the tag isn't valid semver. See [Troubleshooting](#troubleshooting).
 
-7. **Promote the staged editor.** Confirm the staged deployment's
-   `/desktop/compatibility` returns the verified Desktop version, then
-   promote that deployment in Vercel. Confirm the production endpoint
-   serves the same version and run the [compatibility checks](#verify-compatibility).
-   Restore the project's previous auto-assignment setting after checking
-   that newer queued deployments serve a verified Desktop release.
+7. **Raise the support floor when needed.** Publish and verify the stable
+   installers and applicable update feeds before changing the policy in
+   production. For a routine optional update, keep the current minimum.
+   [Verify the support policy](#verify-compatibility)
 
 ## Cutting a prerelease
 
-Use `-f prerelease=true` and keep the hosted deployment staged. The
-prerelease is available through GitHub Releases for manual testing. The
-Electron updater skips prereleases.
+Use `-f prerelease=true`. The prerelease is available through GitHub
+Releases for manual testing. The Electron updater skips prereleases.
 
 To make it stable, edit the GitHub release and clear **Set as a pre-release**.
 Wait for the feed to recognize it, then verify the stable installers and feeds
-before promoting the editor.
+before using that version in the support policy.
 
-## Hosted renderer compatibility
+## Desktop support policy
 
-The hosted editor serves `{ "desktopVersion": "0.7.0" }` from
-`GET /desktop/compatibility`. That version comes from
-`desktop/package.json` at build time. Electron Main compares it with its
-installed version using the major and minor components. Older version
-lines require an update. The same and newer lines may open the editor,
-so a patch on the same line is optional. For example, a hosted version
-of `0.7.2` admits `0.7.0` and `0.8.0`, while `0.6.9` must update.
+The hosted app serves public JSON from `GET /desktop/support-policy`. The
+route reads two independent release settings from its deployment environment.
 
-Bump at least the minor version for changes to renderer-facing IPC,
-including additions, or other native or hosted changes that could break
-compatibility. Compatible renderer-only changes and compatible internal
-fixes can ship without requiring an update. The bridge protocol and
-capability checks govern which native calls and features a Desktop
-build supports.
+| Setting                           | Response key       | Purpose                                              |
+| --------------------------------- | ------------------ | ---------------------------------------------------- |
+| `GRIDA_DESKTOP_MINIMUM_VERSION`   | `minimumVersion`   | Oldest installed Desktop release admitted at startup |
+| `GRIDA_DESKTOP_INSTALLER_VERSION` | `installerVersion` | Verified stable release linked from manual recovery  |
 
-In packaged production builds, Electron Main checks compatibility before
-opening the editor and handles the updater. It accepts the older
-hosted deployment's 404 or same-origin `/sign-in?next=/desktop` redirect
-during the transition. For a timeout, invalid response, or other failure,
-it shows a local connection error with **Retry**. The bundled recovery
-page and **Check for Updates…** work independently of the hosted UI.
-Recovery can open the exact Desktop release page for the hosted version.
-macOS and Windows also use the Electron update feed. On Linux, manual
-checks look up the latest stable release with packages for the installed
-architecture. Download and install the DEB or RPM from its release page.
+Use plain stable versions with no `v` prefix. The installer release must be
+at least the minimum version and have verified assets for every supported
+platform and architecture. Desktop compares the full SemVer, so a minimum of
+`0.12.2` requires an update from `0.12.1`. A newer installer can remain
+optional while the minimum stays fixed. Renderer changes ship through the
+normal Desktop updater.
 
-Desktop `0.7.0` introduces Main-owned checks. Until the matching web
-deployment goes live, `0.7.0` can open the previous hosted editor. After
-promotion, the hosted layout gives older installations an update screen.
+Missing or invalid settings return `503`. Browser page maintenance keeps this
+machine-readable endpoint available. In packaged production builds, Electron
+Main checks it before opening the bundled UI. A timeout, redirect or invalid
+response shows local **Retry** recovery. On macOS and Windows, Main uses the
+Electron update feed and offers restart only for a validated download at or
+above the support floor. On Linux, required recovery links to the policy
+installer, and optional checks look up the latest stable release with
+packages for the installed architecture.
+
+### Hosted renderer compatibility
+
+Installed builds that load the old hosted workstation need to update once
+the hosted pages are retired. Keep the first bundled installers and update
+feeds available during the cutover. Verify the old build's native **Check
+for Updates…** action and the release-page install path before taking the
+hosted pages offline.
 
 ### Verify compatibility
 
-- Before promotion, launch the new packaged Desktop against the live
-  hosted editor. Verify the automatic update from an older installed
-  build on macOS and Windows. Verify installation from the release page
-  on Linux.
-- After promotion, launch builds from an older line and the hosted line.
-  The older line should reach recovery before making incompatible native
-  calls. A same-line patch should open the editor. Verify that a newer
-  build can open the renderer before relying on it for rollback.
+- Before publishing the first bundled build, confirm the live policy
+  admits the candidate. Launch it against the hosted account and product
+  APIs and confirm the workstation loads from the installed package.
+- Verify automatic update from an older installed build on macOS and
+  Windows and manual installation from the release page on Linux.
+- Before activating a new floor, check a build below the floor, a build
+  at the floor, and a newer build. The older build should reach local
+  update recovery. Both supported builds should open the bundled UI.
 - Exercise **Check for Updates…**, including available, current, and
   unavailable results. Reopen after installation and confirm that an
   open document can be saved before a user-initiated restart.
@@ -135,13 +133,13 @@ promotion, the hosted layout gives older installations an update screen.
   background refresh. Adapter and bridge changes follow the Desktop release
   process. [Catalogue seed and generation](https://github.com/gridaco/grida/blob/main/data/ai/README.md)
 
-### Roll back the hosted editor
+### Roll back the support policy
 
-Restore the previous compatible production deployment in Vercel. The
-renderer and its advertised Desktop version roll back together. Keep
-published installers available. Check the live endpoint and launch both
-an older build and an already-upgraded build against the restored editor.
-[Vercel rollback](https://vercel.com/docs/instant-rollback)
+Restore the last known-good minimum and installer settings. Verify
+the live endpoint and open an older and already-upgraded Desktop build
+against it. A web rollback must keep a valid policy endpoint available.
+To fix an installed renderer regression, ship a Desktop update with the
+fix and keep published installers available.
 
 ---
 

@@ -35,8 +35,13 @@ const MEDIA_HOST = "workspace";
  * keeps it a trusted context. Deliberately NOT `bypassCSP` — CSP gates the
  * scheme explicitly to img/media-src.
  */
-export function registerWorkspaceMediaScheme(): void {
+export function registerWorkspaceMediaScheme(
+  additionalSchemes: Parameters<
+    typeof protocol.registerSchemesAsPrivileged
+  >[0] = []
+): void {
   protocol.registerSchemesAsPrivileged([
+    ...additionalSchemes,
     {
       scheme: SCHEME,
       privileges: {
@@ -56,9 +61,10 @@ export function registerWorkspaceMediaScheme(): void {
  */
 export function handleWorkspaceMediaProtocol(
   catalog?: Pick<NativeWorkspaceCatalog, "grant">,
-  native?: Pick<WorkspaceFileWorkers, "open">
+  native?: Pick<WorkspaceFileWorkers, "open">,
+  targetProtocol: Pick<typeof protocol, "handle"> = protocol
 ): void {
-  protocol.handle(SCHEME, async (request) => {
+  targetProtocol.handle(SCHEME, async (request) => {
     const target = parseWorkspaceMediaUrl(request.url);
     if (!target) return new Response("bad request", { status: 400 });
 

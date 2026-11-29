@@ -122,8 +122,8 @@ grida.co and \[tenant\].grida.site domains are connected.
 
 Importance: **Low**
 
-The desktop is a electron app that runs a hosted version of the editor. we choose this way to make things maintainable.
-We choose electron for stability, consistency, and relies on chrome-specific functions.
+Desktop is an Electron app that bundles its renderer from the shared Desktop scaffolds.
+The editor server supplies sign-in, hosted Account, and Desktop APIs.
 
 ## `/supabase`
 

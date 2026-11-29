@@ -59,7 +59,7 @@ export default defineConfig(async () => {
     },
     test: {
       include: [
-        "app/desktop/settings/_components/personalization-settings.browser.tsx",
+        "scaffolds/desktop/settings/personalization-settings.browser.tsx",
         "scaffolds/desktop/workbench/conversation-scrollbar.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-focus.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-recovery.browser.tsx",

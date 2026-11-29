@@ -12,6 +12,7 @@ import {
   verifyNativeAgent,
   verifyNativeAgentRuntime,
 } from "./scripts/native-agent-package.mjs";
+import { verifyRendererBundle } from "./scripts/verify-renderer-bundle.mjs";
 
 const { fixtureBinary } = (await import(
   new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
@@ -127,6 +128,7 @@ describe("Desktop native agent package", () => {
     const resources = path.join(outputPath, "resources");
     const app = path.join(root, "app");
     const build = path.join(app, ".vite", "build");
+    const renderer = path.join(app, ".vite", "renderer", "desktop");
     const { createPackage } = createRequire(import.meta.url)(
       "@electron/asar"
     ) as {
@@ -171,6 +173,45 @@ describe("Desktop native agent package", () => {
       await prePackage(forge, platform, arch);
       fs.mkdirSync(resources, { recursive: true });
       fs.mkdirSync(build, { recursive: true });
+      const writeRendererFile = (name: string, content = "fixture") => {
+        const target = path.join(renderer, name);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, content);
+      };
+      writeRendererFile(
+        "index.html",
+        '<head><script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/index.css"></head>'
+      );
+      writeRendererFile(
+        ".vite/manifest.json",
+        JSON.stringify({
+          "index.html": {
+            file: "assets/index.js",
+            css: ["assets/index.css"],
+            dynamicImports: ["lazy.ts"],
+          },
+          "lazy.ts": { file: "assets/lazy.js" },
+        })
+      );
+      writeRendererFile(
+        ".vite/workbench-assets.json",
+        JSON.stringify(["onboarding/welcome.webp"])
+      );
+      writeRendererFile(
+        "assets/index.js",
+        'const artwork = "/assets/brand/wordmark.svg";'
+      );
+      writeRendererFile("assets/index.css", "body {}");
+      writeRendererFile("assets/lazy.js", "void 0;");
+      writeRendererFile("assets/brand/wordmark.svg");
+      writeRendererFile("assets/grida_canvas_wasm.wasm");
+      writeRendererFile("assets/pdf.worker.min.mjs");
+      writeRendererFile("onboarding/welcome.webp");
+      writeRendererFile(
+        "templates/slides/index.json",
+        JSON.stringify(["deck.canvas.zip"])
+      );
+      writeRendererFile("templates/slides/deck.canvas.zip");
       const updatePage = fs.readFileSync(
         new URL("./src/main/desktop-update-page.html", import.meta.url),
         "utf8"
@@ -204,6 +245,28 @@ describe("Desktop native agent package", () => {
         /verify-packaged-bundle/
       );
       fs.writeFileSync(path.join(build, "main.js"), bundledPage);
+      for (const asset of [
+        "assets/index.css",
+        "assets/lazy.js",
+        "assets/brand/wordmark.svg",
+        "assets/grida_canvas_wasm.wasm",
+        "onboarding/welcome.webp",
+        "templates/slides/deck.canvas.zip",
+      ]) {
+        const filepath = path.join(renderer, asset);
+        fs.renameSync(filepath, `${filepath}.missing`);
+        expect(() => verifyRendererBundle(renderer)).toThrow(
+          `Missing packaged renderer asset: ${asset}`
+        );
+        fs.renameSync(`${filepath}.missing`, filepath);
+      }
+      const lazyChunk = path.join(renderer, "assets/lazy.js");
+      fs.renameSync(lazyChunk, `${lazyChunk}.missing`);
+      await createPackage(app, path.join(resources, "app.asar"));
+      await expect(postPackage(forge, packaged)).rejects.toThrow(
+        /verify-packaged-bundle/
+      );
+      fs.renameSync(`${lazyChunk}.missing`, lazyChunk);
       await createPackage(app, path.join(resources, "app.asar"));
       await postPackage(forge, packaged);
       await expect(preMake(forge)).resolves.toBeUndefined();

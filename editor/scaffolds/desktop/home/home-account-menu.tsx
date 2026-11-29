@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@app/ui/components/dropdown-menu";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
+import { DesktopAccountClient } from "@/lib/desktop/account-client";
 
 export function HomeAccountMenu() {
   const router = useRouter();
@@ -40,12 +41,7 @@ export function HomeAccountMenu() {
   useEffect(() => {
     const request = new AbortController();
     async function loadProfile() {
-      const response = await fetch("/desktop/auth/me", {
-        signal: request.signal,
-      });
-      if (!response.ok) return;
-      const { user }: { user: { name?: unknown; email?: unknown } | null } =
-        await response.json();
+      const user = await DesktopAccountClient.profile();
       const name = typeof user?.name === "string" ? user.name.trim() : "";
       const email = typeof user?.email === "string" ? user.email.trim() : "";
       if (!request.signal.aborted) setProfile({ name, email });
@@ -110,6 +106,18 @@ export function HomeAccountMenu() {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {desktop?.account?.open && (
+          <DropdownMenuItem
+            onSelect={() => {
+              void desktop.account
+                ?.open?.()
+                .catch(() => toast.error("Couldn't open Grida Account."));
+            }}
+          >
+            <UserRoundIcon />
+            Manage account
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           onSelect={openSettings}
           aria-keyshortcuts={isMac ? "Meta+," : "Control+,"}

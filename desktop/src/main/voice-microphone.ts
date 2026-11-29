@@ -37,7 +37,7 @@ export function installVoiceMicrophonePolicy({
     if (permission !== "media") return true;
     if (
       details.mediaType !== "audio" ||
-      URL.parse(origin)?.origin !== editorOrigin
+      !ipc_sender.isSameOrigin(origin, editorOrigin)
     )
       return false;
     const pathname = admittedPath(

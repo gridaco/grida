@@ -7,6 +7,7 @@ const SIGN_IN_CHANNELS = new Set<IpcChannel>([
   // The contained sign-in page asks the fixed same-origin start route for its
   // browser URL, then needs exactly one native capability to open that URL.
   IPC_CHANNELS.SHELL_OPEN_EXTERNAL,
+  IPC_CHANNELS.ACCOUNT_START_SIGN_IN,
   // The shared compact title bar reads history once. It does not need mutation.
   IPC_CHANNELS.WINDOW_NAVIGATION_STATE,
 ]);
@@ -17,8 +18,7 @@ const ONBOARDING_CHANNELS = new Set<IpcChannel>([
   IPC_CHANNELS.CHATGPT_CANCEL,
   IPC_CHANNELS.CHATGPT_STATUS,
   IPC_CHANNELS.CHATGPT_SIGN_OUT,
-  // Purpose-scoped main-owned workspace setup. AGENT_SERVER_INFO is a bearer
-  // capability for the entire daemon and must remain main-only.
+  // Purpose-scoped main-owned workspace setup.
   IPC_CHANNELS.ONBOARDING_WORKSPACE_DEFAULT,
   IPC_CHANNELS.ONBOARDING_WORKSPACE_CHOOSE,
   // This is the sole role-changing capability exposed during onboarding.
@@ -79,6 +79,29 @@ export namespace ipc_admission {
   }): boolean {
     switch (role) {
       case "main":
+        if (channel === IPC_CHANNELS.ACCOUNT_START_SIGN_IN) return false;
+        if (channel === IPC_CHANNELS.ACCOUNT_OPEN)
+          return (
+            pathname === "/desktop/welcome" || pathname === "/desktop/settings"
+          );
+        if (channel === IPC_CHANNELS.ACCOUNT_OPEN_ORGANIZATION_SETUP)
+          return pathname === "/desktop/tools";
+        if (channel === IPC_CHANNELS.ACCOUNT_PROFILE)
+          return (
+            pathname === "/desktop/welcome" || pathname === "/desktop/settings"
+          );
+        if (channel === IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY)
+          return pathname === "/desktop/settings";
+        if (
+          channel === IPC_CHANNELS.LIBRARY_PAGE ||
+          channel === IPC_CHANNELS.LIBRARY_ATTACHMENT
+        ) {
+          return (
+            pathname === "/desktop/welcome" ||
+            pathname === "/desktop/workspace" ||
+            pathname === "/desktop/file"
+          );
+        }
         if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
           return pathname === "/desktop/welcome";
         if (
@@ -180,6 +203,37 @@ export namespace ipc_admission {
           pathname.startsWith("/desktop/auth/")
         ) {
           return false;
+        }
+        if (channel.startsWith("grida:service:")) {
+          switch (channel) {
+            case IPC_CHANNELS.SERVICE_HANDSHAKE:
+              return true;
+            case IPC_CHANNELS.SERVICE_SET_KEY:
+            case IPC_CHANNELS.SERVICE_DELETE_KEY:
+            case IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION:
+              return pathname === "/desktop/settings";
+            case IPC_CHANNELS.SERVICE_HAS_KEY:
+            case IPC_CHANNELS.SERVICE_GATEWAY_MODELS:
+            case IPC_CHANNELS.SERVICE_VISUAL_MODELS:
+            case IPC_CHANNELS.SERVICE_LIST_ENDPOINTS:
+              return (
+                pathname === "/desktop/settings" ||
+                pathname === "/desktop/tools"
+              );
+            case IPC_CHANNELS.SERVICE_GENERATE_IMAGE:
+            case IPC_CHANNELS.SERVICE_GENERATE_VIDEO:
+            case IPC_CHANNELS.SERVICE_GENERATE_3D:
+            case IPC_CHANNELS.SERVICE_CHECK_RIG:
+            case IPC_CHANNELS.SERVICE_GENERATE_RIG:
+            case IPC_CHANNELS.SERVICE_GENERATE_MODEL:
+            case IPC_CHANNELS.SERVICE_GENERATE_MUSIC:
+            case IPC_CHANNELS.SERVICE_GENERATE_SOUND:
+            case IPC_CHANNELS.SERVICE_LIST_VOICES:
+            case IPC_CHANNELS.SERVICE_GENERATE_SPEECH:
+              return pathname === "/desktop/tools";
+            default:
+              return false;
+          }
         }
         if (TOOLS_ONLY_CHANNELS.has(channel)) {
           return pathname === "/desktop/tools";

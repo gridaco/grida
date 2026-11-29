@@ -3,11 +3,11 @@
 /**
  * Desktop hosted-AI token mint, same-origin.
  *
- * Exchanges the webview's cookie session for a short-lived, org-scoped
- * AI token (aud `gg:ai`, 15 min) that the renderer hands to the
- * sidecar daemon. The webview session stays the only durable credential
- * (GRIDA-SEC-005): the daemon receives ONLY this scoped token, holds it
- * in memory, and comes back here — via the renderer — for a fresh one.
+ * Exchanges the Electron cookie session for a short-lived, org-scoped AI
+ * token (aud `gg:ai`, 15 min). Main invokes the route and delivers the
+ * scoped grant to the bundled app's media sidecar. The hosted renderer
+ * uses same-origin fetch. The account's cookie session remains the durable
+ * credential (GRIDA-SEC-005), and the sidecar stores its grant in memory.
  *
  * Org binding happens at mint time: the optional `{org_id}` body field
  * is membership-verified (`requireOrganizationId` → `assertOrgMember`);

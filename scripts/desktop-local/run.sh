@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run Grida Desktop against local services with one command.
 # Starts local Supabase and the editor dev server when they are not already
-# running, then launches the development Desktop app. Services this script
-# started are stopped when Desktop exits.
+# running, then launches Desktop with its bundled renderer. The editor server
+# started by this script is stopped when Desktop exits.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -37,9 +37,9 @@ fi
 
 editor_pid=""
 cleanup() {
-  if [ -n "$editor_pid" ] && kill -0 "$editor_pid" 2>/dev/null; then
+  if [ -n "$editor_pid" ] && kill -0 -- "-$editor_pid" 2>/dev/null; then
     step "Stopping the editor dev server" 2>/dev/null || true
-    kill "$editor_pid" 2>/dev/null || true
+    kill -- "-$editor_pid" 2>/dev/null || true
     wait "$editor_pid" 2>/dev/null || true
   fi
 }
@@ -55,8 +55,11 @@ else
   lsof -nP -iTCP:3000 -sTCP:LISTEN >/dev/null 2>&1 &&
     fail "Port 3000 is in use by something other than the editor. Free it and retry."
   step "Starting the editor dev server (log: $log_dir/editor.log)"
-  pnpm --filter editor dev >"$log_dir/editor.log" 2>&1 &
+  # Put pnpm and the Next server in their own group so cleanup reaches both.
+  set -m
+  pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
   editor_pid=$!
+  set +m
   for _ in $(seq 1 180); do
     kill -0 "$editor_pid" 2>/dev/null ||
       fail "The editor dev server exited. See $log_dir/editor.log"
@@ -65,11 +68,10 @@ else
   done
   curl -fsS -o /dev/null --max-time 2 "$editor_url" 2>/dev/null ||
     fail "The editor dev server did not start. See $log_dir/editor.log"
-  step "Warming the Desktop routes"
-  curl -fsS -o /dev/null --max-time 300 "$editor_url/desktop/welcome" 2>/dev/null || true
-  curl -fsS -o /dev/null --max-time 300 "$editor_url/desktop/workspace" 2>/dev/null || true
+  step "Warming the Desktop account endpoint"
+  curl -fsS -o /dev/null --max-time 300 "$editor_url/desktop/auth/me" 2>/dev/null || true
 fi
 
-step "Starting Grida Desktop (builds linked packages and the native agent first)"
-# Forge reads stdin for its restart shortcut. Keep terminal output for colors.
-pnpm --dir desktop dev </dev/null
+step "Building the Desktop renderer and native agent, then starting Grida Desktop"
+# Keep stdin open for Forge's restart shortcut.
+pnpm --dir desktop dev

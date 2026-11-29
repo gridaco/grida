@@ -28,7 +28,7 @@ process:
 | Electron main                              | Windows, menus, dialogs, deep links, supervision, guarded IPC, the supervised provider transport, and the ChatGPT sign-in ceremony and credential custody. |
 | Native agent host                          | Chat: sessions, the agent loop, tools, permissions, confined commands, and their durable state. Main supervises it over private stdio.                     |
 | Retained media sidecar (`ServicesSidecar`) | Media generation and its provider custody, plus the files, recents, workspaces, and secrets routes, behind the loopback daemon perimeter. It runs no chat. |
-| URL-loaded renderer                        | Presentation. It reaches host capabilities only through the typed `window.grida` bridge.                                                                   |
+| Bundled renderer                           | Presentation. It reaches host capabilities only through the typed `window.grida` bridge.                                                                   |
 
 A native model provider supplies capacity to the Grida-owned loop in the
 native host. The experimental ChatGPT Subscription provider is not ACP:
@@ -69,7 +69,7 @@ clients share the same native host.
 │  │ destination-bound provider HTTP through the system route    │  │
 │  └─────────────────────────────────────────────────────────────┘  │
 │  ┌─ Entry renderer + main-role auxiliary renderers ────────────┐  │
-│  │ loadURL("https://grida.co/desktop/...")                     │  │
+│  │ packaged screens on the Desktop application origin         │  │
 │  │ window.grida → preload → main IPC / authenticated sidecar   │  │
 │  └─────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────┘

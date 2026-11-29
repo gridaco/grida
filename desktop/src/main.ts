@@ -22,6 +22,14 @@ import { createDesktopArchives } from "./main/native-desktop-archives";
 import { createDesktopChatCatalog } from "./main/native-desktop-chat-catalog";
 import { create_desktop_window, open_document_window } from "./window";
 import { DESKTOP_LAUNCH, EDITOR_BASE_URL } from "./env";
+import {
+  BUNDLED_RENDERER_BASE_URL as RENDERER_BASE_URL,
+  BUNDLED_RENDERER_SCHEME,
+  bundledRendererSession,
+  installBundledRenderer,
+} from "./main/bundled-renderer";
+import { HostedAccountWindows } from "./main/hosted-account-windows";
+import { migrateHostedRendererDrafts } from "./main/renderer-draft-migration";
 import { USE_DEV_INSIDERS_BRANDING, create_runtime_app_icon } from "./branding";
 import {
   configureServicesSidecar,
@@ -49,6 +57,7 @@ import { dirtyState } from "./main/dirty-state";
 import { open_handoff } from "./main/open-handoff";
 import { startup_window } from "./main/startup-window-policy";
 import { DesktopAccountSession } from "./main/account-session";
+import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
 import { DesktopEntryWindow } from "./main/desktop-entry-window";
 import { DesktopPreferences } from "./main/desktop-preferences";
 import { VoiceService } from "./main/voice";
@@ -75,7 +84,7 @@ import { ipc_sender } from "./main/ipc-sender";
 import { NativeImagePlacement } from "./main/native-image-placement";
 import type { ImageReferenceReview } from "./main/native-image-generation";
 import { NativeWorkspaceReview } from "./main/native-workspace-review";
-import { requestDesktopCompatibility } from "./main/desktop-compatibility-request";
+import { requestDesktopSupportPolicy } from "./main/desktop-support-policy-request";
 import { DesktopLinuxUpdates } from "./main/desktop-linux-updates";
 import { DesktopUpdateFeed } from "./main/desktop-update-feed";
 import { DesktopUpdates } from "./main/desktop-updates";
@@ -148,7 +157,7 @@ if (process.defaultApp && process.argv.length >= 2) {
 // `registerSchemesAsPrivileged` MUST run before `app.whenReady()`; the
 // matching `protocol.handle` is installed in the `ready` handler once the
 // sidecar is up. See `main/workspace-media-protocol.ts`.
-registerWorkspaceMediaScheme();
+registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
 
 // The one canonical BrowserWindow that owns boot → sign-in → onboarding →
 // main. Auxiliary document/settings/workspace windows are admitted and
@@ -158,7 +167,7 @@ let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 let browserTools: DesktopBrowserTools | undefined;
 let browserHistory: BrowserHistory | undefined;
 const workspaceReview = new NativeWorkspaceReview(
-  new URL(EDITOR_BASE_URL).origin,
+  RENDERER_BASE_URL,
   (window) => entryWindow?.ipcRoleFor(window) === "main"
 );
 let nativeDesktopAgent: NativeDesktopAgent | undefined;
@@ -170,6 +179,7 @@ let nativeEditorMcp: NativeEditorMcpExport | undefined;
 let nativeExternalRuns: NativeExternalRuns | undefined;
 let nativeQuitReady = false;
 let desktopUpdates: DesktopUpdates | undefined;
+class RendererDraftMigrationError extends Error {}
 let installAfterQuit: (() => void) | undefined;
 let installingUpdate = false;
 const windowAdmission = {
@@ -237,7 +247,7 @@ app.on("web-contents-created", (_event, contents) => {
   const reconcileContainedAuthControl = (rawUrl: string) => {
     const path = DesktopEntryWindow.authControlPathForUrl(
       rawUrl,
-      EDITOR_BASE_URL
+      RENDERER_BASE_URL
     );
     if (!path || contents.isDestroyed()) return;
 
@@ -333,11 +343,11 @@ function requestDesktopUpdateRestart(install: () => void): void {
     });
     return;
   }
-  const editorOrigin = new URL(EDITOR_BASE_URL).origin;
   if (
     windows.some(({ webContents }) => {
       const url = URL.parse(webContents.getURL());
-      if (url?.origin !== editorOrigin) return false;
+      if (!url || !ipc_sender.isSameOrigin(url.href, RENDERER_BASE_URL))
+        return false;
       const standaloneDeck =
         url.pathname === "/desktop/file" &&
         !!url.searchParams.get("id") &&
@@ -415,6 +425,7 @@ const pendingAuthCallbacks: string[] = [];
 // The selected owner assigns an opaque document ID. A second OS open of the
 // same file focuses its existing window rather than duplicating its edits.
 const documentWindows = new Map<string, BrowserWindow>();
+const sidecarDocumentWindows = new Map<string, BrowserWindow>();
 
 /**
  * Attaches the dirty-close prompt to a document window.
@@ -506,7 +517,7 @@ async function openDocumentWindowForPath(filePath: string) {
 
   const window = open_document_window({
     app,
-    base_url: EDITOR_BASE_URL,
+    base_url: RENDERER_BASE_URL,
     doc_id: docId,
     native: owner !== undefined,
     native_chat: nativeDesktopAgent !== undefined,
@@ -516,6 +527,7 @@ async function openDocumentWindowForPath(filePath: string) {
     return;
   }
   documentWindows.set(docId, window);
+  if (!owner) sidecarDocumentWindows.set(docId, window);
   const unwatch =
     owner &&
     ipc_sender.watchNavigation(window.webContents, () =>
@@ -526,6 +538,7 @@ async function openDocumentWindowForPath(filePath: string) {
     unwatch?.();
     if (documentWindows.get(docId) === window) {
       documentWindows.delete(docId);
+      sidecarDocumentWindows.delete(docId);
       owner?.release(docId);
     }
   });
@@ -699,15 +712,23 @@ async function runEntryOperationWithRetry(
     try {
       await operation();
       return true;
-    } catch {
+    } catch (error) {
       // Never inspect/log account callback errors: Electron navigation errors
       // may contain the single-use code in their URL.
-      console.error("[grida] account entry operation unavailable");
+      const savedWorkUnavailable = error instanceof RendererDraftMigrationError;
+      console.error(
+        savedWorkUnavailable
+          ? "[grida] could not restore saved Desktop drafts"
+          : "[grida] account entry operation unavailable"
+      );
       const result = await dialog.showMessageBox({
         type: "warning",
-        message: "Grida couldn't connect",
-        detail:
-          "Check your internet connection, then try again. Your account has not been signed out.",
+        message: savedWorkUnavailable
+          ? "Grida couldn’t restore saved drafts"
+          : "Grida couldn't connect",
+        detail: savedWorkUnavailable
+          ? "Your saved drafts are still on this device. Try again to finish restoring them."
+          : "Check your internet connection, then try again. Your account has not been signed out.",
         buttons: ["Try Again", "Quit"],
         defaultId: 0,
         cancelId: 1,
@@ -748,6 +769,11 @@ app.on("ready", async () => {
     return;
   }
   const nativeProfile = profile.nativeChat === "preview";
+  const rendererSession = bundledRendererSession();
+  installBundledRenderer(
+    path.join(app.getAppPath(), ".vite", "renderer", "desktop"),
+    EDITOR_BASE_URL
+  );
   const modelCatalogue = new ModelCatalogueStore({
     directory: profile.catalogueDirectory,
     fetch: net.fetch,
@@ -759,7 +785,7 @@ app.on("ready", async () => {
     desktopUpdates = new DesktopUpdates({
       version,
       origin: profile.editorBaseUrl,
-      requestCompatibility: requestDesktopCompatibility,
+      requestSupportPolicy: requestDesktopSupportPolicy,
       linuxRelease:
         process.platform === "linux"
           ? () => DesktopLinuxUpdates.latestVersion(process.arch, net.fetch)
@@ -787,7 +813,7 @@ app.on("ready", async () => {
     desktopUpdates.startBackgroundChecks();
   }
 
-  // Capture the login-shell environment alongside hosted window startup.
+  // Capture the login-shell environment alongside renderer startup.
   void NativeCommandProfiles.programEnvironment();
   const ordinaryNativeChat = profile.nativeChat === "ordinary";
   let externalProfile: string | undefined;
@@ -816,6 +842,12 @@ app.on("ready", async () => {
     fetch: async (url, init) =>
       (await session.defaultSession.fetch(url, init)) as Response,
   });
+  const hostedAccount = new HostedAccountWindows(profile.editorBaseUrl);
+  const workbenchServices = new DesktopWorkbenchServices(
+    profile.editorBaseUrl,
+    accountSession,
+    (url, init) => session.defaultSession.fetch(url, init)
+  );
   let chatIpc: NativeChatIpc | undefined;
   const onNativeLifecycle = (
     workspaceId: string,
@@ -937,7 +969,7 @@ app.on("ready", async () => {
           profile.userData,
           profile.resourcesPath,
           {
-            editorOrigin: new URL(profile.editorBaseUrl).origin,
+            editorOrigin: RENDERER_BASE_URL,
             admits: (sender) => {
               const window = BrowserWindow.fromWebContents(sender);
               return (
@@ -1042,10 +1074,17 @@ app.on("ready", async () => {
   const authenticatedEntryReady = new Promise<void>((resolve) => {
     markAuthenticatedEntryReady = resolve;
   });
+  let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({
     app,
-    base_url: profile.editorBaseUrl,
+    base_url: RENDERER_BASE_URL,
     account: accountSession,
+    hosted_account: {
+      base_url: profile.editorBaseUrl,
+      exchange: (url) => accountSession.exchange(url),
+      readLegacyOnboarding: () => hostedAccount.readLegacyOnboarding(),
+      closeAccount: () => hostedAccount.closeAccount(),
+    },
     preferences: desktopPreferences,
     startup_main_path:
       startupBootstrap === "restore-last-workspace"
@@ -1053,11 +1092,18 @@ app.on("ready", async () => {
         : "/desktop/welcome",
     before_authenticated_entry: async () => {
       await authenticatedEntryReady;
+      rendererMigration ??= migrateHostedRendererDrafts(
+        profile.editorBaseUrl
+      ).catch(() => {
+        rendererMigration = undefined;
+        throw new RendererDraftMigrationError();
+      });
+      await rendererMigration;
     },
     clear_hosted_session: async () => {
       nativeEditorMcp?.revoke();
       await Promise.all([
-        servicesSidecarClient.clearGridaGatewaySession(),
+        workbenchServices.clearGateway(),
         nativeDesktopAgent?.clearAccount(),
         nativeExternalRuns?.close().catch(() => {
           console.error(
@@ -1086,8 +1132,8 @@ app.on("ready", async () => {
   const voice = new VoiceService(desktopPreferences);
   let toolsWindow: BrowserWindow | undefined;
   installVoiceMicrophonePolicy({
-    session: session.defaultSession,
-    editorOrigin: new URL(profile.editorBaseUrl).origin,
+    session: rendererSession,
+    editorOrigin: RENDERER_BASE_URL,
     admitted: (sender) => {
       const window = BrowserWindow.fromWebContents(sender);
       return (
@@ -1099,6 +1145,19 @@ app.on("ready", async () => {
   });
   browserHost = registerIpcHandlers({
     profile,
+    workbench_services: workbenchServices,
+    start_account_sign_in: async () => {
+      const url = await accountSession.signInUrl();
+      if (entryWindow?.role === "sign-in") await shell.openExternal(url);
+    },
+    open_account: async () => {
+      await entryWindow?.reconcile();
+      await hostedAccount.open(() => entryWindow?.isMain === true);
+    },
+    open_organization_setup: () =>
+      shell.openExternal(
+        new URL("/organizations/new", profile.editorBaseUrl).href
+      ),
     on_native_chat: (chat) => {
       chatIpc = chat;
     },
@@ -1124,7 +1183,7 @@ app.on("ready", async () => {
       }
       const window = create_desktop_window({
         app,
-        base_url: profile.editorBaseUrl,
+        base_url: RENDERER_BASE_URL,
         urlPath: "/desktop/tools",
         title: "Grida Tools",
       });
@@ -1147,6 +1206,7 @@ app.on("ready", async () => {
     document_files: nativeDocuments,
     native_external_agent: nativeExternalRuns,
     resolve_document_window: (id) => documentWindows.get(id),
+    resolve_sidecar_document_window: (id) => sidecarDocumentWindows.get(id),
     publish_workspace_surfaces: (event, snapshot, viewId) =>
       nativeEditorMcp?.publish(event, snapshot, viewId) ??
       Promise.resolve(false),
@@ -1251,7 +1311,11 @@ app.on("ready", async () => {
       );
       // Now that the sidecar is up, serve `grida-workspace://` media requests
       // by proxying to its streamed `/workspaces/file` route.
-      handleWorkspaceMediaProtocol(workspaceCatalog, documentWorkers);
+      handleWorkspaceMediaProtocol(
+        workspaceCatalog,
+        documentWorkers,
+        rendererSession.protocol
+      );
       markAuthenticatedEntryReady();
       return true;
     } catch (err) {

@@ -11,7 +11,7 @@ import { PreviewRefreshDemo } from "./preview-refresh-demo";
 import { DesktopComposerFixtures as fixtures } from "./desktop-fixtures";
 import { AgentComposerInput } from "@/scaffolds/desktop/shared/agent-composer-input";
 import { NativeModelPicker } from "@/scaffolds/desktop/workbench/native-chat-controls";
-import { BrowserSettings } from "@/app/desktop/settings/_components/browser-settings";
+import { BrowserSettings } from "@/scaffolds/desktop/settings/browser-settings";
 import { ChatResponseCards, workspace_links } from "@/kits/agent-chat";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import { Browser } from "@/lib/desktop/browser";

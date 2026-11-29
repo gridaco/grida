@@ -15,6 +15,7 @@ export namespace GridaGatewayTripo {
     label: string;
     href?: string;
     retry?: boolean;
+    openOrganizationSetup?: boolean;
   }>;
   type Dependencies = {
     hasKey: () => Promise<boolean>;
@@ -129,7 +130,7 @@ export namespace GridaGatewayTripo {
       ...(state.hosted.kind === "signed_out"
         ? { href: "/desktop/auth/sign-in" }
         : state.hosted.kind === "no_organization"
-          ? { href: "/organizations/new" }
+          ? { openOrganizationSetup: true }
           : state.hosted.kind === "error"
             ? { retry: true }
             : {}),

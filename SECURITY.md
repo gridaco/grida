@@ -964,10 +964,30 @@ pixels through this reader, with no additional filesystem or model grant.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
-- The [Desktop image policy](editor/lib/desktop/image-policy.ts) supplies
-  the exact external image sources used by the [CSP template](editor/lib/desktop/csp.ts).
-  The [CSP contract tests](editor/proxy.test.ts) pin image-only admission for
-  the added public hosts.
+- The packaged renderer binds the [local renderer authority](desktop/src/main/bundled-renderer-origin.ts)
+  and [asset handler](desktop/src/main/bundled-renderer.ts) to a dedicated Electron
+  session. Only that session receives the private workspace-media protocol and
+  renderer microphone policy. Main checks the bundled scheme,
+  authority, exact routes, top-level frame, and window role before admitting IPC.
+  [Bundled Library configuration](desktop/bundled-library-origin.ts) can add
+  one exact image origin to the policy. HTTP loopback origins are valid only
+  for local builds. The origin grants image loads only.
+  Bundled document reads and writes use the exact window and document identifier
+  registered by Main. Media and settings use fixed, route-scoped IPC operations.
+  Main keeps the sidecar credential and checks sender admission before returning
+  a service result. The [hosted Workbench adapter](desktop/src/main/desktop-workbench-services.ts)
+  reads fixed account, billing, and Library endpoints using the authenticated
+  session. The [Library route](editor/app/desktop/library/route.ts) accepts bounded
+  catalog queries and IDs, verifies the account, and delegates attachment reads
+  to the shared Library reader. The [bridge contract](packages/grida-desktop-bridge/src/library.ts)
+  bounds the data and raster bytes returned to admitted renderers.
+  Tools has a separate, argument-free action that opens organization setup in
+  the system browser at the fixed hosted profile URL.
+
+- The [local renderer handler](desktop/src/main/bundled-renderer.ts) sets
+  the bundled Content Security Policy. Its
+  [contract tests](desktop/src/main/bundled-renderer.test.ts) pin the asset
+  categories and permitted network destinations.
 
 - [Desktop personalization settings](desktop/src/main/desktop-personalization.ts),
   [physical config reads](desktop/src/main/native-agent-files.ts) and
@@ -2162,7 +2182,7 @@ Today:
 - [SVG document admission](packages/grida-daemon/src/files/svg-document.ts) limits registered standalone SVG documents and explicit workspace SVG document reads to 8 MiB. Workspace admission requires a `.svg` path and uses the existing containment or native worker checks. The compatibility reader checks the size and reads bounded bytes from the same descriptor. Native readers check worker metadata before allocating a buffer or requesting bytes. Size errors expose only the byte counts and, for a registered document, its basename.
 - [packages/grida-daemon/src/http/routes/workspaces.ts](packages/grida-daemon/src/http/routes/workspaces.ts) — `/workspaces/*` registry + fs routes, including the streamed, Range-aware `GET /workspaces/file` that the `grida-workspace://` scheme proxies to. Same Auth/Origin/Referer guards as the base64 readers; containment via `workspaceFs`.
 - [Workspace media protocol](desktop/src/main/workspace-media-protocol.ts), [Main registration](desktop/src/main/workspace-media-registry.ts), [profile selection](desktop/src/main/workspace-media-access.ts), [read worker owner](desktop/src/main/workspace-file-worker.ts) and [route tests](desktop/src/main/workspace-media-protocol.test.ts) — the `grida-workspace://` handler selects the compatibility proxy or an exact native registered directory. The native worker receives one range over private pipes with no network or fork grant, and Main bounds children until process close. The [shared Range response](packages/grida-daemon/src/http/workspace-file-response.ts) formats an already authorized byte reader.
-- `desktop/src/preload.ts` — path-scoped `contextBridge`; password fetched through guarded IPC and held in closure. Its daemon HTTP client is the chat-free [media transport](packages/grida-ai-host/src/media-transport.ts) (handshake, files, secrets, provider endpoints, hosted-AI session and media generation); the TypeScript chat members (`agent`, `sessions`, `caps.agent`, directory scopes) are no longer exposed, so no renderer path reaches chat, session or directory-scope routes. The optional media namespace uses native IPC only and accepts opaque ids, returning path-free descriptors and bounded structured-clone bytes.
+- `desktop/src/preload.ts` exposes fixed channels through `contextBridge` on allowlisted bundled Desktop documents. Main owns the daemon credential and uses the [media transport](packages/grida-ai-host/src/media-transport.ts). Retained media IPC accepts opaque IDs and returns path-free descriptors and bounded bytes.
 - [packages/grida-desktop-bridge/src/index.ts](packages/grida-desktop-bridge/src/index.ts) — renderer-safe bridge protocol and DTO vocabulary, including the optional path-free media library contract.
 - `desktop/src/bridge/contract.ts` — Desktop-local IPC channel vocabulary plus re-export of the renderer-safe bridge contract.
 - `desktop/src/window.ts` — blocks exposed desktop windows from navigating outside `/desktop/*`; injects non-secret preload arguments.
@@ -2280,12 +2300,7 @@ Today:
 - `packages/grida-daemon/src/auth/file.ts` — `auth.json` chmod 0o600 read/write.
 - `packages/grida-daemon/src/secrets.ts` — `auth.json`-backed BYOK key store; exposes only `has`, `set`, and `delete` to routes.
 - `packages/grida-daemon/src/sandbox/policy.ts` — daemon sandbox policy frame (secret-path denies and an optional development-network baseline). Desktop builds the sidecar policy from it directly with the development baseline off and no provider hosts, so direct external networking is absent.
-- [editor/proxy.ts](editor/proxy.ts) — Next.js 16 proxy that sets the CSP + `X-Robots-Tag` + `Referrer-Policy` + `X-Content-Type-Options` headers on every `/desktop/*` response.
-- [editor/lib/desktop/csp.ts](editor/lib/desktop/csp.ts) — the desktop CSP template (`buildDesktopCsp`), kept out of `proxy.ts` per Next.js 16 route-export rules. Owns the directive set and the `grida-workspace:` img/media scope. The [Desktop image policy](editor/lib/desktop/image-policy.ts) supplies external `img-src` entries. Pinned by `proxy.test.ts`.
 - [Library byte locations](editor/lib/library/storage.ts) and [their tests](editor/lib/library/storage.test.ts) — explicit provider selection and validated first-party image origin used by the CSP's Library `img-src` carve-out. They add no connection or provider authority.
-- [editor/app/desktop/layout.tsx](editor/app/desktop/layout.tsx) — root layout for the desktop route group; gates all children through `DesktopBridgeGate`.
-- [editor/scaffolds/desktop/desktop-bridge-gate.tsx](editor/scaffolds/desktop/desktop-bridge-gate.tsx) — server-rendering-safe gate that renders children only when `window.grida` is present.
-- [editor/scaffolds/desktop/open-in-desktop-cta.tsx](editor/scaffolds/desktop/open-in-desktop-cta.tsx) — fallback shown to web visitors (capability boundary visible per doctrine rule 3).
 - [editor/lib/desktop/bridge.ts](editor/lib/desktop/bridge.ts) — typed client of `window.grida` + SSR-safe presence detector (`useDesktopBridge`).
 - [desktop/src/main/host-apps.ts](desktop/src/main/host-apps.ts) — private desktop UX registry for “Open in…” app detection/opening.
 - [desktop/src/main/workspace-files.ts](desktop/src/main/workspace-files.ts) — move-to-trash for a workspace entry (file or folder); re-validates that `relPath` resolves inside the workspace root, and isn't the root itself, before `shell.trashItem`.
@@ -2324,10 +2339,9 @@ unchanged. The ceremony runs in the system browser (RFC 8252; embedded
 webviews are blocked by providers) and returns through the
 `grida://auth/callback` deep link. The boundary is the rule that **a
 `grida://` deep link is untrusted, world-invokable input: it must never
-be able to create, steal, or redirect a session by itself. Its only
-deep-link-controlled navigation is the fixed same-origin
-`/desktop/auth/callback` handoff to the one controller-owned entry window;
-the cookie-held PKCE verifier remains the authority for exchange.**
+be able to create, steal, or redirect a session by itself. Main sends the code
+to the fixed `/desktop/auth/callback` endpoint, and the cookie-held PKCE
+verifier remains the authority for exchange.**
 
 **Vulnerable scenario (prevented).** Custom-protocol URLs are invokable
 by any webpage and any local process (`open "grida://…"`). Without the
@@ -2384,43 +2398,33 @@ paths, and params are public, so the design must not rely on obscurity.
    and never searches for or navigates a window. It reduces untrusted protocol
    input to a closed native intent whose target is the constant
    `/desktop/auth/callback` path on the configured editor origin, forwarding
-   only the known `code`/`error*` params. Main then adds exactly one fixed
-   `native_entry=1` provenance marker so the hosted callback can distinguish
-   the current entry controller from legacy Desktop 0.0.13; custom-scheme
-   input cannot supply, clear, or duplicate it. The marker is compatibility
-   routing only, never authentication authority. Nothing else from the deep
-   link crosses the boundary, and every branch consumes the URL (no re-queue
-   loop).
+   only the known `code`/`error*` parameters. The route destination stays
+   fixed and the parser consumes each URL once.
 4. **Exact entry-window ownership** —
    [desktop/src/main/desktop-entry-window.ts](desktop/src/main/desktop-entry-window.ts)
    owns the one canonical sign-in → onboarding → main `BrowserWindow`.
    [desktop/src/main.ts](desktop/src/main.ts) gives the parser's closed callback
    intent only to that controller—never a focused-window, first-window, or
    URL-matched fallback. The controller re-checks the exact configured origin
-   and `/desktop/auth/callback` path before it hides and navigates its own
-   window. Auth callbacks are control-plane events: while the entry role is
+   and `/desktop/auth/callback` path before Main exchanges the code through
+   Chromium's default session. While the entry role is
    booting or sign-in they bypass onboarding and work-file admission. Once
    onboarding or main is active, stale/world-invokable account callbacks are
    ignored so they cannot navigate a live workstation away from user work.
-5. **Exchange only at the same-origin callback; fixed compatibility handoff** —
-   [editor/app/desktop/auth/callback/route.ts](editor/app/desktop/auth/callback/route.ts)
-   runs `exchangeCodeForSession` with the cookie client (identical
-   mechanism to the web `(auth)/auth/callback`). A successful marked callback
-   redirects to the inert
-   [fixed completion route](editor/app/desktop/auth/complete/page.tsx), while
-   an unmarked callback preserves Desktop 0.0.13's fixed
-   `/desktop/welcome` handoff. Malformed markers fail to the legacy handoff;
-   failure always redirects to the fixed desktop sign-in route. These are the
-   only success destinations: neither route chooses onboarding, a workspace,
-   or a caller-supplied destination. After a current-client exchange, the
+5. **Code exchange through the fixed callback endpoint** —
+   [the callback route](editor/app/desktop/auth/callback/route.ts) requires
+   Main's `Sec-Grida-Desktop-Account-Session: exchange-code` intent and
+   browserless Fetch Metadata. Main sends the single-use code in the POST body
+   with Chromium's cookie-held verifier. The route uses the standard Supabase
+   exchange and returns a status without navigating a window. The entry
    controller re-probes the cookie session through
-   [desktop/src/main/account-session.ts](desktop/src/main/account-session.ts)
-   and [the fixed `/desktop/auth/me` route](editor/app/desktop/auth/me/route.ts),
+   [the account client](desktop/src/main/account-session.ts) and
+   [the fixed account endpoint](editor/app/desktop/auth/me/route.ts),
    combines only the resulting `signed-in` / `signed-out` state with native
    non-secret Desktop preferences, and chooses the next role. Before its first
    authenticated role decision, the current controller may load the fixed,
    hidden
-   [legacy onboarding migration surface](editor/app/desktop/auth/migrate-onboarding/page.tsx)
+   [legacy onboarding migration document](editor/app/desktop/auth/migrate-onboarding/route.ts)
    once, read only the exact former onboarding boolean, persist that result
    and a durable migration marker in native preferences, and remove the
    renderer key best-effort. Renderer storage is never ongoing authority and
@@ -2500,11 +2504,17 @@ shared provider credentials.
 Its provider
 broker does transiently route BYOK/GG request headers and bodies; the sidecar
 owns persisted BYOK material and may hold the purpose-scoped, short-lived
-hosted-AI token (GRIDA-SEC-006 — memory-only, renderer-pushed, never a refresh
-token). The durable Grida account session is refreshed by the same
-`@supabase/ssr` middleware machinery as the web app. The `/desktop/*` CSP keeps
-`connect-src` closed, so renderer session reads go through the same-origin
-`/desktop/auth/me` route rather than direct supabase-js calls.
+hosted-AI token (GRIDA-SEC-006), a memory-only grant. The durable Grida account
+session is refreshed by the same `@supabase/ssr` middleware machinery as the
+web app. Hosted Account opens in the default session without a preload. The
+bundled renderer runs in its own Electron session and requests a
+credential-free account projection from Main.
+
+The one-time [renderer migration](desktop/src/main/renderer-draft-migration.ts)
+copies allowlisted draft and workspace records between fixed, preload-free
+documents. Its [isolated-world code](desktop/src/main/renderer-draft-migration-world.js)
+preserves binary attachments and leaves the source available if the copy is
+interrupted. Account cookies remain in the default session.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-005 .` to enumerate.
 Today:
@@ -2515,18 +2525,19 @@ Today:
 - [editor/app/(untracked)/desktop-auth/page.tsx](<editor/app/(untracked)/desktop-auth/page.tsx>) + [editor/app/(untracked)/layout.tsx](<editor/app/(untracked)/layout.tsx>) — the web launch page and its analytics-free root layout. Shares the sign-in shell ([editor/components/auth/sign-in-shell.tsx](editor/components/auth/sign-in-shell.tsx)) and Google button (`authorize_url` mode); validates the challenge, binds the offered method's GoTrue flow to it, mirrors the web sign-in's insiders routing (`NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH` → redirect to the insiders page with the challenge forwarded). Deliberately NOT a `(site)` sibling: `(site)` loads Google/Vercel analytics that would beacon the challenge-bearing URL. The `(untracked)` group must never gain a URL-reporting script.
 - [editor/host/auth/desktop-auth-flow.ts](editor/host/auth/desktop-auth-flow.ts) — the flow vocabulary shared by the launch page and the insiders route: challenge validation, challenge-bound authorize/OTP builders, verify-link extraction pinned to the Supabase origin (pinned by `desktop-auth-flow.test.ts`).
 - [editor/app/(insiders)/insiders/auth/basic/sign-in/route.ts](<editor/app/(insiders)/insiders/auth/basic/sign-in/route.ts>) (+ the hidden `challenge` passthrough in [basic/page.tsx](<editor/app/(insiders)/insiders/auth/basic/page.tsx>)) — the insiders **email+password** desktop branch: verifies the password exactly like the web insiders flow, then mints the challenge-bound code by firing the GoTrue OTP and consuming the emailed verify link straight from the local Mailpit capture, so the developer keeps email+password and still traverses the production verify → `grida://` → exchange path. A password grant alone can never produce a challenge-bound code (GoTrue returns sessions directly for passwords), which is why the mint rides the OTP-link machinery. Local-only by GRIDA-SEC-002 (`/insiders/*` 404s outside development), which is what makes the Mailpit coupling acceptable (pinned by its `route.test.ts`).
-- [editor/app/desktop/auth/callback/route.ts](editor/app/desktop/auth/callback/route.ts) — the only code-exchange point; routes the fixed native-owned provenance marker to completion and preserves the fixed unmarked Desktop 0.0.13 welcome handoff, always within `/desktop/*` (pinned by its `route.test.ts`).
-- [editor/app/desktop/auth/complete/page.tsx](editor/app/desktop/auth/complete/page.tsx) — inert, fixed success handoff; contains no routing choice.
-- [editor/app/desktop/auth/migrate-onboarding/page.tsx](editor/app/desktop/auth/migrate-onboarding/page.tsx) — inert, fixed hidden surface on which main performs the one-time exact-key renderer-to-native onboarding migration; contains no migration logic or native capability.
+- [editor/app/desktop/auth/callback/route.ts](editor/app/desktop/auth/callback/route.ts) — browserless PKCE exchange using the desktop cookie jar and a fixed POST endpoint with a status-only response.
+- [editor/app/desktop/auth/migrate-onboarding/route.ts](editor/app/desktop/auth/migrate-onboarding/route.ts) — returns a fixed, script-free hosted-origin document for Main's one-time onboarding and renderer storage reads. Main controls the migration window and its preload policy.
 - [editor/app/desktop/auth/me/route.ts](editor/app/desktop/auth/me/route.ts) — no-store, same-origin account projection; distinguishes upstream unavailability from signed-out state (pinned by `route.test.ts`).
 - [editor/lib/desktop/account-session-state.ts](editor/lib/desktop/account-session-state.ts) — shared signed-in/signed-out/unavailable classification for the account projection and protected Desktop server routes; retryable or unclassified auth failures fail closed instead of rendering sign-in (pinned by `account-session-state.test.ts`).
-- [editor/app/desktop/\_components/account-required.tsx](editor/app/desktop/_components/account-required.tsx) — defense-in-depth projection of that classification onto authenticated Desktop routes; unavailable fails closed instead of rendering an extra sign-in surface (pinned by `account-required.test.tsx`).
 - [editor/app/desktop/auth/sign-out/route.ts](editor/app/desktop/auth/sign-out/route.ts) — native-Fetch-Metadata-gated, non-redirecting sign-out (never renderer-callable and never the web `/sign-out`; pinned by `route.test.ts`).
 - [desktop/src/deep-link.ts](desktop/src/deep-link.ts), [desktop/src/env.ts](desktop/src/env.ts), [desktop/forge.config.ts](desktop/forge.config.ts), and [desktop/scripts/prepare-dev-electron-branding.mjs](desktop/scripts/prepare-dev-electron-branding.mjs) — closed per-environment scheme vocabulary and registration; production and local/insiders never contend for one handler.
 - [Desktop launch profile](desktop/src/main/desktop-profile.ts) — selects the editor origin and callback scheme from the build channel and sets the development browser profile before Electron initializes the session.
 - [desktop/src/main/open-handoff.ts](desktop/src/main/open-handoff.ts) + [desktop/src/main.ts](desktop/src/main.ts) — collect OS/secondary-instance callback URLs, re-validate them through the parser, and deliver the closed intent only to the canonical entry controller.
-- [desktop/src/main/protocol-router.ts](desktop/src/main/protocol-router.ts) — stateless fixed-target auth arm; forwards only the closed callback allowlist and then adds the constant native-entry provenance marker (pinned by `protocol-router.test.ts`).
+- [desktop/src/main/protocol-router.ts](desktop/src/main/protocol-router.ts) — stateless auth arm with a fixed target and closed callback parameter allowlist.
 - [desktop/src/main/account-session.ts](desktop/src/main/account-session.ts) — fixed-route, redirect-refusing account projection and native-intent sign-out over Chromium's cookie-owning session (pinned by `account-session.test.ts`).
+- [Hosted account windows](desktop/src/main/hosted-account-windows.ts) open
+  Account and the one-time onboarding migration document in the existing
+  default session without a preload or native IPC.
 - [desktop/src/main/desktop-preferences.ts](desktop/src/main/desktop-preferences.ts) — non-secret, versioned native onboarding authority; owns the durable one-time renderer-migration marker, writes are serialized and atomic, future schemas are read-only, and no generic renderer preferences capability exists (pinned by `desktop-preferences.test.ts`).
 - [desktop/src/main/desktop-entry-window.ts](desktop/src/main/desktop-entry-window.ts) — exact entry-window ownership, serialized role transitions, one-time fixed-surface onboarding migration, callback re-probe, role-aware blocked-navigation recovery, auxiliary-window admission, and close-before-sign-out ordering (pinned by `desktop-entry-window.test.ts`).
 - [desktop/src/main/ipc-handlers.ts](desktop/src/main/ipc-handlers.ts) + [desktop/src/main/ipc-admission.ts](desktop/src/main/ipc-admission.ts) — exact sender/role/path/channel validation for the one native account-sign-out transition and narrow sign-in/onboarding IPC capability sets (pinned by `ipc-admission.test.ts`).
@@ -2535,11 +2546,10 @@ Today:
   Only a workspace frame can update read positions in its own workspace.
 - [desktop/src/window.ts](desktop/src/window.ts) — `will-redirect` guard; `isAllowedNavigation` predicate (pinned by `window.test.ts`).
 
-**What does NOT belong here.** A code exchange in the Electron main
-process. A PKCE verifier carried on the deep link, the bridge, or argv.
-A router that navigates to a path taken from deep-link input, forwards params
-beyond `code`/`error*`, or treats the native-added provenance marker as
-authentication authority. A desktop webview navigation to
+**What does NOT belong here.** Direct Supabase code exchange in Electron Main.
+A PKCE verifier carried on the deep link, the bridge, or argv.
+A router that uses a destination taken from deep-link input or forwards
+parameters beyond `code` and `error*`. A desktop webview navigation to
 `(auth)` routes or the web `/sign-out`. Sidecar- or main-held SESSION
 tokens (the scoped hosted-AI token is the one sanctioned exception,
 registered under GRIDA-SEC-006 and the GRIDA-SEC-004 hosted-AI
@@ -2650,8 +2660,12 @@ levels into one.
    `/private/*` routes — grep-able invariant).
 6. **Custody doctrine (client half)** — the Desktop media daemon holds the token in
    memory only: never `auth.json`, never disk, never a refresh token.
-   The webview session remains the only durable credential
-   (GRIDA-SEC-005); the renderer re-mints and re-pushes. Provider requests use
+   Chromium's account session remains the only durable credential
+   (GRIDA-SEC-005). Main mints over the fixed authenticated account route and
+   hands the grant to the sidecar. The bundled renderer receives expiry and
+   organization metadata through admitted IPC. Main orders grant writes and
+   clears so a late mint cannot restore a grant after account revocation.
+   Provider requests use
    the GRIDA-SEC-004 host transport: Electron main necessarily observes the
    scoped bearer header and request body in transit, but does not retain,
    persist, return, or log them and never receives the durable webview session.
@@ -2934,6 +2948,7 @@ governs the surface, this record governs its security half.
   authority and bounded, memory-only access verification. Their infrastructure
   isolation remains GRIDA-SEC-011/012; no generation or provider call is required.
 - [editor/app/desktop/auth/token/route.ts](editor/app/desktop/auth/token/route.ts) — the mint route (pinned by its `route.test.ts`).
+- [Desktop Workbench hosted adapter](desktop/src/main/desktop-workbench-services.ts) — fixed mint delegation, ordered sidecar handoff and revocation, and credential-free status for the bundled renderer. The account owner rechecks the verified subject before admitting a grant.
 - `editor/app/(api)/(public)/api/v1/ai/**` — the hosted GG endpoints: OpenAI-compat chat/completions + models, Grida-native image/video/music generation and the four 3D feature routes. Verify with `verifyGgToken` EXCLUSIVELY; provider work is gated through the seam, and metered operations use actual receipts (pinned by route and seam contract tests).
 - `editor/app/(api)/(public)/api/v1/models/catalog/route.ts` — deliberately OUTSIDE the glob above, and deliberately unauthenticated: older installed hosts fetch the schema-1 compatibility catalogue before any session token exists. It accepts NO credential (strictly stronger than accepting the wrong one), spends nothing, and returns only catalogue data already public on the models page. Listed here so it is not "fixed" into the token-gated family, which would break the boot fetch. See [catalogue distribution](docs/wg/platform/hosted-ai.md).
 - [editor/lib/ai/openai-compat/](editor/lib/ai/openai-compat/codec.ts) — the wire codec + error envelope + allowlist + rate limits.
@@ -4747,10 +4762,10 @@ reconciliation or loads private workspace resources. A stale workbench document
 could also act on pages owned by its replacement, or race storage clearing to
 keep authenticated website state alive.
 
-**Why it's specifically risky here.** The privileged workbench is hosted web
-content and browser guests are DOM webviews in the same window. Origin,
-pathname and `BrowserWindow.fromWebContents` are insufficient evidence that a
-caller is the actual privileged top-level workbench document.
+**Why it's specifically risky here.** Browser guests are DOM webviews in the
+same window as the privileged Workbench. Origin, pathname and
+`BrowserWindow.fromWebContents` are insufficient evidence that a caller is the
+actual privileged top-level Workbench document.
 
 **How the code prevents it.**
 
@@ -4764,7 +4779,8 @@ caller is the actual privileged top-level workbench document.
    session and installs no private workspace protocol on the browser session.
 2. **Exact shell admission.** Common native IPC requires the exact window
    `webContents` and its current top-level sender frame, in addition to the
-   existing origin, route and native role checks. Browser IPC is limited to
+   existing origin, route and native role checks. Main matches the bundled
+   Workbench's exact scheme and authority explicitly. Browser IPC is limited to
    workspace shells, with global browsing-data clearing and bounded shared
    history management also admitted in Settings. Those management operations
    grant no attachment or existing-page control authority. The optional open-page
