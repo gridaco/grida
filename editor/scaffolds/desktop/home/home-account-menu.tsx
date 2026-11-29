@@ -8,6 +8,7 @@ import {
   LogOutIcon,
   SettingsIcon,
   UserRoundIcon,
+  WrenchIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback } from "@app/ui/components/avatar";
@@ -61,6 +62,14 @@ export function HomeAccountMenu() {
     void app.openSettings().catch(() => toast.error("Couldn't open Settings."));
   }
 
+  function openTools() {
+    if (!desktop?.window.open_tools) {
+      router.push("/desktop/tools");
+      return;
+    }
+    void app.openTools().catch(() => toast.error("Couldn't open Tools."));
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -110,6 +119,10 @@ export function HomeAccountMenu() {
           <DropdownMenuShortcut aria-hidden>
             {isMac ? "⌘," : "Ctrl+,"}
           </DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={openTools}>
+          <WrenchIcon />
+          Tools
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <a

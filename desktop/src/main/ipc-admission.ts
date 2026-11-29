@@ -79,6 +79,8 @@ export namespace ipc_admission {
   }): boolean {
     switch (role) {
       case "main":
+        if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
+          return pathname === "/desktop/welcome";
         if (
           channel === IPC_CHANNELS.VOICE_TRANSCRIBE ||
           channel === IPC_CHANNELS.VOICE_CANCEL

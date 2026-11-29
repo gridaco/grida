@@ -1,7 +1,5 @@
 "use client";
 
-import Link from "next/link";
-import { WrenchIcon } from "lucide-react";
 import { Button } from "@app/ui/components/button";
 import { cn } from "@app/ui/lib/utils";
 import {
@@ -24,7 +22,7 @@ import { HomeAccountMenu } from "./home-account-menu";
 
 /**
  * The home-scoped, icon-only sidebar. Its tabs share the Welcome surface.
- * The rail also provides access to Tools and the account menu.
+ * The account menu sits at the bottom of the rail.
  */
 export function PresetRail({
   value,
@@ -138,25 +136,6 @@ export function PresetRail({
         {/* Divider — sets the neutral Home apart from the marketable modes. */}
         <div className="my-1 h-px w-6 bg-border" aria-hidden />
         {presetItems.map(renderItem)}
-
-        {/* Tools is a destination, not an application preset: it owns a unique,
-            temporary surface instead of mutating the Welcome composer. */}
-        <div className="my-1 h-px w-6 bg-border" aria-hidden />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              asChild
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground"
-            >
-              <Link href="/desktop/tools" prefetch={false} aria-label="Tools">
-                <WrenchIcon className="size-4" />
-              </Link>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">Tools</TooltipContent>
-        </Tooltip>
 
         <HomeAccountMenu />
       </nav>

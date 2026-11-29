@@ -86,6 +86,7 @@ export const IPC_CHANNELS = {
   WINDOW_SET_REPRESENTED_FILENAME: "grida:window:set-represented-filename",
   WINDOW_CLOSE: "grida:window:close",
   WINDOW_OPEN_SETTINGS: "grida:window:open-settings",
+  WINDOW_OPEN_TOOLS: "grida:window:open-tools",
   VOICE_SETTINGS_GET: "grida:voice:settings-get",
   VOICE_SETTINGS_UPDATE: "grida:voice:settings-update",
   VOICE_SETTINGS_CHANGED: "grida:voice:settings-changed",

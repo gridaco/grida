@@ -883,6 +883,13 @@ export namespace voice {
  * `window.grida`.
  */
 export namespace app {
+  /** Open or focus the native Tools window, keeping Welcome in place. */
+  export async function openTools(): Promise<void> {
+    const open = bridgeOrThrow().window.open_tools;
+    if (!open) throw new DesktopBridgeMissingError();
+    await open();
+  }
+
   /** Open or focus the native Settings window, keeping the caller in place. */
   export async function openSettings(
     section?: DesktopSettingsSection

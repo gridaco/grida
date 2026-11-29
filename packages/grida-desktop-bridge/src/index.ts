@@ -398,6 +398,8 @@ export type DesktopBridge = {
      * Optional because older protocol-1 hosts expose no Settings action.
      */
     open_settings?: () => Promise<void>;
+    /** Open or focus the native Tools window without navigating this window. */
+    open_tools?: () => Promise<void>;
     /** Open the LLM Providers section of the native Settings window. */
     open_llm_provider_settings?: () => Promise<void>;
     /** Open the Voice section of the native Settings window. */

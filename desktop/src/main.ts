@@ -20,7 +20,7 @@ import create_menu, {
 } from "./menu";
 import { createDesktopArchives } from "./main/native-desktop-archives";
 import { createDesktopChatCatalog } from "./main/native-desktop-chat-catalog";
-import { open_document_window } from "./window";
+import { create_desktop_window, open_document_window } from "./window";
 import { DESKTOP_LAUNCH, EDITOR_BASE_URL } from "./env";
 import { USE_DEV_INSIDERS_BRANDING, create_runtime_app_icon } from "./branding";
 import {
@@ -1084,6 +1084,7 @@ app.on("ready", async () => {
     console.warn("[grida] browser history is unavailable");
   }
   const voice = new VoiceService(desktopPreferences);
+  let toolsWindow: BrowserWindow | undefined;
   installVoiceMicrophonePolicy({
     session: session.defaultSession,
     editorOrigin: new URL(profile.editorBaseUrl).origin,
@@ -1112,6 +1113,27 @@ app.on("ready", async () => {
     resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
+    open_tools: () => {
+      if (toolsWindow && windowAdmission.admits(toolsWindow)) {
+        if (toolsWindow.isMinimized()) toolsWindow.restore();
+        toolsWindow.focus();
+        return;
+      }
+      if (!windowAdmission.can_open() || !getServicesSidecarInfo()) {
+        throw new Error("tools window unavailable");
+      }
+      const window = create_desktop_window({
+        app,
+        base_url: profile.editorBaseUrl,
+        urlPath: "/desktop/tools",
+        title: "Grida Tools",
+      });
+      if (!windowAdmission.register(window)) return;
+      toolsWindow = window;
+      window.once("closed", () => {
+        if (toolsWindow === window) toolsWindow = undefined;
+      });
+    },
     voice,
     archives: createDesktopArchives(native, profile.resourcesPath),
     chat_catalog: createDesktopChatCatalog(native, profile.resourcesPath),

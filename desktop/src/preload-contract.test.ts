@@ -73,6 +73,11 @@ describe("Desktop preload agent seam", () => {
       /open_llm_provider_settings:\s*\(\)\s*=>\s*ipcRenderer\.invoke\(IPC_CHANNELS\.WINDOW_OPEN_SETTINGS,\s*"models"\)/
     );
   });
+  it("exposes a fixed native action for Tools", () => {
+    expect(preloadSource).toMatch(
+      /open_tools:\s*\(\)\s*=>\s*ipcRenderer\.invoke\(IPC_CHANNELS\.WINDOW_OPEN_TOOLS\)/
+    );
+  });
   it("keeps native selected-file reads and saves separate from the chat offer", () => {
     expect(preloadSource).toContain(
       "files: response.capabilities.files || selectedDocumentRoute()"

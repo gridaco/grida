@@ -35,6 +35,19 @@ afterEach(() => {
 });
 
 describe("desktop bridge client contract", () => {
+  it("opens the native Tools window through the optional host action", async () => {
+    const open = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    installBridge({
+      grida: {
+        protocol: DESKTOP_BRIDGE_PROTOCOL,
+        window: { open_tools: open },
+      },
+    });
+
+    await app.openTools();
+    expect(open).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it("publishes workspace history changes after synchronous listeners and stops on cleanup", async () => {
     const state = { can_go_back: false, can_go_forward: false };
     const history = Object.assign(new EventTarget(), {

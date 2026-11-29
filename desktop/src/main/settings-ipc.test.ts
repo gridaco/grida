@@ -191,6 +191,7 @@ function setup(
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
+  const openTools = vi.fn<() => void>();
   registerIpcHandlers({
     profile: {
       editorBaseUrl: "https://fixture.invalid",
@@ -200,6 +201,7 @@ function setup(
     },
     resolve_ipc_role: () => role,
     open_settings: open,
+    open_tools: openTools,
     global_hooks: hooks,
     personalization: preferences,
     voice,
@@ -229,6 +231,7 @@ function setup(
         ...args
       ),
     open,
+    openTools,
     invoke,
     role: (value: DesktopIpcRole | null) => {
       role = value;
@@ -529,6 +532,25 @@ it("opens native Settings from an admitted main frame without navigating its cal
   expect(invoke()).toBeUndefined();
   expect(open).toHaveBeenCalledExactlyOnceWith();
   expect(mainFrame.url).toBe(url);
+});
+
+it("opens Tools only from the admitted Welcome main frame with no arguments", () => {
+  const { event, hook, mainFrame, openTools, role } = setup();
+  const invoke = (...args: unknown[]) =>
+    hook(IPC_CHANNELS.WINDOW_OPEN_TOOLS, ...args);
+  expect(invoke).toThrow("denied");
+  mainFrame.url = "https://fixture.invalid/desktop/welcome";
+  expect(() => invoke("/desktop/settings")).toThrow("denied");
+  event.senderFrame = { url: mainFrame.url };
+  expect(invoke).toThrow("denied");
+  event.senderFrame = mainFrame;
+  role(null);
+  expect(invoke).toThrow("denied");
+  expect(openTools).not.toHaveBeenCalled();
+
+  role("main");
+  invoke();
+  expect(openTools).toHaveBeenCalledExactlyOnceWith();
 });
 
 it("passes the fixed LLM Providers target to the native Settings window", () => {

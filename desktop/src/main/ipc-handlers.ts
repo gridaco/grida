@@ -104,6 +104,7 @@ type RegisterIpcHandlersOptions = {
   on_native_chat?: (chat: NativeChatIpc) => void;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
+  open_tools: () => void;
   voice?: Pick<
     VoiceService,
     "getSettings" | "updateSettings" | "saveKey" | "removeKey" | "transcribe"
@@ -1820,6 +1821,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     if (args.length === 1 && (args[0] === "models" || args[0] === "voice"))
       return options.open_settings(args[0]);
     throw new Error("settings window request denied");
+  });
+
+  guarded(IPC_CHANNELS.WINDOW_OPEN_TOOLS, (_event, ...args: unknown[]) => {
+    if (args.length !== 0) throw new Error("tools window request denied");
+    options.open_tools();
   });
 
   guarded(

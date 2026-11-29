@@ -98,6 +98,10 @@ the destination and authenticated window admission.
 **LLM Providers** whether the window is new or already open. The method
 is optional. Callers on older hosts can use the general Settings action.
 
+`window.open_tools()` opens or focuses the native Tools window from Welcome.
+Main owns the destination and authenticated window admission. The action
+takes no arguments. On older hosts, callers can navigate to Tools in place.
+
 `window.navigation` describes one adjacent entry in each direction in the
 Desktop window's own history. Back and Forward take that exact step when the
 entry is still within the Desktop route allowlist. The optional

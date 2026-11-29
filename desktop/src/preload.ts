@@ -1511,6 +1511,7 @@ const bridge: DesktopBridge = {
       ),
     close: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
     open_settings: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_SETTINGS),
+    open_tools: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_TOOLS),
     open_llm_provider_settings: () =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_SETTINGS, "models"),
     open_voice_settings: () =>

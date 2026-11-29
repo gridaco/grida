@@ -84,6 +84,7 @@ describe("ipc_admission", () => {
           !channel.startsWith("grida:chat-catalog:") &&
           !nativeChat.includes(channel) &&
           !nativeExternal.includes(channel) &&
+          channel !== IPC_CHANNELS.WINDOW_OPEN_TOOLS &&
           channel !== IPC_CHANNELS.WORKSPACE_SEARCH_PATHS &&
           !workbenchPublication.includes(channel) &&
           !channel.startsWith("grida:welcome:chat-") &&
