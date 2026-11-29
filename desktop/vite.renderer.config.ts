@@ -9,6 +9,7 @@ import { slideTemplateAssets } from "../public/slides-templates/build.mjs";
 import {
   bundledLibraryOrigin,
   bundledLibraryOriginFile,
+  bundledSupabaseOrigin,
 } from "./bundled-library-origin";
 
 // The renderer compiles these workspace exports from source. Keep the UI
@@ -87,9 +88,7 @@ export default defineConfig(({ mode }) => {
     configuredLibraryOrigin
       ? bundledLibraryOrigin(configuredLibraryOrigin, local)
       : undefined;
-  const supabase = local
-    ? "http://127.0.0.1:54321"
-    : "https://mozagqllybnbytfcmvdh-all.supabase.co";
+  const supabase = bundledSupabaseOrigin(env.NEXT_PUBLIC_SUPABASE_URL, local);
   return {
     root: fileURLToPath(new URL("./renderer", import.meta.url)),
     base: "/",

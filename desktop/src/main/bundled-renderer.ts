@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   bundledLibraryOrigin,
   bundledLibraryOriginFile,
+  bundledSupabaseOrigins,
 } from "../../bundled-library-origin";
 import {
   BUNDLED_RENDERER_MIGRATION_PATH,
@@ -64,10 +65,6 @@ const onboardingAssets = new Set([
   "/onboarding/chatgpt.webp",
   "/onboarding/workspace.webp",
 ]);
-
-const productionPublicStorage =
-  "https://mozagqllybnbytfcmvdh-all.supabase.co/storage/v1/object/public/";
-const localPublicStorage = "http://127.0.0.1:54321/storage/v1/object/public/";
 
 const baseCsp = [
   "default-src 'none'",
@@ -148,7 +145,12 @@ export function createBundledRendererHandler(
   editorBaseUrl = "https://grida.co"
 ): (request: Request) => Promise<Response> {
   const local = editorBaseUrl === "http://localhost:3000";
-  const storage = local ? localPublicStorage : productionPublicStorage;
+  const storageOrigins = local
+    ? bundledSupabaseOrigins.local
+    : [bundledSupabaseOrigins.production];
+  const storage = storageOrigins.map(
+    (origin) => `${origin}/storage/v1/object/public/`
+  );
   const bundleDirectory = realpath(bundleRoot).catch(() => undefined);
   const csp = bundleDirectory
     .then(async (root) => {
@@ -163,7 +165,7 @@ export function createBundledRendererHandler(
     .then((extra) =>
       [
         ...baseCsp,
-        `img-src 'self' data: blob: grida-workspace://workspace https://library.grida.co https://fx-cdn.grida.co/showcase/ https://images.unsplash.com https://upload.wikimedia.org ${[storage, ...extra].join(" ")}`,
+        `img-src 'self' data: blob: grida-workspace://workspace https://library.grida.co https://fx-cdn.grida.co/showcase/ https://images.unsplash.com https://upload.wikimedia.org ${[...storage, ...extra].join(" ")}`,
       ].join("; ")
     );
   return async (request) => {
