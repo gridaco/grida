@@ -175,10 +175,10 @@ or acquire active-page privileges. Async prompts recheck guest, owner, frame,
 origin and navigation identity before granting access. Unknown permissions are
 denied.
 
-Screen capture requires an actual screen/window selection from
-`desktopCapturer`; the first source is never chosen automatically. This chooser
-provides video only, with no system audio. USB, HID, serial and Bluetooth use
-native device-selection events and the selected actual device ID. Bluetooth
+Screen and window sharing are disabled for browser guests. Electron 45
+reports legacy capture requests and picker-backed requests as the same
+permission. USB, HID, serial and Bluetooth use native device-selection events
+and the selected actual device ID. Bluetooth
 can wait briefly for discovery instead of selecting the first device. The
 pinned runtime supplies sparse requester identity for serial and Bluetooth, so
 the dialog identifies the containing page without claiming universal subframe

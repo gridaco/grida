@@ -225,8 +225,8 @@ your Grida account and AI provider connections.
 
 Website alerts, confirmations and ordinary tab Leave/Stay warnings are enabled.
 Some runtime features remain unavailable: Electron 42 does not support
-`prompt()` dialogs, screen sharing currently supplies video without system
-audio, and some device pairing or protected-directory requests are unsupported.
+`prompt()` dialogs. The built-in browser disables screen and window sharing.
+Some device pairing and protected-directory requests are unsupported.
 Some Bluetooth serial devices are also unsupported.
 
 Mail, telephone and SMS links can open their apps on your computer. Other app
