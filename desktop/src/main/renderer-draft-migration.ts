@@ -115,7 +115,9 @@ export async function migrateHostedRendererDrafts(
     const { local, rows } = await source.call<Inventory>("inventory");
     for (const key of rows) {
       if (await target.call<boolean>("hasRow", key)) continue;
-      const row = await source.call<Row>("readRow", key);
+      const row = await source.call<Row | null>("readRow", key);
+      // Rows with unsupported values stay intact in the hosted store.
+      if (row === null) continue;
       await target.call("beginRow", row);
       for (const [index, { size }] of row.binaries.entries()) {
         for (let offset = 0; offset < size; offset += chunkSize) {

@@ -30,12 +30,17 @@ const suppliedDocument = "/desktop/auth/migrate-onboarding";
 const bundledDocument = `${BUNDLED_RENDERER_BASE_URL}/renderer-migration`;
 const textKey = "grida.composer-draft.v1:first";
 let sourceLoads = 0;
+let sourceUnavailable = false;
 const server = createServer(async (request, response) => {
   if (request.url !== suppliedDocument) {
     response.writeHead(404).end();
     return;
   }
   sourceLoads++;
+  if (sourceUnavailable) {
+    request.socket.destroy();
+    return;
+  }
   const document = hostedMigrationDocument();
   response.writeHead(document.status, {
     ...Object.fromEntries(document.headers),
@@ -219,6 +224,10 @@ async function run() {
           },
           "\0pending:second"
         );
+        const cyclic = {};
+        cyclic.self = cyclic;
+        store.put(cyclic, "z-cyclic-value");
+        store.put({ kind: "missing", name: "unreachable" }, 42);
         return store.put(new Date(1000), "z-invalid-value");
       });
     },
@@ -232,16 +241,35 @@ async function run() {
     "1"
   );
 
+  sourceUnavailable = true;
   await assert.rejects(
     migrateHostedRendererDrafts(base),
     /migrate saved Desktop work/
   );
   assert.equal((await inWindow(target, readState, textKey)).text, null);
-  await inWindow(source, (withStore) =>
-    withStore("readwrite", (store) => store.delete("z-invalid-value"))
-  );
+  sourceUnavailable = false;
 
   await migrateHostedRendererDrafts(base);
+  async function readSkippedRows(withStore) {
+    const date = await withStore("readonly", (store) =>
+      store.get("z-invalid-value")
+    );
+    const cyclic = await withStore("readonly", (store) =>
+      store.get("z-cyclic-value")
+    );
+    const numericKey = await withStore("readonly", (store) => store.get(42));
+    return [
+      date?.valueOf() ?? null,
+      !!cyclic && cyclic.self === cyclic,
+      !!numericKey,
+    ];
+  }
+  assert.deepEqual(await inWindow(source, readSkippedRows), [1000, true, true]);
+  assert.deepEqual(await inWindow(target, readSkippedRows), [
+    null,
+    false,
+    false,
+  ]);
   const hosted = await inWindow(source, readState, textKey);
   const bundled = await inWindow(target, readState, textKey);
   assert.deepEqual(bundled, { ...hosted, unrelated: null });

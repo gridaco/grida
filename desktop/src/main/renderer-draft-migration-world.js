@@ -23,6 +23,8 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
   let readable = [];
   let writing;
 
+  class UnsupportedDraftValue extends Error {}
+
   function allowedKey(key) {
     return (
       key === "theme" ||
@@ -64,21 +66,38 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     });
   }
 
-  function encode(value) {
+  function encode(value, ancestors) {
     if (value === undefined) return ["undefined"];
+    if (typeof value === "bigint") return ["bigint", value.toString()];
+    if (
+      typeof value === "number" &&
+      (!Number.isFinite(value) || Object.is(value, -0))
+    ) {
+      return ["number", Object.is(value, -0) ? "-0" : String(value)];
+    }
     if (value === null || typeof value !== "object") return value;
     if (value instanceof File || value instanceof ArrayBuffer) {
       const index = readable.length;
       readable.push(value);
       return ["binary", index];
     }
-    if (Array.isArray(value)) return ["array", value.map(encode)];
-    if (Object.getPrototypeOf(value) !== Object.prototype)
-      throw new Error("Unsupported persisted draft value");
-    return [
-      "object",
-      Object.entries(value).map(([key, entry]) => [key, encode(entry)]),
-    ];
+    if (ancestors.has(value)) throw new UnsupportedDraftValue();
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value))
+        return ["array", value.map((entry) => encode(entry, ancestors))];
+      if (Object.getPrototypeOf(value) !== Object.prototype)
+        throw new UnsupportedDraftValue();
+      return [
+        "object",
+        Object.entries(value).map(([key, entry]) => [
+          key,
+          encode(entry, ancestors),
+        ]),
+      ];
+    } finally {
+      ancestors.delete(value);
+    }
   }
 
   function decode(value, binaries) {
@@ -86,6 +105,10 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     switch (value[0]) {
       case "undefined":
         return undefined;
+      case "bigint":
+        return BigInt(value[1]);
+      case "number":
+        return Number(value[1]);
       case "binary":
         return binaries[value[1]];
       case "array":
@@ -106,10 +129,8 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
         const key = localStorage.key(i);
         if (key !== null && allowedKey(key)) local.push(key);
       }
-      const rows = (await readStore((store) => store.getAllKeys())) ?? [];
-      if (!rows.every((key) => typeof key === "string" && key.length > 0))
-        throw new Error("Unexpected draft database key");
-      return { local, rows };
+      const keys = (await readStore((store) => store.getAllKeys())) ?? [];
+      return { local, rows: keys.filter((key) => typeof key === "string") };
     },
     readLocal(key) {
       if (!allowedKey(key)) throw new Error("Unknown draft storage key");
@@ -117,10 +138,17 @@ globalThis.gridaRendererDraftMigration = ({ source, chunkSize }) => {
     },
     async readRow(key) {
       readable = [];
-      const value = await readStore((store) => store.get(key));
-      if (value === undefined)
+      const values = await readStore((store) => store.getAll(key, 1));
+      if (!values?.length)
         throw new Error("A hosted draft disappeared during migration");
-      const tree = encode(value);
+      let tree;
+      try {
+        tree = encode(values[0], new WeakSet());
+      } catch (error) {
+        if (!(error instanceof UnsupportedDraftValue)) throw error;
+        readable = [];
+        return null;
+      }
       return {
         tree,
         binaries: readable.map((item) =>
