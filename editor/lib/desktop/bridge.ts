@@ -955,7 +955,12 @@ export namespace nav {
       latest = state;
       publish();
     });
-    history?.addEventListener("currententrychange", publish);
+    const onCurrentEntryChange = () => {
+      // Next.js writes history in an insertion effect. Notify subscribers
+      // after the commit so React consumers can safely schedule updates.
+      queueMicrotask(publish);
+    };
+    history?.addEventListener("currententrychange", onCurrentEntryChange);
     void native
       .state()
       .then((state) => {
@@ -966,7 +971,7 @@ export namespace nav {
     return () => {
       observing = false;
       unsubscribe();
-      history?.removeEventListener("currententrychange", publish);
+      history?.removeEventListener("currententrychange", onCurrentEntryChange);
     };
   }
 
