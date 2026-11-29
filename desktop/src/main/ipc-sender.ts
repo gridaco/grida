@@ -10,6 +10,10 @@ import type {
   WebContents,
   WebContentsDidStartNavigationEventParams,
 } from "electron";
+import {
+  isBundledRendererRoute,
+  isBundledRendererUrl,
+} from "./bundled-renderer-origin";
 
 export namespace ipc_sender {
   export function isAllowed(
@@ -17,8 +21,14 @@ export namespace ipc_sender {
     editorOrigin: string
   ): boolean {
     const url = parse(raw);
-    if (!url || !editorOrigin || url.origin !== editorOrigin) return false;
+    if (!url || !matchesOrigin(url, editorOrigin)) return false;
+    if (isBundledRendererUrl(url)) return isBundledRendererRoute(url.pathname);
     return url.pathname === "/desktop" || url.pathname.startsWith("/desktop/");
+  }
+
+  export function isSameOrigin(raw: string, expected: string): boolean {
+    const url = parse(raw);
+    return !!url && matchesOrigin(url, expected);
   }
 
   export function pathname(raw: string | undefined): string | null {
@@ -115,6 +125,19 @@ export namespace ipc_sender {
       sender.off("render-process-gone", revoke);
     };
   }
+}
+
+function matchesOrigin(url: URL, expected: string): boolean {
+  const origin = parse(expected);
+  if (!origin || url.username || url.password) return false;
+  // Node treats custom scheme URLs as opaque. Explicitly check their
+  // authority rather than comparing two serialized "null" origins.
+  if (isBundledRendererUrl(origin)) return isBundledRendererUrl(url);
+  return (
+    (origin.protocol === "http:" || origin.protocol === "https:") &&
+    url.protocol === origin.protocol &&
+    url.origin === origin.origin
+  );
 }
 
 function parse(raw: string | undefined): URL | null {

@@ -63,8 +63,16 @@ import type { NativeEditorSurfaceSnapshot } from "./native-editor-surfaces";
 import type { DesktopBrowser } from "./browser";
 import type { DesktopFxViewer } from "./fx-viewer";
 import type { DesktopVoice } from "./voice";
+import type { DesktopLibrary } from "./library";
+import type {
+  DesktopAccountProfile,
+  DesktopBillingSummaryResponse,
+  DesktopGatewayMediaState,
+} from "./hosted-services";
 
 export { DesktopBrowser } from "./browser";
+export { DesktopLibrary } from "./library";
+export type * from "./hosted-services";
 export type WorkspacePathMatch = Readonly<{
   path: string;
   kind: "file" | "directory";
@@ -377,6 +385,15 @@ export type DesktopBridge = {
    */
   account?: {
     sign_out: () => Promise<void>;
+    start_sign_in?: () => Promise<void>;
+    open?: () => Promise<void>;
+    open_organization_setup?: () => Promise<void>;
+    profile?: () => Promise<DesktopAccountProfile | null>;
+    billing_summary?: () => Promise<DesktopBillingSummaryResponse>;
+  };
+  library?: {
+    page: (input: DesktopLibrary.PageRequest) => Promise<DesktopLibrary.Page>;
+    attachment: (id: string) => Promise<DesktopLibrary.Attachment | null>;
   };
   /**
    * Purpose-scoped first-run workspace setup owned by Electron main.
@@ -641,17 +658,14 @@ export type DesktopBridge = {
     }>;
   };
   /**
-   * Grida hosted ("included") AI session — GRIDA-SEC-006. Push-only
-   * custody: the renderer mints the short-lived scoped token from the
-   * webview session and pushes it to the sidecar; `status` reports
-   * presence/expiry/org and NEVER the token. Optional — older binaries
-   * lack it; renderers feature-detect and show no hosted-AI affordances
-   * when absent.
+   * Grida hosted AI session — GRIDA-SEC-006. Main obtains the scoped grant
+   * and sends it to the sidecar. The renderer receives status without tokens.
    */
   gg?: {
-    set_session: (session: GridaGatewaySession) => Promise<void>;
+    set_session?: (session: GridaGatewaySession) => Promise<void>;
     clear_session: () => Promise<void>;
     status: () => Promise<GridaGatewaySessionStatus>;
+    ensure_session?: () => Promise<DesktopGatewayMediaState>;
   };
   /**
    * Native ChatGPT-subscription provider control surface. OAuth credentials,

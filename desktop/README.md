@@ -4,10 +4,10 @@
 
 Desktop requires macOS 13 (Ventura) or later.
 
-The desktop app is the Electron host for the Grida editor. It loads the
-hosted editor under `/desktop/*`, exposes a path-scoped preload bridge,
-and supervises the native Rust chat host over private ACP pipes. A retained
-service sidecar keeps files, workspaces, recents, provider settings and media.
+The desktop app is the Electron host for the Grida editor. It exposes a
+path-scoped preload bridge and supervises the native Rust chat host over
+private ACP pipes. A retained service sidecar keeps files, workspaces, recents,
+provider settings and media.
 
 Workspace content tabs also host an isolated built-in browser. Browser pages
 use DOM `<webview>` presentation under Main-owned admission and browser policy,
@@ -40,13 +40,13 @@ Settings → Hooks inspects the source and reviews new or changed definitions.
 
 ```text
 Electron main/preload (desktop)
-  -> checks Desktop compatibility and owns updates
+  -> checks the Desktop support policy and owns updates
   -> owns the live Grida-account projection and versioned Desktop preferences
   -> derives the one sign-in / onboarding / main entry-window role
   -> owns the exact 127.0.0.1 ephemeral listener and per-spawn auth
   -> transfers only accepted connected sockets to the socketless sidecar
   -> owns provider destination grants and a dedicated Chromium network session
-  -> loads editor /desktop/*
+  -> serves the bundled renderer at grida-app://desktop
 
 Desktop sidecar composition
   -> @grida/daemon owns the perimeter, shared-provider adapter and local resources
@@ -57,9 +57,16 @@ Desktop sidecar composition
      requests and credential-free provider-asset downloads
 
 editor /desktop/*
-  -> publishes the Desktop version used to build the hosted editor
-  -> owns the hosted UI, through typed bridge clients
+  -> hosts the Desktop account, Library, and support-policy APIs
+
+desktop/renderer
+  -> bundles Home, onboarding, Workbench, the file editor, Settings, and Tools
+  -> uses the same typed bridge clients for native and hosted service requests
 ```
+
+Development and packaged builds both load the bundled renderer. Sign-in and
+Manage account use the same hosted cookie session. An Insiders package uses
+the local editor and Supabase fixture.
 
 On macOS and Linux, ordinary Stable, Insiders and development launches use
 native chat. The browser profile and retained service stores keep their owners.
@@ -270,8 +277,8 @@ attachments, and never falls back to whole-input replacement. `textOnly` and
 the older `queuedText` path stay strict for legacy editing and steering. Older
 preloads omit the capability method, while older native hosts return false.
 Shipping this path requires a native Desktop release with the matching preload,
-Main adapter and Rust host; the hosted renderer withholds caption editing until
-the installed host advertises support.
+Main adapter and Rust host. The renderer enables caption editing when the
+native host advertises support.
 
 ## Distributions
 
@@ -502,19 +509,16 @@ We support macOS, Windows, and Linux distributions.
 ## Updating Desktop
 
 In the production app, choose **Check for Updates…** from the **Grida**
-menu on macOS or the **Help** menu on Windows and Linux. Patch releases
-within a major and minor line are optional. Desktop builds on an older
-major or minor line need an update to open the hosted editor.
-
-Electron Main checks the hosted editor's Desktop version before opening
-it in packaged production builds. When an update is required, Desktop
-can show its bundled update page even if the hosted UI is unavailable.
+menu on macOS or the **Help** menu on Windows and Linux. Electron Main
+checks the hosted Desktop support policy before opening the workstation.
+The policy supplies a minimum supported version and an installer version.
+When an update is required, Desktop shows its bundled update page.
 Restart when Desktop says the update is ready. If automatic installation
 is unavailable, including on Linux, open the release from the update page
 and install the package for your platform.
 
-The release runbook explains how to publish Desktop installers before
-promoting the matching hosted editor. [Desktop release runbook](https://grida.co/docs/contributing/desktop-release)
+The release runbook explains how to publish installers and raise the support
+floor. [Desktop release runbook](https://grida.co/docs/contributing/desktop-release)
 
 # Building locally
 
@@ -529,11 +533,18 @@ repository root:
 ```bash
 pnpm install
 pnpm --dir desktop install
-pnpm --dir desktop dev
+just desktop
 ```
 
-Desktop commands build their linked packages first. Turbo reuses cached
-outputs when their sources have not changed.
+`just desktop` starts local services as needed and compiles the renderer.
+Restart the command to pick up renderer changes. The Next.js dev server
+supplies sign-in, Account, and hosted APIs. Turbo reuses cached dependency
+builds when their sources have not changed.
+
+Import renderer artwork, cursors, and icons from source so Vite emits them
+with the code that uses them. Package verification checks the Vite manifest
+and staged resources inside `app.asar`. The Electron check decodes the Home
+artwork and Workbench images through `grida-app://desktop` with HTTP blocked.
 
 In one terminal, start the editor dev server:
 

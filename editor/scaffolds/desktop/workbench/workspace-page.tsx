@@ -1,0 +1,143 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { FolderXIcon } from "lucide-react";
+import {
+  getDesktopBridge,
+  workspaces as workspacesNs,
+  type Workspace,
+} from "@/lib/desktop/bridge";
+import { Button } from "@app/ui/components/button";
+import { WorkspaceWorkbench } from "./workspace-workbench";
+import { WorkspaceOpening } from "./workspace-workbench-url";
+
+export function WorkspacePage({
+  workspaceId,
+  initialActiveRelPath,
+}: {
+  workspaceId: string | null;
+  initialActiveRelPath?: string;
+}) {
+  return (
+    <WorkspaceRoute
+      key={workspaceId}
+      workspaceId={workspaceId}
+      initialActiveRelPath={initialActiveRelPath}
+    />
+  );
+}
+
+function WorkspaceRoute({
+  workspaceId,
+  initialActiveRelPath,
+}: {
+  workspaceId: string | null;
+  initialActiveRelPath?: string;
+}) {
+  const [opening] = useState(() => WorkspaceOpening.peek(workspaceId));
+  const [state, setState] = useState<
+    | { kind: "loading" }
+    | { kind: "ready"; workspace: Workspace }
+    | { kind: "not-found" }
+    | { kind: "bridge-missing" }
+    | { kind: "error"; message: string }
+  >(() =>
+    opening ? { kind: "ready", workspace: opening } : { kind: "loading" }
+  );
+
+  const resolve = useCallback(async () => {
+    const bridge = getDesktopBridge();
+    if (!bridge) {
+      setState({ kind: "bridge-missing" });
+      return;
+    }
+    if (!workspaceId) {
+      setState({ kind: "not-found" });
+      return;
+    }
+    try {
+      const list = await workspacesNs.list();
+      const found = list.find((w) => w.id === workspaceId);
+      if (!found) {
+        setState({ kind: "not-found" });
+        return;
+      }
+      setState({ kind: "ready", workspace: found });
+    } catch (err) {
+      setState({
+        kind: "error",
+        message:
+          err instanceof Error ? err.message : "Couldn't load workspaces.",
+      });
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (opening) WorkspaceOpening.arrived(opening);
+    else void resolve();
+  }, [resolve, opening]);
+
+  if (state.kind === "loading" || state.kind === "bridge-missing") {
+    return <WorkspaceLoading />;
+  }
+  if (state.kind === "not-found") {
+    return <NotFoundScreen />;
+  }
+  if (state.kind === "error") {
+    return <ErrorScreen message={state.message} onRetry={resolve} />;
+  }
+  return (
+    <WorkspaceWorkbench
+      key={state.workspace.id}
+      workspace={state.workspace}
+      initialActiveRelPath={initialActiveRelPath}
+    />
+  );
+}
+
+export function WorkspaceLoading() {
+  return (
+    <div className="flex min-h-svh items-center justify-center text-xs text-muted-foreground">
+      Loading workspace…
+    </div>
+  );
+}
+
+function NotFoundScreen() {
+  return (
+    <div className="mx-auto flex min-h-svh max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
+      <FolderXIcon className="size-10 text-muted-foreground" />
+      <div>
+        <h1 className="text-base font-semibold">Workspace not found</h1>
+        <p className="mt-1 text-xs text-muted-foreground">
+          That workspace id isn't in the registry. It may have been forgotten,
+          or you came here from a stale link.
+        </p>
+      </div>
+      <Link href="/desktop/welcome" className="inline-block">
+        <Button size="sm">Back to welcome</Button>
+      </Link>
+    </div>
+  );
+}
+
+function ErrorScreen({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mx-auto flex min-h-svh max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
+      <h1 className="text-base font-semibold text-destructive">
+        Couldn't open workspace
+      </h1>
+      <p className="text-xs text-muted-foreground">{message}</p>
+      <Button size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}

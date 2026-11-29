@@ -15,7 +15,7 @@ Desktop adds no exception to the agent system's
 [Execution authority](../ai/agent/execution-authority.md) model. It has three
 host-specific constraints:
 
-1. the renderer is URL-loaded and receives only a path-scoped bridge;
+1. the bundled renderer receives bridge capabilities scoped to its origin and route;
 2. the native shell can use the operating system's effective network route;
    and
 3. macOS, Linux, and Windows offer different confinement primitives.

@@ -17,7 +17,7 @@ vi.mock("electron", () => ({
 afterEach(() => vi.unstubAllGlobals());
 
 it("scopes catalog actions and workspace cleanup to the current route", async () => {
-  const location = new URL("https://example.test/desktop/welcome");
+  const location = new URL("grida-app://desktop/desktop/welcome");
   const history = {
     pushState(_data: unknown, _unused: string, path: string) {
       location.href = new URL(path, location).href;
@@ -95,7 +95,9 @@ it("forwards speed-independent turn options in their original IPC slots, includi
   vi.resetModules();
   ipc.expose.mockClear();
   ipc.invoke.mockClear();
-  const location = new URL("https://example.test/desktop/workspace/fixture");
+  const location = new URL(
+    "grida-app://desktop/desktop/workspace?id=0123456789abcdef"
+  );
   vi.stubGlobal("location", location);
   vi.stubGlobal("window", {
     location,

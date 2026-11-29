@@ -8,6 +8,30 @@
 // /public/<path> and register a leaf here in the matching namespace.
 // ───────────────────────────────────────────────────────────────────────────
 
+import { staticImageUrl } from "@/lib/static-image-url";
+import finderImage from "./public/assets/macos/icons/finder.webp";
+import safariImage from "./public/assets/macos/icons/safari.webp";
+import messagesImage from "./public/assets/macos/icons/messages.webp";
+import mapsImage from "./public/assets/macos/icons/maps.webp";
+import notesImage from "./public/assets/macos/icons/notes.webp";
+import remindersImage from "./public/assets/macos/icons/reminders.webp";
+import freeformImage from "./public/assets/macos/icons/freeform.webp";
+import musicImage from "./public/assets/macos/icons/music.webp";
+import logicProImage from "./public/assets/macos/icons/logic-pro.webp";
+import xcodeImage from "./public/assets/macos/icons/xcode.webp";
+import vscodeImage from "./public/assets/macos/icons/vscode.webp";
+import cursorImage from "./public/assets/macos/icons/cursor.webp";
+import sublimeImage from "./public/assets/macos/icons/sublime.webp";
+import terminalImage from "./public/assets/macos/icons/terminal.webp";
+import warpImage from "./public/assets/macos/icons/warp.webp";
+import figmaImage from "./public/assets/macos/icons/figma.webp";
+import blenderImage from "./public/assets/macos/icons/blender.webp";
+import notionImage from "./public/assets/macos/icons/notion.webp";
+import gridaImage from "./public/assets/macos/icons/grida.webp";
+import trashEmptyImage from "./public/assets/macos/icons/trash-empty.webp";
+import trashFullImage from "./public/assets/macos/icons/trash-full.webp";
+import tahoeBeachImage from "./public/assets/macos/wallpapers/tahoe-beach.webp";
+
 export namespace Resources {
   // TODO: brand kit. 8 files referenced by app/(www)/(brand)/brand/page.tsx.
   // Uncomment + adopt at callsite in a follow-up PR.
@@ -74,31 +98,31 @@ export namespace Resources {
   export namespace assets {
     export namespace macos {
       export const icons = {
-        finder: "/assets/macos/icons/finder.webp",
-        safari: "/assets/macos/icons/safari.webp",
-        messages: "/assets/macos/icons/messages.webp",
-        maps: "/assets/macos/icons/maps.webp",
-        notes: "/assets/macos/icons/notes.webp",
-        reminders: "/assets/macos/icons/reminders.webp",
-        freeform: "/assets/macos/icons/freeform.webp",
-        music: "/assets/macos/icons/music.webp",
-        logicPro: "/assets/macos/icons/logic-pro.webp",
-        xcode: "/assets/macos/icons/xcode.webp",
-        vscode: "/assets/macos/icons/vscode.webp",
-        cursor: "/assets/macos/icons/cursor.webp",
-        sublime: "/assets/macos/icons/sublime.webp",
-        terminal: "/assets/macos/icons/terminal.webp",
-        warp: "/assets/macos/icons/warp.webp",
-        figma: "/assets/macos/icons/figma.webp",
-        blender: "/assets/macos/icons/blender.webp",
-        notion: "/assets/macos/icons/notion.webp",
-        grida: "/assets/macos/icons/grida.webp",
-        trashEmpty: "/assets/macos/icons/trash-empty.webp",
-        trashFull: "/assets/macos/icons/trash-full.webp",
+        finder: staticImageUrl(finderImage),
+        safari: staticImageUrl(safariImage),
+        messages: staticImageUrl(messagesImage),
+        maps: staticImageUrl(mapsImage),
+        notes: staticImageUrl(notesImage),
+        reminders: staticImageUrl(remindersImage),
+        freeform: staticImageUrl(freeformImage),
+        music: staticImageUrl(musicImage),
+        logicPro: staticImageUrl(logicProImage),
+        xcode: staticImageUrl(xcodeImage),
+        vscode: staticImageUrl(vscodeImage),
+        cursor: staticImageUrl(cursorImage),
+        sublime: staticImageUrl(sublimeImage),
+        terminal: staticImageUrl(terminalImage),
+        warp: staticImageUrl(warpImage),
+        figma: staticImageUrl(figmaImage),
+        blender: staticImageUrl(blenderImage),
+        notion: staticImageUrl(notionImage),
+        grida: staticImageUrl(gridaImage),
+        trashEmpty: staticImageUrl(trashEmptyImage),
+        trashFull: staticImageUrl(trashFullImage),
       } as const;
 
       export const wallpapers = {
-        tahoeBeach: "/assets/macos/wallpapers/tahoe-beach.webp",
+        tahoeBeach: staticImageUrl(tahoeBeachImage),
       } as const;
     }
   }

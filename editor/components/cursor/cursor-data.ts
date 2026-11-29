@@ -1,3 +1,16 @@
+import { staticImageUrl } from "@/lib/static-image-url";
+import defaultImage from "../../public/assets/css-cursors-grida/default-64-x28y28-000000.png";
+import lassoImage from "../../public/assets/css-cursors-grida/lasso-64-x12y12-000000.png";
+import bendVertexMirrorAllImage from "../../public/assets/css-cursors-grida/bend-vertex-mirror-all-64-x12y12-000000.png";
+import ewResizeImage from "../../public/assets/css-cursors-grida/ew-resize-64-x32y32-000000.png";
+import nsResizeImage from "../../public/assets/css-cursors-grida/ns-resize-64-x32y32-000000.png";
+import neswResizeImage from "../../public/assets/css-cursors-grida/nesw-resize-64-x32y32-000000.png";
+import nwseResizeImage from "../../public/assets/css-cursors-grida/nwse-resize-64-x32y32-000000.png";
+import ewResizeScaleImage from "../../public/assets/css-cursors-grida/ew-resize-scale-64-x32y32-000000.png";
+import nsResizeScaleImage from "../../public/assets/css-cursors-grida/ns-resize-scale-64-x32y32-000000.png";
+import neswResizeScaleImage from "../../public/assets/css-cursors-grida/nesw-resize-scale-64-x32y32-000000.png";
+import nwseResizeScaleImage from "../../public/assets/css-cursors-grida/nwse-resize-scale-64-x32y32-000000.png";
+
 export namespace cursors {
   /**
    * - size 72x72
@@ -35,34 +48,30 @@ export namespace cursors {
     </svg>`;
   };
 
-  const _default_png_url =
-    "/assets/css-cursors-grida/default-64-x28y28-000000.png";
+  const _default_png_url = staticImageUrl(defaultImage);
   export const default_png = {
     url: _default_png_url,
     css: pngsetcss(_default_png_url, 28, 28),
   };
 
-  const _lasso_png_url = "/assets/css-cursors-grida/lasso-64-x12y12-000000.png";
+  const _lasso_png_url = staticImageUrl(lassoImage);
   export const lasso_png = {
     url: _lasso_png_url,
     css: pngsetcss(_lasso_png_url, 12, 12),
   };
 
-  const _bend_vertex_mirror_all_png_url =
-    "/assets/css-cursors-grida/bend-vertex-mirror-all-64-x12y12-000000.png";
+  const _bend_vertex_mirror_all_png_url = staticImageUrl(
+    bendVertexMirrorAllImage
+  );
   export const bend_vertex_png = {
     url: _bend_vertex_mirror_all_png_url,
     css: pngsetcss(_bend_vertex_mirror_all_png_url, 12, 12),
   };
 
-  const _ew_resize_png_url =
-    "/assets/css-cursors-grida/ew-resize-64-x32y32-000000.png";
-  const _ns_resize_png_url =
-    "/assets/css-cursors-grida/ns-resize-64-x32y32-000000.png";
-  const _nesw_resize_png_url =
-    "/assets/css-cursors-grida/nesw-resize-64-x32y32-000000.png";
-  const _nwse_resize_png_url =
-    "/assets/css-cursors-grida/nwse-resize-64-x32y32-000000.png";
+  const _ew_resize_png_url = staticImageUrl(ewResizeImage);
+  const _ns_resize_png_url = staticImageUrl(nsResizeImage);
+  const _nesw_resize_png_url = staticImageUrl(neswResizeImage);
+  const _nwse_resize_png_url = staticImageUrl(nwseResizeImage);
 
   export const default_svg = {
     data: (
@@ -104,14 +113,10 @@ export namespace cursors {
    *
    * Files live under `editor/public/assets/css-cursors-grida/`.
    */
-  const _ew_resize_scale_png_url =
-    "/assets/css-cursors-grida/ew-resize-scale-64-x32y32-000000.png";
-  const _ns_resize_scale_png_url =
-    "/assets/css-cursors-grida/ns-resize-scale-64-x32y32-000000.png";
-  const _nesw_resize_scale_png_url =
-    "/assets/css-cursors-grida/nesw-resize-scale-64-x32y32-000000.png";
-  const _nwse_resize_scale_png_url =
-    "/assets/css-cursors-grida/nwse-resize-scale-64-x32y32-000000.png";
+  const _ew_resize_scale_png_url = staticImageUrl(ewResizeScaleImage);
+  const _ns_resize_scale_png_url = staticImageUrl(nsResizeScaleImage);
+  const _nesw_resize_scale_png_url = staticImageUrl(neswResizeScaleImage);
+  const _nwse_resize_scale_png_url = staticImageUrl(nwseResizeScaleImage);
 
   export const resize_handle_scale_cursor_map = {
     nw: pngsetcss(_nwse_resize_scale_png_url, 32, 32, "nwse-resize"),

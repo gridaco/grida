@@ -1,8 +1,8 @@
-/** Public compatibility metadata shared by Desktop Main and the hosted editor. */
+/** Desktop release support policy shared by Main and the hosted endpoint. */
 export namespace DesktopCompatibility {
-  export type Handshake = Readonly<{
-    /** The Desktop manifest version from the editor's deployment revision. */
-    desktopVersion: string;
+  export type SupportPolicy = Readonly<{
+    minimumVersion: string;
+    installerVersion: string;
   }>;
 
   type Version = {
@@ -66,40 +66,26 @@ export namespace DesktopCompatibility {
     return a && b ? precedence(a, b) : null;
   }
 
-  /** A prerelease build implements the same compatibility line as its core version. */
-  export function fromBuildVersion(value: string): Handshake | null {
-    const build = version(value);
-    if (!build || build.build !== undefined) return null;
-    return { desktopVersion: build.numbers.join(".") };
-  }
-
-  export function parse(value: unknown): Handshake | null {
+  export function parseSupportPolicy(value: unknown): SupportPolicy | null {
     if (
       typeof value !== "object" ||
       value === null ||
-      !("desktopVersion" in value)
-    ) {
+      !("minimumVersion" in value) ||
+      !("installerVersion" in value)
+    )
       return null;
-    }
 
-    const { desktopVersion } = value;
-    return typeof desktopVersion === "string" && stable(desktopVersion)
-      ? { desktopVersion }
+    const { minimumVersion, installerVersion } = value;
+    if (
+      typeof minimumVersion !== "string" ||
+      typeof installerVersion !== "string"
+    )
+      return null;
+    const minimum = stable(minimumVersion);
+    const installer = stable(installerVersion);
+    return minimum && installer && precedence(minimum, installer) <= 0
+      ? { minimumVersion, installerVersion }
       : null;
-  }
-
-  export function requiresUpdate(
-    installedVersion: string,
-    desktopVersion: string
-  ): boolean {
-    const installed = version(installedVersion);
-    const expected = stable(desktopVersion);
-    if (!installed || !expected) return true;
-
-    const major = order(installed.numbers[0], expected.numbers[0]);
-    return (
-      major < 0 || (major === 0 && installed.numbers[1] < expected.numbers[1])
-    );
   }
 
   /** Recovery uses the exact verified release tag, with a fixed publisher. */

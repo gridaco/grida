@@ -27,7 +27,7 @@ export class SettingsPersonalization {
     private readonly api: NonNullable<DesktopBridge["personalization"]>
   ) {}
 
-  // A hosted renderer can open Settings on an older Desktop installation.
+  // Translate the legacy prediction-only bridge into a Settings snapshot.
   static fromPredictions(
     api: NonNullable<DesktopBridge["composerPredictions"]>
   ) {

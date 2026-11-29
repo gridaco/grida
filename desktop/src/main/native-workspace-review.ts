@@ -34,7 +34,7 @@ export class NativeWorkspaceReview {
     const url = URL.parse(href);
     if (
       !url ||
-      url.origin !== this.origin ||
+      !ipc_sender.isAllowed(href, this.origin) ||
       url.pathname !== "/desktop/workspace" ||
       url.searchParams.getAll("id").length !== 1 ||
       url.searchParams.get("id") !== workspaceId

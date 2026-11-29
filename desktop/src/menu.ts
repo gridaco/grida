@@ -5,7 +5,6 @@ import {
   MenuItemConstructorOptions,
   Menu,
   dialog,
-  session,
   type BaseWindow,
 } from "electron";
 import { existsSync, statSync } from "node:fs";
@@ -16,7 +15,9 @@ import {
   open_workspace_window,
   open_canvas_window,
 } from "./window";
-import { EDITOR_BASE_URL } from "./env";
+import { ipc_sender } from "./main/ipc-sender";
+import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
+import { bundledRendererSession } from "./main/bundled-renderer";
 import { getServicesSidecarInfo } from "./main/services-sidecar-supervisor";
 import { servicesSidecarClient } from "./main/services-sidecar-client";
 import type { NativeWorkspaceCatalog } from "./main/native-workspace-catalog";
@@ -49,12 +50,13 @@ export function open_or_focus_settings(
     admission.focus_entry();
     return;
   }
-  const settings = new URL("/desktop/settings", EDITOR_BASE_URL);
+  const settings = new URL("/desktop/settings", BUNDLED_RENDERER_BASE_URL);
   const existing = BrowserWindow.getAllWindows().find((window) => {
     if (window.isDestroyed()) return false;
-    const url = URL.parse(window.webContents.getURL());
+    const active = window.webContents.getURL();
     return (
-      url?.origin === settings.origin && url.pathname === settings.pathname
+      ipc_sender.isSameOrigin(active, settings.href) &&
+      ipc_sender.pathname(active) === settings.pathname
     );
   });
   if (existing) {
@@ -70,7 +72,7 @@ export function open_or_focus_settings(
   if (!getServicesSidecarInfo()) return; // pre-ready / between restarts
   const window = open_settings_window({
     app,
-    base_url: EDITOR_BASE_URL,
+    base_url: BUNDLED_RENDERER_BASE_URL,
     ...(section && { section }),
   });
   admission?.register(window);
@@ -210,7 +212,7 @@ function focus_or_open_workspace_window({
   if (focusWindowByUrl(needle)) return;
   const window = open_workspace_window({
     app,
-    base_url: EDITOR_BASE_URL,
+    base_url: BUNDLED_RENDERER_BASE_URL,
     workspace_id: workspaceId,
   });
   admission?.register(window);
@@ -238,7 +240,7 @@ function focus_or_open_canvas_window({
   if (focusWindowByUrl(needle)) return;
   const window = open_canvas_window({
     app,
-    base_url: EDITOR_BASE_URL,
+    base_url: BUNDLED_RENDERER_BASE_URL,
     workspace_id: workspaceId,
   });
   admission?.register(window);
@@ -413,8 +415,8 @@ function is_workspace_window(window: BrowserWindow): boolean {
     // GRIDA-SEC-016 — managed website windows never become workbench chrome
     // by browsing an editor-shaped pathname in the isolated browser Session.
     return (
-      window.webContents.session === session.defaultSession &&
-      url.origin === new URL(EDITOR_BASE_URL).origin &&
+      window.webContents.session === bundledRendererSession() &&
+      ipc_sender.isSameOrigin(url.href, BUNDLED_RENDERER_BASE_URL) &&
       url.pathname === "/desktop/workspace"
     );
   } catch {
@@ -690,7 +692,7 @@ export default function create_menu(
             if (!servicesSidecar) return;
             const window = open_welcome_window({
               app,
-              base_url: EDITOR_BASE_URL,
+              base_url: BUNDLED_RENDERER_BASE_URL,
             });
             opts?.windowAdmission?.register(window);
           },

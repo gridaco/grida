@@ -296,20 +296,15 @@ website window uses its owning tab's current rule.
 If another download needs confirmation while a Save dialog is open, Main
 cancels it and displays a retry notice after the dialog closes.
 
-## Architecture and rollout
+## Architecture
 
 Browser protocol **4**, with `presentation: "webview"`, is independent of the
-Desktop bridge protocol. The hosted renderer requires the native browser
-capability, exact version4 and supported presentation before issuing calls.
-Older hosts display an update requirement while preserving saved browser URLs;
-they are not sent v4 calls or silently mapped to an older scoped reset.
-Optional history, utilities and management groups have their own version1 gates.
-
-This work requires a native Desktop release. The current package version is
-0.1.1; it has not been published for this implementation. Hosted JavaScript
-does not update installed Electron builds. A compatible hosted renderer can
-ship first because its exact gate withholds unsupported behavior until the
-native host is installed.
+Desktop bridge protocol. The bundled renderer checks the native browser
+capability, protocol version, and presentation before issuing calls. An
+incompatible host displays an update requirement and preserves saved browser
+URLs. Optional history, utilities, and management groups have their own
+version 1 gates. The renderer and native browser host ship in the same
+Desktop installer.
 
 Main allocates attachment and page identities. `reserveMount` returns a one-use
 opaque `about:blank` bootstrap for the exact shell document, attachment and page.

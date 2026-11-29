@@ -266,7 +266,7 @@ type PermissionReview = {
 
 type Attachment = {
   presented?: boolean;
-  /** The hosted renderer declared batch support on this attachment. */
+  /** The renderer declared batch support on this attachment. */
   acceptsQuestionBatches?: true;
   permissionReview?: PermissionReview;
   id: string;

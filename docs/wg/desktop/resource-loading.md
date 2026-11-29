@@ -25,13 +25,11 @@ tags:
 > media transport is committed for images and video. More streamed
 > resource kinds may follow.
 
-The desktop renderer is a web origin — it runs the same `grida.co/desktop/*`
-app a browser would (see [renderer bridge](./renderer-bridge.md)). But the
-resources it must display — a workspace's source files, images, and video —
-live on local disk, **outside any web origin** and behind the host's trust
-boundary. This page is about the one question that creates: how do those
-bytes cross from disk into an `<img>`, a `<video>`, or a text view, without
-handing the renderer the filesystem?
+The bundled Desktop renderer runs under its own application origin.
+Workspace source files, images, and video live on local disk behind the
+host's trust boundary. The native host controls access as those bytes move
+into an `<img>`, a `<video>`, or a text view.
+[Renderer bridge](./renderer-bridge.md)
 
 This is a distinct concern from the [capability bridge](./renderer-bridge.md).
 That bridge is how the renderer _invokes_ host capabilities (open a folder,

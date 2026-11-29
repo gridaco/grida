@@ -399,6 +399,27 @@ async function fixture(
   };
 }
 
+it("admits the packaged Workbench and rejects another custom-scheme authority", async () => {
+  const workspace = "eac20941e6a410aa";
+  const editorOrigin = "grida-app://desktop";
+  const host = new DesktopBrowserHost({
+    editorOrigin,
+    admitWindow: () => true,
+    workspaceExists: async () => true,
+  });
+  const { window, event } = shellFixture();
+  const href = `/desktop/workspace?id=${workspace}`;
+  window.webContents.url = `${editorOrigin}${href}`;
+  window.webContents.mainFrame.url = window.webContents.url;
+  const attachment = await host.attach(event, workspace);
+  expect(attachment.attachmentId).toBeTruthy();
+  window.webContents.url = `grida-app://foreign${href}`;
+  window.webContents.mainFrame.url = window.webContents.url;
+  await expect(host.attach(event, workspace)).rejects.toThrow(
+    "browser_owner_invalid"
+  );
+});
+
 it("admits preview lookups only for the current workspace attachment and discards a late result on detach", async () => {
   type Resolver = NonNullable<DesktopBrowserHost["options"]["webPreview"]>;
   let finish!: (value: { title: string }) => void;

@@ -38,17 +38,20 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function handshake(desktopVersion: string): Response {
-  return Response.json({ desktopVersion });
+function policy(
+  minimumVersion: string,
+  installerVersion = minimumVersion
+): Response {
+  return Response.json({ minimumVersion, installerVersion });
 }
 
 function fixture(
-  requestCompatibility: DesktopUpdates.Options["requestCompatibility"],
+  requestSupportPolicy: DesktopUpdates.Options["requestSupportPolicy"],
   feedResult?: DesktopUpdateFeed.Result,
   linuxRelease?: DesktopUpdates.Options["linuxRelease"]
 ) {
   const request =
-    vi.fn<DesktopUpdates.Options["requestCompatibility"]>(requestCompatibility);
+    vi.fn<DesktopUpdates.Options["requestSupportPolicy"]>(requestSupportPolicy);
   const openExternal = vi.fn<(url: string) => Promise<void>>(async () => {});
   const restart = vi.fn<(install: () => void) => void>();
   const installFailed = vi.fn<DesktopUpdates.Options["installFailed"]>();
@@ -70,7 +73,7 @@ function fixture(
   const updates = new DesktopUpdates({
     origin: "https://grida.co",
     version: "0.7.0",
-    requestCompatibility: request,
+    requestSupportPolicy: request,
     linuxRelease,
     openExternal,
     restart,
@@ -93,52 +96,78 @@ function fixture(
   };
 }
 
+it("checks the bundled policy before startup and admits a client at the floor", async () => {
+  const { updates, request } = fixture(async () => policy("0.7.0", "0.7.1"));
+  await expect(updates.admitStartup()).resolves.toBe(true);
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "https://grida.co/desktop/support-policy",
+    expect.any(AbortSignal)
+  );
+});
+
+it("requires a same-minor patch and offers the policy installer", async () => {
+  const { updates, window, openExternal } = fixture(async () =>
+    policy("0.7.1", "0.7.2")
+  );
+  const startup = updates.admitStartup();
+  await vi.waitFor(() => expect(window.view?.action).toBe("download"));
+  expect(window.view?.title).toBe("Update to continue");
+  window.action("download");
+  expect(openExternal).toHaveBeenCalledWith(
+    "https://github.com/gridaco/grida/releases/tag/v0.7.2"
+  );
+  window.closeFromChrome();
+  await expect(startup).resolves.toBe(false);
+});
+
 it.each([
-  ["the same release line with a newer patch", () => handshake("0.7.1")],
-  ["an earlier hosted release line", () => handshake("0.6.9")],
-  ["a legacy 404", () => new Response(null, { status: 404 })],
+  ["0.7.0", "0.7.1"],
+  ["0.6.9", "0.6.9"],
+])(
+  "starts normally with minimum %s and installer %s",
+  async (minimum, installer) => {
+    const { updates, window, feed } = fixture(
+      async () => policy(minimum, installer),
+      {
+        kind: "current",
+      }
+    );
+
+    await expect(updates.admitStartup()).resolves.toBe(true);
+    expect(window.show).not.toHaveBeenCalled();
+    expect(feed?.check).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ["legacy policy miss", () => new Response(null, { status: 404 })],
+  ["unconfigured policy", () => new Response(null, { status: 503 })],
   [
-    "the previous hosted deployment's sign-in redirect",
+    "redirect",
     () =>
       new Response(null, {
         status: 307,
         headers: { Location: "https://grida.co/sign-in?next=/desktop" },
       }),
   ],
-] as const)("starts normally with %s", async (_name, response) => {
-  const { updates, window, request, feed } = fixture(async () => response(), {
+  ["invalid policy", () => policy("0.8.0", "0.7.1")],
+] as const)("leaves %s in retryable recovery", async (_name, response) => {
+  const { updates, window, feed } = fixture(async () => response(), {
     kind: "current",
   });
-
-  await expect(updates.admitStartup()).resolves.toBe(true);
-  expect(request).toHaveBeenCalledExactlyOnceWith(
-    "https://grida.co/desktop/compatibility",
-    expect.any(AbortSignal)
-  );
-  expect(window.show).not.toHaveBeenCalled();
-  expect(feed?.check).not.toHaveBeenCalled();
-});
-
-it("leaves an unexpected handshake redirect in retryable recovery", async () => {
-  const { updates, window } = fixture(
-    async () =>
-      new Response(null, {
-        status: 307,
-        headers: { Location: "https://example.com/sign-in?next=/desktop" },
-      })
-  );
   const startup = updates.admitStartup();
   await vi.waitFor(() => {
     expect(window.view?.title).toBe("Couldn't check for updates");
   });
+  expect(feed?.check).not.toHaveBeenCalled();
   window.closeFromChrome();
   await expect(startup).resolves.toBe(false);
 });
 
-it("surfaces a retryable handshake outage and admits startup after recovery", async () => {
+it("surfaces a retryable policy outage and admits startup after recovery", async () => {
   const fetch = vi
-    .fn<DesktopUpdates.Options["requestCompatibility"]>(async () =>
-      handshake("0.7.0")
+    .fn<DesktopUpdates.Options["requestSupportPolicy"]>(async () =>
+      policy("0.7.0")
     )
     .mockRejectedValueOnce(new Error("offline"));
   const { updates, window } = fixture(fetch);
@@ -161,10 +190,10 @@ it("surfaces a retryable handshake outage and admits startup after recovery", as
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-it("keeps startup gated when the downloaded version is on an older release line", async () => {
+it("keeps startup gated when the downloaded patch is below the support floor", async () => {
   const { updates, window, openExternal, restart, feed } = fixture(
-    async () => handshake("0.8.1"),
-    { kind: "downloaded", version: "0.7.5" }
+    async () => policy("0.8.1", "0.8.2"),
+    { kind: "downloaded", version: "0.8.0" }
   );
   const startup = updates.admitStartup();
   const admitted = vi.fn<(admit: boolean) => void>();
@@ -174,6 +203,7 @@ it("keeps startup gated when the downloaded version is on an older release line"
     expect(window.view).toMatchObject({
       title: "Update to continue",
       message: "Automatic updates did not find a compatible version.",
+      detail: "Installed 0.7.0 · Required 0.8.1",
       action: "retry",
       installerLink: true,
     });
@@ -182,25 +212,29 @@ it("keeps startup gated when the downloaded version is on an older release line"
   window.action("restart");
   expect(restart).not.toHaveBeenCalled();
   expect(feed?.install).not.toHaveBeenCalled();
+  expect(feed?.check).toHaveBeenCalledExactlyOnceWith("0.8.1");
 
   window.action("download");
   expect(openExternal).toHaveBeenCalledExactlyOnceWith(
-    "https://github.com/gridaco/grida/releases/tag/v0.8.1"
+    "https://github.com/gridaco/grida/releases/tag/v0.8.2"
   );
   window.closeFromChrome();
   await expect(startup).resolves.toBe(false);
 });
 
 it.each([
-  ["0.8.1", "0.8.0"],
-  ["1.0.0", "1.0.0"],
+  ["0.8.1", "0.8.2", "0.8.1"],
+  ["1.0.0", "1.0.0", "1.0.0"],
 ])(
-  "offers restart when hosted %s can use downloaded version %s",
-  async (hostedVersion, downloadedVersion) => {
-    const { updates, window } = fixture(async () => handshake(hostedVersion), {
-      kind: "downloaded",
-      version: downloadedVersion,
-    });
+  "offers restart with minimum %s, installer %s and downloaded version %s",
+  async (minimumVersion, installerVersion, downloadedVersion) => {
+    const { updates, window } = fixture(
+      async () => policy(minimumVersion, installerVersion),
+      {
+        kind: "downloaded",
+        version: downloadedVersion,
+      }
+    );
     const startup = updates.admitStartup();
     await vi.waitFor(() => {
       expect(window.view).toMatchObject({
@@ -217,7 +251,7 @@ it.each([
 
 it("offers the downloaded patch and hands installation failures back to Main", async () => {
   const { updates, window, restart, feed, openExternal, installFailed } =
-    fixture(async () => handshake("0.7.1"), {
+    fixture(async () => policy("0.7.0", "0.7.1"), {
       kind: "downloaded",
       version: "0.7.2",
     });
@@ -231,7 +265,7 @@ it("offers the downloaded patch and hands installation failures back to Main", a
     );
     expect(window.view?.action).toBe("restart");
   });
-  expect(feed?.check).toHaveBeenCalledExactlyOnceWith("0.7.1");
+  expect(feed?.check).toHaveBeenCalledExactlyOnceWith("0.7.0");
   window.action("download");
   expect(openExternal).toHaveBeenCalledExactlyOnceWith(
     "https://github.com/gridaco/grida/releases/tag/v0.7.2"
@@ -250,10 +284,10 @@ it("offers the downloaded patch and hands installation failures back to Main", a
   );
 });
 
-it("offers a published Linux installer before the editor promotes that version", async () => {
+it("offers a published Linux installer newer than the support policy", async () => {
   const linuxRelease = vi.fn<() => Promise<string | null>>(async () => "0.7.1");
   const { updates, window, openExternal, restart } = fixture(
-    async () => handshake("0.7.0"),
+    async () => policy("0.7.0"),
     undefined,
     linuxRelease
   );
@@ -275,10 +309,10 @@ it("offers a published Linux installer before the editor promotes that version",
   expect(restart).not.toHaveBeenCalled();
 });
 
-it("offers the hosted release directly for required Linux recovery", async () => {
+it("offers the policy installer directly for required Linux recovery", async () => {
   const linuxRelease = vi.fn<() => Promise<string | null>>(async () => null);
   const { updates, window, openExternal } = fixture(
-    async () => handshake("0.8.0"),
+    async () => policy("0.8.0"),
     undefined,
     linuxRelease
   );
@@ -300,7 +334,7 @@ it("offers the hosted release directly for required Linux recovery", async () =>
 
 it("shows the installed Linux version is current", async () => {
   const { updates, window } = fixture(
-    async () => handshake("0.7.0"),
+    async () => policy("0.7.0"),
     undefined,
     async () => "0.7.0"
   );
@@ -312,7 +346,7 @@ it("shows the installed Linux version is current", async () => {
 
 it("offers retry and a manual installer when the Linux check fails", async () => {
   const { updates, window, openExternal } = fixture(
-    async () => handshake("0.7.0"),
+    async () => policy("0.7.0"),
     undefined,
     async () => null
   );
@@ -336,7 +370,7 @@ it.each([false, true])(
     vi.useFakeTimers();
     const download = Promise.withResolvers<DesktopUpdateFeed.Result>();
     const { updates, window, feed, notifyDownloading } = fixture(
-      async () => handshake("0.8.0"),
+      async () => policy("0.8.0"),
       { kind: "current" }
     );
     feed?.check.mockReturnValueOnce(download.promise);
@@ -380,7 +414,7 @@ it("offers manual installation at the timeout and accepts a late download", asyn
   vi.useFakeTimers();
   const download = Promise.withResolvers<DesktopUpdateFeed.Result>();
   const { updates, window, feed, notifyDownloading, openExternal } = fixture(
-    async () => handshake("0.8.0"),
+    async () => policy("0.8.0"),
     { kind: "current" }
   );
   feed?.check.mockReturnValueOnce(download.promise);
@@ -421,7 +455,7 @@ it("offers manual installation at the timeout and accepts a late download", asyn
 it("keeps the deadline of a check already running in the background", async () => {
   vi.useFakeTimers();
   const download = Promise.withResolvers<DesktopUpdateFeed.Result>();
-  const { updates, window, feed } = fixture(async () => handshake("0.7.0"), {
+  const { updates, window, feed } = fixture(async () => policy("0.7.0"), {
     kind: "current",
   });
   if (!feed) throw new Error("Missing test feed");
@@ -439,7 +473,7 @@ it("keeps the deadline of a check already running in the background", async () =
 it("focuses an active download and starts a fresh check after an error", async () => {
   const pending = Promise.withResolvers<DesktopUpdateFeed.Result>();
   const { updates, window, request, feed, notifyDownloading } = fixture(
-    async () => handshake("0.8.0"),
+    async () => policy("0.8.0"),
     { kind: "downloaded", version: "0.8.0" }
   );
   feed?.check.mockReturnValueOnce(pending.promise);
@@ -476,7 +510,7 @@ it("focuses an active download and starts a fresh check after an error", async (
 
 it("keeps the restart action if opening the installer page fails", async () => {
   const { updates, window, openExternal, showError } = fixture(
-    async () => handshake("0.8.0"),
+    async () => policy("0.8.0"),
     { kind: "downloaded", version: "0.8.0" }
   );
   const startup = updates.admitStartup();

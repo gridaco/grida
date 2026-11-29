@@ -12,55 +12,26 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { apiPolicy } from "./lib/api/policy";
+import { isReservedAppHostname } from "./lib/domains";
 
 const IS_PROD = process.env.NODE_ENV === "production";
 const IS_DEV = process.env.NODE_ENV === "development";
+const desktopEndpoints = new Set([
+  "/desktop/auth/callback",
+  "/desktop/auth/me",
+  "/desktop/auth/migrate-onboarding",
+  "/desktop/auth/sign-out",
+  "/desktop/auth/start",
+  "/desktop/auth/token",
+  "/desktop/billing/summary",
+  "/desktop/library",
+  "/desktop/support-policy",
+]);
 
 if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
   console.warn(
     "[CONTRIBUTER MODE]: Supabase Backedn is not configured - some feature may restricted"
   );
-}
-
-// GRIDA-SEC-004 — desktop CSP lives in ./lib/desktop/csp (Next.js 16 forbids
-// extra exports from this proxy entrypoint). `buildDesktopCsp` interpolates the
-// per-request nonce into a hoisted template.
-
-type DesktopHeaderState = {
-  isDesktop: boolean;
-  csp?: string;
-  requestHeaders?: Headers;
-};
-
-async function prepareDesktopHeaders(
-  req: NextRequest
-): Promise<DesktopHeaderState> {
-  const isDesktop =
-    req.nextUrl.pathname === "/desktop" ||
-    req.nextUrl.pathname.startsWith("/desktop/");
-  if (!isDesktop) return { isDesktop };
-
-  const isPrefetch =
-    req.headers.get("next-router-prefetch") !== null ||
-    req.headers.get("purpose") === "prefetch";
-  if (isPrefetch) return { isDesktop };
-
-  const { buildDesktopCsp } = await import("./lib/desktop/csp");
-  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
-  const csp = buildDesktopCsp(nonce);
-  const requestHeaders = new Headers(req.headers);
-  requestHeaders.set("x-nonce", nonce);
-  requestHeaders.set("Content-Security-Policy", csp);
-  return { isDesktop, csp, requestHeaders };
-}
-
-function applyDesktopResponseHeaders(res: NextResponse, csp?: string): void {
-  if (csp) {
-    res.headers.set("Content-Security-Policy", csp);
-  }
-  res.headers.set("X-Robots-Tag", "noindex, nofollow");
-  res.headers.set("Referrer-Policy", "no-referrer");
-  res.headers.set("X-Content-Type-Options", "nosniff");
 }
 
 export async function proxy(req: NextRequest) {
@@ -110,8 +81,39 @@ export async function proxy(req: NextRequest) {
     return new NextResponse("Not Found", { status: 404 });
   }
 
+  // Reserve this namespace on app hosts so retired Desktop URLs cannot match
+  // the web workspace's dynamic organization and project routes.
+  const { pathname, hostname } = req.nextUrl;
+  if (
+    (pathname === "/desktop" || pathname.startsWith("/desktop/")) &&
+    !desktopEndpoints.has(pathname) &&
+    (isReservedAppHostname(hostname) ||
+      hostname === "localhost" ||
+      hostname === "[::1]" ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+      hostname === process.env.VERCEL_URL ||
+      hostname === process.env.VERCEL_BRANCH_URL)
+  ) {
+    return new NextResponse("Not Found", { status: 404 });
+  }
+
+  const isRead = req.method === "GET" || req.method === "HEAD";
+  // An independent machine-readable release policy remains available during
+  // browser page maintenance.
+  const desktopSupportPolicyRead =
+    isRead && req.nextUrl.pathname === "/desktop/support-policy";
+  // GRIDA-SEC-005 — the fixed Desktop Account document owns cookie auth.
+  // Keep its maintenance response script-free on the app's hosted and local
+  // origins. A tenant's own /account route follows normal proxy handling.
+  const desktopAccountRead =
+    isRead &&
+    req.nextUrl.pathname === "/account" &&
+    ["grida.co", "localhost", "127.0.0.1", "[::1]"].includes(
+      req.nextUrl.hostname
+    );
+
   // #region maintenance mode
-  if (IS_PROD) {
+  if (IS_PROD && !desktopSupportPolicyRead) {
     try {
       // Edge Config value reused per server instance; see the module for scope,
       // TTL configuration and error behavior.
@@ -120,6 +122,14 @@ export async function proxy(req: NextRequest) {
 
       // If is in maintenance mode, point the url pathname to the maintenance page
       if (await isInMaintenanceMode()) {
+        if (desktopAccountRead) {
+          const { desktop_account_document } =
+            await import("./lib/desktop/account-document");
+          return desktop_account_document.respond(
+            { kind: "unavailable" },
+            req.method
+          );
+        }
         req.nextUrl.pathname = `/maintenance`;
 
         // Rewrite to the url
@@ -133,38 +143,6 @@ export async function proxy(req: NextRequest) {
   }
   // #endregion maintenance mode
 
-  // GRIDA-SEC-004 — Desktop services sidecar trust boundary.
-  //
-  // Every `/desktop/*` response carries a strict CSP that blocks
-  // third-party scripts (analytics, sentry, marketing tags) from
-  // running inside the desktop renderer. Without this, an XSS in a
-  // future third-party include — or in user-generated content rendered
-  // through grida.co — could call `window.grida.*` and reach the
-  // services sidecar. Headers are scoped to `/desktop/*`; the rest of grida.co
-  // is unaffected — the per-request work below runs only when
-  // `isDesktop` holds, so non-desktop requests pay only one pathname
-  // compare on this proxy.
-  //
-  // We follow Next.js's canonical **nonce + `'strict-dynamic'`** pattern
-  // (see https://nextjs.org/docs/app/guides/content-security-policy).
-  // Next.js's own hydration scripts (`self.__next_f.push(...)`,
-  // `self.__next_r`, the dev-mode reload runtime) are inline — without
-  // a nonce they violate `script-src`, hydration aborts, and the
-  // renderer is stuck on the server snapshot (which for `/desktop/*`
-  // routes is the `<OpenInDesktopCta />` fallback, since the bridge
-  // gate's server snapshot is `null`).
-  //
-  // The nonce is generated here, exposed to the SSR pass via the
-  // `x-nonce` request header, and Next.js attaches it to every
-  // framework script automatically. `'strict-dynamic'` then lets those
-  // trusted scripts load further scripts without each needing its own
-  // nonce.
-  //
-  // The other GRIDA-SEC-004 layers (path-scoped preload,
-  // `contextIsolation: true`, services sidecar Basic Auth, services sidecar Referer check)
-  // remain load-bearing; CSP is one layer, not the only boundary.
-  const desktopHeaders = await prepareDesktopHeaders(req);
-
   let res: NextResponse;
 
   // ------------------------------------------------------------
@@ -175,20 +153,20 @@ export async function proxy(req: NextRequest) {
       !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
   const publicMetadataRead =
-    (req.method === "GET" || req.method === "HEAD") &&
-    (req.nextUrl.pathname === "/ai/models" ||
-      req.nextUrl.pathname === "/ai/models/feed" ||
-      req.nextUrl.pathname === "/desktop/compatibility");
+    desktopSupportPolicyRead ||
+    (isRead &&
+      (req.nextUrl.pathname === "/ai/models" ||
+        req.nextUrl.pathname === "/ai/models/feed"));
 
-  // Public metadata never depends on identity/session refresh. Maintenance and
-  // tenant-host routing still apply; this grants no execution/account authority.
-  if (publicMetadataRead || env_not_set_but_can_skip_on_local_dev) {
-    res = NextResponse.next({
-      request: desktopHeaders.requestHeaders
-        ? { headers: desktopHeaders.requestHeaders }
-        : req,
-    });
-    if (!publicMetadataRead) {
+  // Public metadata never depends on identity/session refresh. Tenant-host
+  // routing still applies.
+  if (
+    publicMetadataRead ||
+    desktopAccountRead ||
+    env_not_set_but_can_skip_on_local_dev
+  ) {
+    res = NextResponse.next({ request: req });
+    if (!publicMetadataRead && !desktopAccountRead) {
       console.warn(
         "SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY is not set this will break all db-requests, please set them in the .env.local file",
         "If you are just testing things around, you can ignore this message",
@@ -197,17 +175,13 @@ export async function proxy(req: NextRequest) {
     }
   } else {
     const { updateSession } = await import("./lib/supabase/proxy");
-    res = await updateSession(req, desktopHeaders.requestHeaders);
+    res = await updateSession(req);
   }
   // ------------------------------------------------------------
 
   const { TenantMiddleware } = await import("./lib/tenant/middleware");
   const routed = await TenantMiddleware.routeProxyRequest(req, res);
   if (routed) return routed;
-
-  if (desktopHeaders.isDesktop) {
-    applyDesktopResponseHeaders(res, desktopHeaders.csp);
-  }
 
   return res;
 }

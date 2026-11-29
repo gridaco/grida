@@ -12,7 +12,7 @@ automatable: false
 covered_by:
   - desktop/src/main/desktop-preferences.test.ts
   - desktop/src/main/desktop-entry-window.test.ts
-  - editor/app/desktop/onboarding/page.test.tsx
+  - editor/scaffolds/desktop/onboarding/onboarding-page.test.tsx
 ---
 
 ## Behavior

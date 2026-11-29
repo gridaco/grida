@@ -19,7 +19,7 @@ import type {
   NativeChatReadiness,
 } from "@grida/desktop-bridge";
 import { Button } from "@app/ui/components/button";
-import { readLibraryAttachment } from "@/app/(library)/library/attachment";
+import { DesktopLibraryClient } from "@/lib/desktop/library-client";
 import { encodeLibraryPng } from "@/lib/agent-chat/image-attachment";
 import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-prediction";
 import {
@@ -1973,7 +1973,7 @@ async function readLibraryPng(
   id: string,
   maxBytes: number
 ): Promise<ArrayBuffer> {
-  const source = await readLibraryAttachment(id);
+  const source = await DesktopLibraryClient.attachment(id);
   if (!source) throw new Error("library_image_unavailable");
   return encodeLibraryPng(source, maxBytes);
 }

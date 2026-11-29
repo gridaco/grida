@@ -14,7 +14,6 @@ const web = vi.hoisted(() => ({
         response: NextResponse
       ) => Promise<NextResponse | null>
     >(),
-  csp: vi.fn<(nonce: string) => string>(),
 }));
 vi.mock("@vercel/edge-config", () => {
   web.loaded.push("maintenance");
@@ -28,11 +27,6 @@ vi.mock("../tenant/middleware", () => {
   web.loaded.push("tenant");
   return { TenantMiddleware: { routeProxyRequest: web.tenant } };
 });
-vi.mock("../desktop/csp", () => {
-  web.loaded.push("desktop");
-  return { buildDesktopCsp: web.csp };
-});
-
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
@@ -46,7 +40,6 @@ beforeEach(() => {
   web.maintenance.mockResolvedValue(false);
   web.session.mockImplementation(async () => NextResponse.next());
   web.tenant.mockResolvedValue(null);
-  web.csp.mockReturnValue("default-src 'self'");
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -74,7 +67,7 @@ describe("API dispatch before browser work", () => {
     expect(response.headers.has("location")).toBe(false);
     expect(response.headers.has("x-middleware-rewrite")).toBe(false);
     expect(web.loaded).toEqual([]);
-    for (const fn of [web.maintenance, web.session, web.tenant, web.csp])
+    for (const fn of [web.maintenance, web.session, web.tenant])
       expect(fn).not.toHaveBeenCalled();
   });
   it("serves API maintenance without loading the web maintenance service", async () => {
@@ -138,14 +131,10 @@ describe("API dispatch before browser work", () => {
       expect(web.loaded).toEqual([]);
     }
   );
-  it("retains Desktop cookie refresh and CSP", async () => {
+  it("retains Desktop account API cookie refresh", async () => {
     const { proxy } = await import("../../proxy");
-    const response = await proxy(request("/desktop"));
+    await proxy(request("/desktop/auth/me"));
     expect(web.session).toHaveBeenCalledOnce();
     expect(web.tenant).toHaveBeenCalledOnce();
-    expect(web.csp).toHaveBeenCalledOnce();
-    expect(response.headers.get("content-security-policy")).toBe(
-      "default-src 'self'"
-    );
   });
 });

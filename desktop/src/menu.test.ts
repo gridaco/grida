@@ -72,7 +72,6 @@ vi.mock("electron", () => ({
     },
   },
   BrowserWindow: fixture.Window,
-  session: { defaultSession: fixture.appSession },
   dialog: { showErrorBox: fixture.error, showOpenDialog: fixture.picker },
 }));
 vi.mock("./window", () => ({
@@ -80,7 +79,9 @@ vi.mock("./window", () => ({
   open_canvas_window: fixture.deck,
   open_settings_window: fixture.settings,
 }));
-vi.mock("./env", () => ({ EDITOR_BASE_URL: "https://fixture.invalid" }));
+vi.mock("./main/bundled-renderer", () => ({
+  bundledRendererSession: () => fixture.appSession,
+}));
 vi.mock("./main/about-window", () => ({ openAboutWindow: fixture.about }));
 vi.mock("./main/services-sidecar-supervisor", () => ({
   getServicesSidecarInfo: () => (fixture.sidecarReady ? {} : null),
@@ -148,14 +149,14 @@ it("opens and focuses Settings through the same admitted action as its native me
   click(items.find((item) => item.label === "Settings…")!);
   expect(fixture.settings).toHaveBeenCalledExactlyOnceWith({
     app,
-    base_url: "https://fixture.invalid",
+    base_url: "grida-app://desktop",
   });
   expect(admission.register).toHaveBeenCalledExactlyOnceWith(
     fixture.settings.mock.results[0].value
   );
 
   const existing = new fixture.Window(
-    "https://fixture.invalid/desktop/settings#appearance"
+    "grida-app://desktop/desktop/settings#appearance"
   );
   fixture.Window.windows.push(existing);
   open_or_focus_settings(app, admission);
@@ -168,7 +169,7 @@ it("opens and focuses Settings through the same admitted action as its native me
 it("targets LLM Providers in a new or already-open Settings window", async () => {
   const app = {} as App;
   const other = new fixture.Window(
-    "https://fixture.invalid/desktop/workspace?route=/desktop/settings"
+    "grida-app://desktop/desktop/workspace?route=/desktop/settings"
   );
   fixture.Window.windows.push(other);
   await open_or_focus_settings(app, undefined, "models");
@@ -176,18 +177,18 @@ it("targets LLM Providers in a new or already-open Settings window", async () =>
   expect(other.loadURL).not.toHaveBeenCalled();
   expect(fixture.settings).toHaveBeenCalledExactlyOnceWith({
     app,
-    base_url: "https://fixture.invalid",
+    base_url: "grida-app://desktop",
     section: "models",
   });
 
   const existing = new fixture.Window(
-    "https://fixture.invalid/desktop/settings#appearance"
+    "grida-app://desktop/desktop/settings#appearance"
   );
   fixture.Window.windows.push(existing);
   await open_or_focus_settings(app, undefined, "models");
   expect(existing.focus).toHaveBeenCalledOnce();
   expect(existing.loadURL).toHaveBeenCalledExactlyOnceWith(
-    "https://fixture.invalid/desktop/settings#models"
+    "grida-app://desktop/desktop/settings#models"
   );
   expect(fixture.settings).toHaveBeenCalledTimes(1);
 });
@@ -394,17 +395,13 @@ function click(item: MenuItemConstructorOptions): void {
 
 // GRIDA-SEC-016 — URL paths cannot promote isolated website windows to shell UI.
 it.each([
-  [
-    "https://fixture.invalid/desktop/workspace?id=eac20941e6a410aa",
-    false,
-    false,
-  ],
+  ["grida-app://desktop/desktop/workspace?id=eac20941e6a410aa", false, false],
   [
     "https://foreign.invalid/desktop/workspace?id=eac20941e6a410aa",
     true,
     false,
   ],
-  ["https://fixture.invalid/desktop/workspace?id=eac20941e6a410aa", true, true],
+  ["grida-app://desktop/desktop/workspace?id=eac20941e6a410aa", true, true],
 ] as const)(
   "routes native Close by configured editor origin and actual application Session: %s/%s",
   async (url, applicationSession, workbench) => {
