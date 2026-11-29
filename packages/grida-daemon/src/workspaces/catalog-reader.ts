@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ProtectedRoots } from "../protected-roots";
+import { readExactFileBytes } from "../storage/exact-file-read";
 import type { Workspace } from "../workspaces";
 import {
   directoryIdentity,
@@ -86,20 +87,8 @@ export class WorkspaceCatalogReader {
           stat.size > MAX_CATALOG_BYTES
         )
           throw invalid();
-        const bytes = Buffer.alloc(stat.size + 1);
-        let length = 0;
-        while (length < bytes.length) {
-          const { bytesRead } = await file.read(
-            bytes,
-            length,
-            bytes.length - length,
-            length
-          );
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        if (length !== stat.size) throw invalid();
-        return entries(JSON.parse(bytes.subarray(0, length).toString("utf8")));
+        const bytes = await readExactFileBytes(file, stat.size, invalid);
+        return entries(JSON.parse(bytes.toString("utf8")));
       } finally {
         await file.close();
       }

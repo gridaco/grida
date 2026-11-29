@@ -28,6 +28,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "../storage/atomic-write";
+import { readExactFileBytes } from "../storage/exact-file-read";
 
 export type RecentEntry = {
   path: string;
@@ -103,10 +104,12 @@ export class RecentStore {
       ) {
         throw new Error("recent_file_unavailable");
       }
-      const bytes = Buffer.alloc(stat.size + 1);
-      const { bytesRead } = await file.read(bytes);
-      if (bytesRead !== stat.size) throw new Error("recent_file_unavailable");
-      return bytes.toString("utf8", 0, bytesRead);
+      const bytes = await readExactFileBytes(
+        file,
+        stat.size,
+        () => new Error("recent_file_unavailable")
+      );
+      return bytes.toString("utf8");
     } finally {
       await file.close();
     }
