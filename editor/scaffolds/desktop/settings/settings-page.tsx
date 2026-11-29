@@ -390,6 +390,7 @@ type AccountState =
  */
 function AccountSection() {
   const [state, setState] = useState<AccountState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -408,7 +409,12 @@ function AccountSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
+
+  const retry = () => {
+    setState({ kind: "loading" });
+    setAttempt((previous) => previous + 1);
+  };
 
   const signOut = async () => {
     const email = state.kind === "signed-in" ? state.email : null;
@@ -429,9 +435,14 @@ function AccountSection() {
         {state.kind === "loading" ? (
           <Skeleton className="h-9 w-full" />
         ) : state.kind === "unavailable" ? (
-          <span className="text-sm text-muted-foreground">
-            Account status unavailable
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <span className="text-sm text-muted-foreground" role="status">
+              Account status unavailable
+            </span>
+            <Button size="sm" variant="outline" onClick={retry}>
+              Retry
+            </Button>
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <span className="min-w-0 wrap-anywhere text-sm">
