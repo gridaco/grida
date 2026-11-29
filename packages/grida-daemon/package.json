@@ -66,7 +66,7 @@
   },
   "dependencies": {
     "@grida/auth": "workspace:*",
-    "@hono/node-server": "1.19.9",
+    "@hono/node-server": "2.1.11",
     "hono": "4.11.8"
   },
   "devDependencies": {
