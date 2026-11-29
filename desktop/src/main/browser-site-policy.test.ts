@@ -8,7 +8,6 @@ import type {
   Certificate,
   Session,
   WebContents,
-  WebFrameMain,
 } from "electron";
 
 const native = vi.hoisted(() => ({
@@ -19,13 +18,11 @@ const native = vi.hoisted(() => ({
         options: Electron.MessageBoxOptions
       ) => Promise<{ response: number }>
     >(),
-  sources: vi.fn<() => Promise<{ id: string; name: string }[]>>(),
   media: vi.fn<(type: "camera" | "microphone") => Promise<boolean>>(),
   frames: new Map<unknown, unknown>(),
 }));
 vi.mock("electron", () => ({
   dialog: { showMessageBox: native.prompt },
-  desktopCapturer: { getSources: native.sources },
   systemPreferences: { askForMediaAccess: native.media },
   webContents: { fromFrame: (frame: unknown) => native.frames.get(frame) },
 }));
@@ -39,9 +36,6 @@ type CheckHandler = NonNullable<
 >;
 type DeviceHandler = NonNullable<
   Parameters<Session["setDevicePermissionHandler"]>[0]
->;
-type DisplayHandler = NonNullable<
-  Parameters<Session["setDisplayMediaRequestHandler"]>[0]
 >;
 type CertificateHandler = NonNullable<
   Parameters<Session["setCertificateVerifyProc"]>[0]
@@ -64,9 +58,6 @@ function fixture(
     setDevicePermissionHandler: (handler: DeviceHandler) => {
       device = handler;
     },
-    setDisplayMediaRequestHandler: (handler: DisplayHandler) => {
-      display = handler;
-    },
     setCertificateVerifyProc: (handler: CertificateHandler) => {
       certificate = handler;
     },
@@ -77,7 +68,6 @@ function fixture(
   let request!: RequestHandler;
   let check!: CheckHandler;
   let device!: DeviceHandler;
-  let display!: DisplayHandler;
   let certificate!: CertificateHandler;
   const top = {
     url,
@@ -152,20 +142,6 @@ function fixture(
               ? { portId: id, portName: id }
               : { deviceId: id },
       } as unknown as Parameters<DeviceHandler>[0]),
-    display: (extra: Partial<Parameters<DisplayHandler>[0]> = {}) =>
-      new Promise<Electron.Streams | null>((resolve) =>
-        display(
-          {
-            frame: top as unknown as WebFrameMain,
-            securityOrigin: "https://site.test",
-            videoRequested: true,
-            audioRequested: false,
-            userGesture: true,
-            ...extra,
-          },
-          resolve
-        )
-      ),
     certificate: (hostname: string, cert: Pick<Certificate, "data">) =>
       new Promise<number>((resolve) =>
         certificate(
@@ -182,7 +158,6 @@ function fixture(
 
 beforeEach(() => {
   native.prompt.mockReset().mockResolvedValue({ response: 1 });
-  native.sources.mockReset().mockResolvedValue([]);
   native.media.mockReset().mockResolvedValue(true);
   native.frames.clear();
 });
@@ -192,10 +167,9 @@ it("reports background permission blockers without showing native prompts", asyn
   const browser = fixture(undefined, undefined, block);
   expect(browser.check("fullscreen")).toBe(false);
   expect(await browser.request("geolocation")).toBe(false);
-  expect(await browser.display()).toEqual({});
+  expect(await browser.request("display-capture")).toBe(false);
   expect(block.mock.calls).toEqual([["permission"], ["permission"]]);
   expect(native.prompt).not.toHaveBeenCalled();
-  expect(native.sources).not.toHaveBeenCalled();
   expect(native.media).not.toHaveBeenCalled();
 });
 
@@ -797,38 +771,16 @@ it("waits for a real Bluetooth scan result and cancels waiting discovery on rese
   expect(first).toHaveBeenCalledWith("");
 });
 
-it("shares only a selected actual display source and reports video-only capture", async () => {
+it("denies display capture before a guest can select a source", async () => {
   const browser = fixture();
-  const first = { id: "screen:1", name: "Screen 1" };
-  const second = { id: "window:2", name: "App window" };
-  native.sources.mockResolvedValue([first, second]);
-  native.prompt.mockResolvedValue({ response: 2 });
-  expect(await browser.display({ audioRequested: true })).toEqual({
-    video: second,
-  });
-  expect(native.prompt.mock.calls[0][1].detail).toContain("video only");
-  native.prompt.mockResolvedValue({ response: 0 });
-  expect(await browser.display()).toEqual({});
-  expect(await browser.display({ userGesture: false })).toEqual({});
-});
-
-it("rejects a display choice after the initiating frame navigates", async () => {
-  const browser = fixture();
-  let answer!: (value: { response: number }) => void;
-  native.sources.mockResolvedValue([{ id: "screen:1", name: "Screen 1" }]);
-  native.prompt.mockReturnValue(
-    new Promise((resolve) => {
-      answer = resolve;
+  expect(browser.check("display-capture")).toBe(false);
+  expect(
+    await browser.request("display-capture", {
+      securityOrigin: "https://site.test",
+      mediaTypes: ["video"],
     })
-  );
-  const result = browser.display();
-  await vi.waitFor(() => expect(native.prompt).toHaveBeenCalled());
-  browser.contents.emit("did-start-navigation", {
-    isSameDocument: false,
-    frame: browser.top,
-  });
-  answer({ response: 1 });
-  expect(await result).toEqual({});
+  ).toBe(false);
+  expect(native.prompt).not.toHaveBeenCalled();
 });
 
 it("trusts only an explicitly accepted host and certificate, including initial blank pages", async () => {

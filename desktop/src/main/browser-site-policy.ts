@@ -2,7 +2,6 @@
 import { X509Certificate } from "node:crypto";
 import { BrowserExternalLinks } from "./browser-external-links";
 import {
-  desktopCapturer,
   dialog,
   systemPreferences,
   webContents,
@@ -10,7 +9,6 @@ import {
   type BrowserWindow,
   type Certificate,
   type DevicePermissionHandlerHandlerDetails,
-  type DisplayMediaRequestHandlerHandlerRequest,
   type Event,
   type FilesystemPermissionRequest,
   type HIDDevice,
@@ -139,9 +137,6 @@ export class BrowserSitePolicy {
     });
     browserSession.on("serial-port-revoked", (_event, details) => {
       this.#revokeDevice("serial", details.origin, details.port);
-    });
-    browserSession.setDisplayMediaRequestHandler((request, callback) => {
-      void this.#display(request).then(callback, () => callback({}));
     });
     // Verification is session-scoped. Unmatched certificates keep Chromium's
     // verdict (-3); only an explicit exact-host/certificate exception returns 0.
@@ -649,7 +644,10 @@ export class BrowserSitePolicy {
       )
     )
       return this.#active(contents, context.owner);
-    if (permission === "display-capture") return true; // The display handler requires an explicit source choice.
+    // Electron 45 reports both capture APIs as display-capture. Legacy
+    // requests bypass the source picker, and the permission event cannot
+    // distinguish them from modern requests.
+    if (permission === "display-capture") return false;
     let permissions: string[];
     let description: string;
     if (permission === "media") {
@@ -905,42 +903,6 @@ export class BrowserSitePolicy {
     while (this.#devices.size > 500)
       this.#devices.delete(this.#devices.values().next().value!);
     return id;
-  }
-
-  async #display(
-    request: DisplayMediaRequestHandlerHandlerRequest
-  ): Promise<Electron.Streams> {
-    const frame = request.frame;
-    const contents = frame && webContents.fromFrame(frame);
-    const context = contents ? this.#context(contents, frame) : null;
-    if (context?.owner.blockPrompt) {
-      context.owner.blockPrompt("permission");
-      return {};
-    }
-    if (
-      !context ||
-      !request.videoRequested ||
-      !request.userGesture ||
-      BrowserSitePolicy.#origin(request.securityOrigin) !== context.origin
-    )
-      return {};
-    const sources = await desktopCapturer.getSources({
-      types: ["screen", "window"],
-      thumbnailSize: { width: 0, height: 0 },
-      fetchWindowIcons: false,
-    });
-    if (!this.#current(context)) return {};
-    const id = await this.#choose(
-      context,
-      "Screen or window",
-      sources.map((source) => ({ id: source.id, label: source.name })),
-      request.audioRequested
-        ? "This chooser shares video only. System audio capture is not provided."
-        : "Only the selected screen or window will be shared."
-    );
-    if (!this.#current(context)) return {};
-    const source = sources.find((entry) => entry.id === id);
-    return source ? { video: source } : {};
   }
 
   static #certificateFingerprint(cert: Certificate): string | null {
