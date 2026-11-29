@@ -28,9 +28,9 @@
  * just owns paths and atomic I/O.
  */
 
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import { default as crypto } from "node:crypto";
+import { default as fs } from "node:fs";
+import * as path from "node:path";
 import { ProtectedRoots } from "../protected-roots";
 
 export type RegistryEntry = {

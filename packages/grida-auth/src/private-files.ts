@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
-import path from "node:path";
+import * as path from "node:path";
 import { promisify } from "node:util";
 import { isMainThread } from "node:worker_threads";
 import { AuthClient } from "./auth-client";
@@ -118,13 +118,22 @@ export namespace privateFiles {
       location(filename);
       await directory(path.dirname(filename));
       const guarded = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+      const native = process.versions.v8 === undefined;
       if (mode === "read") {
-        handle = await fs.open(filename, constants.O_RDONLY | guarded);
+        handle = await fs.open(
+          filename,
+          (native ? "r" : constants.O_RDONLY | guarded) as string
+        );
       } else {
         try {
           handle = await fs.open(
             filename,
-            constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | guarded,
+            (native
+              ? "wx"
+              : constants.O_RDWR |
+                constants.O_CREAT |
+                constants.O_EXCL |
+                guarded) as string,
             0o600
           );
         } catch (error) {
@@ -133,7 +142,10 @@ export namespace privateFiles {
             (error as NodeJS.ErrnoException).code !== "EEXIST"
           )
             throw error;
-          handle = await fs.open(filename, constants.O_RDWR | guarded);
+          handle = await fs.open(
+            filename,
+            (native ? "r+" : constants.O_RDWR | guarded) as string
+          );
         }
       }
       const stat = await handle.stat();
@@ -243,7 +255,11 @@ export namespace privateFiles {
   async function syncDirectory(directory: string) {
     const parent = await fs.open(
       directory,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      (process.versions.v8 === undefined
+        ? "r"
+        : constants.O_RDONLY |
+          constants.O_DIRECTORY |
+          constants.O_NOFOLLOW) as string
     );
     try {
       await parent.sync();

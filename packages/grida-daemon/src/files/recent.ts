@@ -24,10 +24,10 @@
  * publication. Hosts sharing a data directory must share one store owner.
  */
 
-import { constants } from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { default as fs } from "node:fs/promises";
+import * as path from "node:path";
 import { atomicWrite } from "../storage/atomic-write";
+import { openReadonly } from "../storage/open-readonly";
 
 export type RecentEntry = {
   path: string;
@@ -88,10 +88,7 @@ export class RecentStore {
 
   private async read(): Promise<string> {
     if (!this.options.privateFile) return fs.readFile(this.file_path, "utf8");
-    const file = await fs.open(
-      this.file_path,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
+    const file = await openReadonly(this.file_path, { nonblocking: true });
     try {
       const stat = await file.stat();
       if (

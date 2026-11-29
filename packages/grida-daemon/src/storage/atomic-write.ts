@@ -14,9 +14,9 @@
  * one the route handler wants to surface.
  */
 
-import crypto from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { default as crypto } from "node:crypto";
+import { default as fs } from "node:fs/promises";
+import * as path from "node:path";
 
 export type AtomicWriteOptions = {
   /** File mode for the tmp file. Defaults to `0o600` (owner-only). */

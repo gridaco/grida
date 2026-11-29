@@ -1,6 +1,6 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — native credential trees never become file grants.
 import { lstatSync, realpathSync } from "node:fs";
-import path from "node:path";
+import * as path from "node:path";
 import { containsPath } from "./path-contains";
 
 /** Node-only topology gate for fixed native roots, including not-yet-created paths. */

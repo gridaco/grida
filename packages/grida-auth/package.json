@@ -14,6 +14,7 @@
   "types": "./dist/index.d.cts",
   "exports": {
     ".": {
+      "scriptc": "./src/index.ts",
       "import": {
         "types": "./dist/index.d.mts",
         "default": "./dist/index.mjs"
@@ -24,6 +25,7 @@
       }
     },
     "./node": {
+      "scriptc": "./src/node.ts",
       "import": {
         "types": "./dist/node.d.mts",
         "default": "./dist/node.mjs"
@@ -34,6 +36,7 @@
       }
     },
     "./providers": {
+      "scriptc": "./src/providers.ts",
       "import": {
         "types": "./dist/providers.d.mts",
         "default": "./dist/providers.mjs"
@@ -60,5 +63,8 @@
   },
   "optionalDependencies": {
     "@github/keytar": "7.10.6"
+  },
+  "scriptc": {
+    "source": true
   }
 }

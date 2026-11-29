@@ -28,10 +28,10 @@
  * marker.
  */
 
-import fs from "node:fs/promises";
-import os from "node:os";
+import { default as fs } from "node:fs/promises";
+import { default as os } from "node:os";
 import { atomicWrite } from "../storage/atomic-write";
-import path from "node:path";
+import * as path from "node:path";
 import type { FileRegistry } from "./registry";
 import { SvgDocumentRead } from "./svg-document";
 

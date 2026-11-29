@@ -1,5 +1,5 @@
 // GRIDA-SEC-014 — one private TOML authority, atomic mutations, irreversible import fence.
-import path from "node:path";
+import * as path from "node:path";
 import { lstat } from "node:fs/promises";
 import { types } from "node:util";
 import { isMainThread } from "node:worker_threads";
@@ -7,6 +7,16 @@ import { parse, stringify } from "smol-toml";
 import { AuthClient } from "./auth-client";
 import { privateFiles } from "./private-files";
 import { ProfileLock } from "./profile-lock";
+
+/** Provider credential custody failure. */
+class ProviderCredentialStoreFailure extends Error {
+  readonly code: ProviderCredentialStore.FailureCode;
+  constructor(code: ProviderCredentialStore.FailureCode) {
+    super(`Grida provider credentials failed (${code})`);
+    this.name = "ProviderCredentialStore.Failure";
+    this.code = code;
+  }
+}
 
 /** Node 24+, local macOS/Linux filesystems, main thread only. Construction is I/O-free. */
 export class ProviderCredentialStore {
@@ -283,14 +293,8 @@ export namespace ProviderCredentialStore {
     | "migration_pending"
     | "unsupported_platform";
 
-  export class Failure extends Error {
-    readonly code: FailureCode;
-    constructor(code: FailureCode) {
-      super(`Grida provider credentials failed (${code})`);
-      this.name = "ProviderCredentialStore.Failure";
-      this.code = code;
-    }
-  }
+  export const Failure = ProviderCredentialStoreFailure;
+  export type Failure = ProviderCredentialStoreFailure;
 }
 
 /** Internal schema and bounds; never a public credential inspection surface. */

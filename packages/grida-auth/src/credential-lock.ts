@@ -1,8 +1,18 @@
 // GRIDA-SEC-014 — native credential writers share crash-released private exclusion.
-import path from "node:path";
+import * as path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { AuthClient } from "./auth-client";
 import { ProfileLock } from "./profile-lock";
+
+/** Native credential-file writer exclusion failure. */
+class CredentialLockFailure extends Error {
+  readonly code: CredentialLock.FailureCode;
+  constructor(code: CredentialLock.FailureCode) {
+    super(`Grida credential lock failed (${code})`);
+    this.name = "CredentialLock.Failure";
+    this.code = code;
+  }
+}
 
 /** Native credential-file writer exclusion. It neither reads nor writes credentials. */
 export class CredentialLock {
@@ -67,12 +77,6 @@ export namespace CredentialLock {
     | "unsupported_platform"
     | "busy"
     | "storage_failed";
-  export class Failure extends Error {
-    readonly code: FailureCode;
-    constructor(code: FailureCode) {
-      super(`Grida credential lock failed (${code})`);
-      this.name = "CredentialLock.Failure";
-      this.code = code;
-    }
-  }
+  export const Failure = CredentialLockFailure;
+  export type Failure = CredentialLockFailure;
 }

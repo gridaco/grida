@@ -325,7 +325,8 @@ export class DaemonServer {
     } catch (err) {
       // If response wrapping itself failed after locking the original body,
       // release that body before removing the lifecycle record.
-      await active.cancel_response?.(err).catch(() => {});
+      const cancelResponse = active.cancel_response;
+      if (cancelResponse) await cancelResponse(err).catch(() => {});
       finish();
       throw err;
     }
@@ -374,7 +375,7 @@ export class DaemonServer {
     // every resource it created is included in this same cleanup pass. New
     // fetches are already refused because the lifecycle is `stopping`.
     try {
-      await pendingStart;
+      if (pendingStart) await pendingStart;
     } catch {
       // A failed start performs its own partial cleanup. Shutdown still
       // completes and permanently closes this lifecycle instance.
@@ -386,9 +387,12 @@ export class DaemonServer {
         server.close(() => resolve());
         // Force idle keep-alive sockets closed so `close()` fires its
         // callback promptly instead of waiting out their timeouts.
-        (
-          server as unknown as { closeAllConnections?: () => void }
-        ).closeAllConnections?.();
+        const closeAllConnections = (
+          server as unknown as Record<string, unknown>
+        )["closeAllConnections"];
+        if (typeof closeAllConnections === "function") {
+          closeAllConnections.call(server);
+        }
       });
       this.server = null;
     }
@@ -431,7 +435,11 @@ export class DaemonServer {
     const reason = new DOMException("DaemonServer stopped", "AbortError");
     for (const request of active) request.abort_controller.abort(reason);
     await Promise.allSettled(
-      active.map((request) => request.cancel_response?.(reason))
+      active.map((request) =>
+        request.cancel_response
+          ? request.cancel_response(reason)
+          : Promise.resolve()
+      )
     );
     await Promise.all(active.map((request) => request.settled));
   }

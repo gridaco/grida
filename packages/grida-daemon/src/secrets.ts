@@ -3,8 +3,8 @@
  * Raw keys stay in the native host. No renderer or HTTP secret-read operation.
  * Account logout and ChatGPT OAuth remain separate from this provider file.
  */
-import fs from "node:fs/promises";
-import path from "node:path";
+import { default as fs } from "node:fs/promises";
+import * as path from "node:path";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type { AuthStore } from "./auth/file";
 

@@ -13,10 +13,10 @@
  * one damaged item cannot make the rest of the library unavailable.
  */
 
-import crypto from "node:crypto";
-import fs from "node:fs/promises";
-import { constants as fsConstants, type Dirent, type Stats } from "node:fs";
-import path from "node:path";
+import { default as crypto } from "node:crypto";
+import { default as fs } from "node:fs/promises";
+import type { Dirent, Stats } from "node:fs";
+import * as path from "node:path";
 import type {
   MediaItem,
   MediaListOptions,
@@ -25,6 +25,7 @@ import type {
 } from "./protocol/resources";
 import { containsPath } from "./path-contains";
 import { atomicWrite } from "./storage/atomic-write";
+import { openReadonly } from "./storage/open-readonly";
 
 type StoredMediaItem = MediaItem & { version: 1 };
 
@@ -442,10 +443,7 @@ function parseStoredItem(raw: string, expectedId: string): MediaItem {
 }
 
 async function openRegularFile(filePath: string, maxBytes: number) {
-  const handle = await fs.open(
-    filePath,
-    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
-  );
+  const handle = await openReadonly(filePath);
   try {
     const stat: Stats = await handle.stat();
     if (!stat.isFile() || stat.size > maxBytes) {
