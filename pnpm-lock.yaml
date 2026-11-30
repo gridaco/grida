@@ -1491,8 +1491,8 @@ importers:
         specifier: workspace:*
         version: link:../grida-auth
       '@hono/node-server':
-        specifier: 1.19.9
-        version: 1.19.9(hono@4.11.8)
+        specifier: 2.1.11
+        version: 2.1.11(hono@4.11.8)
       hono:
         specifier: 4.11.8
         version: 4.11.8
@@ -4046,6 +4046,12 @@ packages:
     engines: {node: '>=18.14.1'}
     peerDependencies:
       hono: ^4
+
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      hono: ^4 || ^5.0.0-0
 
   '@hookform/resolvers@5.2.2':
     resolution: {integrity: sha512-A/IxlMLShx3KjV/HeTcTfaMxdwy690+L/ZADoeaTltLx+CVuzkeVIPuybK3jrRfw7YZnmdKsVVHAlEPIAEUNlA==}
@@ -19694,13 +19700,13 @@ snapshots:
     dependencies:
       '@hapi/hoek': 9.3.0
 
-  '@hono/node-server@1.19.9(hono@4.11.8)':
-    dependencies:
-      hono: 4.11.8
-
   '@hono/node-server@1.19.9(hono@4.12.23)':
     dependencies:
       hono: 4.12.23
+
+  '@hono/node-server@2.1.11(hono@4.11.8)':
+    dependencies:
+      hono: 4.11.8
 
   '@hookform/resolvers@5.2.2(react-hook-form@7.71.1(react@19.2.5))':
     dependencies:
