@@ -2,6 +2,7 @@
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readExactFileBytes } from "../storage/exact-file-read";
 
 /** Source-byte admission for SVG documents, including embedded images. */
 export namespace SvgDocumentRead {
@@ -43,25 +44,14 @@ export namespace SvgDocumentRead {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new NotFile("The SVG document is not a file.");
       checkSize(filename, stat.size);
-      const bytes = Buffer.alloc(stat.size);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesRead } = await handle.read(
-          bytes,
-          offset,
-          bytes.length - offset,
-          offset
-        );
-        if (!bytesRead) break;
-        offset += bytesRead;
-      }
+      const bytes = await readExactFileBytes(
+        handle,
+        stat.size,
+        () => new Error("The SVG document changed while it was being read.")
+      );
       const current = await handle.stat();
       checkSize(filename, current.size);
-      if (
-        offset !== bytes.length ||
-        current.size !== stat.size ||
-        current.mtimeMs !== stat.mtimeMs
-      )
+      if (current.size !== stat.size || current.mtimeMs !== stat.mtimeMs)
         throw new Error("The SVG document changed while it was being read.");
       return { bytes, mtime: current.mtimeMs };
     } finally {
