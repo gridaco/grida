@@ -17,7 +17,7 @@ covered_by:
 
 ## Behavior
 
-When the hosted editor requires a newer Desktop version, the bundled
+When the hosted support policy requires a newer Desktop version, the bundled
 update window shows the check and automatic download on macOS and Windows.
 The installer becomes available if the update runs long. When a compatible
 download finishes, the primary action restarts the app to install it. On Linux
@@ -26,7 +26,8 @@ the primary action opens the release page for the required version.
 ## Steps
 
 1. On macOS or Windows, launch an installed, packaged build with this
-   updater against a hosted editor that advertises a newer version line.
+   updater against a support policy whose minimum is a newer patch on the
+   same release line.
    Use an update feed with a compatible packaged release and a slow
    connection so the download stage remains visible.
 2. Confirm the local window shows **Checking for updates…** and then
@@ -37,10 +38,10 @@ the primary action opens the release page for the required version.
    the download running past 10 minutes and confirm the bar disappears
    and **Download installer** becomes the primary action. Let the download
    finish. Choose **Restart to update** and confirm the installed version
-   can open the hosted editor.
+   can open the bundled workstation.
 4. Repeat the check with the update feed unavailable. Confirm the window
    explains the failure and shows **Retry** and **Download installer**.
    Restore the feed and retry from the same window.
-5. On Linux, launch a build with the same version skew and choose
+5. On Linux, launch a build below the same support floor and choose
    **Download installer**. Confirm the release page opens with the
    packages for the required version.

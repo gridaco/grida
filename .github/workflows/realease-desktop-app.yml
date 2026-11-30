@@ -110,11 +110,8 @@ jobs:
         shell: bash
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm turbo run build \
-            --filter=@grida/desktop-bridge \
-            --filter=@grida/ai-host \
-            --filter=@grida/daemon \
-            --filter=@grida/home
+          pnpm --dir desktop run build:linked-packages
+          pnpm --dir desktop run build:renderer-packages
 
       - name: Build locked native agent artifacts
         # Cargo and its dependencies run before importing signing credentials.

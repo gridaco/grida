@@ -37,6 +37,7 @@ describe("ipc_admission", () => {
   });
   it("gives sign-in only browser launch and read-only title-bar state", () => {
     expect(allowedFor("sign-in", "/desktop/auth/sign-in")).toEqual([
+      IPC_CHANNELS.ACCOUNT_START_SIGN_IN,
       IPC_CHANNELS.WINDOW_NAVIGATION_STATE,
       IPC_CHANNELS.SHELL_OPEN_EXTERNAL,
     ]);
@@ -59,9 +60,8 @@ describe("ipc_admission", () => {
     ]);
   });
 
-  it("never gives onboarding the daemon bearer credential or a generic dialog", () => {
+  it("never gives onboarding a generic dialog", () => {
     const allowed = allowedFor("onboarding", "/desktop/onboarding");
-    expect(allowed).not.toContain(IPC_CHANNELS.AGENT_SERVER_INFO);
     expect(allowed).not.toContain(IPC_CHANNELS.DIALOG_OPEN);
   });
 
@@ -84,12 +84,45 @@ describe("ipc_admission", () => {
           !channel.startsWith("grida:chat-catalog:") &&
           !nativeChat.includes(channel) &&
           !nativeExternal.includes(channel) &&
+          channel !== IPC_CHANNELS.WINDOW_OPEN_TOOLS &&
+          channel !== IPC_CHANNELS.ACCOUNT_OPEN &&
+          channel !== IPC_CHANNELS.ACCOUNT_START_SIGN_IN &&
+          channel !== IPC_CHANNELS.ACCOUNT_PROFILE &&
+          channel !== IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY &&
+          channel !== IPC_CHANNELS.LIBRARY_PAGE &&
+          channel !== IPC_CHANNELS.LIBRARY_ATTACHMENT &&
+          channel !== IPC_CHANNELS.SERVICE_SET_KEY &&
+          channel !== IPC_CHANNELS.SERVICE_DELETE_KEY &&
+          channel !== IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION &&
           channel !== IPC_CHANNELS.WORKSPACE_SEARCH_PATHS &&
           !workbenchPublication.includes(channel) &&
           !channel.startsWith("grida:welcome:chat-") &&
           !(documentFiles as readonly IpcChannel[]).includes(channel)
       )
     );
+  });
+
+  it("opens hosted organization setup only from authenticated Tools", () => {
+    const channel = IPC_CHANNELS.ACCOUNT_OPEN_ORGANIZATION_SETUP;
+    expect(allowedFor("main", "/desktop/tools")).toContain(channel);
+    expect(allowedFor("main", "/desktop/welcome")).not.toContain(channel);
+    expect(allowedFor("main", "/desktop/settings")).not.toContain(channel);
+    expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
+      channel
+    );
+  });
+
+  it("scopes bundled sidecar secret writes and media generation to their product routes", () => {
+    const settings = allowedFor("main", "/desktop/settings");
+    const tools = allowedFor("main", "/desktop/tools");
+    const workbench = allowedFor("main", "/desktop/workspace");
+    expect(settings).toContain(IPC_CHANNELS.SERVICE_SET_KEY);
+    expect(settings).toContain(IPC_CHANNELS.SERVICE_DELETE_KEY);
+    expect(settings).not.toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
+    expect(tools).toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
+    expect(tools).not.toContain(IPC_CHANNELS.SERVICE_SET_KEY);
+    expect(workbench).not.toContain(IPC_CHANNELS.SERVICE_SET_KEY);
+    expect(workbench).not.toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
   });
 
   it("admits workspace path search only from main composer routes", () => {

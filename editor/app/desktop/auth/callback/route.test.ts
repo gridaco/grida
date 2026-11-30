@@ -1,130 +1,80 @@
-/**
- * GRIDA-SEC-005 — desktop PKCE exchange route.
- *
- * Pins: the exchange is the only session-creating step, failures always
- * land back on the desktop sign-in page (never outside `/desktop/*`), and
- * GoTrue error params forwarded by the protocol router survive as
- * `auth_error`.
- */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const exchangeCodeForSession =
-  vi.fn<
-    (
-      code: string
-    ) => Promise<{ error: { code?: string; message?: string } | null }>
-  >();
+const exchange = vi.hoisted(() =>
+  vi.fn<(code: string) => Promise<{ error: { status?: number } | null }>>()
+);
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ auth: { exchangeCodeForSession } }),
+  createClient: () => ({ auth: { exchangeCodeForSession: exchange } }),
 }));
 
-import { GET } from "./route";
+import { POST } from "./route";
 
-const ORIGIN = "https://grida.test";
-
-function request(pathAndQuery: string, cookie?: string): NextRequest {
-  return new NextRequest(`${ORIGIN}${pathAndQuery}`, {
-    headers: cookie ? { cookie } : undefined,
+function request(
+  code: unknown = "local-code",
+  overrides: Record<string, string> = {}
+) {
+  return new Request("https://grida.test/desktop/auth/callback", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+    headers: {
+      "content-type": "application/json",
+      "sec-grida-desktop-account-session": "exchange-code",
+      "sec-fetch-site": "none",
+      "sec-fetch-mode": "no-cors",
+      "sec-fetch-dest": "empty",
+      ...overrides,
+    },
   });
-}
-
-function redirectTarget(response: Response): URL {
-  expect(response.status).toBeGreaterThanOrEqual(300);
-  expect(response.status).toBeLessThan(400);
-  return new URL(response.headers.get("location")!);
 }
 
 beforeEach(() => {
-  exchangeCodeForSession.mockReset();
+  exchange.mockReset();
+  exchange.mockResolvedValue({ error: null });
 });
 
-describe("GET /desktop/auth/callback", () => {
-  it("sends marked native-entry callbacks to the fixed completion surface", async () => {
-    exchangeCodeForSession.mockResolvedValue({ error: null });
-    const target = redirectTarget(
-      await GET(request("/desktop/auth/callback?code=abc&native_entry=1"))
-    );
-    expect(exchangeCodeForSession).toHaveBeenCalledWith("abc");
-    expect(target.origin).toBe(ORIGIN);
-    expect(target.pathname).toBe("/desktop/auth/complete");
+describe("POST /desktop/auth/callback", () => {
+  it("exchanges the code without a redirect or renderer document", async () => {
+    const response = await POST(request());
+    expect(response.status).toBe(204);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(exchange).toHaveBeenCalledExactlyOnceWith("local-code");
   });
 
-  it("preserves the Desktop 0.0.13 welcome handoff for unmarked callbacks", async () => {
-    exchangeCodeForSession.mockResolvedValue({ error: null });
-    const target = redirectTarget(
-      await GET(request("/desktop/auth/callback?code=legacy"))
-    );
-    expect(exchangeCodeForSession).toHaveBeenCalledWith("legacy");
-    expect(target.pathname).toBe("/desktop/welcome");
-  });
-
-  it("ignores legacy cookies and callback continuation input", async () => {
-    exchangeCodeForSession.mockResolvedValue({ error: null });
-    const target = redirectTarget(
-      await GET(
-        request(
-          "/desktop/auth/callback?code=abc&native_entry=1&flow=https%3A%2F%2Fevil.test",
-          "grida.desktop.auth.flow=onboarding"
-        )
-      )
-    );
-    expect(target.pathname).toBe("/desktop/auth/complete");
-  });
-
-  it("treats malformed native-entry markers as legacy provenance", async () => {
-    exchangeCodeForSession.mockResolvedValue({ error: null });
-    for (const query of [
-      "native_entry=0",
-      "native_entry=1&native_entry=1",
-      "native_entry=attacker&native_entry=1",
-    ]) {
-      const target = redirectTarget(
-        await GET(request(`/desktop/auth/callback?code=abc&${query}`))
-      );
-      expect(target.pathname).toBe("/desktop/welcome");
+  it.each([
+    ["sec-grida-desktop-account-session", ""],
+    ["origin", "https://grida.test"],
+    ["sec-fetch-site", "same-origin"],
+    ["sec-fetch-mode", "navigate"],
+    ["sec-fetch-dest", "document"],
+  ])(
+    "refuses a request with invalid native intent header %s",
+    async (key, value) => {
+      const response = await POST(request("local-code", { [key]: value }));
+      expect(response.status).toBe(403);
+      expect(exchange).not.toHaveBeenCalled();
     }
-  });
+  );
 
-  it("redirects to sign-in with auth_error when the exchange fails", async () => {
-    exchangeCodeForSession.mockResolvedValue({
-      error: { code: "flow_state_expired", message: "expired" },
-    });
-    const target = redirectTarget(
-      await GET(request("/desktop/auth/callback?code=stale"))
-    );
-    expect(target.pathname).toBe("/desktop/auth/sign-in");
-    expect(target.searchParams.get("auth_error")).toBe("flow_state_expired");
-  });
-
-  it("rejects a missing code without touching the auth API", async () => {
-    const target = redirectTarget(await GET(request("/desktop/auth/callback")));
-    expect(exchangeCodeForSession).not.toHaveBeenCalled();
-    expect(target.pathname).toBe("/desktop/auth/sign-in");
-    expect(target.searchParams.get("auth_error")).toBe("missing_code");
-  });
-
-  it("surfaces GoTrue error params forwarded by the protocol router", async () => {
-    const target = redirectTarget(
-      await GET(
-        request(
-          "/desktop/auth/callback?error=access_denied&error_code=otp_expired"
-        )
-      )
-    );
-    expect(exchangeCodeForSession).not.toHaveBeenCalled();
-    expect(target.searchParams.get("auth_error")).toBe("otp_expired");
-  });
-
-  it("never redirects outside /desktop/*", async () => {
-    exchangeCodeForSession.mockResolvedValue({ error: { code: "x" } });
-    for (const path of [
-      "/desktop/auth/callback",
-      "/desktop/auth/callback?code=a",
-      "/desktop/auth/callback?error=denied",
-    ]) {
-      const target = redirectTarget(await GET(request(path)));
-      expect(target.pathname.startsWith("/desktop/")).toBe(true);
+  it.each(["", null, 3, "x".repeat(2049)])(
+    "refuses invalid codes",
+    async (code) => {
+      expect((await POST(request(code))).status).toBe(400);
+      expect(exchange).not.toHaveBeenCalled();
     }
-  });
+  );
+
+  it.each([
+    [400, 400],
+    [429, 503],
+    [502, 503],
+  ])(
+    "distinguishes rejected codes from an unavailable provider for %s",
+    async (status, expected) => {
+      exchange.mockResolvedValue({ error: { status } });
+      const response = await POST(request());
+      expect(response.status).toBe(expected);
+      expect(response.headers.get("location")).toBeNull();
+    }
+  );
 });

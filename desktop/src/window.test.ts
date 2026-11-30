@@ -10,6 +10,13 @@ import type { App, BrowserWindowConstructorOptions } from "electron";
 const desktopLaunch = vi.hoisted(() => ({
   nativeChat: "disabled" as "disabled" | "ordinary",
 }));
+const { fromPartition, bundledSession } = vi.hoisted(() => {
+  const bundledSession = {};
+  return {
+    bundledSession,
+    fromPartition: vi.fn<(partition: string) => object>(() => bundledSession),
+  };
+});
 
 const { browserWindowInstances, loadURL, showErrorBox } = vi.hoisted(() => ({
   browserWindowInstances: [] as Array<{
@@ -60,6 +67,7 @@ vi.mock("electron", () => ({
       workArea: { x: 0, y: 0, width: 1728, height: 1117 },
     })),
   },
+  session: { fromPartition },
   dialog: { showErrorBox },
   shell: { openExternal: vi.fn<(url: string) => Promise<void>>() },
 }));
@@ -82,6 +90,23 @@ import {
 } from "./window";
 
 const BASE = "https://grida.co";
+
+it("selects the dedicated partition for the bundled renderer", () => {
+  const baseUrl = "grida-app://desktop";
+  const window = create_desktop_window({ base_url: baseUrl });
+  expect(window.loadURL).toHaveBeenCalledExactlyOnceWith(
+    `${baseUrl}/desktop/welcome`
+  );
+  expect(fromPartition).toHaveBeenCalledWith("persist:grida-desktop-renderer");
+  expect(browserWindowInstances.at(-1)?.options.webPreferences?.session).toBe(
+    bundledSession
+  );
+  expect(isAllowedNavigation(baseUrl, `${baseUrl}/desktop/file`)).toBe(true);
+  expect(isAllowedNavigation(baseUrl, `${baseUrl}/assets/index.js`)).toBe(
+    false
+  );
+  expect(isAllowedNavigation(baseUrl, `${BASE}/desktop/welcome`)).toBe(false);
+});
 
 it("loads the LLM Providers hash when opening a new Settings window", () => {
   const app = { getVersion: () => "1.0.0" } as App;

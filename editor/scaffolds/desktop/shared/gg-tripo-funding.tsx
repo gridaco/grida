@@ -2,6 +2,7 @@
 // GRIDA-GG: desktop — visible, explicit choice between org credits and BYOK.
 import { useId } from "react";
 import Link from "next/link";
+import { toast } from "sonner";
 import { Label } from "@app/ui/components/label";
 import {
   Select,
@@ -11,6 +12,7 @@ import {
   SelectValue,
 } from "@app/ui/components/select";
 import type { GridaGatewayTripo } from "@/lib/desktop/gg-tripo";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 
 export function TripoFunding({
   value,
@@ -56,6 +58,23 @@ export function TripoConnection({
   connection: GridaGatewayTripo.Connection;
   onRefresh: () => void;
 }) {
+  const openOrganizationSetup =
+    getDesktopBridge()?.account?.open_organization_setup;
+  if (connection.openOrganizationSetup && openOrganizationSetup) {
+    return (
+      <button
+        type="button"
+        className="text-left underline underline-offset-4"
+        onClick={() => {
+          void openOrganizationSetup().catch(() =>
+            toast.error("Couldn't open organization setup.")
+          );
+        }}
+      >
+        {connection.label}
+      </button>
+    );
+  }
   return connection.href ? (
     <Link href={connection.href} className="underline underline-offset-4">
       {connection.label}

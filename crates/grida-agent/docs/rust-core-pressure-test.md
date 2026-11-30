@@ -261,7 +261,7 @@ accelerated speed still reaches the provider with the retired setting present
 and hosted search turned off. They also check that older restrictive search
 settings grant no search. Credential-owner fixtures cover opting out during a
 token refresh and replacing the account during the final preference read.
-The [Personalization settings interaction](../../../editor/app/desktop/settings/_components/personalization-settings.browser.tsx)
+The [Personalization settings interaction](../../../editor/scaffolds/desktop/settings/personalization-settings.browser.tsx)
 covers both switches and preference changes that arrive
 while an older read is pending.
 The [Responses adapter fixtures](../../agent-kit-providers/tests/responses.rs) cover

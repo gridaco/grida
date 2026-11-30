@@ -12,6 +12,7 @@ const NATIVE_ACCOUNT_SESSION_HEADER =
   "sec-grida-desktop-account-session" as const;
 const NATIVE_SIGN_OUT_INTENT = "sign-out" as const;
 const NATIVE_MINT_AI_INTENT = "mint-ai" as const;
+const NATIVE_AUTH_EXCHANGE_INTENT = "exchange-code" as const;
 const GATEWAY_MINT_TIMEOUT_MS = 10_000;
 const GATEWAY_GRANT_MAX_BYTES = 24 * 1024;
 const GATEWAY_GRANT_MAX_LIFETIME_MS = 16 * 60_000;
@@ -21,24 +22,30 @@ export type DesktopGatewayGrant = Readonly<{
   expiresAt: number;
   subject: string;
   organizationId: number;
+  organizationName?: string;
   isCurrent: () => boolean;
 }>;
 
 /** Fixed-route scoped access failed; contains no server or credential details. */
 export class DesktopGatewayGrantUnavailable extends Error {
-  constructor() {
+  constructor(
+    readonly kind: "signed_out" | "no_organization" | "error" = "error"
+  ) {
     super("gateway_grant_unavailable");
     this.name = "DesktopGatewayGrantUnavailable";
   }
 }
 
 export class DesktopAccountSession {
+  private readonly startUrl: URL;
+  private readonly callbackUrl: URL;
   private readonly meUrl: string;
   private readonly signOutUrl: string;
   private readonly gatewayMintUrl: string;
   private gatewayGeneration = 0;
   private gatewaySubject: string | undefined;
   private signingOut = false;
+  private verifiedSubject: string | undefined;
 
   constructor(
     private readonly deps: {
@@ -47,9 +54,84 @@ export class DesktopAccountSession {
     }
   ) {
     const origin = editorOrigin(deps.base_url);
+    this.startUrl = new URL("/desktop/auth/start", origin);
+    this.callbackUrl = new URL("/desktop/auth/callback", origin);
     this.meUrl = new URL("/desktop/auth/me", origin).toString();
     this.signOutUrl = new URL("/desktop/auth/sign-out", origin).toString();
     this.gatewayMintUrl = new URL("/desktop/auth/token", origin).toString();
+  }
+
+  currentSubject(): string | undefined {
+    return this.verifiedSubject;
+  }
+
+  async signInUrl(): Promise<string> {
+    try {
+      const response = await this.deps.fetch(this.startUrl.href, {
+        ...requestInit("POST"),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.redirected || !response.ok) {
+        await discard(response);
+        throw new Error();
+      }
+      const payload: unknown = await response.json();
+      if (!isRecord(payload) || typeof payload.url !== "string")
+        throw new Error();
+      const url = new URL(payload.url);
+      const challenge = url.searchParams.get("challenge");
+      if (
+        url.origin !== this.startUrl.origin ||
+        url.pathname !== "/desktop-auth" ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        url.searchParams.size !== 1 ||
+        !challenge ||
+        !/^[A-Za-z0-9_-]{20,128}$/.test(challenge)
+      )
+        throw new Error();
+      return url.href;
+    } catch {
+      throw new Error("Could not start Grida sign-in");
+    }
+  }
+
+  /** Redeem the browser's PKCE code using Chromium's existing cookie jar. */
+  async exchange(callbackUrl: string): Promise<void> {
+    const url = URL.parse(callbackUrl);
+    if (
+      !url ||
+      url.origin !== this.callbackUrl.origin ||
+      url.pathname !== this.callbackUrl.pathname ||
+      url.username ||
+      url.password ||
+      url.hash
+    )
+      throw new Error("Invalid Grida sign-in callback");
+    const code = url.searchParams.get("code");
+    if (!code) return;
+    try {
+      const request = requestInit("POST", NATIVE_AUTH_EXCHANGE_INTENT);
+      const headers = new Headers(request.headers);
+      headers.set("content-type", "application/json");
+      const response = await this.deps.fetch(this.callbackUrl.href, {
+        ...request,
+        headers,
+        body: JSON.stringify({ code }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      await discard(response);
+      // A missing, expired or replayed code is a signed-out result unless
+      // a separate account probe already finds a valid session.
+      if (
+        response.redirected ||
+        (response.status !== 204 && response.status !== 400)
+      )
+        throw new Error();
+    } catch {
+      throw new Error("Could not complete Grida sign-in");
+    }
   }
 
   /**
@@ -80,6 +162,7 @@ export class DesktopAccountSession {
       return "unavailable";
     }
     const state = accountState(payload);
+    if (state !== "unavailable") this.verifiedSubject = accountSubject(payload);
     if (
       state === "signed-out" ||
       (state === "signed-in" &&
@@ -116,6 +199,7 @@ export class DesktopAccountSession {
       );
       await discard(response);
       if (response.redirected || !response.ok) throw signOutError();
+      this.verifiedSubject = undefined;
     } catch {
       throw signOutError();
     } finally {
@@ -144,6 +228,7 @@ export class DesktopAccountSession {
       ? AbortSignal.any([timeout, cancellation])
       : timeout;
     let grant: Omit<DesktopGatewayGrant, "isCurrent"> | undefined;
+    let failure: DesktopGatewayGrantUnavailable["kind"] = "error";
     try {
       signal.throwIfAborted();
       const request = requestInit("POST", NATIVE_MINT_AI_INTENT);
@@ -157,16 +242,28 @@ export class DesktopAccountSession {
         ...request,
         signal,
       });
-      if (response.redirected || !response.ok) await discard(response);
-      else grant = gatewayGrant(await readGrant(response), organizationId);
+      if (response.redirected || !response.ok) {
+        if (!response.redirected && response.status === 401)
+          failure = "signed_out";
+        if (!response.redirected && response.status === 409)
+          failure = "no_organization";
+        await discard(response);
+      } else {
+        grant = gatewayGrant(await readGrant(response), organizationId);
+      }
     } catch {
       // HTTP and decode errors can carry credential material.
     }
     if (
-      !grant ||
       signal.aborted ||
       this.signingOut ||
       generation !== this.gatewayGeneration
+    )
+      throw new DesktopGatewayGrantUnavailable();
+    if (!grant) throw new DesktopGatewayGrantUnavailable(failure);
+    if (
+      this.verifiedSubject !== undefined &&
+      this.verifiedSubject !== grant.subject
     )
       throw new DesktopGatewayGrantUnavailable();
     if (
@@ -208,7 +305,10 @@ function editorOrigin(baseUrl: string): URL {
 
 function requestInit(
   method: "GET" | "POST",
-  intent?: typeof NATIVE_SIGN_OUT_INTENT | typeof NATIVE_MINT_AI_INTENT
+  intent?:
+    | typeof NATIVE_SIGN_OUT_INTENT
+    | typeof NATIVE_MINT_AI_INTENT
+    | typeof NATIVE_AUTH_EXCHANGE_INTENT
 ): RequestInit {
   return {
     method,
@@ -298,6 +398,10 @@ function gatewayGrant(
     expiresAt,
     subject: account_subject,
     organizationId,
+    ...(typeof value.organization.name === "string" &&
+      value.organization.name.length <= 256 && {
+        organizationName: value.organization.name,
+      }),
   };
 }
 

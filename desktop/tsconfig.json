@@ -7,10 +7,18 @@
     "esModuleInterop": true,
     "noImplicitAny": true,
     "sourceMap": true,
+    "rootDir": "..",
     "outDir": "dist",
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": ["../editor/*"],
+      "@app/ui/components/*": ["../packages/ui/src/components/*.tsx"],
+      "next/*": ["../editor/node_modules/next/*"],
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"]
+    }
   },
   "include": ["**/*", "../extensions/*/web-preview.ts"]
 }

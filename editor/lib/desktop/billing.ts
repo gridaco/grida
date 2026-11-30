@@ -3,16 +3,9 @@
  * Desktop AI-credits summary — server-only seam for the same-origin
  * `/desktop/billing/summary` route.
  *
- * Lives in `@/lib/desktop` because `app/desktop/**` is lint-barred from
- * `@/lib/billing/**` (GRIDA-SEC-004 renderer boundary) — including type
- * imports — but not from `@/lib/desktop`. Server-side precedent: `csp.ts`;
- * rationale precedent: `auth-deeplink.ts`. The renderer may import the
- * TYPES from this module; the `server-only` guard breaks the build if a
- * value import ever reaches client code.
- *
  * This display read never provisions a credit account, and it exposes no
- * service implementation fields. The desktop card is thin by design; every control
- * delegates to the web billing page (`manage_path`).
+ * service implementation fields. Desktop consumes the display contract from
+ * `@grida/desktop-bridge`.
  */
 import "server-only";
 
@@ -21,45 +14,8 @@ import {
   platformBilling,
   BillingConsumerError,
 } from "@/lib/platform/billing-consumer";
-import type { PlanId } from "@/lib/billing/plans";
 import { createClient } from "@/lib/supabase/server";
-
-export type { PlanId } from "@/lib/billing/plans";
-
-/**
- * Plan identifier presented by Desktop. Custom agreements overlay the
- * commercial plan; Team remains readable only for historical subscriptions.
- */
-export type DesktopPlanId = PlanId | "custom";
-
-export type DesktopBillingCredits = {
-  /** `null` means unprovisioned or unobserved — render "—", never "$0.00". */
-  balance_cents: number | null;
-  /** Cached display eligibility; each paid execution needs fresh admission. */
-  entitled: boolean;
-  blocked_reason: "no_balance" | "below_floor" | "not_provisioned" | null;
-  /** Cache timestamp of the balance shown (post-refresh when it succeeded). */
-  as_of: string | null;
-};
-
-export type DesktopBillingSummary =
-  | { state: "no_organization" }
-  | {
-      state: "ready";
-      organization: { id: number; name: string; display_name: string };
-      plan: DesktopPlanId;
-      credits: DesktopBillingCredits;
-      /** Web billing page for the org — built from the slug `name`. */
-      manage_path: string;
-    };
-
-/**
- * Wire shape of `GET /desktop/billing/summary` — the route adds the
- * signed-out discriminant (auth is the route's concern, not the seam's).
- */
-export type DesktopBillingSummaryResponse =
-  | { state: "signed_out" }
-  | DesktopBillingSummary;
+import type { DesktopBillingSummary } from "@grida/desktop-bridge";
 
 /**
  * Ceiling on the best-effort live balance sync. Keeps the settings page

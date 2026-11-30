@@ -10,6 +10,7 @@ import {
   getDesktopBridge,
   getDesktopBridgeStatus,
   modelGeneration,
+  nav,
   providers,
   rigging,
   secrets,
@@ -34,6 +35,60 @@ afterEach(() => {
 });
 
 describe("desktop bridge client contract", () => {
+  it("opens the native Tools window through the optional host action", async () => {
+    const open = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    installBridge({
+      grida: {
+        protocol: DESKTOP_BRIDGE_PROTOCOL,
+        window: { open_tools: open },
+      },
+    });
+
+    await app.openTools();
+    expect(open).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("publishes workspace history changes after synchronous listeners and stops on cleanup", async () => {
+    const state = { can_go_back: false, can_go_forward: false };
+    const history = Object.assign(new EventTarget(), {
+      currentEntry: null,
+      entries: () => [],
+    });
+    const unsubscribe = vi.fn<() => void>();
+    installBridge({
+      navigation: history,
+      location: { origin: "https://grida.co" },
+      grida: {
+        protocol: DESKTOP_BRIDGE_PROTOCOL,
+        window: {
+          navigation: {
+            state: async () => state,
+            subscribe: () => unsubscribe,
+          },
+        },
+      },
+    });
+
+    const onChange = vi.fn<Parameters<typeof nav.observe>[1]>();
+    const stop = nav.observe("workspace", onChange)!;
+    await Promise.resolve();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(state);
+    onChange.mockClear();
+
+    history.dispatchEvent(new Event("currententrychange"));
+    expect(onChange).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(state);
+    onChange.mockClear();
+
+    history.dispatchEvent(new Event("currententrychange"));
+    stop();
+    history.dispatchEvent(new Event("currententrychange"));
+    await Promise.resolve();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("reads SVG documents through the optional host method while generic text keeps its own reader", async () => {
     const svg = { content: "<svg/>", mtime: 123 };
     const readSvg = vi.fn<ReadWorkspaceSvg>().mockResolvedValue(svg);

@@ -13,7 +13,7 @@ covered_by:
   - desktop/src/main/desktop-entry-window.test.ts
   - desktop/src/main/protocol-router.test.ts
   - desktop/src/window.test.ts
-  - editor/app/desktop/onboarding/page.test.tsx
+  - editor/scaffolds/desktop/onboarding/onboarding-page.test.tsx
   - editor/lib/desktop/chatgpt-subscription.test.ts
   - desktop/src/main/native-desktop-agent.test.ts
   - desktop/src/main/native-subscription-profiles.test.ts

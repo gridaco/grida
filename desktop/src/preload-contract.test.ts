@@ -73,6 +73,11 @@ describe("Desktop preload agent seam", () => {
       /open_llm_provider_settings:\s*\(\)\s*=>\s*ipcRenderer\.invoke\(IPC_CHANNELS\.WINDOW_OPEN_SETTINGS,\s*"models"\)/
     );
   });
+  it("exposes a fixed native action for Tools", () => {
+    expect(preloadSource).toMatch(
+      /open_tools:\s*\(\)\s*=>\s*ipcRenderer\.invoke\(IPC_CHANNELS\.WINDOW_OPEN_TOOLS\)/
+    );
+  });
   it("keeps native selected-file reads and saves separate from the chat offer", () => {
     expect(preloadSource).toContain(
       "files: response.capabilities.files || selectedDocumentRoute()"
@@ -84,19 +89,18 @@ describe("Desktop preload agent seam", () => {
       /selectedDocumentChatRoute\(\)\s*\?\s*{ document: true as const }/
     );
     expect(preloadSource).toMatch(
-      /nativeDocumentId !== undefined\s*\? ipcRenderer.invoke\(IPC_CHANNELS.DOCUMENT_READ, docId\)/
+      /read: \(docId\) =>\s*ipcRenderer.invoke\(IPC_CHANNELS.DOCUMENT_READ, docId\)/
     );
     expect(preloadSource).toMatch(
-      /nativeDocumentId !== undefined\s*\? ipcRenderer.invoke\(IPC_CHANNELS.DOCUMENT_WRITE, docId, content\)/
+      /write: \(docId, content\) =>\s*ipcRenderer.invoke\(IPC_CHANNELS.DOCUMENT_WRITE, docId, content\)/
     );
   });
-  it("delegates media-service HTTP routes to the chat-free MediaTransport.Client", () => {
-    expect(preloadSource).toContain("new MediaTransport.Client");
-    expect(preloadSource).not.toContain("@grida/ai-host/transport");
-    expect(preloadSource).not.toContain('"/agent/run"');
-    expect(preloadSource).not.toContain('"/secrets/has"');
-    expect(preloadSource).not.toContain('"/sessions"');
-    expect(preloadSource).not.toContain('"/workspaces/list"');
+  it("keeps daemon credentials in Main and exposes the bridge only at the bundled origin", () => {
+    expect(preloadSource).not.toContain("MediaTransport");
+    expect(preloadSource).not.toContain("AGENT_SERVER_INFO");
+    expect(preloadSource).toMatch(
+      /isBundledRendererUrl\(new URL\(window.location.href\)\) &&\s*isBundledRendererRoute\(window.location.pathname\)\s*\) \{\s*installDesktopNavigationGuard\(\);\s*contextBridge.exposeInMainWorld\("grida", bridge\)/
+    );
   });
 
   it("exposes a versioned Electron-specific bridge protocol", () => {
@@ -111,29 +115,23 @@ describe("Desktop preload agent seam", () => {
     );
   });
 
-  it("delegates media generation through the media transport", () => {
+  it("uses fixed Main media channels in the bundled renderer", () => {
     expect(preloadSource).toContain("rigging: true");
-    expect(preloadSource).toContain(
-      "check: (req) => mediaClient.rigging.check(req)"
-    );
-    expect(preloadSource).toContain(
-      "generate: (req) => mediaClient.rigging.generate(req)"
-    );
-    expect(preloadSource).toContain(
-      "generate: (req) => mediaClient.threeD.generate(req)"
-    );
-    expect(preloadSource).toContain(
-      "generate: (req) => mediaClient.audio.music.generate(req)"
-    );
-    expect(preloadSource).toContain(
-      "generate: (req) => mediaClient.audio.soundEffects.generate(req)"
-    );
-    expect(preloadSource).toContain(
-      "listVoices: () => mediaClient.audio.textToSpeech.listVoices()"
-    );
-    expect(preloadSource).toContain(
-      "generate: (req) => mediaClient.audio.textToSpeech.generate(req)"
-    );
+    for (const channel of [
+      "CHECK_RIG",
+      "GENERATE_RIG",
+      "GENERATE_3D",
+      "GENERATE_MUSIC",
+      "GENERATE_SOUND",
+      "LIST_VOICES",
+      "GENERATE_SPEECH",
+    ]) {
+      expect(preloadSource).toMatch(
+        new RegExp(
+          `ipcRenderer\\.invoke\\(IPC_CHANNELS\\.SERVICE_${channel}(?:, request)?\\)`
+        )
+      );
+    }
   });
 
   it("routes durable media only through purpose-scoped native IPC", () => {

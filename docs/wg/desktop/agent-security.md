@@ -25,7 +25,7 @@ tags:
 > an experimental interoperability profile; an active local security boundary
 > is not a claim of OpenAI support or approval.
 
-`GRIDA-SEC-004` is the trust boundary between the URL-loaded renderer and the
+`GRIDA-SEC-004` is the trust boundary between the bundled renderer and the
 retained daemon sidecar. On supported macOS/Linux hosts, the boundary uses
 several distinct controls. They are defense in depth, but they do not all
 protect the same authority: the main-owned socket listener controls entry to
@@ -41,36 +41,35 @@ This page is the desktop-specific landing.
 
 ## Defense-in-depth controls
 
-| Control                                   | Where                                                                                                                                                                                            | What it stops                                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| Path-scoped `window.grida`                | Preload (`desktop/src/preload.ts`); exposed iff `location.pathname` is `/desktop` or starts with `/desktop/`; later navigation is blocked by preload history guards and `desktop/src/window.ts`. | XSS on any other `grida.co` page cannot reach the daemon — `window.grida` is `undefined` there.                  |
-| CSP-strict `/desktop/*` routes            | `editor/proxy.ts` and the desktop route group.                                                                                                                                                   | Third-party scripts and inline-script injection on privileged desktop pages.                                     |
-| Main-owned daemon socket + HTTP perimeter | Electron main accepts exact-loopback sockets; the socketless daemon applies Basic Auth, `Referer`, `Origin`, and route guards.                                                                   | A sidecar bind/connect escape; cross-origin or cross-process callers without the host credential and provenance. |
-| OS-level outer sandbox (macOS/Linux)      | [`agent-sandbox-wrap`](./agent-sandbox-wrap.md). Wraps the daemon process tree on supported platforms.                                                                                           | A compromised sidecar reading SSH keys, writing shell rc files, calling arbitrary hosts.                         |
-| Secrets discipline                        | `auth.json` at chmod `0o600`; preload holds the daemon password in closure; never on `window`.                                                                                                   | A non-Grida process on the same machine reading the token file; a renderer script enumerating credentials.       |
-| Host-routed provider transport            | Electron main, reached only through bounded framed stdin/stdout.                                                                                                                                 | Provider calls bypassing the system proxy/trust route; turning provider configuration into generic native fetch. |
-| ChatGPT OAuth credential boundary         | Electron main callback + main-owned credential host + guarded bridge (`GRIDA-SEC-008`).                                                                                                          | Renderer or local callback callers obtaining/replaying provider credentials; provider OAuth widening into ACP.   |
+| Control                                   | Where                                                                                                                          | What it stops                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Document-scoped `window.grida`            | The approved Desktop renderer origin and routes, with native admission for the exact top-level frame.                          | Hosted pages and browser guests cannot obtain the Desktop bridge.                                                |
+| Content Security Policy                   | Packaged Desktop responses restrict execution and resource loading.                                                            | Third-party scripts and inline-script injection on privileged Desktop pages.                                     |
+| Main-owned daemon socket + HTTP perimeter | Electron main accepts exact-loopback sockets; the socketless daemon applies Basic Auth, `Referer`, `Origin`, and route guards. | A sidecar bind/connect escape; cross-origin or cross-process callers without the host credential and provenance. |
+| OS-level outer sandbox (macOS/Linux)      | [`agent-sandbox-wrap`](./agent-sandbox-wrap.md). Wraps the daemon process tree on supported platforms.                         | A compromised sidecar reading SSH keys, writing shell rc files, calling arbitrary hosts.                         |
+| Secrets discipline                        | `auth.json` at chmod `0o600`; preload holds the daemon password in closure; never on `window`.                                 | A non-Grida process on the same machine reading the token file; a renderer script enumerating credentials.       |
+| Host-routed provider transport            | Electron main, reached only through bounded framed stdin/stdout.                                                               | Provider calls bypassing the system proxy/trust route; turning provider configuration into generic native fetch. |
+| ChatGPT OAuth credential boundary         | Electron main callback + main-owned credential host + guarded bridge (`GRIDA-SEC-008`).                                        | Renderer or local callback callers obtaining/replaying provider credentials; provider OAuth widening into ACP.   |
 
-## Path-scoped `window.grida`
+## Document-scoped `window.grida`
 
-The preload exposes the bridge only when the initial document URL is under
-`/desktop/*`. `contextBridge` has no revocation API, so
-`desktop/src/window.ts` blocks navigation from an exposed desktop page to
-non-desktop paths. Cross-link:
-[renderer-bridge / capability boundary](./renderer-bridge.md#the-capability-boundary).
+The preload exposes the bridge only for the top-level document at the
+application origin on an admitted Desktop route. Main enforces the same
+document boundary across navigation and validates IPC admission independently.
+[Renderer bridge capability boundary](./renderer-bridge.md#the-capability-boundary)
 
-**What this catches.** A future bug that introduces an `<iframe>` on
-`grida.co/blog/...` to load the same Electron renderer. The bridge stays
-detached; the iframe sees no daemon API.
+**What this catches.** A hosted account page or browser guest that navigates to
+a Desktop-shaped URL still lacks native IPC and daemon access.
 
 **What this does not catch.** A bug _inside_ `/desktop/*` that runs
 attacker-controlled JS. CSP and the authenticated daemon perimeter remain
 independent controls.
 
-## CSP-strict `/desktop/*` routes
+## Packaged renderer Content Security Policy
 
-`editor/proxy.ts` attaches a nonce-based CSP to `/desktop/*` responses. The
-desktop route group does not run third-party analytics or marketing scripts.
+The Desktop application origin sends CSP headers for packaged renderer
+responses. The policy permits the packaged script bundle and explicitly
+admitted resource categories.
 
 **What this catches.** A future desktop page that accidentally depends on an
 inline script or third-party script include.

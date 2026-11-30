@@ -15,6 +15,9 @@ import {
   type DesktopSettingsSection,
 } from "./bridge/contract";
 import { attachNavigationEvents } from "./main/ipc-handlers";
+import { bundledRendererSession } from "./main/bundled-renderer";
+import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
+import { ipc_sender } from "./main/ipc-sender";
 import { RUNTIME_APP_ICON } from "./branding";
 import { DESKTOP_LAUNCH, IS_DEV } from "./env";
 
@@ -162,8 +165,8 @@ function get_window_constructor_options(
  * decided at page-load time, so client-side nav to e.g. `/blog/foo`
  * would *leave* the bridge attached — unsafe. Block such navs.
  *
- * Whitelisted: same-origin `/desktop` and `/desktop/*` paths only —
- * enforced for user navigations (`will-navigate`), SPA navigations
+ * The app admits the bundled renderer's fixed routes. The guard checks
+ * user navigations (`will-navigate`), SPA navigations
  * (`did-navigate-in-page`), and server redirects (`will-redirect`,
  * GRIDA-SEC-005). OAuth handoff leaves the desktop window via
  * `shell.openExternal`.
@@ -252,23 +255,7 @@ function urlWithoutQuery(raw: string): string {
 }
 
 export function isAllowedNavigation(baseUrl: string, target: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(target);
-  } catch {
-    return false;
-  }
-  let base: URL;
-  try {
-    base = new URL(baseUrl);
-  } catch {
-    return false;
-  }
-  if (url.origin !== base.origin) return false;
-  // Within our origin, only `/desktop/*` is reachable
-  // from inside the desktop window. Everything else (marketing pages,
-  // dashboard, public canvas) opens externally.
-  return url.pathname === "/desktop" || url.pathname.startsWith("/desktop/");
+  return ipc_sender.isAllowed(target, baseUrl);
 }
 
 export function create_desktop_window({
@@ -307,6 +294,10 @@ export function create_desktop_window({
       webviewTag: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      session:
+        baseUrl === BUNDLED_RENDERER_BASE_URL
+          ? bundledRendererSession()
+          : undefined,
       preload: path.join(__dirname, "preload.js"),
       additionalArguments: desktopArguments,
     },
@@ -338,7 +329,7 @@ export function create_desktop_window({
   });
 
   // Per-window nav-history push channel must observe the initial load too.
-  attachNavigationEvents(window, new URL(baseUrl).origin);
+  attachNavigationEvents(window, baseUrl);
 
   if (urlPath !== null) {
     if (show) {

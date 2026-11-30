@@ -3,11 +3,8 @@
 /**
  * GRIDA-SEC-004 — Desktop services-sidecar trust boundary (renderer side).
  *
- * Exposes `window.grida` via `contextBridge` **only when** the page
- * pathname is `/desktop` or starts with `/desktop/`. Without this scope, any XSS on
- * grida.co — a marketing page, a blog comment, a user-uploaded SVG
- * preview — that ends up rendered inside the Electron window would
- * see the bridge and reach the agent server.
+ * Exposes `window.grida` through `contextBridge` on allowlisted documents at
+ * the packaged Desktop origin. Hosted and guest documents have no bridge.
  *
  * Path-check is fail-closed at preload-run time. `contextBridge.exposeInMainWorld`
  * has no revocation API, so navigation after exposure is guarded in
@@ -17,7 +14,6 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { MediaTransport } from "@grida/ai-host/media-transport";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
@@ -53,8 +49,10 @@ import {
   type WorkspaceChangeHandler,
 } from "./bridge/contract";
 
-const DESKTOP_PATH_ROOT = "/desktop";
-const DESKTOP_PATH_PREFIX = `${DESKTOP_PATH_ROOT}/`;
+import {
+  isBundledRendererRoute,
+  isBundledRendererUrl,
+} from "./main/bundled-renderer-origin";
 
 function getCliArg(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -70,30 +68,6 @@ const nativeDocumentId = getCliArg(NATIVE_DOCUMENT_ARGUMENT);
 const nativeDocumentChatId = getCliArg(NATIVE_DOCUMENT_CHAT_ARGUMENT);
 const nativeWorkspaceChatOnly =
   getCliArg(NATIVE_WORKSPACE_CHAT_ARGUMENT) === "1";
-
-function isDesktopPath(pathname: string): boolean {
-  return (
-    pathname === DESKTOP_PATH_ROOT || pathname.startsWith(DESKTOP_PATH_PREFIX)
-  );
-}
-
-const mediaServiceFetch: MediaTransport.Fetcher = async (path, init) => {
-  // GRIDA-SEC-004 — fetch fresh connection info for every request.
-  // The sidecar can restart on a new port with a new password; caching
-  // `{port,password}` in preload would make the next renderer call leak
-  // stale Authorization to whatever process later binds the old port.
-  const info = (await ipcRenderer.invoke(IPC_CHANNELS.AGENT_SERVER_INFO)) as {
-    port: number;
-    password: string;
-  };
-  const fetcher = MediaTransport.makeFetcher({
-    port: info.port,
-    password: info.password,
-  });
-  return await fetcher(path, init);
-};
-
-const mediaClient = new MediaTransport.Client({ fetcher: mediaServiceFetch });
 
 const nativeChatInvoke = (channel: string, ...args: unknown[]) =>
   NativeChatInvoke.invoke(
@@ -363,7 +337,7 @@ ipcRenderer.on(
 );
 
 async function handshake(): Promise<HandshakeResponse> {
-  const response = await mediaClient.handshake();
+  const response = await ipcRenderer.invoke(IPC_CHANNELS.SERVICE_HANDSHAKE);
   return {
     ...response,
     capabilities: {
@@ -403,7 +377,7 @@ ipcRenderer.on(
 );
 
 ipcRenderer.on(IPC_CHANNELS.WORKSPACE_COMMAND, (_event, command: unknown) => {
-  if (!isDesktopPath(location.pathname)) return;
+  if (!isBundledRendererRoute(location.pathname)) return;
   window.dispatchEvent(
     new CustomEvent(IPC_CHANNELS.WORKSPACE_COMMAND, { detail: command })
   );
@@ -414,7 +388,7 @@ ipcRenderer.on(IPC_CHANNELS.WORKSPACE_COMMAND, (_event, command: unknown) => {
 // pane takes the staged target through its guarded read. Nothing crosses,
 // never the Electron event object (GRIDA-SEC-004).
 ipcRenderer.on(IPC_CHANNELS.AGENT_FOCUS_SESSION, () => {
-  if (!isDesktopPath(location.pathname)) return;
+  if (!isBundledRendererRoute(location.pathname)) return;
   window.dispatchEvent(new Event(IPC_CHANNELS.AGENT_FOCUS_SESSION));
 });
 
@@ -468,7 +442,7 @@ function installDesktopNavigationGuard(): void {
     const next = new URL(String(url), window.location.href);
     if (
       next.origin === window.location.origin &&
-      !isDesktopPath(next.pathname)
+      !isBundledRendererRoute(next.pathname)
     ) {
       throw new Error(
         `[grida] blocked desktop bridge navigation to ${next.pathname}`
@@ -494,7 +468,7 @@ function installDesktopNavigationGuard(): void {
 
   window.addEventListener("popstate", () => {
     clearNativeChatDelivery();
-    if (!isDesktopPath(window.location.pathname)) {
+    if (!isBundledRendererRoute(window.location.pathname)) {
       window.location.replace("/desktop/welcome");
     }
   });
@@ -1490,6 +1464,17 @@ const bridge: DesktopBridge = {
 
   account: {
     sign_out: () => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_SIGN_OUT),
+    start_sign_in: () => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_START_SIGN_IN),
+    open: () => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_OPEN),
+    open_organization_setup: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_OPEN_ORGANIZATION_SETUP),
+    profile: () => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_PROFILE),
+    billing_summary: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY),
+  },
+  library: {
+    page: (input) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_PAGE, input),
+    attachment: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ATTACHMENT, id),
   },
 
   // GRIDA-SEC-004 — onboarding gets two purpose-scoped main-process
@@ -1511,6 +1496,7 @@ const bridge: DesktopBridge = {
       ),
     close: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
     open_settings: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_SETTINGS),
+    open_tools: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_TOOLS),
     open_llm_provider_settings: () =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_SETTINGS, "models"),
     open_voice_settings: () =>
@@ -1559,14 +1545,9 @@ const bridge: DesktopBridge = {
   },
 
   files: {
-    read: (docId) =>
-      nativeDocumentId !== undefined
-        ? ipcRenderer.invoke(IPC_CHANNELS.DOCUMENT_READ, docId)
-        : mediaClient.files.read(docId),
+    read: (docId) => ipcRenderer.invoke(IPC_CHANNELS.DOCUMENT_READ, docId),
     write: (docId, content) =>
-      nativeDocumentId !== undefined
-        ? ipcRenderer.invoke(IPC_CHANNELS.DOCUMENT_WRITE, docId, content)
-        : mediaClient.files.write(docId, content),
+      ipcRenderer.invoke(IPC_CHANNELS.DOCUMENT_WRITE, docId, content),
   },
 
   recent: {
@@ -1772,19 +1753,16 @@ const bridge: DesktopBridge = {
   },
 
   secrets: {
-    has: (providerId) => mediaClient.secrets.has(providerId),
-    set: async (providerId, key) => {
-      await mediaClient.secrets.set(providerId, key);
-    },
-    delete: async (providerId) => {
-      await mediaClient.secrets.delete(providerId);
-    },
+    has: (id) => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_HAS_KEY, id),
+    set: (id, key) => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_SET_KEY, id, key),
+    delete: (id) => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_DELETE_KEY, id),
   },
 
   providers: {
-    gg_models: () => mediaClient.providers.gg_models(),
-    visual_models: () => mediaClient.providers.visual_models(),
-    list_endpoints: () => mediaClient.providers.list_endpoints(),
+    gg_models: () => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GATEWAY_MODELS),
+    visual_models: () => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_VISUAL_MODELS),
+    list_endpoints: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_LIST_ENDPOINTS),
     set_endpoint: async (config) => {
       await ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_ENDPOINT_SET, config);
     },
@@ -1803,20 +1781,16 @@ const bridge: DesktopBridge = {
     delete_endpoint: async (id) => {
       await ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_ENDPOINT_DELETE, id);
     },
-    info: () => mediaClient.providers.info(),
+    info: () => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION),
     probe_endpoint: (baseUrl) =>
       ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_ENDPOINT_PROBE, baseUrl),
   },
 
-  // GRIDA-SEC-006 — hosted-session custody push (renderer → sidecar).
+  // GRIDA-SEC-006 — Main owns the hosted Gateway grant.
   gg: {
-    set_session: async (session) => {
-      await mediaClient.gg.set_session(session);
-    },
-    clear_session: async () => {
-      await mediaClient.gg.clear_session();
-    },
-    status: () => mediaClient.gg.status(),
+    clear_session: () => ipcRenderer.invoke(IPC_CHANNELS.GG_CLEAR_SESSION),
+    status: () => ipcRenderer.invoke(IPC_CHANNELS.GG_SESSION_STATUS),
+    ensure_session: () => ipcRenderer.invoke(IPC_CHANNELS.GG_ENSURE_SESSION),
   },
 
   // Native provider OAuth is main-owned. The renderer can start/cancel the
@@ -1832,44 +1806,51 @@ const bridge: DesktopBridge = {
   },
 
   images: {
-    generate: (req) => mediaClient.images.generate(req),
+    generate: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_IMAGE, request),
   },
 
   video: {
-    generate: (req) => mediaClient.video.generate(req),
+    generate: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_VIDEO, request),
   },
 
   threeD: {
-    generate: (req) => mediaClient.threeD.generate(req),
+    generate: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_3D, request),
   },
   rigging: {
-    check: (req) => mediaClient.rigging.check(req),
-    generate: (req) => mediaClient.rigging.generate(req),
+    check: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_CHECK_RIG, request),
+    generate: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_RIG, request),
   },
   modelGeneration: {
-    generate: (req) => mediaClient.modelGeneration.generate(req),
+    generate: (request) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_MODEL, request),
   },
 
   audio: {
     music: {
-      generate: (req) => mediaClient.audio.music.generate(req),
+      generate: (request) =>
+        ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_MUSIC, request),
     },
     soundEffects: {
-      generate: (req) => mediaClient.audio.soundEffects.generate(req),
+      generate: (request) =>
+        ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_SOUND, request),
     },
     textToSpeech: {
-      listVoices: () => mediaClient.audio.textToSpeech.listVoices(),
-      generate: (req) => mediaClient.audio.textToSpeech.generate(req),
+      listVoices: () => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_LIST_VOICES),
+      generate: (request) =>
+        ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_SPEECH, request),
     },
   },
 };
 
-// On Electron 42+ `window.location` is populated at preload-run time;
-// the bridge is installed synchronously when the URL is under
-// `/desktop/*`. A pathname outside that prefix is the structural
-// guarantee that XSS on the main grida.co marketing pages can't
-// reach the agent server (`GRIDA-SEC-004`).
-if (isDesktopPath(window.location.pathname)) {
+if (
+  isBundledRendererUrl(new URL(window.location.href)) &&
+  isBundledRendererRoute(window.location.pathname)
+) {
   installDesktopNavigationGuard();
   contextBridge.exposeInMainWorld("grida", bridge);
 }

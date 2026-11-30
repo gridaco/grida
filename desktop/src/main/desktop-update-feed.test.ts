@@ -89,7 +89,7 @@ describe("DesktopUpdateFeed", () => {
     });
   });
 
-  it("checks again when a cached update is older than the hosted release line", async () => {
+  it("checks again when a cached patch falls below the policy floor", async () => {
     const electron = updater();
     const feed = new DesktopUpdateFeed(
       electron as unknown as AutoUpdater,
@@ -103,29 +103,29 @@ describe("DesktopUpdateFeed", () => {
       kind: "downloaded",
       version: "0.7.1",
     });
-    await expect(feed.check("0.7.2")).resolves.toEqual({
+    await expect(feed.check("0.7.1")).resolves.toEqual({
       kind: "downloaded",
       version: "0.7.1",
     });
     expect(electron.checkForUpdates).toHaveBeenCalledOnce();
 
-    const replacement = feed.check("0.8.0");
-    expect(feed.check("0.8.0")).toBe(replacement);
+    const replacement = feed.check("0.7.2");
+    expect(feed.check("0.7.2")).toBe(replacement);
     expect(electron.checkForUpdates).toHaveBeenCalledTimes(2);
     const onFailure = vi.fn<() => void>();
     feed.install("0.7.1", onFailure);
     expect(electron.quitAndInstall).not.toHaveBeenCalled();
 
-    electron.emit("update-downloaded", {}, "", "v0.8.0");
+    electron.emit("update-downloaded", {}, "", "v0.7.2");
     await expect(replacement).resolves.toEqual({
       kind: "downloaded",
-      version: "0.8.0",
+      version: "0.7.2",
     });
     feed.install("0.7.1", onFailure);
     expect(onFailure).toHaveBeenCalledTimes(2);
     expect(electron.quitAndInstall).not.toHaveBeenCalled();
 
-    feed.install("0.8.0", onFailure);
+    feed.install("0.7.2", onFailure);
     expect(electron.quitAndInstall).toHaveBeenCalledOnce();
   });
 });

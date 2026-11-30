@@ -1,10 +1,15 @@
 // GRIDA-SEC-004 / GRIDA-SEC-016 — a disposable same-document Desktop renderer.
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const { createServer } = require("node:http");
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol } = require("electron");
 
-const [preload, userData] = process.argv.slice(2);
+const [preload, userData, origin] = process.argv.slice(2);
+const scheme = new URL(origin).protocol.slice(0, -1);
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme,
+    privileges: { standard: true, secure: true, supportFetchAPI: true },
+  },
+]);
 app.setPath("userData", userData);
 app.setName("Workspace cleanup verification");
 app.disableHardwareAcceleration();
@@ -36,13 +41,13 @@ app
   .whenReady()
   .then(async () => {
     app.dock?.hide();
-    const server = createServer((_request, response) => {
-      response.writeHead(200, { "Content-Type": "text/html" });
-      response.end("<!doctype html><title>Workspace cleanup</title>");
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const origin = `http://127.0.0.1:${server.address().port}`;
+    protocol.handle(
+      scheme,
+      () =>
+        new Response("<!doctype html><title>Workspace cleanup</title>", {
+          headers: { "content-type": "text/html" },
+        })
+    );
     const window = new BrowserWindow({
       show: false,
       webPreferences: {
@@ -72,6 +77,11 @@ app
       ];
 
       await window.loadURL(`${origin}${workspace}?id=0123456789abcdef`);
+      assert.equal(
+        await run("typeof window.grida"),
+        "object",
+        "The bundled Workspace document must receive the Desktop bridge"
+      );
       await run(`window.grida.nativeChat.setPresented("workspace", true)`);
       workspaceCalls.unshift([workspace, chatCleanup[1], "workspace", true]);
       await run(`(${cleanUp})("workspace")`);
@@ -99,7 +109,6 @@ app
       assert.deepEqual(calls, [...workspaceCalls, ...fileCalls]);
     } finally {
       window.destroy();
-      server.close();
     }
   })
   .then(() => {
@@ -107,6 +116,6 @@ app
     app.quit();
   })
   .catch((error) => {
-    process.stderr.write(String(error));
+    process.stderr.write(error?.stack ?? String(error));
     app.exit(1);
   });

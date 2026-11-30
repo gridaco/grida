@@ -46,7 +46,6 @@ vi.mock("electron", () => ({
     ) => fixture.handlers.set(channel, handler),
   },
 }));
-vi.mock("../env", () => ({ EDITOR_BASE_URL: "https://fixture.invalid" }));
 vi.mock("../window", () => ({ isSafeExternalUrl: vi.fn<() => boolean>() }));
 vi.mock("./services-sidecar-client", () => ({ servicesSidecarClient: {} }));
 vi.mock("./services-sidecar-supervisor", () => ({
@@ -89,7 +88,7 @@ beforeEach(() => {
 
 function endpointsFixture() {
   const f = setup();
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   const navigation = new EventEmitter();
   Object.assign(f.event.sender, {
     on: navigation.on.bind(navigation),
@@ -147,11 +146,11 @@ it("denies endpoint authority outside the exact Settings main frame", async () =
     base_url: "http://localhost:11434/v1",
     models: [],
   };
-  f.mainFrame.url = "https://fixture.invalid/desktop/workspace?id=work";
+  f.mainFrame.url = "grida-app://desktop/desktop/workspace?id=work";
   expect(() => f.hook(IPC_CHANNELS.PROVIDER_ENDPOINT_SET, config)).toThrow(
     "denied"
   );
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   f.event.senderFrame = { url: f.mainFrame.url };
   expect(() => f.hook(IPC_CHANNELS.PROVIDER_ENDPOINT_SET, config)).toThrow(
     "denied"
@@ -191,21 +190,22 @@ function setup(
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
+  const openTools = vi.fn<() => void>();
   registerIpcHandlers({
     profile: {
-      editorBaseUrl: "https://fixture.invalid",
       mediaRoot: "/fixture/media",
       nativeChat: "ordinary",
       resourcesPath: "/fixture/resources",
     },
     resolve_ipc_role: () => role,
     open_settings: open,
+    open_tools: openTools,
     global_hooks: hooks,
     personalization: preferences,
     voice,
   });
   const mainFrame = {
-    url: "https://fixture.invalid/desktop/workspace?id=project",
+    url: "grida-app://desktop/desktop/workspace?id=project",
   };
   const event = {
     sender: Object.assign(new EventEmitter(), {
@@ -229,6 +229,7 @@ function setup(
         ...args
       ),
     open,
+    openTools,
     invoke,
     role: (value: DesktopIpcRole | null) => {
       role = value;
@@ -310,7 +311,7 @@ it("keeps Voice writes in Settings and aborts the composer upload when paused", 
 
   const pendingUpload = f.hook(IPC_CHANNELS.VOICE_TRANSCRIBE, request);
   const settingsFrame = {
-    url: "https://fixture.invalid/desktop/settings#voice",
+    url: "grida-app://desktop/desktop/settings#voice",
   };
   const settingsSender = Object.assign(new EventEmitter(), {
     mainFrame: settingsFrame,
@@ -340,7 +341,7 @@ it("keeps Voice writes in Settings and aborts the composer upload when paused", 
     paused
   );
 
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings#voice";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings#voice";
   expect(() => f.hook(IPC_CHANNELS.VOICE_TRANSCRIBE, request)).toThrow(
     "denied"
   );
@@ -386,13 +387,13 @@ it("restricts prediction writes to the live Settings frame and broadcasts only t
     off: navigation.off.bind(navigation),
   });
   for (const page of ["workspace", "file"]) {
-    f.mainFrame.url = "https://fixture.invalid/desktop/" + page;
+    f.mainFrame.url = "grida-app://desktop/desktop/" + page;
     expect(await f.hook(IPC_CHANNELS.COMPOSER_PREDICTIONS_GET)).toEqual(state);
     expect(() => f.hook(IPC_CHANNELS.COMPOSER_PREDICTIONS_SET, true)).toThrow(
       "denied"
     );
   }
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   expect(await f.hook(IPC_CHANNELS.COMPOSER_PREDICTIONS_GET)).toEqual(state);
   expect(await f.hook(IPC_CHANNELS.COMPOSER_PREDICTIONS_SET, true)).toEqual(
     state
@@ -414,10 +415,10 @@ it("restricts prediction writes to the live Settings frame and broadcasts only t
   );
 
   const windows = [
-    "https://fixture.invalid/desktop/workspace",
-    "https://fixture.invalid/desktop/file",
-    "https://fixture.invalid/desktop/settings",
-    "https://fixture.invalid/desktop/tools",
+    "grida-app://desktop/desktop/workspace",
+    "grida-app://desktop/desktop/file",
+    "grida-app://desktop/desktop/settings",
+    "grida-app://desktop/desktop/tools",
     "https://other.invalid/desktop/settings",
   ].map((url) => ({
     isDestroyed: () => false,
@@ -473,7 +474,7 @@ it("allows Personalization edits only from the live Settings frame", async () =>
   expect(() =>
     f.hook(IPC_CHANNELS.PERSONALIZATION_SET, { webSearch: "live" })
   ).toThrow("denied");
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   expect(
     await f.hook(IPC_CHANNELS.PERSONALIZATION_SET, { webSearch: "live" })
   ).toEqual(state);
@@ -514,7 +515,7 @@ it("allows Personalization edits only from the live Settings frame", async () =>
 
 it("reports that the preference is unavailable when Main has no native chat owner", () => {
   const f = setup();
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   expect(() => f.hook(IPC_CHANNELS.COMPOSER_PREDICTIONS_GET)).toThrow(
     "composer_predictions_unavailable"
   );
@@ -529,6 +530,25 @@ it("opens native Settings from an admitted main frame without navigating its cal
   expect(invoke()).toBeUndefined();
   expect(open).toHaveBeenCalledExactlyOnceWith();
   expect(mainFrame.url).toBe(url);
+});
+
+it("opens Tools only from the admitted Welcome main frame with no arguments", () => {
+  const { event, hook, mainFrame, openTools, role } = setup();
+  const invoke = (...args: unknown[]) =>
+    hook(IPC_CHANNELS.WINDOW_OPEN_TOOLS, ...args);
+  expect(invoke).toThrow("denied");
+  mainFrame.url = "grida-app://desktop/desktop/welcome";
+  expect(() => invoke("/desktop/settings")).toThrow("denied");
+  event.senderFrame = { url: mainFrame.url };
+  expect(invoke).toThrow("denied");
+  event.senderFrame = mainFrame;
+  role(null);
+  expect(invoke).toThrow("denied");
+  expect(openTools).not.toHaveBeenCalled();
+
+  role("main");
+  invoke();
+  expect(openTools).toHaveBeenCalledExactlyOnceWith();
 });
 
 it("passes the fixed LLM Providers target to the native Settings window", () => {
@@ -560,9 +580,9 @@ it("rejects foreign origins, non-Desktop paths, and unadmitted window roles", ()
   const { mainFrame, invoke, open, role } = setup();
   for (const url of [
     "https://other.invalid/desktop/workspace",
-    "https://fixture.invalid/blog",
-    "https://fixture.invalid/desktop/auth/sign-in",
-    "https://fixture.invalid/desktop/onboarding",
+    "grida-app://desktop/blog",
+    "grida-app://desktop/desktop/auth/sign-in",
+    "grida-app://desktop/desktop/onboarding",
   ]) {
     mainFrame.url = url;
     expect(invoke).toThrow("denied");
@@ -573,7 +593,7 @@ it("rejects foreign origins, non-Desktop paths, and unadmitted window roles", ()
     [null, "/desktop/workspace"],
   ] as const) {
     role(value);
-    mainFrame.url = `https://fixture.invalid${pathname}`;
+    mainFrame.url = `grida-app://desktop${pathname}`;
     expect(invoke).toThrow("denied");
   }
   expect(open).not.toHaveBeenCalled();
@@ -616,7 +636,7 @@ function hooksFixture() {
     trust: vi.fn<(review: unknown) => Promise<void>>().mockResolvedValue(),
   };
   const state = setup(owner as unknown as NativeAgentHooks);
-  state.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  state.mainFrame.url = "grida-app://desktop/desktop/settings";
   return { ...state, owner, inspection, definition };
 }
 
@@ -670,9 +690,9 @@ it("requires native explicit review of the exact global hook revision", async ()
 
 it("denies global hook operations from chat routes, subframes and injected arguments", async () => {
   const f = hooksFixture();
-  f.mainFrame.url = "https://fixture.invalid/desktop/workspace?id=work";
+  f.mainFrame.url = "grida-app://desktop/desktop/workspace?id=work";
   expect(() => f.hook(IPC_CHANNELS.GLOBAL_HOOKS_INSPECT)).toThrow("denied");
-  f.mainFrame.url = "https://fixture.invalid/desktop/settings";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   f.event.senderFrame = { url: f.mainFrame.url };
   expect(() => f.hook(IPC_CHANNELS.GLOBAL_HOOKS_INSPECT)).toThrow("denied");
   f.event.senderFrame = f.mainFrame;
@@ -716,8 +736,8 @@ it("revalidates Settings admission after the native trust dialog", async () => {
 });
 
 it("publishes completed route changes even when navigation-history flags remain identical", () => {
-  let url = "https://fixture.invalid/desktop/workspace?id=eac20941e6a410aa";
-  let previousUrl = "https://fixture.invalid/desktop/workspace?id=previous";
+  let url = "grida-app://desktop/desktop/workspace?id=eac20941e6a410aa";
+  let previousUrl = "grida-app://desktop/desktop/workspace?id=previous";
   const contents = Object.assign(new EventEmitter(), {
     getURL: () => url,
     isDestroyed: () => false,
@@ -730,15 +750,15 @@ it("publishes completed route changes even when navigation-history flags remain 
   });
   attachNavigationEvents(
     { webContents: contents as unknown as WebContents } as BrowserWindow,
-    "https://fixture.invalid"
+    "grida-app://desktop"
   );
   contents.emit("did-navigate", {}, url);
-  url = "https://fixture.invalid/desktop/settings";
+  url = "grida-app://desktop/desktop/settings";
   contents.emit("did-navigate-in-page", {}, url, true);
   contents.emit("did-navigate-in-page", {}, url, true);
-  url = "https://fixture.invalid/desktop/workspace?id=eac20941e6a410aa";
+  url = "grida-app://desktop/desktop/workspace?id=eac20941e6a410aa";
   contents.emit("did-navigate-in-page", {}, url, true);
-  previousUrl = "https://fixture.invalid/desktop/welcome";
+  previousUrl = "grida-app://desktop/desktop/welcome";
   contents.emit("did-navigate-in-page", {}, url, true);
   contents.emit("did-navigate-in-page", {}, url, true);
   expect(contents.send.mock.calls).toEqual([
@@ -763,13 +783,13 @@ it("publishes completed route changes even when navigation-history flags remain 
 
 it("describes and traverses the same adjacent Desktop history entries", () => {
   const f = setup();
-  const home = "https://fixture.invalid/desktop/welcome";
+  const home = "grida-app://desktop/desktop/welcome";
   const entries = [
-    "https://fixture.invalid/desktop/settings",
+    "grida-app://desktop/desktop/settings",
     home,
     f.mainFrame.url,
     home,
-    "https://fixture.invalid/desktop/tools",
+    "grida-app://desktop/desktop/tools",
   ];
   let active = 2;
   const goToOffset = vi.fn<(offset: number) => void>((offset) => {
@@ -806,7 +826,7 @@ it("describes and traverses the same adjacent Desktop history entries", () => {
   });
 
   entries[1] = "https://different.invalid/desktop/welcome";
-  entries[3] = "https://fixture.invalid/account";
+  entries[3] = "grida-app://desktop/account";
   expect(f.hook(IPC_CHANNELS.WINDOW_NAVIGATION_STATE)).toEqual({
     can_go_back: false,
     can_go_forward: false,

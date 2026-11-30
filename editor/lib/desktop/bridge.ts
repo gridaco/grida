@@ -1,17 +1,14 @@
 /**
  * GRIDA-SEC-008 — renderer adapter for the secret-free ChatGPT capability.
  *
- * Typed client for the Grida Desktop bridge — `window.grida` exposed by
- * the Electron preload when the page is loaded inside the desktop app.
+ * Typed client for the Grida Desktop bridge exposed by the bundled renderer's
+ * preload.
  *
- * Scaffolds in `editor/scaffolds/desktop/` and pages in
- * `editor/app/desktop/` should import from this module rather than touch
- * `window.grida` directly. This file is the renderer-side desktop bridge
- * contract; native IPC stays owned by the desktop host.
+ * Renderer components use this client to access `window.grida`. The desktop
+ * host owns native IPC.
  *
- * GRIDA-SEC-004 — the bridge is exposed only when
- * `location.pathname.startsWith("/desktop/")`. Detection from React must
- * tolerate SSR and the post-mount async preload init.
+ * GRIDA-SEC-004 — the preload exposes the bridge only to top-level documents
+ * on admitted routes at the Desktop application origin.
  */
 
 import { useSyncExternalStore } from "react";
@@ -226,21 +223,13 @@ export function getDesktopBridge(): DesktopBridge | null {
 /**
  * Reactive variant of {@link getDesktopBridge}. Returns `null` during
  * SSR and on the first client render, then flips to the bridge once the
- * preload has installed it. Used by `DesktopBridgeGate`.
+ * preload has installed it.
  *
  * Why `useSyncExternalStore` for a value that never changes once set:
  * the preload installs `window.grida` synchronously at preload-run time,
  * which can still race with React mount. A single post-mount re-snapshot is enough; the
  * bridge is never torn down for the session.
  */
-export function useDesktopBridgeStatus(): DesktopBridgeStatus {
-  return useSyncExternalStore(
-    subscribeToBridge,
-    getDesktopBridgeStatus,
-    getServerBridgeStatusSnapshot
-  );
-}
-
 export function useDesktopBridge(): DesktopBridge | null {
   return useSyncExternalStore(
     subscribeToBridge,
@@ -262,16 +251,10 @@ function getServerBridgeSnapshot(): DesktopBridge | null {
   return null;
 }
 
-function getServerBridgeStatusSnapshot(): DesktopBridgeStatus {
-  return MISSING_STATUS;
-}
-
 /**
  * Thrown when a namespace below is invoked but `window.grida` isn't
- * installed — the page isn't running inside the desktop renderer, or
- * the preload hasn't finished setting it up. Pages gated by
- * `DesktopBridgeGate` shouldn't see this in practice; throwing makes
- * the misuse loud instead of dropping the call silently.
+ * installed. This can happen outside the Desktop renderer or before preload
+ * setup completes.
  *
  * Single source of truth — every namespace below funnels through
  * `bridgeOrThrow()` so the error class only exists once.
@@ -883,6 +866,13 @@ export namespace voice {
  * `window.grida`.
  */
 export namespace app {
+  /** Open or focus the native Tools window, keeping Welcome in place. */
+  export async function openTools(): Promise<void> {
+    const open = bridgeOrThrow().window.open_tools;
+    if (!open) throw new DesktopBridgeMissingError();
+    await open();
+  }
+
   /** Open or focus the native Settings window, keeping the caller in place. */
   export async function openSettings(
     section?: DesktopSettingsSection
@@ -899,10 +889,8 @@ export namespace app {
   }
 
   /**
-   * Synchronous because `bridge.app.*` is populated at preload-run
-   * time (see `desktop/src/preload.ts`). If the bridge isn't installed
-   * yet we throw — the desktop layout's `DesktopBridgeGate` ensures
-   * it's always present by the time any page mounts.
+   * Reads the app information populated by preload. The bundled renderer
+   * requires the bridge before it mounts Desktop screens.
    */
   export function getAppInfo(): DesktopAppInfo {
     const b = bridgeOrThrow();
@@ -955,7 +943,12 @@ export namespace nav {
       latest = state;
       publish();
     });
-    history?.addEventListener("currententrychange", publish);
+    const onCurrentEntryChange = () => {
+      // Next.js writes history in an insertion effect. Notify subscribers
+      // after the commit so React consumers can safely schedule updates.
+      queueMicrotask(publish);
+    };
+    history?.addEventListener("currententrychange", onCurrentEntryChange);
     void native
       .state()
       .then((state) => {
@@ -966,7 +959,7 @@ export namespace nav {
     return () => {
       observing = false;
       unsubscribe();
-      history?.removeEventListener("currententrychange", publish);
+      history?.removeEventListener("currententrychange", onCurrentEntryChange);
     };
   }
 

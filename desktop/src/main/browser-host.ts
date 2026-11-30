@@ -1292,7 +1292,10 @@ export class DesktopBrowserHost {
     try {
       const url = new URL(event.senderFrame.url);
       if (
-        url.origin !== this.options.editorOrigin ||
+        !ipc_sender.isAllowed(
+          event.senderFrame.url,
+          this.options.editorOrigin
+        ) ||
         !(
           url.pathname === "/desktop/settings" ||
           this.#workspace(event.senderFrame.url)
@@ -1308,7 +1311,7 @@ export class DesktopBrowserHost {
     try {
       const url = new URL(raw!);
       const id = url.searchParams.get("id");
-      return url.origin === this.options.editorOrigin &&
+      return ipc_sender.isAllowed(raw, this.options.editorOrigin) &&
         url.pathname === "/desktop/workspace" &&
         url.searchParams.getAll("id").length === 1 &&
         id &&

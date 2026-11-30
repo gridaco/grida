@@ -62,6 +62,37 @@ describe("web maintenance mode", () => {
     expect(web.tenant).not.toHaveBeenCalled();
   });
 
+  it("serves a script-free Account outage in the Desktop cookie session", async () => {
+    web.maintenance.mockResolvedValue(true);
+    const proxy = await load();
+    const response = await proxy(request("/account"));
+    const head = await proxy(request("/account", "HEAD"));
+
+    expect(rewrite(response)).toBeNull();
+    expect(response.status).toBe(503);
+    expect(response.headers.get("content-security-policy")).toContain(
+      "default-src 'none'"
+    );
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.text()).resolves.toContain("temporarily unavailable");
+    expect(head.status).toBe(503);
+    expect(head.body).toBeNull();
+    expect(web.session).not.toHaveBeenCalled();
+    expect(web.tenant).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Desktop support policy readable during browser maintenance", async () => {
+    web.maintenance.mockResolvedValue(true);
+    const proxy = await load();
+    for (const method of ["GET", "HEAD"]) {
+      const response = await proxy(request("/desktop/support-policy", method));
+      expect(rewrite(response)).toBeNull();
+    }
+    expect(web.maintenance).not.toHaveBeenCalled();
+    expect(web.session).not.toHaveBeenCalled();
+    expect(web.tenant).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])(
     "reuses a cached %s value across requests within the TTL",
     async (value) => {

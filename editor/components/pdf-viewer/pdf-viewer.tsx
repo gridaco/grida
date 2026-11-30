@@ -9,13 +9,10 @@ import { Spinner } from "@app/ui/components/spinner";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
-// pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-//   "pdfjs-dist/build/pdf.worker.min.mjs",
-//   import.meta.url
-// ).toString();
-
-// https://github.com/wojtekmaj/react-pdf/issues/1855
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc =
+  typeof window !== "undefined" && window.location.protocol === "grida-app:"
+    ? "/assets/pdf.worker.min.mjs"
+    : `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 export function PDFViewer({ file }: { file: string }) {
   return (

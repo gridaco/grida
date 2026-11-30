@@ -68,18 +68,17 @@ export class DesktopUpdateFeed {
     return this.#active ? performance.now() - this.#active.startedAt : 0;
   }
 
-  check(hostedDesktopVersion?: string): Promise<DesktopUpdateFeed.Result> {
+  check(minimumVersion?: string): Promise<DesktopUpdateFeed.Result> {
     if (this.#active) return this.#active.promise;
     if (!this.#configured) return Promise.resolve({ kind: "unavailable" });
-    if (
-      this.#downloaded &&
-      (!hostedDesktopVersion ||
-        !DesktopCompatibility.requiresUpdate(
-          this.#downloaded,
-          hostedDesktopVersion
-        ))
-    ) {
-      return Promise.resolve({ kind: "downloaded", version: this.#downloaded });
+    const downloaded = this.#downloaded;
+    if (downloaded) {
+      const order = minimumVersion
+        ? DesktopCompatibility.compare(downloaded, minimumVersion)
+        : 0;
+      if (order !== null && order >= 0) {
+        return Promise.resolve({ kind: "downloaded", version: downloaded });
+      }
     }
 
     // The native updater can replace its pending installer during this check.

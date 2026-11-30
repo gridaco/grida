@@ -41,9 +41,6 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../window", () => ({ open_workspace_window: host.open }));
-vi.mock("../env", () => ({
-  EDITOR_BASE_URL: "https://editor.fixture.invalid",
-}));
 
 const workspaceId = "eac20941e6a410aa";
 const event: NativeChatLifecycle = {
@@ -64,7 +61,7 @@ function navigation() {
 }
 
 function workspaceWindow() {
-  const href = `https://editor.fixture.invalid/desktop/workspace?id=${workspaceId}`;
+  const href = `grida-app://desktop/desktop/workspace?id=${workspaceId}`;
   const send = vi.fn<(channel: string, payload: unknown) => void>();
   const state = { url: href, loading: false, focused: false };
   const frame = {

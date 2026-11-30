@@ -15,6 +15,81 @@ const signedInPayload = {
   },
 };
 
+describe("DesktopAccountSession.signInUrl", () => {
+  const launch = "https://grida.co/desktop-auth?challenge=" + "x".repeat(43);
+
+  it("starts PKCE with the existing Chromium session and returns the fixed browser URL", async () => {
+    const requests: RequestRecord[] = [];
+    const session = createSession(requests, async () =>
+      Response.json({ url: launch })
+    );
+    await expect(session.signInUrl()).resolves.toBe(launch);
+    expect(requests).toEqual([
+      {
+        url: "https://grida.co/desktop/auth/start",
+        init: expect.objectContaining({
+          method: "POST",
+          credentials: "include",
+          redirect: "manual",
+        }),
+      },
+    ]);
+  });
+
+  it.each([
+    launch.replace("grida.co", "example.com"),
+    launch.replace("/desktop-auth", "/desktop/file"),
+    launch + "&challenge=" + "x".repeat(43),
+    launch + "#unexpected",
+    "https://grida.co/desktop-auth?challenge=short",
+  ])("rejects an unexpected browser launch URL", async (url) => {
+    const session = createSession([], async () => Response.json({ url }));
+    await expect(session.signInUrl()).rejects.toThrow(
+      "Could not start Grida sign-in"
+    );
+  });
+});
+
+describe("DesktopAccountSession.exchange", () => {
+  it("keeps the code out of the request URL and carries the browserless intent", async () => {
+    const requests: RequestRecord[] = [];
+    const session = createSession(
+      requests,
+      async () => new Response(null, { status: 204 })
+    );
+    await session.exchange(
+      "https://grida.co/desktop/auth/callback?code=local-code"
+    );
+    expect(requests).toEqual([
+      {
+        url: "https://grida.co/desktop/auth/callback",
+        init: expect.objectContaining({
+          method: "POST",
+          credentials: "include",
+          redirect: "manual",
+          body: JSON.stringify({ code: "local-code" }),
+        }),
+      },
+    ]);
+    expect(
+      new Headers(requests[0]?.init.headers).get(
+        "sec-grida-desktop-account-session"
+      )
+    ).toBe("exchange-code");
+  });
+
+  it("refuses foreign callback destinations before reaching the network", async () => {
+    const requests: RequestRecord[] = [];
+    const session = createSession(requests, async () => new Response(null));
+    await expect(
+      session.exchange(
+        "https://foreign.test/desktop/auth/callback?code=local-code"
+      )
+    ).rejects.toThrow("Invalid Grida sign-in callback");
+    expect(requests).toEqual([]);
+  });
+});
+
 describe("DesktopAccountSession.status", () => {
   it("reads only the fixed same-origin endpoint with fresh session cookies", async () => {
     const requests: RequestRecord[] = [];
@@ -219,6 +294,7 @@ describe("DesktopAccountSession.withGatewayGrant", () => {
       expiresAt: Date.parse(value.expires_at),
       subject: "account-7",
       organizationId: 7,
+      organizationName: "Fixture",
       isCurrent: expect.any(Function),
     });
   });
@@ -235,6 +311,10 @@ describe("DesktopAccountSession.withGatewayGrant", () => {
     expect(accepted.isCurrent()).toBe(true);
     await expect(session.status()).resolves.toBe("signed-in");
     expect(accepted.isCurrent()).toBe(false);
+    await expect(session.withGatewayGrant(undefined, accept)).rejects.toThrow(
+      "gateway_grant_unavailable"
+    );
+    expect(accept).toHaveBeenCalledTimes(1);
   });
 
   it.each([
