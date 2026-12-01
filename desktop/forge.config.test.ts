@@ -120,8 +120,15 @@ describe("Desktop package file filter", () => {
         path.join(modules, "dependency"),
         path.join(parentModules, "dependency")
       );
+      writeManifest(path.join(parentModules, "absent"), {});
       expect(() =>
         runtimePackageFilter(desktop, { "@vendor/runtime": "1" })
+      ).toThrow("dependency (needed by @vendor/runtime)");
+      // A different spelling of the same root must still stop the walk there.
+      expect(() =>
+        runtimePackageFilter(`${desktop}${path.sep}.`, {
+          "@vendor/runtime": "1",
+        })
       ).toThrow("dependency (needed by @vendor/runtime)");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
