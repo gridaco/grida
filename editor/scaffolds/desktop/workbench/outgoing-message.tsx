@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { PaperclipIcon } from "lucide-react";
 import type { NativeChatDisplayPart } from "@grida/desktop-bridge";
 import { Message, MessageContent } from "@app/ui/ai-elements/message";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { MessageContextParts } from "@/kits/agent-chat/message-context-parts";
 import { UserMessageText } from "@/kits/agent-chat/message";
 import { projectUserMessageSkills } from "@/kits/agent-chat/user-message-markdown";

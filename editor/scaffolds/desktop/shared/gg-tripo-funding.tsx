@@ -3,14 +3,14 @@
 import { useId } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Label } from "@app/ui/components/label";
+import { Label } from "@app/ui/mira/components/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@app/ui/components/select";
+} from "@app/ui/mira/components/select";
 import type { GridaGatewayTripo } from "@/lib/desktop/gg-tripo";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 
@@ -34,6 +34,7 @@ export function TripoFunding({
       </Label>
       <Select
         value={value}
+        items={{ gg: "Grida credits", tripo: "Your Tripo API key" }}
         disabled={disabled}
         onValueChange={(value) => {
           if (value === "gg" || value === "tripo") onChange(value);

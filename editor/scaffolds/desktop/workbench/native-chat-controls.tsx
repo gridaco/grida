@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { defaultFilter } from "cmdk";
 import { startOfToday, subDays } from "date-fns";
-import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
 import type {
@@ -41,12 +41,13 @@ import {
   OllamaLogo,
   OpenAILogo,
 } from "@grida/react-icons/logos";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { chatActivity } from "@/lib/agent-chat/native-chat-activity";
 import { ChatActivityIndicators } from "./chat-activity-indicators";
 import { cn } from "@app/ui/lib/utils";
 import { NativeEffortSlider } from "./native-effort-slider";
 import { ComposerControlSkeleton } from "../shared/composer-control-skeleton";
+import commandPicker from "../shared/command-picker.module.css";
 import {
   ComposerToolbarTooltip,
   composerToolbarButtonClassName,
@@ -55,7 +56,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@app/ui/components/popover";
+} from "@app/ui/mira/components/popover";
 import {
   Command,
   CommandInput,
@@ -63,13 +64,13 @@ import {
   CommandEmpty,
   CommandGroup,
   CommandItem,
-} from "@app/ui/components/command";
+} from "@app/ui/mira/components/command";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
-} from "@app/ui/components/context-menu";
+} from "@app/ui/mira/components/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -81,7 +82,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   NEW_CHAT_TITLE,
   type NativeChatController,
@@ -178,32 +179,34 @@ export function NativeChatHeader({
           }
         }}
       >
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={disabled}
-            aria-label="Open chat list"
-            title="Open chat list"
-          >
-            <ListIcon className="size-3.5" />
-          </Button>
-        </PopoverTrigger>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={disabled}
+              aria-label="Open chat list"
+              title="Open chat list"
+            >
+              <ListIcon className="size-3.5" />
+            </Button>
+          }
+        />
         <PopoverContent
           align="start"
           className="w-72 p-0"
-          onCloseAutoFocus={(event) => {
+          finalFocus={() => {
             // Selecting a chat hands focus to its composer; dismissing the
             // list still returns focus to its trigger.
-            if (selecting.current) {
-              event.preventDefault();
-              onChatSelected?.();
-            }
+            const shouldFocusTrigger = !selecting.current;
             selecting.current = false;
+            if (!shouldFocusTrigger) onChatSelected?.();
+            return shouldFocusTrigger;
           }}
         >
           <Command
+            className={commandPicker.picker}
             label="Search chats"
             defaultValue={
               !state.profileBusy &&
@@ -267,10 +270,10 @@ export function NativeChatHeader({
                     );
                     return readState ? (
                       <ContextMenu key={id}>
-                        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+                        <ContextMenuTrigger render={row} />
                         <ContextMenuContent>
                           <ContextMenuItem
-                            onSelect={() => void controller.markChatUnread(id)}
+                            onClick={() => void controller.markChatUnread(id)}
                           >
                             <EyeOffIcon aria-hidden />
                             Mark as unread
@@ -359,36 +362,36 @@ export function NativeChatHeader({
       </Button>
       {(entry || state.catalogEntryError) && (
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Chat options"
-              title="Chat options"
-            >
-              <EllipsisVerticalIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Chat options"
+                title="Chat options"
+              >
+                <EllipsisVerticalIcon className="size-3.5" />
+              </Button>
+            }
+          />
           <DropdownMenuContent
             align="end"
             className="w-52"
-            onCloseAutoFocus={(e) => {
+            finalFocus={() => {
               // Hand focus to the title field a rename just opened, with the
               // whole title selected.
-              if (renaming.current) {
-                e.preventDefault();
-                selectAll(titleInput.current);
-                requestAnimationFrame(() => selectAll(titleInput.current));
-              }
+              if (!renaming.current) return true;
               renaming.current = false;
+              requestAnimationFrame(() => selectAll(titleInput.current));
+              return false;
             }}
           >
             {entry && (
               <>
                 <DropdownMenuItem
                   disabled={state.catalogChanging}
-                  onSelect={() => {
+                  onClick={() => {
                     renaming.current = true;
                     controller.beginRename();
                   }}
@@ -398,7 +401,7 @@ export function NativeChatHeader({
                 </DropdownMenuItem>
                 {state.selected && controller.chatReadState(state.selected) && (
                   <DropdownMenuItem
-                    onSelect={() =>
+                    onClick={() =>
                       void controller.markChatUnread(state.selected!)
                     }
                   >
@@ -411,7 +414,7 @@ export function NativeChatHeader({
                   <>
                     <DropdownMenuItem
                       disabled={state.acting || !!state.commandRunning}
-                      onSelect={() =>
+                      onClick={() =>
                         void controller
                           .runComposerCommand("fork")
                           .catch(() => {})
@@ -431,10 +434,10 @@ export function NativeChatHeader({
                   <DropdownMenuPortal>
                     <DropdownMenuSubContent
                       sideOffset={8}
-                      className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
+                      className="w-max max-w-(--available-width)"
                     >
                       <DropdownMenuItem
-                        onSelect={() =>
+                        onClick={() =>
                           void copyChatValue(entry.sessionId, "Chat ID copied")
                         }
                       >
@@ -443,7 +446,7 @@ export function NativeChatHeader({
                       </DropdownMenuItem>
                       {workingDirectory && (
                         <DropdownMenuItem
-                          onSelect={() =>
+                          onClick={() =>
                             void copyChatValue(
                               workingDirectory,
                               "Working directory copied"
@@ -463,7 +466,7 @@ export function NativeChatHeader({
                 {!entry.archived && (
                   <DropdownMenuItem
                     disabled={state.catalogChanging}
-                    onSelect={() => void archiveChat()}
+                    onClick={() => void archiveChat()}
                   >
                     <ArchiveIcon aria-hidden />
                     Archive
@@ -472,7 +475,7 @@ export function NativeChatHeader({
                 {entry.deletionAvailable && (
                   <DropdownMenuItem
                     disabled={!controller.canDeleteSavedChat}
-                    onSelect={() => void deleteChat()}
+                    onClick={() => void deleteChat()}
                   >
                     <Trash2Icon aria-hidden />
                     Permanently delete
@@ -483,7 +486,7 @@ export function NativeChatHeader({
             {entry && state.catalogEntryError && <DropdownMenuSeparator />}
             {state.catalogEntryError && (
               <DropdownMenuItem
-                onSelect={() => void controller.readChatDetails()}
+                onClick={() => void controller.readChatDetails()}
               >
                 Retry chat details
               </DropdownMenuItem>
@@ -830,46 +833,48 @@ export function NativeModelPicker({
             : "Select efforts & models"
         }
       >
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            role="combobox"
-            aria-label={editingEffort ? "Select effort" : "Model connection"}
-            aria-description={speedDescription}
-            aria-expanded={open}
-            disabled={busy}
-            className={cn(
-              composerToolbarButtonClassName,
-              "min-w-16 max-w-52 shrink gap-1.5 px-1.5 font-normal",
-              editingEffort && "text-muted-foreground"
-            )}
-          >
-            {activeSpeed ? (
-              <ResponseSpeedIcon
-                speed={activeSpeed.value}
-                className="size-3.5 shrink-0"
-              />
-            ) : (
-              <ConnectionIcon connection={selected?.connection} />
-            )}
-            <span className="truncate">
-              {editingEffort ? "Select effort" : label}
-            </span>
-            {onEffort && !editingEffort && (
-              <span className="shrink-0 text-muted-foreground">
-                {EFFORT_LABEL[stop]}
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              role="combobox"
+              aria-label={editingEffort ? "Select effort" : "Model connection"}
+              aria-description={speedDescription}
+              aria-expanded={open}
+              disabled={busy}
+              className={cn(
+                composerToolbarButtonClassName,
+                "min-w-16 max-w-52 shrink gap-1.5 px-1.5 font-normal",
+                editingEffort && "text-muted-foreground"
+              )}
+            >
+              {activeSpeed ? (
+                <ResponseSpeedIcon
+                  speed={activeSpeed.value}
+                  className="size-3.5 shrink-0"
+                />
+              ) : (
+                <ConnectionIcon connection={selected?.connection} />
+              )}
+              <span className="truncate">
+                {editingEffort ? "Select effort" : label}
               </span>
-            )}
-            {open && !editingEffort && (
-              <ChevronDownIcon
-                aria-hidden="true"
-                className="size-3 shrink-0 text-muted-foreground"
-              />
-            )}
-          </Button>
-        </PopoverTrigger>
+              {onEffort && !editingEffort && (
+                <span className="shrink-0 text-muted-foreground">
+                  {EFFORT_LABEL[stop]}
+                </span>
+              )}
+              {open && !editingEffort && (
+                <ChevronDownIcon
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+              )}
+            </Button>
+          }
+        />
       </ComposerToolbarTooltip>
       <PopoverContent
         align="end"
@@ -899,23 +904,25 @@ export function NativeModelPicker({
                     }
                     modal={false}
                   >
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        className="absolute top-0 left-0"
-                        aria-label="Response speed"
-                        aria-description={speedDescription}
-                        title="Response speed"
-                        disabled={busy || !speedAvailable}
-                      >
-                        <ResponseSpeedIcon
-                          speed={activeSpeed?.value ?? "standard"}
-                          className="size-3.5 text-muted-foreground"
-                        />
-                      </Button>
-                    </DropdownMenuTrigger>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          className="absolute top-0 left-0"
+                          aria-label="Response speed"
+                          aria-description={speedDescription}
+                          title="Response speed"
+                          disabled={busy || !speedAvailable}
+                        >
+                          <ResponseSpeedIcon
+                            speed={activeSpeed?.value ?? "standard"}
+                            className="size-3.5 text-muted-foreground"
+                          />
+                        </Button>
+                      }
+                    />
                     {speedAvailable && speed && (
                       <DropdownMenuContent
                         side="right"
@@ -926,20 +933,20 @@ export function NativeModelPicker({
                         <DropdownMenuRadioGroup value={speed.value}>
                           {RESPONSE_SPEEDS.map(
                             ({ value, label, description }) => (
-                              <DropdownMenuPrimitive.RadioItem
+                              <MenuPrimitive.RadioItem
                                 key={value}
                                 value={value}
-                                textValue={label}
+                                label={label}
                                 disabled={
                                   busy ||
                                   (value !== "standard" &&
                                     !speed.capabilities?.speeds.includes(value))
                                 }
-                                onSelect={() => {
+                                onClick={() => {
                                   if (value !== speed.value)
                                     speed.onChange(value);
                                 }}
-                                className="flex cursor-default items-center gap-3 rounded-lg px-2.5 py-1.5 outline-none select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:opacity-50"
+                                className="flex cursor-default items-center gap-3 rounded-lg px-2.5 py-1.5 outline-none select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-[disabled]:opacity-50"
                               >
                                 <span className="flex min-w-0 flex-1 flex-col">
                                   <span className="text-sm font-medium">
@@ -949,13 +956,13 @@ export function NativeModelPicker({
                                     {description}
                                   </span>
                                 </span>
-                                <DropdownMenuPrimitive.ItemIndicator>
+                                <MenuPrimitive.RadioItemIndicator>
                                   <CheckIcon
                                     aria-hidden="true"
                                     className="size-3.5"
                                   />
-                                </DropdownMenuPrimitive.ItemIndicator>
-                              </DropdownMenuPrimitive.RadioItem>
+                                </MenuPrimitive.RadioItemIndicator>
+                              </MenuPrimitive.RadioItem>
                             )
                           )}
                         </DropdownMenuRadioGroup>
@@ -1032,8 +1039,8 @@ export function NativeModelPicker({
               </div>
             )}
             {showModels && (
-              <Command>
-                <div className="flex h-12 items-center gap-1 border-b px-3">
+              <Command className={commandPicker.picker}>
+                <div className="flex h-10 shrink-0 items-center gap-1 border-b px-3">
                   {onEffort && (
                     <Button
                       type="button"

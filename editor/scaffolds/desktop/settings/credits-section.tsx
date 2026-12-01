@@ -14,9 +14,9 @@
  * Behavior spec: test/desktop-settings-billing-credits.md
  */
 import { useCallback, useEffect, useState } from "react";
-import { Badge } from "@app/ui/components/badge";
-import { Button } from "@app/ui/components/button";
-import { Skeleton } from "@app/ui/components/skeleton";
+import { Badge } from "@app/ui/mira/components/badge";
+import { Button } from "@app/ui/mira/components/button";
+import { Skeleton } from "@app/ui/mira/components/skeleton";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { DesktopAccountClient } from "@/lib/desktop/account-client";
 import type { DesktopBillingSummaryResponse } from "@grida/desktop-bridge";

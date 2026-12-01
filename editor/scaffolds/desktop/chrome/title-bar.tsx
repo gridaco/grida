@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { cn } from "@app/ui/lib/utils";
 import { app, nav } from "@/lib/desktop/bridge";
 import { useNavigationState } from "@/lib/desktop/bridge-react";

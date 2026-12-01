@@ -12,7 +12,7 @@
 
 import { useCallback, useState } from "react";
 import { CheckIcon, Loader2 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { OpenAILogo } from "@grida/react-icons/logos";
 import * as chatgptSubscription from "@/lib/desktop/chatgpt-subscription";
 import { useChatGptSubscription } from "@/lib/desktop/chatgpt-subscription-react";

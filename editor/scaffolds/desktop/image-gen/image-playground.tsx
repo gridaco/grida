@@ -8,17 +8,18 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Check, Download, Sparkles, SlidersHorizontal, X } from "lucide-react";
 import { catalog as models, VisualModels } from "@grida/ai/catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai-host";
-import { Skeleton } from "@app/ui/components/skeleton";
+import { Skeleton } from "@app/ui/mira/components/skeleton";
 import { cn } from "@app/ui/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   PromptInput,
   PromptInputBody,
@@ -448,14 +449,16 @@ function TemplateMenu() {
   const { textInput } = usePromptInputController();
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          aria-label="Prompt templates"
-          title="Prompt templates"
-        >
-          <Sparkles className="size-4" />
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton
+            aria-label="Prompt templates"
+            title="Prompt templates"
+          >
+            <Sparkles className="size-4" />
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent
         align="start"
         side="top"
@@ -464,7 +467,7 @@ function TemplateMenu() {
         {PROMPT_TEMPLATES.map((t) => (
           <DropdownMenuItem
             key={t.name}
-            onSelect={() => textInput.setInput(t.prompt)}
+            onClick={() => textInput.setInput(t.prompt)}
           >
             {t.name}
           </DropdownMenuItem>
@@ -499,55 +502,59 @@ function SettingsMenu({
   const qualityOptions = qualityOptionsFor(card);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton aria-label="Image settings" title="Image settings">
-          <SlidersHorizontal className="size-4" />
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton aria-label="Image settings" title="Image settings">
+            <SlidersHorizontal className="size-4" />
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent
         align="start"
         side="top"
         className="max-h-96 w-56 overflow-y-auto"
       >
-        <DropdownMenuLabel>Size</DropdownMenuLabel>
-        {sizeOptions.map((opt) => (
-          <DropdownMenuItem
-            key={opt.label}
-            onSelect={() => onSize(opt)}
-            className="justify-between"
-          >
-            {opt.label}
-            {opt.label === size.label && <Check className="size-4" />}
-          </DropdownMenuItem>
-        ))}
-        {qualityOptions.length > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Quality</DropdownMenuLabel>
-            {qualityOptions.map((q) => (
-              <DropdownMenuItem
-                key={q}
-                onSelect={() => onQuality(q)}
-                className="justify-between capitalize"
-              >
-                {q === "xhigh" ? "Extra high" : q === "max" ? "Maximum" : q}
-                {q === quality && <Check className="size-4" />}
-              </DropdownMenuItem>
-            ))}
-          </>
-        )}
-        {/* Preserve checked intent after disconnect (see test/desktop-media-transparent-background.md). */}
-        {(transparencyAvailable || transparent) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuCheckboxItem
-              checked={transparent}
-              onCheckedChange={onTransparent}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Size</DropdownMenuLabel>
+          {sizeOptions.map((opt) => (
+            <DropdownMenuItem
+              key={opt.label}
+              onClick={() => onSize(opt)}
+              className="justify-between"
             >
-              Transparent background
-            </DropdownMenuCheckboxItem>
-          </>
-        )}
+              {opt.label}
+              {opt.label === size.label && <Check className="size-4" />}
+            </DropdownMenuItem>
+          ))}
+          {qualityOptions.length > 0 && (
+            <DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Quality</DropdownMenuLabel>
+              {qualityOptions.map((q) => (
+                <DropdownMenuItem
+                  key={q}
+                  onClick={() => onQuality(q)}
+                  className="justify-between capitalize"
+                >
+                  {q === "xhigh" ? "Extra high" : q === "max" ? "Maximum" : q}
+                  {q === quality && <Check className="size-4" />}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          )}
+          {/* Preserve checked intent after disconnect (see test/desktop-media-transparent-background.md). */}
+          {(transparencyAvailable || transparent) && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={transparent}
+                onCheckedChange={onTransparent}
+              >
+                Transparent background
+              </DropdownMenuCheckboxItem>
+            </>
+          )}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

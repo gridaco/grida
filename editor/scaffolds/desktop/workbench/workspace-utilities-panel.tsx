@@ -2,13 +2,13 @@
 
 import { useSyncExternalStore } from "react";
 import { ListTreeIcon, TerminalIcon, XIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
-} from "@app/ui/components/tabs";
+} from "@app/ui/mira/components/tabs";
 import type { Workspace } from "@/lib/desktop/bridge";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 import { NativeBackgroundProcessList } from "./native-background-processes";
@@ -84,9 +84,9 @@ export function WorkspaceUtilitiesPanel({
         </header>
         <TabsContent
           value="terminal"
-          forceMount
+          keepMounted
           inert={view.activeTab !== "terminal"}
-          className="min-h-0 data-[state=inactive]:hidden"
+          className="min-h-0 data-hidden:hidden"
         >
           {view.terminalMounted && supportsTerminal ? (
             <TerminalPane

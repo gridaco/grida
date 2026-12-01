@@ -18,7 +18,7 @@ import type {
   NativeChatProfileSelection,
   NativeChatReadiness,
 } from "@grida/desktop-bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { DesktopLibraryClient } from "@/lib/desktop/library-client";
 import { encodeLibraryPng } from "@/lib/agent-chat/image-attachment";
 import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-prediction";

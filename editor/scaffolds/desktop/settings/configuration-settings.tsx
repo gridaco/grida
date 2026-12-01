@@ -1,6 +1,6 @@
 "use client";
 
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { useSettingsHooks } from "@/lib/desktop/settings-hooks-react";
 import { SettingsGroup, SettingsSection } from "./settings-layout";
 

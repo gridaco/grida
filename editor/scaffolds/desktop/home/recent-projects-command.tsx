@@ -18,7 +18,7 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from "@app/ui/components/command";
+} from "@app/ui/mira/components/command";
 import {
   workspaces as workspaceBridge,
   type Workspace,

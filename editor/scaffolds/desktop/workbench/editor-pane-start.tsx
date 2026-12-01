@@ -13,7 +13,7 @@ import {
   PresentationIcon,
   ShapesIcon,
 } from "lucide-react";
-import { Kbd } from "@app/ui/components/kbd";
+import { Kbd } from "@app/ui/mira/components/kbd";
 import { cn } from "@app/ui/lib/utils";
 import type { WorkspaceCanvasCreation } from "./workspace-canvas-creation";
 

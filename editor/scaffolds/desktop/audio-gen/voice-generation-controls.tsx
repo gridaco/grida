@@ -14,29 +14,32 @@ import {
   PromptInputBody,
   PromptInputButton,
   PromptInputFooter,
-  PromptInputSelect,
-  PromptInputSelectContent,
-  PromptInputSelectItem,
-  PromptInputSelectValue,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
   type PromptInputMessage,
 } from "@app/ui/ai-elements/prompt-input";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   audio,
   type MediaItem,
   type TextToSpeechVoice,
 } from "@/lib/desktop/bridge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectValue,
+} from "@app/ui/mira/components/select";
 import { MediaModelAvailability } from "../shared/media-model-availability";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 import { generatedMediaFile } from "../shared/generated-media-file";
@@ -260,9 +263,14 @@ function ConnectedVoiceGenerationControls({
               disabled={busy || disabled}
               onSelect={insertAudioTag}
             />
-            <PromptInputSelect
+            <Select
               value={catalogue.selectedVoiceId ?? ""}
+              items={voices.map(({ voice_id, name }) => ({
+                value: voice_id,
+                label: name,
+              }))}
               onValueChange={(value) => {
+                if (value === null) return;
                 voiceCatalogue.select(value);
                 setError(null);
               }}
@@ -278,38 +286,40 @@ function ConnectedVoiceGenerationControls({
                     aria-hidden
                   />
                 )}
-                <PromptInputSelectValue placeholder="Choose voice" />
+                <SelectValue placeholder="Choose voice" />
               </MediaModelPickerTrigger>
-              <PromptInputSelectContent>
+              <SelectContent>
                 {voices.map((voice) => (
-                  <PromptInputSelectItem
-                    key={voice.voice_id}
-                    value={voice.voice_id}
-                  >
+                  <SelectItem key={voice.voice_id} value={voice.voice_id}>
                     {voice.name}
-                  </PromptInputSelectItem>
+                  </SelectItem>
                 ))}
-              </PromptInputSelectContent>
-            </PromptInputSelect>
-            <PromptInputSelect
+              </SelectContent>
+            </Select>
+            <Select
               value={modelId}
+              items={availableModels.map(({ id, label }) => ({
+                value: id,
+                label,
+              }))}
               onValueChange={(value) => {
+                if (value === null) return;
                 setModelId(value as models.audio.text_to_speech.ModelId);
                 setError(null);
               }}
               disabled={busy || disabled}
             >
               <MediaModelPickerTrigger className="max-w-36">
-                <PromptInputSelectValue placeholder="Model" />
+                <SelectValue placeholder="Model" />
               </MediaModelPickerTrigger>
-              <PromptInputSelectContent>
+              <SelectContent>
                 {availableModels.map((model) => (
-                  <PromptInputSelectItem key={model.id} value={model.id}>
+                  <SelectItem key={model.id} value={model.id}>
                     {model.label}
-                  </PromptInputSelectItem>
+                  </SelectItem>
                 ))}
-              </PromptInputSelectContent>
-            </PromptInputSelect>
+              </SelectContent>
+            </Select>
           </PromptInputTools>
           <PromptInputSubmit
             status={busy ? "submitted" : undefined}
@@ -348,34 +358,38 @@ function AudioTagMenu({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          aria-label="Add expression tag"
-          title="Add an Eleven v3 expression tag"
-          disabled={disabled}
-        >
-          <Sparkles aria-hidden />
-          <span className="hidden sm:inline">Expression</span>
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton
+            aria-label="Add expression tag"
+            title="Add an Eleven v3 expression tag"
+            disabled={disabled}
+          >
+            <Sparkles aria-hidden />
+            <span className="hidden sm:inline">Expression</span>
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent align="start" side="top" className="w-60">
         {AUDIO_TAG_GROUPS.map((group, groupIndex) => (
           <div key={group}>
-            {groupIndex > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuLabel>{group}</DropdownMenuLabel>
-            {TextToSpeechPrompt.starterTags
-              .filter((tag) => tag.group === group)
-              .map((tag) => (
-                <DropdownMenuItem
-                  key={tag.value}
-                  onSelect={() => onSelect(tag.value)}
-                >
-                  <span>{tag.label}</span>
-                  <span className="ml-auto font-mono text-xs text-muted-foreground">
-                    {tag.value}
-                  </span>
-                </DropdownMenuItem>
-              ))}
+            <DropdownMenuGroup>
+              {groupIndex > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuLabel>{group}</DropdownMenuLabel>
+              {TextToSpeechPrompt.starterTags
+                .filter((tag) => tag.group === group)
+                .map((tag) => (
+                  <DropdownMenuItem
+                    key={tag.value}
+                    onClick={() => onSelect(tag.value)}
+                  >
+                    <span>{tag.label}</span>
+                    <span className="ml-auto font-mono text-xs text-muted-foreground">
+                      {tag.value}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+            </DropdownMenuGroup>
           </div>
         ))}
         <DropdownMenuSeparator />

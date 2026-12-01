@@ -11,15 +11,16 @@ import {
   HammerIcon,
   TerminalIcon,
 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   hostApps,
   type HostAppId,
@@ -91,46 +92,50 @@ export function WorkspaceTitleMenu({ workspace }: { workspace: Workspace }) {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="desktop-no-drag min-w-0 max-w-full gap-1.5 px-2 font-medium"
-          aria-label={`${workspace.name} workspace menu`}
-        >
-          <FolderIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{workspace.name}</span>
-          <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="desktop-no-drag min-w-0 max-w-full gap-1.5 px-2 font-medium"
+            aria-label={`${workspace.name} workspace menu`}
+          >
+            <FolderIcon className="size-3.5 shrink-0" />
+            <span className="truncate">{workspace.name}</span>
+            <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
+          </Button>
+        }
+      />
       <DropdownMenuContent align="start" className="min-w-[220px]">
-        <DropdownMenuLabel>Open in</DropdownMenuLabel>
-        {loading ? (
-          <DropdownMenuItem disabled>Checking apps…</DropdownMenuItem>
-        ) : installedApps.length === 0 ? (
-          <DropdownMenuItem disabled>
-            {error ?? "No preferred apps found"}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Open in</DropdownMenuLabel>
+          {loading ? (
+            <DropdownMenuItem disabled>Checking apps…</DropdownMenuItem>
+          ) : installedApps.length === 0 ? (
+            <DropdownMenuItem disabled>
+              {error ?? "No preferred apps found"}
+            </DropdownMenuItem>
+          ) : (
+            installedApps.map((app) => {
+              return (
+                <DropdownMenuItem
+                  key={app.id}
+                  disabled={opening !== null}
+                  onClick={() => void openIn(app.id)}
+                >
+                  <HostAppIcon app={app} />
+                  <span>{app.label}</span>
+                </DropdownMenuItem>
+              );
+            })
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => void copyWorkspacePath(workspace)}>
+            <ClipboardIcon />
+            <span>Copy path</span>
           </DropdownMenuItem>
-        ) : (
-          installedApps.map((app) => {
-            return (
-              <DropdownMenuItem
-                key={app.id}
-                disabled={opening !== null}
-                onSelect={() => void openIn(app.id)}
-              >
-                <HostAppIcon app={app} />
-                <span>{app.label}</span>
-              </DropdownMenuItem>
-            );
-          })
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void copyWorkspacePath(workspace)}>
-          <ClipboardIcon />
-          <span>Copy path</span>
-        </DropdownMenuItem>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -1,4 +1,4 @@
-import { Skeleton } from "@app/ui/components/skeleton";
+import { Skeleton } from "@app/ui/mira/components/skeleton";
 import { cn } from "@app/ui/lib/utils";
 import {
   composerToolbarButtonClassName,

@@ -8,6 +8,7 @@
     "./postcss.config": "./postcss.config.mjs",
     "./lib/*": "./src/lib/*.ts",
     "./components/*": "./src/components/*.tsx",
+    "./mira/components/*": "./src/mira/components/*.tsx",
     "./hooks/*": "./src/hooks/*.ts",
     "./ai-elements/*": "./src/ai-elements/*.tsx"
   },

@@ -2,15 +2,15 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { HistoryIcon, Loader2, XIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
-import { Label } from "@app/ui/components/label";
+import { Button } from "@app/ui/mira/components/button";
+import { Label } from "@app/ui/mira/components/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@app/ui/components/select";
+} from "@app/ui/mira/components/select";
 import { Browser } from "@/lib/desktop/browser";
 import { BrowserHistory } from "@/lib/desktop/browser-history";
 import { BrowserLinkPreferences } from "@/lib/desktop/browser-link-preferences";
@@ -73,7 +73,10 @@ function BrowserLinkOpeningSettings() {
             </div>
             <Select
               value={preferences[kind]}
-              onValueChange={(destination) => setDestination(kind, destination)}
+              items={{ grida: "Grida", system: "Default browser" }}
+              onValueChange={(destination) => {
+                if (destination !== null) setDestination(kind, destination);
+              }}
             >
               <SelectTrigger
                 id={id}
@@ -83,7 +86,7 @@ function BrowserLinkOpeningSettings() {
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent position="popper" align="end">
+              <SelectContent alignItemWithTrigger={false} align="end">
                 <SelectItem value="grida">Grida</SelectItem>
                 <SelectItem value="system">Default browser</SelectItem>
               </SelectContent>

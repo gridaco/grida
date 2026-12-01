@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, FolderSearch, Loader2 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { ZoomableImage } from "@/components/zoomable-image";
 import type { StoredMediaPreview } from "./stored-media";
 

@@ -22,7 +22,7 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@app/ui/components/resizable";
+} from "@app/ui/mira/components/resizable";
 import { getDesktopBridge, useDesktopBridge } from "@/lib/desktop/bridge";
 import { WorkspaceArtifact } from "@/lib/desktop/workspace-artifact";
 import { TitleBar } from "../chrome/title-bar";

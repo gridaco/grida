@@ -20,14 +20,14 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@app/ui/lib/utils";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import type { WorkspaceBrowserTabs } from "./workspace-browser-tabs";
 import { BrowserAddressBar } from "./browser-address-bar";
 import { BrowserFindBar } from "./browser-find-bar";
@@ -128,47 +128,47 @@ export function BrowserPane({
             if (open) void controls.refreshZoom();
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Browser options"
-              title="Browser options"
-              className="size-7 text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <EllipsisIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Browser options"
+                title="Browser options"
+                className="size-7 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <EllipsisIcon className="size-3.5" />
+              </Button>
+            }
+          />
           <DropdownMenuContent
             align="end"
-            onCloseAutoFocus={(event) => {
-              if (!active || controls.read().findOpen) event.preventDefault();
-            }}
+            finalFocus={() => active && !controls.read().findOpen}
           >
             {controlState.supported && (
               <>
                 <DropdownMenuItem
-                  onSelect={() => {
+                  onClick={() => {
                     controls.openFind();
                   }}
                 >
                   Find in page…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void controls.zoom("out")}>
+                <DropdownMenuItem onClick={() => void controls.zoom("out")}>
                   Zoom out
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void controls.zoom("reset")}>
+                <DropdownMenuItem onClick={() => void controls.zoom("reset")}>
                   Actual size ({Math.round(controlState.zoom * 100)}%)
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void controls.zoom("in")}>
+                <DropdownMenuItem onClick={() => void controls.zoom("in")}>
                   Zoom in
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void controls.print()}>
+                <DropdownMenuItem onClick={() => void controls.print()}>
                   Print…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void controls.inspect()}>
+                <DropdownMenuItem onClick={() => void controls.inspect()}>
                   Inspect page
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
@@ -176,7 +176,7 @@ export function BrowserPane({
             )}
             <DropdownMenuItem
               disabled={!page?.url || !/^https?:\/\//i.test(page.url)}
-              onSelect={() => tabs.action(entry.id, "openExternal")}
+              onClick={() => tabs.action(entry.id, "openExternal")}
             >
               <ExternalLinkIcon />
               Open in default browser
@@ -185,7 +185,7 @@ export function BrowserPane({
             <DropdownMenuItem
               variant="destructive"
               disabled={!available}
-              onSelect={() => void tabs.clearBrowsingData()}
+              onClick={() => void tabs.clearBrowsingData()}
             >
               <Trash2Icon />
               Clear browsing data…

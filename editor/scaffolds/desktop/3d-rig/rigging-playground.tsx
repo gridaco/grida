@@ -21,22 +21,22 @@ import {
 } from "lucide-react";
 import { catalog } from "@grida/ai/catalogue";
 import { TripoLogo } from "@grida/react-icons/logos";
-import { Button } from "@app/ui/components/button";
-import { Label } from "@app/ui/components/label";
-import { Switch } from "@app/ui/components/switch";
+import { Button } from "@app/ui/mira/components/button";
+import { Label } from "@app/ui/mira/components/label";
+import { Switch } from "@app/ui/mira/components/switch";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@app/ui/components/popover";
+} from "@app/ui/mira/components/popover";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@app/ui/components/select";
-import { Tabs, TabsList, TabsTrigger } from "@app/ui/components/tabs";
+} from "@app/ui/mira/components/select";
+import { Tabs, TabsList, TabsTrigger } from "@app/ui/mira/components/tabs";
 import {
   Empty,
   EmptyContent,
@@ -44,7 +44,7 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@app/ui/components/empty";
+} from "@app/ui/mira/components/empty";
 import {
   rigging,
   type MediaItem,
@@ -300,8 +300,10 @@ export function RiggingPlayground({
                 </Label>
                 <Select
                   value={model.id}
+                  items={models.map(({ id, label }) => ({ value: id, label }))}
                   disabled={locked}
                   onValueChange={(id) => {
+                    if (id === null) return;
                     if (catalog.three_d.rigging.is_model_id(id)) setModelId(id);
                   }}
                 >
@@ -323,6 +325,7 @@ export function RiggingPlayground({
                 </Label>
                 <Select
                   value={boneNames}
+                  items={{ tripo: "Tripo", mixamo: "Mixamo" }}
                   disabled={locked}
                   onValueChange={(value) => {
                     if (value === "tripo" || value === "mixamo") setSpec(value);
@@ -422,12 +425,14 @@ export function RiggingPlayground({
           )}
           {previewMode && (
             <Popover>
-              <PopoverTrigger asChild>
-                <Button size="sm" variant="ghost">
-                  Rigging options
-                  <ChevronDown className="size-3.5" aria-hidden />
-                </Button>
-              </PopoverTrigger>
+              <PopoverTrigger
+                render={
+                  <Button size="sm" variant="ghost">
+                    Rigging options
+                    <ChevronDown className="size-3.5" aria-hidden />
+                  </Button>
+                }
+              />
               <PopoverContent
                 align="end"
                 className="w-96 max-w-[calc(100vw-2rem)] space-y-4"
@@ -546,17 +551,19 @@ export function RiggingPlayground({
           {previewMode && (
             <div className="absolute right-3 top-3">
               <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    size="icon-sm"
-                    variant="secondary"
-                    className="bg-background/90 shadow-sm"
-                    aria-label="Viewport settings"
-                    title="Viewport settings"
-                  >
-                    <SlidersHorizontal className="size-4" aria-hidden />
-                  </Button>
-                </PopoverTrigger>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="secondary"
+                      className="bg-background/90 shadow-sm"
+                      aria-label="Viewport settings"
+                      title="Viewport settings"
+                    >
+                      <SlidersHorizontal className="size-4" aria-hidden />
+                    </Button>
+                  }
+                />
                 <PopoverContent
                   align="end"
                   className="w-64 space-y-4"
@@ -631,6 +638,13 @@ export function RiggingPlayground({
               </Label>
               <Select
                 value={hasRig ? previewMotion : "rest"}
+                items={[
+                  { value: "rest", label: "Rest pose" },
+                  ...RiggingMotion.presets.map(({ id, label }) => ({
+                    value: id,
+                    label,
+                  })),
+                ]}
                 disabled={!hasRig}
                 onValueChange={(value) => {
                   const preset = RiggingMotion.presets.find(

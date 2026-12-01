@@ -6,7 +6,7 @@ import {
   HoverCard,
   HoverCardContent,
   HoverCardTrigger,
-} from "@app/ui/components/hover-card";
+} from "@app/ui/mira/components/hover-card";
 import { cn } from "@app/ui/lib/utils";
 import {
   workflowShowcaseUrl,
@@ -204,23 +204,27 @@ export function WorkflowReferenceTray({
           key={showcase.slug}
           className="flex h-8 min-w-0 max-w-full shrink-0 items-center gap-1.5 rounded-full border bg-background px-1 shadow-sm"
         >
-          <HoverCard openDelay={120} closeDelay={80}>
-            <HoverCardTrigger asChild>
-              <span className="flex min-w-0 items-center gap-1.5">
-                {/* eslint-disable-next-line @next/next/no-img-element -- Use the published still cover. */}
-                <img
-                  src={showcase.preview.image}
-                  alt=""
-                  crossOrigin="anonymous"
-                  draggable={false}
-                  className="size-6 shrink-0 rounded-full bg-muted object-cover"
-                />
-                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs tabular-nums">
-                  {number}
+          <HoverCard>
+            <HoverCardTrigger
+              delay={120}
+              closeDelay={80}
+              render={
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- Use the published still cover. */}
+                  <img
+                    src={showcase.preview.image}
+                    alt=""
+                    crossOrigin="anonymous"
+                    draggable={false}
+                    className="size-6 shrink-0 rounded-full bg-muted object-cover"
+                  />
+                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs tabular-nums">
+                    {number}
+                  </span>
+                  <span className="truncate text-xs">{showcase.title}</span>
                 </span>
-                <span className="truncate text-xs">{showcase.title}</span>
-              </span>
-            </HoverCardTrigger>
+              }
+            />
             <HoverCardContent
               side="top"
               align="start"

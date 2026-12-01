@@ -9,22 +9,22 @@ import {
   type ReactNode,
 } from "react";
 import { ImagePlus, SlidersHorizontal, X } from "lucide-react";
-import { Button } from "@app/ui/components/button";
-import { Input } from "@app/ui/components/input";
-import { Label } from "@app/ui/components/label";
-import { Switch } from "@app/ui/components/switch";
+import { Button } from "@app/ui/mira/components/button";
+import { Input } from "@app/ui/mira/components/input";
+import { Label } from "@app/ui/mira/components/label";
+import { Switch } from "@app/ui/mira/components/switch";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@app/ui/components/select";
+} from "@app/ui/mira/components/select";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@app/ui/components/popover";
+} from "@app/ui/mira/components/popover";
 import {
   PromptInput,
   PromptInputBody,
@@ -225,15 +225,17 @@ export function ModelGenerationControls({
           <PromptInputTools className="min-w-0 flex-wrap">
             {modelPicker}
             <Popover>
-              <PopoverTrigger asChild>
-                <PromptInputButton
-                  aria-label="Generation options"
-                  title="Generation options"
-                  disabled={locked}
-                >
-                  <SlidersHorizontal className="size-4" />
-                </PromptInputButton>
-              </PopoverTrigger>
+              <PopoverTrigger
+                render={
+                  <PromptInputButton
+                    aria-label="Generation options"
+                    title="Generation options"
+                    disabled={locked}
+                  >
+                    <SlidersHorizontal className="size-4" />
+                  </PromptInputButton>
+                }
+              />
               <PopoverContent
                 side="top"
                 align="start"
@@ -281,6 +283,7 @@ export function ModelGenerationControls({
                         </Label>
                         <Select
                           value={settings.texture_quality}
+                          items={TEXTURE_LABELS}
                           disabled={locked}
                           onValueChange={(value) =>
                             changeSetting(
@@ -311,6 +314,7 @@ export function ModelGenerationControls({
                       <Label htmlFor={`${id}-geometry`}>Geometry quality</Label>
                       <Select
                         value={settings.geometry_quality}
+                        items={{ detailed: "Detailed", standard: "Standard" }}
                         disabled={locked}
                         onValueChange={(value) =>
                           changeSetting(

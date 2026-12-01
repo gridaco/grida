@@ -15,7 +15,7 @@ import {
   HoverCard,
   HoverCardContent,
   HoverCardTrigger,
-} from "@app/ui/components/hover-card";
+} from "@app/ui/mira/components/hover-card";
 import { image_attachment_preview } from "@/lib/agent-chat/image-attachment-preview";
 import { video_attachment } from "@/lib/agent-chat/video-attachment";
 
@@ -80,37 +80,36 @@ export function NativeQueuedMessagePreview({
   const showingClipped = clipped && !state.textLoaded;
   const labelText = SkillMentions.previewText(label, displayParts);
   return (
-    <HoverCard
-      open={state.open}
-      onOpenChange={controller.setOpen}
-      openDelay={200}
-      closeDelay={100}
-    >
-      <HoverCardTrigger asChild>
-        <button
-          type="button"
-          data-testid="native-queued-message-preview"
-          aria-label="Preview queued message"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => controller.setOpen(!state.open)}
-        >
-          <ListEndIcon className="size-4 shrink-0 text-muted-foreground" />
-          {state.image && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={state.image}
-              alt={imageName ?? "Queued image"}
-              onError={controller.imageFailed}
-              className="size-7 shrink-0 rounded-md object-cover"
-            />
-          )}
-          <span className="min-w-0 flex-1 truncate">
-            {clipped
-              ? WorkspaceMention.previewText(labelText)
-              : WorkspaceMention.plainText(labelText)}
-          </span>
-        </button>
-      </HoverCardTrigger>
+    <HoverCard open={state.open} onOpenChange={controller.setOpen}>
+      <HoverCardTrigger
+        delay={200}
+        closeDelay={100}
+        render={
+          <button
+            type="button"
+            data-testid="native-queued-message-preview"
+            aria-label="Preview queued message"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => controller.setOpen(!state.open)}
+          >
+            <ListEndIcon className="size-4 shrink-0 text-muted-foreground" />
+            {state.image && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={state.image}
+                alt={imageName ?? "Queued image"}
+                onError={controller.imageFailed}
+                className="size-7 shrink-0 rounded-md object-cover"
+              />
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {clipped
+                ? WorkspaceMention.previewText(labelText)
+                : WorkspaceMention.plainText(labelText)}
+            </span>
+          </button>
+        }
+      />
       <HoverCardContent
         side="top"
         align="start"

@@ -17,16 +17,16 @@ import {
   Loader2,
   Trash2,
 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
-import { Input } from "@app/ui/components/input";
-import { Label } from "@app/ui/components/label";
-import { Switch } from "@app/ui/components/switch";
+import { Button } from "@app/ui/mira/components/button";
+import { Input } from "@app/ui/mira/components/input";
+import { Label } from "@app/ui/mira/components/label";
+import { Switch } from "@app/ui/mira/components/switch";
 import {
   Tabs,
   TabsList,
   TabsTrigger,
   TabsContent,
-} from "@app/ui/components/tabs";
+} from "@app/ui/mira/components/tabs";
 import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
 import { DesktopAccountClient } from "@/lib/desktop/account-client";
 import { SettingsArchives } from "@/lib/desktop/settings-archives";
@@ -35,8 +35,8 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@app/ui/components/collapsible";
-import { Skeleton } from "@app/ui/components/skeleton";
+} from "@app/ui/mira/components/collapsible";
+import { Skeleton } from "@app/ui/mira/components/skeleton";
 import { catalog as models } from "@grida/ai/catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai-host";
 import { GridaLogo, OllamaLogo, OpenAILogo } from "@grida/react-icons/logos";
@@ -139,7 +139,7 @@ export default function DesktopSettingsPage() {
               <TabsTrigger
                 key={item.id}
                 value={item.id}
-                className="h-9 flex-none justify-start rounded-lg px-3 py-2 text-left text-xs font-normal data-[state=active]:bg-muted data-[state=active]:shadow-none"
+                className="h-9 flex-none justify-start rounded-lg px-3 py-2 text-left text-xs font-normal data-active:bg-muted data-active:shadow-none"
               >
                 {item.label}
               </TabsTrigger>
@@ -280,41 +280,43 @@ function ChatGptProviderRow() {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            <span className="flex size-5 shrink-0 items-center justify-center rounded border bg-background">
-              <OpenAILogo
+      <CollapsibleTrigger
+        render={
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded border bg-background">
+                <OpenAILogo
+                  aria-hidden="true"
+                  className="size-4 text-foreground"
+                />
+              </span>
+              <span className="truncate text-base font-medium">
+                ChatGPT Subscription
+              </span>
+              {ready ? (
+                <CheckIcon
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-emerald-600"
+                />
+              ) : null}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              {state.kind === "loading" ? (
+                <Skeleton className="h-4 w-16" />
+              ) : null}
+              <ChevronDownIcon
                 aria-hidden="true"
-                className="size-4 text-foreground"
+                className={`size-4 text-muted-foreground transition-transform ${
+                  open ? "rotate-180" : ""
+                }`}
               />
             </span>
-            <span className="truncate text-base font-medium">
-              ChatGPT Subscription
-            </span>
-            {ready ? (
-              <CheckIcon
-                aria-hidden="true"
-                className="size-4 shrink-0 text-emerald-600"
-              />
-            ) : null}
-          </span>
-          <span className="flex shrink-0 items-center gap-3">
-            {state.kind === "loading" ? (
-              <Skeleton className="h-4 w-16" />
-            ) : null}
-            <ChevronDownIcon
-              aria-hidden="true"
-              className={`size-4 text-muted-foreground transition-transform ${
-                open ? "rotate-180" : ""
-              }`}
-            />
-          </span>
-        </button>
-      </CollapsibleTrigger>
+          </button>
+        }
+      />
       <CollapsibleContent>
         <div className="px-4 pb-4 text-sm text-muted-foreground">
           <p className="text-foreground">
@@ -737,33 +739,35 @@ function ByokRow({
       open={open}
       onOpenChange={setOpen}
     >
-      <CollapsibleTrigger asChild>
-        <button
-          ref={triggerRef}
-          type="button"
-          className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            {providerId === "gg" ? (
-              <GridaLogo className="size-5 shrink-0" />
-            ) : (
-              <ProviderLogo providerId={providerId} label={label} />
-            )}
-            <span className="truncate text-base font-medium">{label}</span>
-            {statusKind === "configured" && (
-              <CheckIcon className="size-4 shrink-0 text-emerald-600" />
-            )}
-          </span>
-          <span className="flex shrink-0 items-center gap-3">
-            {statusKind === "loading" && <Skeleton className="h-4 w-16" />}
-            <ChevronDownIcon
-              className={`size-4 text-muted-foreground transition-transform ${
-                open ? "rotate-180" : ""
-              }`}
-            />
-          </span>
-        </button>
-      </CollapsibleTrigger>
+      <CollapsibleTrigger
+        render={
+          <button
+            ref={triggerRef}
+            type="button"
+            className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              {providerId === "gg" ? (
+                <GridaLogo className="size-5 shrink-0" />
+              ) : (
+                <ProviderLogo providerId={providerId} label={label} />
+              )}
+              <span className="truncate text-base font-medium">{label}</span>
+              {statusKind === "configured" && (
+                <CheckIcon className="size-4 shrink-0 text-emerald-600" />
+              )}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              {statusKind === "loading" && <Skeleton className="h-4 w-16" />}
+              <ChevronDownIcon
+                className={`size-4 text-muted-foreground transition-transform ${
+                  open ? "rotate-180" : ""
+                }`}
+              />
+            </span>
+          </button>
+        }
+      />
       <CollapsibleContent>
         <div className="px-4 pb-4 text-sm text-muted-foreground">
           <p className="text-foreground">
@@ -1306,13 +1310,12 @@ function MediaModelRow({
           </span>
         )}
         <Button
-          asChild
           variant="link"
           size="sm"
           className="mt-1 h-auto self-start p-0 text-xs"
-        >
-          <Link href={href}>{actionLabel}</Link>
-        </Button>
+          nativeButton={false}
+          render={<Link href={href}>{actionLabel}</Link>}
+        />
       </div>
     </div>
   );
@@ -1384,34 +1387,36 @@ function OllamaProviderRow() {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            <span className="flex size-5 shrink-0 items-center justify-center rounded border bg-background">
-              <OllamaLogo
-                aria-hidden="true"
-                focusable="false"
-                className="size-4 text-foreground"
+      <CollapsibleTrigger
+        render={
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded border bg-background">
+                <OllamaLogo
+                  aria-hidden="true"
+                  focusable="false"
+                  className="size-4 text-foreground"
+                />
+              </span>
+              <span className="truncate text-base font-medium">Ollama</span>
+              {connected && (
+                <CheckIcon className="size-4 shrink-0 text-emerald-600" />
+              )}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              {state.kind === "loading" && <Skeleton className="h-4 w-16" />}
+              <ChevronDownIcon
+                className={`size-4 text-muted-foreground transition-transform ${
+                  open ? "rotate-180" : ""
+                }`}
               />
             </span>
-            <span className="truncate text-base font-medium">Ollama</span>
-            {connected && (
-              <CheckIcon className="size-4 shrink-0 text-emerald-600" />
-            )}
-          </span>
-          <span className="flex shrink-0 items-center gap-3">
-            {state.kind === "loading" && <Skeleton className="h-4 w-16" />}
-            <ChevronDownIcon
-              className={`size-4 text-muted-foreground transition-transform ${
-                open ? "rotate-180" : ""
-              }`}
-            />
-          </span>
-        </button>
-      </CollapsibleTrigger>
+          </button>
+        }
+      />
       <CollapsibleContent>
         <div className="flex flex-col gap-4 px-4 pb-4 text-sm text-muted-foreground">
           <p className="text-foreground">

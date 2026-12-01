@@ -9,10 +9,6 @@ import {
   PromptInputBody,
   PromptInputFooter,
   PromptInputProvider,
-  PromptInputSelect,
-  PromptInputSelectContent,
-  PromptInputSelectItem,
-  PromptInputSelectValue,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
@@ -24,6 +20,12 @@ import {
   type MusicGenerateRequest,
   type MusicGenerateResult,
 } from "@/lib/desktop/bridge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectValue,
+} from "@app/ui/mira/components/select";
 import * as gridaGateway from "@/lib/desktop/gg-session";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 import { MediaModelAvailability } from "../shared/media-model-availability";
@@ -177,25 +179,30 @@ function AvailableMusicGenerationControls({
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools>
-            <PromptInputSelect
+            <Select
               value={modelId ?? ""}
+              items={availableModels.map(({ id, label }) => ({
+                value: id,
+                label,
+              }))}
               onValueChange={(value) => {
+                if (value === null) return;
                 setModelId(value as string);
                 setError(null);
               }}
               disabled={busy || disabled || availableModels.length === 0}
             >
               <MediaModelPickerTrigger className="max-w-48">
-                <PromptInputSelectValue placeholder="Model" />
+                <SelectValue placeholder="Model" />
               </MediaModelPickerTrigger>
-              <PromptInputSelectContent>
+              <SelectContent>
                 {availableModels.map((model) => (
-                  <PromptInputSelectItem key={model.id} value={model.id}>
+                  <SelectItem key={model.id} value={model.id}>
                     {model.label}
-                  </PromptInputSelectItem>
+                  </SelectItem>
                 ))}
-              </PromptInputSelectContent>
-            </PromptInputSelect>
+              </SelectContent>
+            </Select>
           </PromptInputTools>
           <PromptInputSubmit
             status={busy ? "submitted" : undefined}

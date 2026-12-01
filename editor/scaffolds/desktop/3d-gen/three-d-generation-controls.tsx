@@ -11,16 +11,18 @@ import {
   PromptInputButton,
   PromptInputFooter,
   PromptInputHeader,
-  PromptInputSelect,
-  PromptInputSelectContent,
-  PromptInputSelectItem,
-  PromptInputSelectValue,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
   usePromptInputAttachments,
   type PromptInputMessage,
 } from "@app/ui/ai-elements/prompt-input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectValue,
+} from "@app/ui/mira/components/select";
 import { threeD, type MediaItem } from "@/lib/desktop/bridge";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 import { MediaModelAvailability } from "../shared/media-model-availability";
@@ -206,9 +208,14 @@ function AvailableThreeDGenerationControls({
             )}
             {modelPicker}
             {showModelPicker && (
-              <PromptInputSelect
+              <Select
                 value={modelId}
+                items={modelsForInput.map((model) => ({
+                  value: model.id,
+                  label: threeDModelLabel(model),
+                }))}
                 onValueChange={(value) => {
+                  if (value === null) return;
                   if (activeInputMode === "text") {
                     setTextModelId(value as models.three_d.ThreeDModelId);
                   } else {
@@ -219,16 +226,16 @@ function AvailableThreeDGenerationControls({
                 disabled={busy || disabled}
               >
                 <MediaModelPickerTrigger className="max-w-48">
-                  <PromptInputSelectValue placeholder="Model" />
+                  <SelectValue placeholder="Model" />
                 </MediaModelPickerTrigger>
-                <PromptInputSelectContent>
+                <SelectContent>
                   {modelsForInput.map((model) => (
-                    <PromptInputSelectItem key={model.id} value={model.id}>
+                    <SelectItem key={model.id} value={model.id}>
                       {threeDModelLabel(model)}
-                    </PromptInputSelectItem>
+                    </SelectItem>
                   ))}
-                </PromptInputSelectContent>
-              </PromptInputSelect>
+                </SelectContent>
+              </Select>
             )}
           </PromptInputTools>
           <PromptInputSubmit

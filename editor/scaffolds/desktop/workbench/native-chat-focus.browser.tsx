@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { toast } from "sonner";
-import { Toaster } from "@app/ui/components/sonner";
+import { Toaster } from "@app/ui/mira/components/sonner";
 import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
 import type {
   DesktopNativeChat,

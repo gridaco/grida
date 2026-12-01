@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { KeyRound } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { secrets } from "@/lib/desktop/bridge";
 import { ElevenLabsConnection } from "./elevenlabs-connection-state";
 
@@ -59,11 +59,16 @@ export function ElevenLabsSetupNotice({
             Add an ElevenLabs API key in Settings to generate {feature}. Grida
             Desktop stores the key locally for ElevenLabs requests.
           </p>
-          <Button asChild size="sm" className="mt-3">
-            <Link href={ELEVENLABS_SETTINGS_HREF}>
-              Open ElevenLabs settings
-            </Link>
-          </Button>
+          <Button
+            size="sm"
+            className="mt-3"
+            nativeButton={false}
+            render={
+              <Link href={ELEVENLABS_SETTINGS_HREF}>
+                Open ElevenLabs settings
+              </Link>
+            }
+          />
         </div>
       </div>
     </div>

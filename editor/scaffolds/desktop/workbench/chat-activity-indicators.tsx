@@ -1,5 +1,5 @@
-import { Badge } from "@app/ui/components/badge";
-import { Spinner } from "@app/ui/components/spinner";
+import { Badge } from "@app/ui/mira/components/badge";
+import { Spinner } from "@app/ui/mira/components/spinner";
 import type { ChatActivity } from "@/lib/agent-chat/native-chat-activity";
 
 export function ChatActivityIndicators({ running, inputNeeded }: ChatActivity) {

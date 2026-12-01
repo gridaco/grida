@@ -1,6 +1,6 @@
 "use client";
 
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import type { OnboardingStepProps } from "../types";
 
 export function WelcomeStep({ next }: OnboardingStepProps) {

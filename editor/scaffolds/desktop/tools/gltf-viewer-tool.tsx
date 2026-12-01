@@ -5,7 +5,7 @@ import Link from "next/link";
 import { DesktopMediaTool } from "./media-tool-registry";
 import { rigging } from "@/lib/desktop/bridge";
 import { Box, Bone, FileUp, FolderSearch, X } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Empty,
   EmptyContent,
@@ -13,7 +13,7 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@app/ui/components/empty";
+} from "@app/ui/mira/components/empty";
 import type { MediaItem } from "@/lib/desktop/bridge";
 import { LocalGltfBundle } from "../media-formats/local-gltf-bundle";
 import { LocalGltfPreview } from "../media-formats/local-gltf-preview";
@@ -83,15 +83,20 @@ export function GltfViewerTool({
             <FileDownloadButton file={files[0]} />
           )}
           {storedMedia && rigging.isSupported() && (
-            <Button asChild size="sm" variant="outline">
-              <Link
-                href={`${DesktopMediaTool.href("rigging")}&item=${encodeURIComponent(storedMedia.id)}`}
-                prefetch={false}
-              >
-                <Bone aria-hidden />
-                Rig model
-              </Link>
-            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              nativeButton={false}
+              render={
+                <Link
+                  href={`${DesktopMediaTool.href("rigging")}&item=${encodeURIComponent(storedMedia.id)}`}
+                  prefetch={false}
+                >
+                  <Bone aria-hidden />
+                  Rig model
+                </Link>
+              }
+            />
           )}
           {storedMedia && onRevealStoredMedia && (
             <Button

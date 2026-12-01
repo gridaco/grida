@@ -114,6 +114,7 @@ export default defineConfig(({ mode }) => {
       alias: {
         "@": source("../editor"),
         "@app/ui/components": source("../packages/ui/src/components"),
+        "@app/ui/mira/components": source("../packages/ui/src/mira/components"),
         "@app/ui/hooks": source("../packages/ui/src/hooks"),
         "@app/ui/lib": source("../packages/ui/src/lib"),
         "@app/ui/ai-elements": source("../packages/ui/src/ai-elements"),

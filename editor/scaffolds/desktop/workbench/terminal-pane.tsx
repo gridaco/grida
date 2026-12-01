@@ -15,7 +15,7 @@
 
 import { useEffect, useRef } from "react";
 import { XIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import type { ITheme, Terminal as XTerminal } from "@xterm/xterm";
 import {
   terminal as bridgeTerminal,

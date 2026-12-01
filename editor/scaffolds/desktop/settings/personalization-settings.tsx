@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { DesktopBridge } from "@grida/desktop-bridge";
-import { Switch } from "@app/ui/components/switch";
+import { Switch } from "@app/ui/mira/components/switch";
 import { SettingsPersonalization } from "@/lib/desktop/settings-personalization";
 import { SettingsGroup, SettingsSection } from "./settings-layout";
 

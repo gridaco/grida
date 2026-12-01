@@ -11,7 +11,7 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@app/ui/components/resizable";
+} from "@app/ui/mira/components/resizable";
 import "@/app/ui.css";
 import layout from "./native-chat-layout.module.css";
 import workbench from "./workspace-workbench.module.css";

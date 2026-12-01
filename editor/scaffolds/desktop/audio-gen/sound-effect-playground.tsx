@@ -3,14 +3,14 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { AudioWaveform, FileUp, FolderSearch, X } from "lucide-react";
 import { catalog as models } from "@grida/ai/catalogue";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@app/ui/components/empty";
+} from "@app/ui/mira/components/empty";
 import { AudioPlayer } from "@/kits/audio-player";
 import { useDesktopBridge, type MediaItem } from "@/lib/desktop/bridge";
 import { AudioCompatibility } from "../media-formats/audio-compatibility";

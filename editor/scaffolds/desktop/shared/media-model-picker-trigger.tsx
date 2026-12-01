@@ -1,7 +1,7 @@
 "use client";
 
 import type { ComponentProps } from "react";
-import { SelectTrigger } from "@app/ui/components/select";
+import { SelectTrigger } from "@app/ui/mira/components/select";
 import { cn } from "@app/ui/lib/utils";
 
 /**

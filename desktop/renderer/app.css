@@ -1,4 +1,5 @@
 @import "../../editor/app/editor.css";
+@import "./mira.css";
 
 @source "./";
 @source "../../editor/app/desktop";

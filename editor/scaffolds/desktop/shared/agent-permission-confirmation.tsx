@@ -17,7 +17,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@app/ui/components/alert-dialog";
+} from "@app/ui/mira/components/alert-dialog";
 import { hostApps, useDesktopBridge } from "@/lib/desktop/bridge";
 
 export type PermissionReviewProject = Pick<

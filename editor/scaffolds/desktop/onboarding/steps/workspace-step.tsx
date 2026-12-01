@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CheckIcon, FolderIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { onboarding as onboardingNs } from "@/lib/desktop/bridge";
 import type { Workspace } from "@/lib/desktop/bridge";
 import type { OnboardingStepProps } from "../types";

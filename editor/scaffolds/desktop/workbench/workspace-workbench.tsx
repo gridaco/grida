@@ -46,17 +46,17 @@ import {
 import { useRouter } from "next/navigation";
 import { HouseIcon } from "lucide-react";
 import { usePanelRef } from "react-resizable-panels";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@app/ui/components/resizable";
+} from "@app/ui/mira/components/resizable";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import {
   DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
   TitleBar,
@@ -515,18 +515,20 @@ export function WorkspaceWorkbench({
                 navigationScope="workspace"
                 leading={
                   <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="desktop-no-drag"
-                        aria-label="Home"
-                        onClick={goHome}
-                      >
-                        <HouseIcon className="size-3.5" />
-                      </Button>
-                    </TooltipTrigger>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="desktop-no-drag"
+                          aria-label="Home"
+                          onClick={goHome}
+                        >
+                          <HouseIcon className="size-3.5" />
+                        </Button>
+                      }
+                    />
                     <TooltipContent side="bottom">Home</TooltipContent>
                   </Tooltip>
                 }

@@ -8,7 +8,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@app/ui/components/alert-dialog";
+} from "@app/ui/mira/components/alert-dialog";
 import "./chat-deletion-renderer.css";
 
 const { title, ownedChildren, action } = JSON.parse(

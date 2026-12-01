@@ -17,7 +17,7 @@ import {
   Video,
   Volume2,
 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Sidebar,
   SidebarContent,
@@ -32,12 +32,12 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
   SidebarProvider,
-} from "@app/ui/components/sidebar";
+} from "@app/ui/mira/components/sidebar";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@app/ui/components/collapsible";
+} from "@app/ui/mira/components/collapsible";
 import { cn } from "@app/ui/lib/utils";
 import type { catalog as models } from "@grida/ai/catalogue";
 import { mediaLibrary, type MediaItem } from "@/lib/desktop/bridge";
@@ -333,19 +333,19 @@ export function DesktopMediaTools({
                               </SidebarMenuButton>
                             ) : (
                               <SidebarMenuButton
-                                asChild
                                 isActive={active}
                                 className="h-9 gap-2.5 px-2.5"
-                              >
-                                <Link
-                                  href={DesktopMediaTool.href(item.id)}
-                                  prefetch={false}
-                                  scroll={false}
-                                  aria-current={active ? "page" : undefined}
-                                >
-                                  {content}
-                                </Link>
-                              </SidebarMenuButton>
+                                render={
+                                  <Link
+                                    href={DesktopMediaTool.href(item.id)}
+                                    prefetch={false}
+                                    scroll={false}
+                                    aria-current={active ? "page" : undefined}
+                                  >
+                                    {content}
+                                  </Link>
+                                }
+                              />
                             )}
                           </SidebarMenuItem>
                         );
@@ -532,54 +532,67 @@ function ThreeDMenu({
   disabled: boolean;
 }) {
   return (
-    <Collapsible defaultOpen className="group/three-d" asChild>
-      <SidebarMenuItem>
-        <CollapsibleTrigger asChild>
-          <SidebarMenuButton className="h-9 gap-2.5 px-2.5" disabled={disabled}>
-            <Box className="size-4" aria-hidden />
-            <span>3D</span>
-            <ChevronRight
-              className="ml-auto size-4 transition-transform group-data-[state=open]/three-d:rotate-90"
-              aria-hidden
-            />
-          </SidebarMenuButton>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <SidebarMenuSub>
-            {(
-              [
-                { id: "3d-generator", label: "Generate" },
-                { id: "rigging", label: "Rigging" },
-              ] as const
-            ).map((item) => (
-              <SidebarMenuSubItem key={item.id}>
-                <SidebarMenuSubButton
-                  asChild
-                  isActive={activeToolId === item.id}
-                >
-                  <Link
-                    href={DesktopMediaTool.href(item.id)}
-                    prefetch={false}
-                    scroll={false}
-                    aria-current={activeToolId === item.id ? "page" : undefined}
-                    aria-disabled={disabled || undefined}
-                    tabIndex={disabled ? -1 : undefined}
-                    onClick={(event) => {
-                      if (disabled) event.preventDefault();
-                    }}
-                    className={
-                      disabled ? "pointer-events-none opacity-50" : undefined
+    <Collapsible
+      defaultOpen
+      className="group/three-d"
+      render={
+        <SidebarMenuItem>
+          <CollapsibleTrigger
+            render={
+              <SidebarMenuButton
+                className="h-9 gap-2.5 px-2.5"
+                disabled={disabled}
+              >
+                <Box className="size-4" aria-hidden />
+                <span>3D</span>
+                <ChevronRight
+                  className="ml-auto size-4 transition-transform group-data-open/three-d:rotate-90"
+                  aria-hidden
+                />
+              </SidebarMenuButton>
+            }
+          />
+          <CollapsibleContent>
+            <SidebarMenuSub>
+              {(
+                [
+                  { id: "3d-generator", label: "Generate" },
+                  { id: "rigging", label: "Rigging" },
+                ] as const
+              ).map((item) => (
+                <SidebarMenuSubItem key={item.id}>
+                  <SidebarMenuSubButton
+                    isActive={activeToolId === item.id}
+                    render={
+                      <Link
+                        href={DesktopMediaTool.href(item.id)}
+                        prefetch={false}
+                        scroll={false}
+                        aria-current={
+                          activeToolId === item.id ? "page" : undefined
+                        }
+                        aria-disabled={disabled || undefined}
+                        tabIndex={disabled ? -1 : undefined}
+                        onClick={(event) => {
+                          if (disabled) event.preventDefault();
+                        }}
+                        className={
+                          disabled
+                            ? "pointer-events-none opacity-50"
+                            : undefined
+                        }
+                      >
+                        <span>{item.label}</span>
+                      </Link>
                     }
-                  >
-                    <span>{item.label}</span>
-                  </Link>
-                </SidebarMenuSubButton>
-              </SidebarMenuSubItem>
-            ))}
-          </SidebarMenuSub>
-        </CollapsibleContent>
-      </SidebarMenuItem>
-    </Collapsible>
+                  />
+                </SidebarMenuSubItem>
+              ))}
+            </SidebarMenuSub>
+          </CollapsibleContent>
+        </SidebarMenuItem>
+      }
+    />
   );
 }
 
@@ -748,11 +761,16 @@ function StoredMediaError({ toolId }: { toolId: DesktopMediaToolId }) {
           The item may have moved or become unreadable. Other saved results are
           still available from Recents.
         </p>
-        <Button asChild variant="outline" className="mt-4">
-          <Link href={DesktopMediaTool.href(toolId)} prefetch={false}>
-            Open tool
-          </Link>
-        </Button>
+        <Button
+          variant="outline"
+          className="mt-4"
+          nativeButton={false}
+          render={
+            <Link href={DesktopMediaTool.href(toolId)} prefetch={false}>
+              Open tool
+            </Link>
+          }
+        />
       </div>
     </div>
   );

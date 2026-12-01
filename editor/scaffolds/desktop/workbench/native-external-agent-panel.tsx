@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { DesktopNativeExternalAgent } from "@grida/desktop-bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Dialog,
   DialogContent,
@@ -10,8 +10,8 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "@app/ui/components/dialog";
-import { Textarea } from "@app/ui/components/textarea";
+} from "@app/ui/mira/components/dialog";
+import { Textarea } from "@app/ui/mira/components/textarea";
 import { NativeExternalAgentController } from "@/lib/agent-chat/native-external-agent-controller";
 
 const DISPOSITION = {
@@ -71,11 +71,13 @@ export function NativeExternalAgentPanel({
         open={view.open}
         onOpenChange={(open) => controller.setOpen(open)}
       >
-        <DialogTrigger asChild>
-          <Button type="button" variant="ghost" size="xs">
-            Local agent
-          </Button>
-        </DialogTrigger>
+        <DialogTrigger
+          render={
+            <Button type="button" variant="ghost" size="xs">
+              Local agent
+            </Button>
+          }
+        />
         <DialogContent
           data-testid="workspace-local-agent"
           className="max-h-[calc(100dvh-2rem)] overflow-y-auto"

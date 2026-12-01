@@ -8,17 +8,22 @@ import { MediaModelAvailability } from "../shared/media-model-availability";
 import { useRef, useState } from "react";
 import { Check, Download, Sparkles, SlidersHorizontal, X } from "lucide-react";
 import { catalog as models } from "@grida/ai/catalogue";
-import { Skeleton } from "@app/ui/components/skeleton";
+import { Skeleton } from "@app/ui/mira/components/skeleton";
 import { cn } from "@app/ui/lib/utils";
-import { Dialog, DialogContent, DialogTitle } from "@app/ui/components/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+} from "@app/ui/mira/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   PromptInput,
   PromptInputBody,
@@ -380,15 +385,17 @@ function TemplateMenu({ disabled }: { disabled?: boolean }) {
   const { textInput } = usePromptInputController();
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          aria-label="Prompt templates"
-          title="Prompt templates"
-          disabled={disabled}
-        >
-          <Sparkles className="size-4" />
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton
+            aria-label="Prompt templates"
+            title="Prompt templates"
+            disabled={disabled}
+          >
+            <Sparkles className="size-4" />
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent
         align="start"
         side="top"
@@ -397,7 +404,7 @@ function TemplateMenu({ disabled }: { disabled?: boolean }) {
         {PROMPT_TEMPLATES.map((t) => (
           <DropdownMenuItem
             key={t.name}
-            onSelect={() => textInput.setInput(t.prompt)}
+            onClick={() => textInput.setInput(t.prompt)}
           >
             {t.name}
           </DropdownMenuItem>
@@ -427,43 +434,47 @@ function SettingsMenu({
   const durationOptions = durationOptionsFor(card);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          aria-label="Video settings"
-          title="Video settings"
-          disabled={disabled}
-        >
-          <SlidersHorizontal className="size-4" />
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton
+            aria-label="Video settings"
+            title="Video settings"
+            disabled={disabled}
+          >
+            <SlidersHorizontal className="size-4" />
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent
         align="start"
         side="top"
         className="max-h-96 w-56 overflow-y-auto"
       >
-        <DropdownMenuLabel>Aspect ratio</DropdownMenuLabel>
-        {aspectOptions.map((opt) => (
-          <DropdownMenuItem
-            key={opt}
-            onSelect={() => onAspect(opt)}
-            className="justify-between"
-          >
-            {opt}
-            {opt === aspect && <Check className="size-4" />}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Duration</DropdownMenuLabel>
-        {durationOptions.map((opt) => (
-          <DropdownMenuItem
-            key={opt.label}
-            onSelect={() => onDuration(opt)}
-            className="justify-between"
-          >
-            {opt.label}
-            {opt.label === duration.label && <Check className="size-4" />}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Aspect ratio</DropdownMenuLabel>
+          {aspectOptions.map((opt) => (
+            <DropdownMenuItem
+              key={opt}
+              onClick={() => onAspect(opt)}
+              className="justify-between"
+            >
+              {opt}
+              {opt === aspect && <Check className="size-4" />}
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>Duration</DropdownMenuLabel>
+          {durationOptions.map((opt) => (
+            <DropdownMenuItem
+              key={opt.label}
+              onClick={() => onDuration(opt)}
+              className="justify-between"
+            >
+              {opt.label}
+              {opt.label === duration.label && <Check className="size-4" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

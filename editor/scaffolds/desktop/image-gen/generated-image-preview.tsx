@@ -2,8 +2,12 @@
 
 import { useId, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { Button } from "@app/ui/components/button";
-import { Dialog, DialogContent, DialogTitle } from "@app/ui/components/dialog";
+import { Button } from "@app/ui/mira/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+} from "@app/ui/mira/components/dialog";
 import { cn } from "@app/ui/lib/utils";
 import { Transparency } from "@/grida-canvas-react/components/transparency";
 

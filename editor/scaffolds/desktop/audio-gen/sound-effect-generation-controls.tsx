@@ -8,10 +8,6 @@ import {
   PromptInputBody,
   PromptInputButton,
   PromptInputFooter,
-  PromptInputSelect,
-  PromptInputSelectContent,
-  PromptInputSelectItem,
-  PromptInputSelectValue,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
@@ -21,9 +17,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
-import { Input } from "@app/ui/components/input";
-import { Label } from "@app/ui/components/label";
+} from "@app/ui/mira/components/dropdown-menu";
+import { Input } from "@app/ui/mira/components/input";
+import { Label } from "@app/ui/mira/components/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectValue,
+} from "@app/ui/mira/components/select";
 import { audio, type MediaItem } from "@/lib/desktop/bridge";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 import { MediaModelAvailability } from "../shared/media-model-availability";
@@ -193,9 +195,14 @@ function AvailableSoundEffectGenerationControls({
                 setError(null);
               }}
             />
-            <PromptInputSelect
+            <Select
               value={modelId}
+              items={availableModels.map(({ id, label }) => ({
+                value: id,
+                label,
+              }))}
               onValueChange={(value) => {
+                if (value === null) return;
                 setModelId(value as models.audio.sound_effects.ModelId);
                 setDuration("");
                 setError(null);
@@ -203,16 +210,16 @@ function AvailableSoundEffectGenerationControls({
               disabled={busy || disabled}
             >
               <MediaModelPickerTrigger className="max-w-48">
-                <PromptInputSelectValue placeholder="Model" />
+                <SelectValue placeholder="Model" />
               </MediaModelPickerTrigger>
-              <PromptInputSelectContent>
+              <SelectContent>
                 {availableModels.map((model) => (
-                  <PromptInputSelectItem key={model.id} value={model.id}>
+                  <SelectItem key={model.id} value={model.id}>
                     {model.label}
-                  </PromptInputSelectItem>
+                  </SelectItem>
                 ))}
-              </PromptInputSelectContent>
-            </PromptInputSelect>
+              </SelectContent>
+            </Select>
           </PromptInputTools>
           <PromptInputSubmit
             status={busy ? "submitted" : undefined}
@@ -285,15 +292,17 @@ function SoundEffectSettings({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          aria-label="Sound-effect settings"
-          title="Sound-effect settings"
-          disabled={disabled}
-        >
-          <SlidersHorizontal aria-hidden />
-        </PromptInputButton>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputButton
+            aria-label="Sound-effect settings"
+            title="Sound-effect settings"
+            disabled={disabled}
+          >
+            <SlidersHorizontal aria-hidden />
+          </PromptInputButton>
+        }
+      />
       <DropdownMenuContent align="start" side="top" className="w-56 p-3">
         <div className="grid gap-2">
           <Label htmlFor="sound-effect-duration">Duration</Label>

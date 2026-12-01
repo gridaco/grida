@@ -31,7 +31,7 @@ import { cjk } from "@streamdown/cjk";
 import { code as streamdownCode } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { workspaces as workspacesNs } from "@/lib/desktop/bridge";
 import {
   CodeMirrorEditor,
