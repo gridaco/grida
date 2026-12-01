@@ -14,6 +14,10 @@ mkdir -p "$log_dir"
 step() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --fresh ) ]]; then
+  fail "Usage: $0 [--fresh]"
+fi
+
 [ -f editor/.env.local ] ||
   fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
 grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local ||
@@ -74,4 +78,13 @@ fi
 
 step "Building the Desktop renderer and native agent, then starting Grida Desktop"
 # Keep stdin open for Forge's restart shortcut.
-pnpm --dir desktop dev
+if [[ ${1:-} == --fresh ]]; then
+  temp_root="$(cd "${TMPDIR:-${TMP:-${TEMP:-/tmp}}}" && pwd -P)"
+  profile="$(mktemp -d "$temp_root/grida-desktop-fresh.XXXXXX")"
+  mkdir -m 700 "$profile/browser" "$profile/agent" "$profile/home"
+  step "Fresh Desktop profile: $profile"
+  GRIDA_HOME="$profile/home" GRIDA_AGENT_USER_DATA="$profile/agent" \
+    pnpm --dir desktop dev -- --native-chat "--user-data-dir=$profile/browser"
+else
+  pnpm --dir desktop dev
+fi

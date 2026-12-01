@@ -123,7 +123,11 @@ export function WorkspaceStep({ state, update, next }: OnboardingStepProps) {
       ) : null}
 
       <div className="mt-auto flex justify-center pt-8">
-        <Button className="w-full max-w-64" onClick={next}>
+        <Button
+          size="lg"
+          className="h-10 w-full max-w-64 text-sm"
+          onClick={next}
+        >
           Start creating
         </Button>
       </div>
