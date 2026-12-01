@@ -1,28 +1,20 @@
 // GRIDA-SEC-006 — see /SECURITY.md
 // GRIDA-GG: gateway — see docs/wg/platform/hosted-ai.md
 /**
- * OpenAI chat-completions wire ⇄ AI SDK LanguageModelV3 codec.
+ * Translates between OpenAI chat completions and AI SDK provider messages.
  *
- * Deliberately at the **LanguageModelV3** level (`doGenerate`/`doStream`
- * call options and stream parts), not `streamText`: this is the exact
- * mirror image of what `@ai-sdk/openai-compatible` does client-side, so
- * tool definitions pass through unvalidated, tool-argument text streams
- * byte-for-byte, and the billing middleware baked into the seam's model
- * objects (gate pre-upstream, ingest on finish — `lib/ai/server.ts`)
- * applies with zero route-side billing code.
+ * The codec works with `doGenerate` and `doStream` call options and results.
+ * Caller-defined tool schemas pass through without validation, and streamed
+ * tool arguments keep their original bytes. The selected provider owns
+ * admission and metering.
  *
- * Wire-fidelity notes pinned by the client's own dist:
- * - PROMPT-side tool-call `input` is a parsed object (the client
- *   `JSON.stringify`s it when re-encoding history); RESPONSE-side
- *   `LanguageModelV3ToolCall.input` is already the raw arguments
- *   string — decode parses, encode passes through verbatim.
- * - OpenAI `tool` messages carry no tool name; V3 `tool-result` parts
- *   require one — reconstructed from prior assistant `tool_calls`;
- *   an unresolvable `tool_call_id` is a 400.
- * - The client's chunk parser requires the FIRST `tool_calls` delta of
- *   an index to carry `id` + `function.name`, accumulates argument
- *   deltas, and completes a call as soon as the accumulated string
- *   parses as JSON (flush covers the remainder).
+ * Tool-call wire contracts
+ * - Decode parses arguments for provider prompts. Encode copies argument
+ *   strings verbatim from provider results.
+ * - Provider tool results require a name. Decode recovers it from prior
+ *   assistant `tool_calls` and rejects an unknown `tool_call_id`.
+ * - The client uses `id` and `function.name` from the first `tool_calls`
+ *   delta for each index to assemble the arguments across later deltas.
  *
  * Pure codec — no IO, no billing, no auth. Pinned by `codec.test.ts`
  * and driven end-to-end by the route contract tests with
@@ -30,14 +22,15 @@
  */
 import type {
   JSONSchema7,
-  LanguageModelV3CallOptions,
-  LanguageModelV3FinishReason,
-  LanguageModelV3FunctionTool,
-  LanguageModelV3GenerateResult,
-  LanguageModelV3Message,
-  LanguageModelV3StreamPart,
-  LanguageModelV3ToolChoice,
-  LanguageModelV3Usage,
+  LanguageModelV4CallOptions,
+  LanguageModelV4FilePart,
+  LanguageModelV4FinishReason,
+  LanguageModelV4FunctionTool,
+  LanguageModelV4GenerateResult,
+  LanguageModelV4Message,
+  LanguageModelV4StreamPart,
+  LanguageModelV4ToolChoice,
+  LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import type {
   ChatCompletionChunk,
@@ -53,20 +46,20 @@ import type {
 export class WireDecodeError extends Error {}
 
 export type DecodedChatRequest = {
-  callOptions: Omit<LanguageModelV3CallOptions, "providerOptions">;
+  callOptions: Omit<LanguageModelV4CallOptions, "providerOptions">;
   stream: boolean;
   includeUsage: boolean;
 };
 
 // ---------------------------------------------------------------------------
-// Decode: OpenAI request → V3 call options
+// Decode OpenAI requests into provider call options
 // ---------------------------------------------------------------------------
 
 export function decodeRequest(req: ChatCompletionRequest): DecodedChatRequest {
   const prompt = decodeMessages(req.messages);
 
   const tools = req.tools?.map(
-    (tool): LanguageModelV3FunctionTool => ({
+    (tool): LanguageModelV4FunctionTool => ({
       type: "function",
       name: tool.function.name,
       description: tool.function.description ?? undefined,
@@ -76,7 +69,7 @@ export function decodeRequest(req: ChatCompletionRequest): DecodedChatRequest {
     })
   );
 
-  let toolChoice: LanguageModelV3ToolChoice | undefined;
+  let toolChoice: LanguageModelV4ToolChoice | undefined;
   if (req.tool_choice != null) {
     if (typeof req.tool_choice === "string") {
       toolChoice = { type: req.tool_choice };
@@ -85,7 +78,7 @@ export function decodeRequest(req: ChatCompletionRequest): DecodedChatRequest {
     }
   }
 
-  let responseFormat: LanguageModelV3CallOptions["responseFormat"];
+  let responseFormat: LanguageModelV4CallOptions["responseFormat"];
   if (req.response_format?.type === "json_object") {
     responseFormat = { type: "json" };
   } else if (req.response_format?.type === "json_schema") {
@@ -127,11 +120,11 @@ export function decodeRequest(req: ChatCompletionRequest): DecodedChatRequest {
 
 function decodeMessages(
   messages: ChatCompletionRequest["messages"]
-): LanguageModelV3Message[] {
+): LanguageModelV4Message[] {
   // OpenAI `tool` messages carry no tool name — reconstruct from the
   // assistant turns seen so far.
   const toolNameById = new Map<string, string>();
-  const prompt: LanguageModelV3Message[] = [];
+  const prompt: LanguageModelV4Message[] = [];
 
   for (const message of messages) {
     switch (message.role) {
@@ -148,7 +141,7 @@ function decodeMessages(
       }
       case "assistant": {
         const content: Extract<
-          LanguageModelV3Message,
+          LanguageModelV4Message,
           { role: "assistant" }
         >["content"] = [];
         if (message.reasoning_content) {
@@ -196,7 +189,7 @@ function decodeMessages(
 
 function decodeUserContent(
   content: string | Array<{ type: string } & Record<string, unknown>>
-): Extract<LanguageModelV3Message, { role: "user" }>["content"] {
+): Extract<LanguageModelV4Message, { role: "user" }>["content"] {
   if (typeof content === "string") {
     return [{ type: "text", text: content }];
   }
@@ -218,17 +211,13 @@ function decodeUserContent(
 
 const DATA_URL = /^data:([^;,]+);base64,([\s\S]*)$/;
 
-function decodeImageUrl(url: string): {
-  type: "file";
-  data: string;
-  mediaType: string;
-} {
+function decodeImageUrl(url: string): LanguageModelV4FilePart {
   const dataMatch = DATA_URL.exec(url);
   if (dataMatch) {
     return {
       type: "file",
       mediaType: dataMatch[1]!,
-      data: dataMatch[2]!,
+      data: { type: "data", data: dataMatch[2]! },
     };
   }
   // Reject remote URLs. Passing one through as a file part lets the AI SDK
@@ -242,8 +231,8 @@ function decodeImageUrl(url: string): {
 }
 
 /**
- * History tool-call arguments arrive as a JSON string; the V3
- * PROMPT-side part wants the parsed value (providers re-stringify it).
+ * History tool-call arguments arrive as JSON strings. Providers expect the
+ * parsed value and re-serialize it when building upstream requests.
  * An unparseable string is passed through as-is rather than crashing —
  * degraded fidelity beats a hard failure on a forwardable value.
  */
@@ -256,11 +245,11 @@ function parseToolArguments(args: string): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// Encode: V3 results → OpenAI wire
+// Encode provider results as OpenAI responses
 // ---------------------------------------------------------------------------
 
 export function encodeUsage(
-  usage: LanguageModelV3Usage
+  usage: LanguageModelV4Usage
 ): WireUsage | undefined {
   const { total: prompt, cacheRead } = usage.inputTokens;
   const { total: completion, reasoning } = usage.outputTokens;
@@ -287,7 +276,7 @@ export function encodeUsage(
 }
 
 export function encodeFinishReason(
-  reason: LanguageModelV3FinishReason
+  reason: LanguageModelV4FinishReason
 ): WireFinishReason {
   switch (reason.unified) {
     case "length":
@@ -298,6 +287,7 @@ export function encodeFinishReason(
       return "tool_calls";
     case "stop":
     case "error":
+    case "interrupted":
     case "other":
       return "stop";
   }
@@ -305,7 +295,7 @@ export function encodeFinishReason(
 
 export function encodeCompletion(
   modelId: string,
-  result: LanguageModelV3GenerateResult
+  result: LanguageModelV4GenerateResult
 ): ChatCompletionResponse {
   let text = "";
   let reasoning = "";
@@ -320,7 +310,7 @@ export function encodeCompletion(
         reasoning += part.text;
         break;
       case "tool-call":
-        // RESPONSE-side V3 `input` is already the raw arguments string.
+        // The provider result carries the raw arguments string.
         toolCalls.push({
           id: part.toolCallId,
           type: "function",
@@ -355,7 +345,7 @@ export function encodeCompletion(
 }
 
 // ---------------------------------------------------------------------------
-// Stream encode: V3 parts → OpenAI SSE
+// Encode provider streams as OpenAI SSE
 // ---------------------------------------------------------------------------
 
 function chunkId(): string {
@@ -363,19 +353,19 @@ function chunkId(): string {
 }
 
 /**
- * Encodes the V3 stream as OpenAI SSE. Frames:
+ * Encodes the provider stream as OpenAI SSE.
  * - content chunks (`role` on the first content-bearing delta),
  * - `tool_calls` deltas (`index`-keyed; first frame per call carries
  *   `id` + `function.name`, per the client parser's hard requirement),
  * - a `finish_reason` chunk, then — iff requested — a `choices: []`
  *   usage chunk, then `data: [DONE]`.
- * - a V3 `error` part becomes an OpenAI error frame (sanitized) and the
- *   stream closes WITHOUT `[DONE]` — the client surfaces a stream error.
+ * - A provider error or interruption emits a sanitized error frame and
+ *   closes the stream without `[DONE]`.
  */
 export function streamEncoder(
   modelId: string,
   opts: { includeUsage: boolean; gatewayRequestId?: string }
-): TransformStream<LanguageModelV3StreamPart, Uint8Array> {
+): TransformStream<LanguageModelV4StreamPart, Uint8Array> {
   const textEncoder = new TextEncoder();
   const id = chunkId();
   const created = Math.floor(Date.now() / 1000);
@@ -383,14 +373,29 @@ export function streamEncoder(
   let sentRole = false;
   let errored = false;
   let finish: {
-    reason: LanguageModelV3FinishReason;
-    usage: LanguageModelV3Usage;
+    reason: LanguageModelV4FinishReason;
+    usage: LanguageModelV4Usage;
     billing?: GatewayBillingReceipt;
   } | null = null;
   const toolIndexById = new Map<string, number>();
 
   function frame(payload: unknown): Uint8Array {
     return textEncoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+  }
+
+  function writeStreamError(
+    controller: TransformStreamDefaultController<Uint8Array>
+  ) {
+    errored = true;
+    controller.enqueue(
+      frame({
+        error: {
+          message: "The model stream ended with an error.",
+          type: "server_error",
+          code: "stream_error",
+        },
+      })
+    );
   }
 
   function contentChunk(
@@ -409,7 +414,7 @@ export function streamEncoder(
     };
   }
 
-  return new TransformStream<LanguageModelV3StreamPart, Uint8Array>({
+  return new TransformStream<LanguageModelV4StreamPart, Uint8Array>({
     transform(part, controller) {
       if (errored) return;
       switch (part.type) {
@@ -479,6 +484,10 @@ export function streamEncoder(
           break;
         }
         case "finish":
+          if (part.finishReason.unified === "interrupted") {
+            writeStreamError(controller);
+            break;
+          }
           finish = {
             reason: part.finishReason,
             usage: part.usage,
@@ -486,21 +495,12 @@ export function streamEncoder(
           };
           break;
         case "error": {
-          errored = true;
           // Never leak upstream error detail to the wire.
           console.error(
             `[v1/ai/chat] stream error (model=${modelId}):`,
             part.error
           );
-          controller.enqueue(
-            frame({
-              error: {
-                message: "The model stream ended with an error.",
-                type: "server_error",
-                code: "stream_error",
-              },
-            })
-          );
+          writeStreamError(controller);
           break;
         }
         default:
@@ -546,7 +546,7 @@ export function streamEncoder(
 }
 
 function gatewayBillingReceipt(
-  part: Extract<LanguageModelV3StreamPart, { type: "finish" }>,
+  part: Extract<LanguageModelV4StreamPart, { type: "finish" }>,
   requestId: string | undefined
 ): GatewayBillingReceipt | undefined {
   const observation = part.providerMetadata?.gg;

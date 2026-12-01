@@ -13,6 +13,7 @@ import {
   verifyNativeAgentRuntime,
 } from "./scripts/native-agent-package.mjs";
 import { verifyRendererBundle } from "./scripts/verify-renderer-bundle.mjs";
+import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 const { fixtureBinary } = (await import(
   new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
@@ -54,17 +55,76 @@ describe("Desktop package file filter", () => {
     }
   });
 
-  it("excludes only the exact bundled workspace scope", () => {
-    expect(ignore("/node_modules/@grida")).toBe(true);
+  it("ships the bundles and runtime dependencies", () => {
     for (const file of [
-      "/node_modules/@app/vendor/index.js",
-      "/node_modules/@gridaco/vendor/index.js",
       "/node_modules/@hono/node-server/index.js",
       "/node_modules/hono/index.js",
       "/.vite/build/main.js",
       "/package.json",
     ]) {
       expect(ignore(file)).toBe(false);
+    }
+    for (const file of [
+      "/node_modules/.pnpm",
+      "/node_modules/@grida",
+      "/node_modules/vite",
+    ]) {
+      expect(ignore(file)).toBe(true);
+    }
+  });
+
+  it("walks production and installed optional dependencies without following a development link", () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "grida-runtime-packages-")
+    );
+    const desktop = path.join(root, "desktop");
+    const modules = path.join(desktop, "node_modules");
+    const writeManifest = (directory: string, manifest: object) => {
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify(manifest)
+      );
+    };
+    try {
+      const runtime = path.join(modules, "@vendor/runtime");
+      writeManifest(runtime, {
+        dependencies: { dependency: "1", absent: "1" },
+        optionalDependencies: { absent: "1", "@vendor/prebuild": "1" },
+      });
+      writeManifest(path.join(modules, "dependency"), {});
+      writeManifest(path.join(runtime, "node_modules/@vendor/prebuild"), {});
+      const linked = path.join(root, "workspace-package");
+      writeManifest(linked, { dependencies: { "pnpm-only-transitive": "1" } });
+      fs.symlinkSync(linked, path.join(modules, "dev-consumer"), "junction");
+
+      expect(config.packagerConfig?.prune).toBe(false);
+      const include = runtimePackageFilter(desktop, { "@vendor/runtime": "1" });
+      for (const file of [
+        "/node_modules",
+        "/node_modules/@vendor",
+        "/node_modules/@vendor/runtime/package.json",
+        "/node_modules/@vendor/runtime/node_modules/@vendor/prebuild/index.node",
+        "/node_modules/dependency/index.js",
+      ]) {
+        expect(include(file)).toBe(true);
+      }
+      expect(include("/node_modules/dev-consumer")).toBe(false);
+      expect(
+        include("/node_modules/@vendor/runtime/node_modules/dev-tool")
+      ).toBe(false);
+
+      const parentModules = path.join(root, "node_modules");
+      fs.mkdirSync(parentModules);
+      fs.renameSync(
+        path.join(modules, "dependency"),
+        path.join(parentModules, "dependency")
+      );
+      expect(() =>
+        runtimePackageFilter(desktop, { "@vendor/runtime": "1" })
+      ).toThrow("dependency (needed by @vendor/runtime)");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

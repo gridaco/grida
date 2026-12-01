@@ -2,7 +2,7 @@
 /** Internal AI SDK adapters; ImageClient owns the safe public operation boundary. */
 
 import { createGateway as createVercelAiGateway } from "@ai-sdk/gateway";
-import type { ImageModelV3, ImageModelV3CallOptions } from "@ai-sdk/provider";
+import type { ImageModelV4, ImageModelV4CallOptions } from "@ai-sdk/provider";
 import type { ImageClient } from "./image-client";
 import {
   assertAllowedUrl,
@@ -22,7 +22,7 @@ function makeOpenRouterImageModel(
   apiKey: string,
   id: string,
   providerHttp: ProviderHttp
-): ImageModelV3 {
+): ImageModelV4 {
   return new OpenRouterImageModel(apiKey, id, providerHttp);
 }
 
@@ -30,7 +30,7 @@ function makeVercelAiGatewayImageModel(
   apiKey: string,
   id: string,
   providerHttp: ProviderHttp
-): ImageModelV3 {
+): ImageModelV4 {
   return createVercelAiGateway({
     apiKey,
     fetch: providerHttp.request,
@@ -41,13 +41,12 @@ function makeFalImageModel(
   apiKey: string,
   id: string,
   providerHttp: ProviderHttp
-): ImageModelV3 {
+): ImageModelV4 {
   return new FalImageModel(apiKey, id, providerHttp);
 }
 
 /**
- * Build the `ImageModelV3` for a resolved (provider, binding-id) pair using the
- * user's key. The single switch the image resolver calls.
+ * Build the adapter for the selected provider binding using the user's key.
  */
 export function makeImageModelFor(
   provider: ImageProvider,
@@ -55,8 +54,8 @@ export function makeImageModelFor(
   id: string,
   providerHttp: ProviderHttp = new ProviderHttp(),
   background?: ImageClient.Background
-): ImageModelV3 {
-  let model: ImageModelV3;
+): ImageModelV4 {
+  let model: ImageModelV4;
   switch (provider) {
     case "openrouter":
       model = makeOpenRouterImageModel(apiKey, id, providerHttp);
@@ -83,8 +82,8 @@ const OPENAI_IMAGE_URL = "https://api.openai.com/v1/images/generations";
 const OPENAI_IMAGE_RESPONSE_BYTES =
   4 * Math.ceil(MediaInputs.limits.image / 3) + 64 * 1024;
 
-class OpenAiProjectImageModel implements ImageModelV3 {
-  readonly specificationVersion = "v3" as const;
+class OpenAiProjectImageModel implements ImageModelV4 {
+  readonly specificationVersion = "v4" as const;
   readonly provider = OPENAI_PROJECT_PROVIDER_ID;
   readonly maxImagesPerCall = 4;
 
@@ -94,7 +93,7 @@ class OpenAiProjectImageModel implements ImageModelV3 {
     private readonly http: ProviderHttp
   ) {}
 
-  async doGenerate(options: ImageModelV3CallOptions) {
+  async doGenerate(options: ImageModelV4CallOptions) {
     const {
       prompt,
       n,
@@ -188,11 +187,11 @@ class OpenAiProjectImageModel implements ImageModelV3 {
 }
 
 /** Immutable request intent over a route admitted by the resolver. */
-class BackgroundImageModel implements ImageModelV3 {
-  readonly specificationVersion = "v3" as const;
+class BackgroundImageModel implements ImageModelV4 {
+  readonly specificationVersion = "v4" as const;
 
   constructor(
-    private readonly model: ImageModelV3,
+    private readonly model: ImageModelV4,
     private readonly routeProvider: ImageProvider,
     private readonly background: "opaque" | "transparent"
   ) {}
@@ -209,7 +208,7 @@ class BackgroundImageModel implements ImageModelV3 {
     return this.model.maxImagesPerCall;
   }
 
-  doGenerate(options: ImageModelV3CallOptions) {
+  doGenerate(options: ImageModelV4CallOptions) {
     // Vercel AI Gateway forwards providerOptions unchanged; native OpenAI settings live
     // under the native openai namespace. Catalogue admission is checked independently.
     const namespace =
@@ -237,7 +236,7 @@ const OPENROUTER_GPT_IMAGE_2_5_ROUTE =
   /^openai\/gpt-image-2\.5-(?:flare|sunburst)$/;
 
 /**
- * `ImageModelV3` over OpenRouter's dedicated Unified Image API
+ * Adapter for OpenRouter's dedicated Unified Image API
  * (`POST /api/v1/images`). OpenRouter has NO OpenAI-style
  * `/images/generations` endpoint — `@ai-sdk/openai-compatible`'s `.imageModel()`
  * 404s there. The unified route normalizes `model`/`prompt`/`size`/
@@ -248,8 +247,8 @@ const OPENROUTER_GPT_IMAGE_2_5_ROUTE =
  * — it is NOT model-safe. ImageClient catches and
  * replaces it with a safe Failure; callers of internal adapters must not expose it.
  */
-export class OpenRouterImageModel implements ImageModelV3 {
-  readonly specificationVersion = "v3" as const;
+export class OpenRouterImageModel implements ImageModelV4 {
+  readonly specificationVersion = "v4" as const;
   readonly provider = "openrouter";
   readonly maxImagesPerCall = 4;
 
@@ -260,8 +259,8 @@ export class OpenRouterImageModel implements ImageModelV3 {
   ) {}
 
   async doGenerate(
-    options: ImageModelV3CallOptions
-  ): Promise<Awaited<ReturnType<ImageModelV3["doGenerate"]>>> {
+    options: ImageModelV4CallOptions
+  ): Promise<Awaited<ReturnType<ImageModelV4["doGenerate"]>>> {
     const { prompt, n, size, aspectRatio, seed, providerOptions, abortSignal } =
       options;
     // The exact GPT Image 2.5 endpoint descriptors expose aspect_ratio but no
@@ -359,7 +358,7 @@ type FalSubmitResponse = {
 type FalStatus = "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED" | (string & {});
 
 /**
- * Minimal `ImageModelV3` over fal's queue REST API.
+ * Image adapter for fal's queue REST API.
  *
  * `modelId` is the fal endpoint id from the catalog binding, e.g.
  * `fal-ai/flux-2-pro` or `fal-ai/bytedance/seedream/v4.5/text-to-image`.
@@ -368,8 +367,8 @@ type FalStatus = "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED" | (string & {});
  * provider response body — NOT model-safe. ImageClient catches and
  * replaces it with a safe Failure.
  */
-export class FalImageModel implements ImageModelV3 {
-  readonly specificationVersion = "v3" as const;
+export class FalImageModel implements ImageModelV4 {
+  readonly specificationVersion = "v4" as const;
   readonly provider = "fal";
   readonly maxImagesPerCall = 4;
 
@@ -387,8 +386,8 @@ export class FalImageModel implements ImageModelV3 {
   }
 
   async doGenerate(
-    options: ImageModelV3CallOptions
-  ): Promise<Awaited<ReturnType<ImageModelV3["doGenerate"]>>> {
+    options: ImageModelV4CallOptions
+  ): Promise<Awaited<ReturnType<ImageModelV4["doGenerate"]>>> {
     const { prompt, n, size, aspectRatio, seed, providerOptions, abortSignal } =
       options;
 
@@ -534,7 +533,7 @@ export class FalImageModel implements ImageModelV3 {
  * there are no usable references.
  */
 function gridaReferences(
-  providerOptions: ImageModelV3CallOptions["providerOptions"]
+  providerOptions: ImageModelV4CallOptions["providerOptions"]
 ): string[] | undefined {
   const raw = (providerOptions?.grida as Record<string, unknown> | undefined)
     ?.references;

@@ -9,6 +9,7 @@ test("request projection preserves headers and JSON escaping", () => {
     url: "https://ai-gateway.vercel.sh/v3/ai/video-model",
     headers: {
       accept: "text/event-stream",
+      "ai-video-model-specification-version": "3",
       authorization: "Bearer synthetic-key",
       "content-type": "application/json",
     },
@@ -16,44 +17,55 @@ test("request projection preserves headers and JSON escaping", () => {
   };
   const init = {
     method: "POST",
-    headers: expected.headers,
+    headers: {
+      ...expected.headers,
+      "ai-video-model-specification-version": "4",
+    },
     body: JSON.stringify(expected.body),
   };
-  assert.deepEqual(projectRequest("provider", expected.url, init), expected);
+  const url = "https://ai-gateway.vercel.sh/v4/ai/video-model";
+  assert.deepEqual(projectRequest("provider", url, init), expected);
   for (const headers of [
     { ...init.headers, accept: "application/json" },
     { ...init.headers, authorization: "Bearer wrong-key" },
     { ...init.headers, cookie: "unexpected=credential" },
   ]) {
     assert.notDeepEqual(
-      projectRequest("provider", expected.url, { ...init, headers }),
+      projectRequest("provider", url, { ...init, headers }),
       expected
     );
   }
   const headers = { ...init.headers };
   delete headers["content-type"];
-  assert.throws(() =>
-    projectRequest("provider", expected.url, { ...init, headers })
-  );
+  assert.throws(() => projectRequest("provider", url, { ...init, headers }));
 });
 
-test("only the two Vercel model routes exclude the SDK user-agent", () => {
+test("validates the SDK protocol on both Vercel model routes", () => {
   const headers = {
     "ai-gateway-auth-method": "api-key",
     "ai-gateway-protocol-version": "0.0.1",
     "user-agent": "synthetic-sdk-version",
   };
   for (const model of ["image-model", "video-model"]) {
-    assert.deepEqual(
-      projectRequest(
-        "provider",
-        `https://ai-gateway.vercel.sh/v3/ai/${model}`,
-        { headers }
-      ).headers,
-      {
+    const url = `https://ai-gateway.vercel.sh/v4/ai/${model}`;
+    const specification = `ai-${model}-specification-version`;
+    const sdkHeaders = { ...headers, [specification]: "4" };
+    assert.deepEqual(projectRequest("provider", url, { headers: sdkHeaders }), {
+      lane: "provider",
+      method: "GET",
+      url: `https://ai-gateway.vercel.sh/v3/ai/${model}`,
+      body: null,
+      headers: {
         "ai-gateway-auth-method": "api-key",
         "ai-gateway-protocol-version": "0.0.1",
-      }
+        [specification]: "3",
+      },
+    });
+    assert.throws(() => projectRequest("provider", url, { headers }));
+    assert.throws(() =>
+      projectRequest("provider", url.replace("/v4/", "/v3/"), {
+        headers: sdkHeaders,
+      })
     );
   }
   assert.deepEqual(

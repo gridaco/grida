@@ -16,6 +16,14 @@ their existing ElevenLabs BYOK operations. Three
 existing fal 3D endpoints and direct Tripo H3.1/P1/P2 model generation return a
 primary GLB asset.
 
+## Runtime and imports
+
+Use Node.js 24 or later for server-side consumers. The package exposes ESM
+imports and CommonJS `require()` for the same public entry points. CommonJS
+loads the ESM-only Vercel AI SDK through Node.js interop. Run the packed
+consumer proof with `pnpm --filter @grida/ai test:package` to verify both
+formats against the declared production dependencies.
+
 ## Ownership
 
 This is the broad AI domain owner for Grida applications and independent hosts.
@@ -137,9 +145,8 @@ Objects reject extra fields. Optional fields may be omitted; explicit `null` and
 is capped at 16 before generation can acquire authority or submit batches. Text
 normalization remains operation-specific: music uses trimmed UTF-16 length;
 SFX and 3D use trimmed code-point length; image, video, and speech preserve input
-text. Direct Vercel AI Gateway video rejects `seed: 0` because its pinned upstream serializer
-drops zero. The inspected schema describes accepted SDK fields, not every option
-or value advertised by a provider's model card.
+text. The inspected schema describes accepted SDK fields for each supported
+binding.
 
 `parseInput` returns a `kind`-discriminated native `{ selection, input }` pair.
 Speech JSON includes `voice_id` and `text`; the normalized voice ID moves into the
@@ -239,9 +246,10 @@ to native resolution. This does not promise that every returned pixel is transpa
 
 Generation accepts an integer `n` from 1 through 16, positive integer `size`, positive
 numeric `aspect_ratio`, integer `seed`, optional `quality`, and `signal`, subject
-to the selected endpoint's input schema. GPT Image 2.5's OpenRouter and fal routes
-do not accept seed; fal also rejects aspect ratio and uses explicit dimensions or
-auto size. fal edits use the distinct catalogue edit binding with 1–16 references.
+to the selected endpoint's input schema. A Vercel AI Gateway image seed of zero
+uses the provider default. GPT Image 2.5's OpenRouter and fal routes
+do not accept seed; fal also rejects aspect ratio and uses explicit dimensions
+or auto size. fal edits use the distinct catalogue edit binding with 1–16 references.
 Explicit quality values, including `auto`, are forwarded; Vercel AI Gateway's OpenAI models
 use the `openai` namespace. Provider batch limits remain authoritative: a requested count may
 require multiple submissions. Every batch sets **`maxRetries: 0`**. Failed
@@ -325,9 +333,9 @@ the same native/JSON parser that owns serialization eligibility.
 
 Other routes accept `aspect_ratio` as positive integer `W:H`, `resolution` as
 positive integer `WxH` (not a catalogue price label such as `720p`), positive finite
-`duration`/`fps`, and a safe-integer `seed`. The pinned Vercel AI Gateway adapter silently omits
-zero upstream, so direct Vercel AI Gateway `seed: 0` is rejected as `invalid_input` before key
-lookup or submission; the other adapters preserve zero. It requests **one video once**. There
+`duration`/`fps`, and a safe-integer `seed`. Direct Vercel AI Gateway video
+rejects `seed: 0` as `invalid_input` before key lookup or submission. Other
+adapters preserve zero. Each operation requests **one video once**. There
 is no arbitrary provider-options object, raw SDK model, or retry setting. Queue
 status reads do not resubmit the job. Multiple returned videos remain supported
 within a 16-item, 64 MiB decoded aggregate bound. Submission/poll JSON, GG/SSE

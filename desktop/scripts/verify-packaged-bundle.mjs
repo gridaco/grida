@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { verifyBundledPrograms } from "./bundled-programs.mjs";
 import { verifyNativeAgentRuntime } from "./native-agent-package.mjs";
 import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
+import { runtimePackages } from "./runtime-packages.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -126,19 +127,6 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "grida-pkg-verify-"));
 const { extractAll } = createRequire(import.meta.url)("@electron/asar");
 extractAll(asar, tmp);
 
-// Find a package dir by walking up node_modules (exports-proof — modern
-// packages block require.resolve("<pkg>/package.json")).
-function findPackageDir(name, fromDir) {
-  let dir = fromDir;
-  for (;;) {
-    const candidate = path.join(dir, "node_modules", name);
-    if (fs.existsSync(path.join(candidate, "package.json"))) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-
 const buildDir = path.join(tmp, ".vite", "build");
 const bundles = fs
   .readdirSync(buildDir)
@@ -155,84 +143,43 @@ try {
   rendererFailure = String(error);
 }
 
-// Verify the FULL transitive closure of every external is present in the
-// packaged tree — not just the top-level requires. A direct external can
-// resolve while one of ITS runtime deps is missing (e.g. a native watcher
-// present but its platform prebuild pruned), which still crashes on launch.
-const missing = [];
-const closure = new Set(); // package names that legitimately ship
-const visited = new Set();
-
-function verify(name, fromDir, requiredBy, optional = false) {
-  const dir = findPackageDir(name, fromDir);
-  if (!dir) {
-    // A missing REQUIRED dependency crashes on launch — the whole point of
-    // this oracle. A missing OPTIONAL dependency does not: native prebuilds
-    // shipped as per-platform optionalDependencies (e.g.
-    // `@parcel/watcher-<os>-<arch>`) install only for the current platform,
-    // so every other platform's package is legitimately absent, and the
-    // owning package tolerates that absence at runtime (it requires only the
-    // one matching the host). Flagging them would make the build un-shippable
-    // on every OS. Only required deps that are missing are failures.
-    if (!optional) missing.push({ spec: name, requiredBy });
-    return;
-  }
-  if (visited.has(dir)) return;
-  visited.add(dir);
-  closure.add(name);
-  const pj = JSON.parse(
-    fs.readFileSync(path.join(dir, "package.json"), "utf8")
-  );
-  // Required deps must all resolve. Optional deps that ARE present still join
-  // the closure (so they aren't later flagged as bloat) and are recursed into
-  // to verify their own closure — but an absent one is not a failure (see the
-  // `optional` guard above).
-  for (const dep of Object.keys(pj.dependencies ?? {})) {
-    verify(dep, dir, name, false);
-  }
-  for (const dep of Object.keys(pj.optionalDependencies ?? {})) {
-    verify(dep, dir, name, true);
-  }
-}
-
+// The bundle defines the runtime roots. Verify each root and its
+// transitive dependencies against the packaged tree.
+const externals = [];
 for (const bundle of bundles) {
   for (const spec of extractExternals(bundle)) {
     // a subpath like "hono/cors" ships with its base package "hono"
-    const base = spec.startsWith("@")
+    const name = spec.startsWith("@")
       ? spec.split("/").slice(0, 2).join("/")
       : spec.split("/")[0];
-    verify(base, path.dirname(bundle), path.basename(bundle));
+    externals.push({
+      name,
+      from: path.dirname(bundle),
+      requiredBy: path.basename(bundle),
+    });
   }
 }
+const { packages, missing } = runtimePackages(tmp, externals);
 
-// Names of every package (dir with a package.json) shipped at the top level of
-// the packaged node_modules. Empty dirs left behind by the pruner have no
-// package.json and are ignored.
-function shippedPackages(nmDir) {
-  const out = [];
-  if (!fs.existsSync(nmDir)) return out;
-  for (const entry of fs.readdirSync(nmDir, { withFileTypes: true })) {
+function* shippedPackages(modules) {
+  if (!fs.existsSync(modules)) return;
+  for (const entry of fs.readdirSync(modules, { withFileTypes: true })) {
     if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
-    if (entry.name.startsWith("@")) {
-      const scope = path.join(nmDir, entry.name);
-      for (const sub of fs.readdirSync(scope, { withFileTypes: true })) {
-        if (fs.existsSync(path.join(scope, sub.name, "package.json"))) {
-          out.push(`${entry.name}/${sub.name}`);
-        }
-      }
-    } else if (fs.existsSync(path.join(nmDir, entry.name, "package.json"))) {
-      out.push(entry.name);
+    const directory = path.join(modules, entry.name);
+    const candidates = entry.name.startsWith("@")
+      ? fs.readdirSync(directory).map((name) => path.join(directory, name))
+      : [directory];
+    for (const candidate of candidates) {
+      if (!fs.existsSync(path.join(candidate, "package.json"))) continue;
+      yield candidate;
+      yield* shippedPackages(path.join(candidate, "node_modules"));
     }
   }
-  return out;
 }
 
-// Bloat gate: the package must ship EXACTLY the runtime closure. Anything with
-// real content outside it means prune misbehaved (electron/forge#4045) and we'd
-// ship a bloated binary — fail loudly instead of silently.
-const extra = shippedPackages(path.join(tmp, "node_modules")).filter(
-  (name) => !closure.has(name)
-);
+const extra = [...shippedPackages(path.join(tmp, "node_modules"))]
+  .filter((directory) => !packages.has(directory))
+  .map((directory) => path.relative(tmp, directory));
 
 fs.rmSync(tmp, { recursive: true, force: true });
 
@@ -266,8 +213,7 @@ if (extra.length > 0) {
   const lines = extra.map((name) => `  - ${name}`);
   console.error(
     `\n✖ GRIDA-DESKTOP-BUILD-GUARD: the packaged app ships ` +
-      `${extra.length} package(s) outside the runtime closure (bloat — prune ` +
-      `misbehaved):\n${lines.join("\n")}\n\n` +
+      `${extra.length} package(s) outside the runtime closure:\n${lines.join("\n")}\n\n` +
       `Everything bundled by Vite must be a devDependency. Move these out of ` +
       `package.json "dependencies". See forge.config.ts.\n`
   );
@@ -276,6 +222,6 @@ if (extra.length > 0) {
 
 console.log(
   `✔ packaged bundle verified: ships EXACTLY the runtime closure ` +
-    `(${closure.size} packages), every externalized require resolves ` +
+    `(${packages.size} packages), every externalized require resolves ` +
     `(${path.relative(root, asar)}).`
 );

@@ -163,7 +163,7 @@ describe("POST /video/generate", () => {
   it("rejects an arbitrary Vercel AI Gateway result origin before host download", async () => {
     const request = vi.fn<typeof globalThis.fetch>(async (input) => {
       expect(String(input)).toBe(
-        "https://ai-gateway.vercel.sh/v3/ai/video-model"
+        "https://ai-gateway.vercel.sh/v4/ai/video-model"
       );
       return vercelAiGatewayVideoResult(
         "https://vendor-cdn.example/video.mp4?token=x"
@@ -287,7 +287,7 @@ describe("POST /video/generate", () => {
       provider_id: "vercel",
     });
     expect(ambient.mock.calls.map(([input]) => String(input))).toEqual([
-      "https://ai-gateway.vercel.sh/v3/ai/video-model",
+      "https://ai-gateway.vercel.sh/v4/ai/video-model",
     ]);
   });
 

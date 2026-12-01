@@ -43,8 +43,8 @@ const {
   MediaOperations,
 } = await load("@grida/ai");
 const providers = await load("@grida/ai/providers");
-const { models } = await load("@grida/ai/catalogue");
-const { catalog } = await load("@grida/ai/catalogue");
+const { models, catalog } = await load("@grida/ai/catalogue");
+const { parseModelCatalogue } = await load("@grida/ai/model-catalogue");
 const cases = [];
 async function check(name, run) {
   try {
@@ -81,7 +81,11 @@ const http = new ProviderHttp({
       return Response.json({ data: [{ b64_json: base64 }] });
     }
     if (url.origin === "https://ai-gateway.vercel.sh") {
-      assert(url.pathname.endsWith("/image-model"));
+      assert.equal(url.pathname, "/v4/ai/image-model");
+      assert.equal(
+        request.headers.get("ai-image-model-specification-version"),
+        "4"
+      );
       assert.equal(authorization, `Bearer ${key}`);
       return Response.json({ images: [base64], warnings: [] });
     }
@@ -187,6 +191,7 @@ await check("host packages and private SDK adapters unavailable", async () => {
   assert.equal(requests.length, 0);
 });
 await check("factual root and service snapshot public exports", async () => {
+  assert.equal(typeof parseModelCatalogue, "function");
   assert.equal(models.snapshot, undefined);
   assert.equal(models.image.models[model].listed, undefined);
   const snapshot = catalog.snapshot.parse(catalog.snapshot.seed());

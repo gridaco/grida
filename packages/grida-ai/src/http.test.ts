@@ -334,6 +334,46 @@ describe("ProviderHttp", () => {
     expect(download).not.toHaveBeenCalled();
   });
 
+  it("honors SDK download cancellation before I/O and while reading the body", async () => {
+    const abort = new AbortController();
+    const cancel = vi.fn<(reason?: unknown) => void>();
+    let startReading!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      startReading = resolve;
+    });
+    const request = vi.fn<typeof globalThis.fetch>();
+    const download = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(
+          new ReadableStream(
+            { pull: startReading, cancel },
+            { highWaterMark: 0 }
+          )
+        )
+    );
+    const http = new ProviderHttp({ request, download });
+    const part = {
+      url: new URL("https://cdn.example/input.png"),
+      isUrlSupportedByModel: false,
+      abortSignal: abort.signal,
+    };
+
+    const run = http.downloadParts([part]);
+    expect(download).toHaveBeenCalledWith(part.url.toString(), {
+      signal: abort.signal,
+    });
+    await reading;
+    abort.abort();
+    await expect(run).rejects.toThrow(/provider asset download failed/);
+    expect(cancel).toHaveBeenCalledOnce();
+
+    await expect(http.downloadParts([part])).rejects.toThrow(
+      /provider asset download failed/
+    );
+    expect(download).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("cancels a streamed download before constructing an oversize result", async () => {
     const cancel = vi.fn<(reason?: unknown) => void>();
     let pull = 0;

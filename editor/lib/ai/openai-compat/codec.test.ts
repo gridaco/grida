@@ -1,6 +1,6 @@
 // GRIDA-SEC-006 — see /SECURITY.md
 /**
- * OpenAI-wire ⇄ LanguageModelV3 codec.
+ * OpenAI wire and provider message translation.
  *
  * Pins the pure translation: message decode (incl. tool-name
  * reconstruction and the parse-on-decode / verbatim-on-encode
@@ -11,8 +11,8 @@
  */
 import { describe, it, expect } from "vitest";
 import type {
-  LanguageModelV3StreamPart,
-  LanguageModelV3Usage,
+  LanguageModelV4StreamPart,
+  LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import {
   WireDecodeError,
@@ -24,7 +24,7 @@ import {
 } from "./codec";
 import type { ChatCompletionRequest } from "./wire";
 
-const USAGE: LanguageModelV3Usage = {
+const USAGE: LanguageModelV4Usage = {
   inputTokens: {
     total: 100,
     noCache: 90,
@@ -33,7 +33,7 @@ const USAGE: LanguageModelV3Usage = {
   },
   outputTokens: { total: 20, text: 15, reasoning: 5 },
 };
-const UNKNOWN_USAGE: LanguageModelV3Usage = {
+const UNKNOWN_USAGE: LanguageModelV4Usage = {
   inputTokens: {
     total: undefined,
     noCache: undefined,
@@ -42,7 +42,7 @@ const UNKNOWN_USAGE: LanguageModelV3Usage = {
   },
   outputTokens: { total: undefined, text: undefined, reasoning: undefined },
 };
-const PARTIAL_USAGE: LanguageModelV3Usage = {
+const PARTIAL_USAGE: LanguageModelV4Usage = {
   inputTokens: { ...UNKNOWN_USAGE.inputTokens, cacheRead: 0 },
   outputTokens: { ...UNKNOWN_USAGE.outputTokens, total: 7 },
 };
@@ -162,7 +162,7 @@ describe("decodeRequest", () => {
     expect(user.content[1]).toEqual({
       type: "file",
       mediaType: "image/png",
-      data: "QUJD",
+      data: { type: "data", data: "QUJD" },
     });
   });
 
@@ -367,10 +367,10 @@ describe("encodeCompletion / encodeUsage / encodeFinishReason", () => {
 // ---------------------------------------------------------------------------
 
 async function encodeStream(
-  parts: LanguageModelV3StreamPart[],
+  parts: LanguageModelV4StreamPart[],
   includeUsage = true
 ): Promise<{ frames: unknown[]; done: boolean; raw: string }> {
-  const source = new ReadableStream<LanguageModelV3StreamPart>({
+  const source = new ReadableStream<LanguageModelV4StreamPart>({
     start(controller) {
       for (const part of parts) controller.enqueue(part);
       controller.close();
@@ -397,13 +397,35 @@ async function encodeStream(
   return { frames, done, raw };
 }
 
-const FINISH: LanguageModelV3StreamPart = {
+const FINISH: LanguageModelV4StreamPart = {
   type: "finish",
   finishReason: { unified: "stop", raw: "stop" },
   usage: USAGE,
 };
 
 describe("streamEncoder", () => {
+  it("reports a provider interruption as a stream error", async () => {
+    const { frames, done } = await encodeStream([
+      { type: "text-delta", id: "t", delta: "partial" },
+      { ...FINISH, finishReason: { unified: "interrupted", raw: undefined } },
+    ]);
+    expect(done).toBe(false);
+    expect(frames).toEqual([
+      expect.objectContaining({
+        choices: [
+          { index: 0, delta: { role: "assistant", content: "partial" } },
+        ],
+      }),
+      {
+        error: {
+          message: "The model stream ended with an error.",
+          type: "server_error",
+          code: "stream_error",
+        },
+      },
+    ]);
+  });
+
   it("emits role once, then text deltas, finish, usage, [DONE]", async () => {
     const { frames, done } = await encodeStream([
       { type: "stream-start", warnings: [] },

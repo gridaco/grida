@@ -116,17 +116,14 @@ export async function runChat(input: RunChatInput): Promise<RunChatResponse> {
       // a tier remap can't desync the billed cost card from the SDK call.
       const resolvedId = useModelId ?? catalog[tiers.mini].id;
 
-      const messages: Array<{
-        role: "system" | "user" | "assistant";
-        content: string;
-      }> = [
-        { role: "system", content: SYSTEM_PROMPT },
+      const messages: ChatTurn[] = [
         ...input.history.map((t) => ({ role: t.role, content: t.content })),
         { role: "user", content: input.message },
       ];
 
-      const { text, usage, providerMetadata } = await generateText({
+      const { text, finalStep } = await generateText({
         model: languageModel,
+        instructions: SYSTEM_PROMPT,
         messages,
         providerOptions: gridaProviderOptions({
           organizationId: orgId,
@@ -134,9 +131,9 @@ export async function runChat(input: RunChatInput): Promise<RunChatResponse> {
         }),
       });
 
-      const providerUsage = toProviderUsage(usage);
+      const providerUsage = toProviderUsage(finalStep.usage);
       const realCostUsd = costUsdFromTokenUsage(resolvedId, providerUsage);
-      const settledCost = gatewayCostMills(providerMetadata);
+      const settledCost = gatewayCostMills(finalStep.providerMetadata);
       const costMills =
         settledCost ?? costMillsFromTokenUsage(resolvedId, providerUsage);
 

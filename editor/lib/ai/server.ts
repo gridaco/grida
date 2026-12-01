@@ -38,7 +38,7 @@ import {
  * `requireOrganizationId` always run. GRIDA-SEC-003 — see SECURITY.md.
  */
 
-import type { LanguageModel, ImageModel } from "ai";
+import type { ImageModel } from "ai";
 import { embed } from "ai";
 import {
   gatewayLanguageModel,
@@ -108,8 +108,7 @@ export type ReplicateCallContext = GridaCallContext & {
 };
 
 /**
- * Structural view of AI SDK v3 provider-level usage. Mirrors
- * `LanguageModelV3Usage` without depending on `@ai-sdk/provider`.
+ * Provider token counts used in catalogue-based cost calculations.
  */
 export type ProviderUsage = {
   inputTokens: {
@@ -343,9 +342,9 @@ const wrappedProvider = {
   imageModel: gatewayImageModel,
 };
 
-export type GridaProvider = ((modelId: string) => LanguageModel) & {
-  languageModel(modelId: string): LanguageModel;
-  imageModel(modelId: string): ImageModel;
+export type GridaProvider = typeof gatewayLanguageModel & {
+  languageModel: typeof gatewayLanguageModel;
+  imageModel: typeof gatewayImageModel;
 };
 
 /**
@@ -364,13 +363,11 @@ export type GridaProvider = ((modelId: string) => LanguageModel) & {
 // gated + metered even under BYOK — matching SECURITY.md / billing.md.
 const activeLanguageProvider = byok ?? wrappedProvider;
 
-function gridaFn(modelId: string): LanguageModel {
+function gridaFn(modelId: string) {
   return activeLanguageProvider.languageModel(modelId);
 }
-gridaFn.languageModel = (modelId: string): LanguageModel =>
-  activeLanguageProvider.languageModel(modelId);
-gridaFn.imageModel = (modelId: string): ImageModel =>
-  wrappedProvider.imageModel(modelId);
+gridaFn.languageModel = gridaFn;
+gridaFn.imageModel = wrappedProvider.imageModel;
 
 export const grida: GridaProvider = gridaFn;
 
@@ -409,7 +406,7 @@ export async function embedTextUnbilled(
   value: string
 ): Promise<number[]> {
   const { embedding } = await embed({
-    model: embeddingProvider.textEmbeddingModel(modelId),
+    model: embeddingProvider.embeddingModel(modelId),
     value,
   });
   return embedding;

@@ -10,7 +10,7 @@
  * credit projection read avoids both latency and rate-limit pressure.
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod/v3";
 import { supported_field_types } from "@/k/supported_field_types";
 import {
@@ -85,19 +85,19 @@ export async function generateFormFieldSchema(
     "forms/schema/generate",
     input.organizationId,
     async (organizationId) => {
-      const { object } = await generateObject({
+      const { output } = await generateText({
         model: model("nano"),
         providerOptions: gridaProviderOptions({
           organizationId,
           feature: "forms/schema/generate",
         }),
-        schema: formFieldSchema,
-        system:
+        output: Output.object({ schema: formFieldSchema }),
+        instructions:
           "Generate a form field definition based on the user's description. " +
           "Users might not speak English — localise label, placeholder, and help_text to match their input language.",
         prompt: input.description,
       });
-      return object;
+      return output;
     },
     { balance: false }
   );

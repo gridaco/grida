@@ -8,7 +8,6 @@ import {
   type UserContent,
   type TextPart,
   type FilePart,
-  type ImagePart,
 } from "ai";
 import { createStreamableValue } from "@ai-sdk/rsc";
 import { request_schema, type StreamingResponse } from "./schema";
@@ -78,26 +77,15 @@ export async function generate({
     ];
 
     if (user.attachments) {
-      const attatchments = user.attachments.map((f) => {
-        switch (f.type) {
-          case "file": {
-            return {
-              type: "file",
-              data: f.url,
-              filename: f.filename,
-              mediaType: f.mimeType,
-            } satisfies FilePart;
-          }
-          case "image": {
-            return {
-              type: "image",
-              image: f.url,
-              mediaType: f.mimeType,
-            } satisfies ImagePart;
-          }
-        }
-      });
-      content.push(...attatchments);
+      const attachments = user.attachments.map(
+        (file): FilePart => ({
+          type: "file",
+          data: file.url,
+          filename: file.type === "file" ? file.filename : undefined,
+          mediaType: file.mimeType,
+        })
+      );
+      content.push(...attachments);
     }
 
     message = {
@@ -106,9 +94,13 @@ export async function generate({
     };
   }
 
-  const stream = createStreamableValue<DeepPartial<StreamingResponse>>({});
-  (async () => {
-    const { partialOutputStream } = streamText({
+  const stream = createStreamableValue<DeepPartial<StreamingResponse>, string>(
+    {}
+  );
+  const errorMessage = "Could not generate a canvas.";
+  void (async () => {
+    let failed = false;
+    const result = streamText({
       model,
       // `organizationId` is optional only for the dev-tool harness (see the
       // param doc); the real /canvas path always threads a verified id. When
@@ -122,21 +114,28 @@ export async function generate({
               feature: "canvas/generate",
             }),
       ...model_config,
-      system,
+      instructions: system,
       ...(message
         ? { messages: [message] }
         : { prompt: prompt ?? "Generate content" }),
       output: Output.object({ schema: request_schema }),
+      onError: () => {
+        failed = true;
+      },
     });
 
-    for await (const partialObject of partialOutputStream) {
+    for await (const partialObject of result.partialOutputStream) {
       stream.update(partialObject);
     }
 
-    stream.done();
-
-    // const final = (stream.value as any)["curr"];
-  })();
+    if (failed) {
+      stream.error(errorMessage);
+      return;
+    }
+    stream.done(await result.output);
+  })().catch(() => {
+    stream.error(errorMessage);
+  });
 
   return { output: stream.value };
 }

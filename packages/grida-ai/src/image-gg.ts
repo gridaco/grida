@@ -1,12 +1,12 @@
 // GRIDA-SEC-004 / GRIDA-SEC-006 — scoped GG image requests; no result URL following.
 // GRIDA-GG: token — token is re-read for every submission.
-import type { ImageModelV3, ImageModelV3CallOptions } from "@ai-sdk/provider";
+import type { ImageModelV4, ImageModelV4CallOptions } from "@ai-sdk/provider";
 import type { GgTokenSource } from "./gg-session";
 import { ProviderHttp } from "./http";
 import { GGOperationsClient } from "./gg-operations";
 import type { GGDiscoveryStore, GGOperation } from "./gg-discovery";
-export class GridaGatewayImageModel implements ImageModelV3 {
-  readonly specificationVersion = "v3" as const;
+export class GridaGatewayImageModel implements ImageModelV4 {
+  readonly specificationVersion = "v4" as const;
   readonly provider = "gg";
   get maxImagesPerCall(): number {
     const properties = this.operation.input_schema.properties as
@@ -32,8 +32,8 @@ export class GridaGatewayImageModel implements ImageModelV3 {
   ) {}
 
   async doGenerate(
-    options: ImageModelV3CallOptions
-  ): Promise<Awaited<ReturnType<ImageModelV3["doGenerate"]>>> {
+    options: ImageModelV4CallOptions
+  ): Promise<Awaited<ReturnType<ImageModelV4["doGenerate"]>>> {
     const { prompt, n, size, aspectRatio, seed, abortSignal, providerOptions } =
       options;
     // The desktop image route sets the picker's quality tier under

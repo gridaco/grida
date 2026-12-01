@@ -68,6 +68,9 @@ export default function PlaygroundPage() {
           setResponse(delta);
         }
       })
+      .catch((error) => {
+        console.error(error);
+      })
       .finally(() => {
         generating.current = false;
         setStreamBusy(false);
