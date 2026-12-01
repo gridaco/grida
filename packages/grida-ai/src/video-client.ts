@@ -301,7 +301,7 @@ export namespace VideoClient {
     fps?: number;
     /** Explicit audio control only where the selected route's schema advertises it. */
     generate_audio?: boolean;
-    /** Safe integer. The pinned Vercel AI Gateway adapter cannot honor zero and rejects it. */
+    /** Safe integer. The Vercel AI Gateway route requires a nonzero value. */
     seed?: number;
     /** An already authorized HTTPS start frame. Mutually exclusive with image. */
     image_url?: string;

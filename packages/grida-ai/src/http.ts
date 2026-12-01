@@ -30,6 +30,8 @@ type ProviderAssetDownloadOptions = Readonly<{
   signal?: AbortSignal;
 }>;
 
+type ProviderAssetDownload = ProviderAssetDownloadOptions & { url: URL };
+
 type ProviderSingleAssetDownloadOptions = ProviderAssetDownloadOptions &
   Readonly<{
     /** Provider-advertised size hint. The response stream is bounded again. */
@@ -94,7 +96,11 @@ export class ProviderHttp {
    * unrelated Node transport declarations into every neutral consumer.
    */
   readonly downloadParts: (
-    parts: Array<{ url: URL; isUrlSupportedByModel: boolean }>
+    parts: Array<{
+      url: URL;
+      isUrlSupportedByModel: boolean;
+      abortSignal?: AbortSignal;
+    }>
   ) => PromiseLike<
     Array<{ data: Uint8Array; mediaType: string | undefined } | null>
   >;
@@ -123,14 +129,14 @@ export class ProviderHttp {
       : undefined;
     this.downloadParts = async (parts) => {
       const indexes: number[] = [];
-      const urls: URL[] = [];
+      const assets: ProviderAssetDownload[] = [];
       for (const [index, part] of parts.entries()) {
         if (part.isUrlSupportedByModel) continue;
-        assertDownloadAssetCount(urls.length + 1);
+        assertDownloadAssetCount(assets.length + 1);
         indexes.push(index);
-        urls.push(part.url);
+        assets.push({ url: part.url, signal: part.abortSignal });
       }
-      const downloaded = await this.downloadProviderAssets(urls);
+      const downloaded = await this.downloadAssets(assets);
       const results: Array<{
         data: Uint8Array;
         mediaType: string | undefined;
@@ -154,16 +160,24 @@ export class ProviderHttp {
   ): Promise<Array<{ data: Uint8Array; mediaType: string | undefined }>> {
     assertDownloadAssetCount(urls.length);
 
+    return this.downloadAssets(
+      urls.map((url) => ({ url, signal: options?.signal }))
+    );
+  }
+
+  private async downloadAssets(
+    assets: readonly ProviderAssetDownload[]
+  ): Promise<Array<{ data: Uint8Array; mediaType: string | undefined }>> {
     const downloaded: Array<{
       data: Uint8Array;
       mediaType: string | undefined;
     }> = [];
     let total = 0;
-    for (const url of urls) {
+    for (const asset of assets) {
       const result = await this.downloadPart(
-        url,
+        asset.url,
         this.maxDownloadBatchBytes - total,
-        options
+        asset
       );
       total += result.data.byteLength;
       downloaded.push(result);
@@ -219,6 +233,12 @@ export class ProviderHttp {
     data: Uint8Array;
     mediaType: string | undefined;
   }> {
+    if (options?.signal?.aborted)
+      throw providerAssetDownloadError({
+        url: url.toString(),
+        cause: options.signal.reason,
+      });
+
     // A fragment is not part of a data URL's body. Preserve the query (the URL
     // serializer does) but exclude the fragment, matching the URL Standard's
     // data-URL processor rather than accidentally decoding `#fragment` bytes.

@@ -137,8 +137,8 @@ describe("ProviderHttp", () => {
 
     expect(urls).toEqual([
       "https://openrouter.ai/api/v1/images",
-      "https://ai-gateway.vercel.sh/v3/ai/image-model",
-      "https://ai-gateway.vercel.sh/v3/ai/video-model",
+      "https://ai-gateway.vercel.sh/v4/ai/image-model",
+      "https://ai-gateway.vercel.sh/v4/ai/video-model",
     ]);
     expect(download).not.toHaveBeenCalled();
   });

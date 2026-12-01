@@ -59,7 +59,11 @@ export async function proveVideo({ load, require, check }) {
         });
       }
       if (url.origin === "https://ai-gateway.vercel.sh") {
-        assert.equal(url.pathname, "/v3/ai/video-model");
+        assert.equal(url.pathname, "/v4/ai/video-model");
+        assert.equal(
+          request.headers.get("ai-video-model-specification-version"),
+          "4"
+        );
         assert.equal(authorization, `Bearer ${key}`);
         assert.equal(body.n, 1);
         assert.deepEqual(body.image, { type: "url", url: frame });

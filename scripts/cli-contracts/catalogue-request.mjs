@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 
-// Preserve all protocol headers. Only the pinned SDK user-agent identifies
-// a different implementation; exclude it on the exact Vercel model routes.
 export function projectRequest(lane, url, init = {}) {
   url = String(url);
   const method = init.method ?? "GET";
   const headers = Object.fromEntries(new Headers(init.headers));
-  if (
-    [
-      "https://ai-gateway.vercel.sh/v3/ai/image-model",
-      "https://ai-gateway.vercel.sh/v3/ai/video-model",
-    ].includes(url)
-  ) {
+  const gatewayModel =
+    /^https:\/\/ai-gateway\.vercel\.sh\/v(\d+)\/ai\/(image|video)-model$/.exec(
+      url
+    );
+  if (gatewayModel) {
+    // Validate the SDK protocol fields before comparing the request with the native fixture.
+    const [, version, model] = gatewayModel;
+    const specification = `ai-${model}-model-specification-version`;
+    assert.equal(version, "4");
+    assert.equal(headers[specification], "4");
+    url = `https://ai-gateway.vercel.sh/v3/ai/${model}-model`;
+    headers[specification] = "3";
     delete headers["user-agent"];
   }
   let body = null;

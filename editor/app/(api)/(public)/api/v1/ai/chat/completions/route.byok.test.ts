@@ -20,9 +20,9 @@ vi.mock("@/lib/ai/openai-compat/hosted-models", () => ({
 }));
 
 import type {
-  LanguageModelV3,
-  LanguageModelV3StreamPart,
-  LanguageModelV3Usage,
+  LanguageModelV4,
+  LanguageModelV4StreamPart,
+  LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 
@@ -42,7 +42,7 @@ vi.mock("@/lib/auth/organization", () => ({
   requireOrganizationId: vi.fn<(...args: never[]) => unknown>(),
 }));
 
-const USAGE: LanguageModelV3Usage = {
+const USAGE: LanguageModelV4Usage = {
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: undefined },
   outputTokens: { total: 5, text: 5, reasoning: 0 },
 };
@@ -50,7 +50,7 @@ const USAGE: LanguageModelV3Usage = {
 vi.mock("@/lib/ai/models", async (orig) => {
   const real = await orig<typeof import("@/lib/ai/models")>();
   const bareModel = (modelId: string) => ({
-    specificationVersion: "v3" as const,
+    specificationVersion: "v4" as const,
     provider: "byok-bare",
     modelId,
     supportedUrls: {},
@@ -67,7 +67,7 @@ vi.mock("@/lib/ai/models", async (orig) => {
       h.calls += 1;
       return {
         response: { headers: { "x-request-id": "req_bare" } },
-        stream: new ReadableStream<LanguageModelV3StreamPart>({
+        stream: new ReadableStream<LanguageModelV4StreamPart>({
           start(controller) {
             controller.enqueue({
               type: "finish",
@@ -101,7 +101,7 @@ vi.mock("@/lib/ai/models", async (orig) => {
       imageModel: () => {
         throw new Error("unused");
       },
-      textEmbeddingModel: () => {
+      embeddingModel: () => {
         throw new Error("unused");
       },
     },
@@ -115,7 +115,7 @@ import { signGgToken } from "@/lib/auth/gg-token";
 const SECRET = "byok-secret-0123456789abcdef0123456789abcdef00";
 const MODEL = "anthropic/claude-sonnet-5";
 
-function clientModel(token: string): LanguageModelV3 {
+function clientModel(token: string): LanguageModelV4 {
   const provider = createOpenAICompatible({
     name: "gg",
     baseURL: "http://grida.test/api/v1/ai",
@@ -123,7 +123,7 @@ function clientModel(token: string): LanguageModelV3 {
     fetch: (async (input: string | URL | Request, init?: RequestInit) =>
       POST(new Request(input, init))) as typeof fetch,
   });
-  return provider(MODEL) as unknown as LanguageModelV3;
+  return provider(MODEL);
 }
 
 beforeEach(() => {

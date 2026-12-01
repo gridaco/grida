@@ -126,6 +126,9 @@ operation set from the current advertised SDK descriptors. Each operation needs
 a successful wire/result exchange, accepted and rejected inputs, a transport
 failure, provider refusal and cancellation controls. Missing or duplicate
 operations fail. Rust replays the same fixtures without contacting providers.
+For Vercel AI Gateway image and video, the TypeScript check validates the
+provider protocol fields and compares the shared request fields to the native
+fixtures.
 See [AI vectors](../../crates/grida-ai/tests/fixtures/README.md).
 
 Intentional contract changes require review of the changed behavior and the

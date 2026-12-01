@@ -1,6 +1,5 @@
 // GRIDA-SEC-006 / GRIDA-GG: gateway — authenticated native chat and explicit cost-ceiling admission.
 import "server-only";
-import type { LanguageModelV3 } from "@ai-sdk/provider";
 import { verifyGgToken } from "@/lib/auth/gg-token";
 import { gatewayChatRequestId } from "@/lib/ai/gateway-product";
 import { GatewaySpending } from "@/lib/ai/gateway-spending";
@@ -53,7 +52,7 @@ async function complete(request: Request, capped: boolean) {
     if (!(await isHostedTextModel(req.model))) return modelNotFound(req.model);
 
     const decoded = decodeRequest(req);
-    const model = grida.languageModel(req.model) as LanguageModelV3;
+    const model = grida.languageModel(req.model);
     if (capped && (!decoded.stream || model.provider !== "gg"))
       return invalidRequest(
         "Spending ceilings require streaming Gateway execution."

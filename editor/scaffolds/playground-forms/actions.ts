@@ -1,7 +1,8 @@
 "use server";
 
-import { streamText, Output } from "ai";
+import { streamText, Output, type DeepPartial } from "ai";
 import { createStreamableValue } from "@ai-sdk/rsc";
+import type { z } from "zod/v3";
 import { GENzJSONForm } from "@/grida-forms/schema/zod";
 import { service_role } from "@/lib/supabase/server";
 import { model } from "@/lib/ai/server";
@@ -15,27 +16,42 @@ export async function generate(
   input: string,
   gist?: string
 ) {
-  const stream = createStreamableValue({});
+  const stream = createStreamableValue<
+    DeepPartial<z.infer<typeof GENzJSONForm>>,
+    string
+  >({});
+  const errorMessage = "Could not generate a form.";
 
-  (async () => {
-    const { partialOutputStream } = streamText({
-      model: model("mini"),
-      providerOptions: {
-        grida: { organizationId, feature: "playground/forms/generate" },
-      },
-      prompt: input,
-      output: Output.object({ schema: GENzJSONForm }),
-    });
+  void (async () => {
+    let failed = false;
+    let final: z.infer<typeof GENzJSONForm>;
+    try {
+      const result = streamText({
+        model: model("mini"),
+        providerOptions: {
+          grida: { organizationId, feature: "playground/forms/generate" },
+        },
+        prompt: input,
+        output: Output.object({ schema: GENzJSONForm }),
+        onError: () => {
+          failed = true;
+        },
+      });
 
-    for await (const partialObject of partialOutputStream) {
-      // oxlint-disable-next-line typescript-eslint/no-explicit-any -- AI SDK streaming partial object
-      stream.update(partialObject as any);
+      for await (const partialObject of result.partialOutputStream) {
+        stream.update(partialObject);
+      }
+      if (failed) {
+        stream.error(errorMessage);
+        return;
+      }
+      final = await result.output;
+    } catch {
+      stream.error(errorMessage);
+      return;
     }
 
-    stream.done();
-
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any -- AI SDK stream value access
-    const final = (stream.value as any)["curr"];
+    stream.done(final);
 
     if (gist) {
       const { error, data } = await service_role.forms

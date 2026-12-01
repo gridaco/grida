@@ -2,9 +2,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type {
-  ImageModelV3,
-  LanguageModelV3,
-  LanguageModelV3Usage,
+  ImageModelV4,
+  LanguageModelV4,
+  LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { ProductBillingError } from "@/lib/platform/product-billing";
@@ -262,9 +262,9 @@ export function gatewayCostMills(metadata: unknown): number | undefined {
   }
   return Number.isFinite(total) ? total : undefined;
 }
-export function gatewayLanguageModel(modelId: string): LanguageModelV3 {
+export function gatewayLanguageModel(modelId: string): LanguageModelV4 {
   function vendorWarnings(
-    options: Parameters<LanguageModelV3["doGenerate"]>[0]
+    options: Parameters<LanguageModelV4["doGenerate"]>[0]
   ) {
     return Object.keys(options.providerOptions ?? {})
       .filter(
@@ -280,7 +280,7 @@ export function gatewayLanguageModel(modelId: string): LanguageModelV3 {
           "Grida Gateway uses its declared compatible contract; provider-native controls are not forwarded.",
       }));
   }
-  function delegate(options: Parameters<LanguageModelV3["doGenerate"]>[0]) {
+  function delegate(options: Parameters<LanguageModelV4["doGenerate"]>[0]) {
     const ctx = gatewayContext(options.providerOptions);
     const identity = ctx.transactionId ?? randomUUID();
     let requestId: string | null = null;
@@ -321,7 +321,7 @@ export function gatewayLanguageModel(modelId: string): LanguageModelV3 {
             reasoning,
           },
           // The SDK validates known fields on an already decoded JSON object.
-          raw: (usage ?? undefined) as LanguageModelV3Usage["raw"],
+          raw: (usage ?? undefined) as LanguageModelV4Usage["raw"],
         };
       },
       fetch: async (_url, init) => {
@@ -342,7 +342,7 @@ export function gatewayLanguageModel(modelId: string): LanguageModelV3 {
     };
   }
   return {
-    specificationVersion: "v3",
+    specificationVersion: "v4",
     provider: "gg",
     modelId,
     supportedUrls: { "image/*": [/^https:\/\//] },
@@ -529,9 +529,9 @@ function gcd(a: number, b: number): number {
   return b === 0 ? a : gcd(b, a % b);
 }
 
-export function gatewayImageModel(modelId: string): ImageModelV3 {
+export function gatewayImageModel(modelId: string): ImageModelV4 {
   return {
-    specificationVersion: "v3",
+    specificationVersion: "v4",
     provider: "gg",
     modelId,
     maxImagesPerCall: Number.MAX_SAFE_INTEGER,

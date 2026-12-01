@@ -36,7 +36,9 @@ describe("Grida SDK → local GG → PostgreSQL execution and credit", () => {
       providerOptions,
     });
     expect(text.text).toBe("Fixture response.");
-    expect(gatewayCostMills(text.providerMetadata)).toBeGreaterThan(0);
+    expect(gatewayCostMills(text.finalStep.providerMetadata)).toBeGreaterThan(
+      0
+    );
     const stream = streamText({
       model: gatewayLanguageModel("openai/gpt-5.6-luna"),
       prompt: "hello",
@@ -44,7 +46,9 @@ describe("Grida SDK → local GG → PostgreSQL execution and credit", () => {
       providerOptions,
     });
     expect(await stream.text).toBe("Fixture response.");
-    expect(gatewayCostMills(await stream.providerMetadata)).toBeGreaterThan(0);
+    expect(
+      gatewayCostMills((await stream.finalStep).providerMetadata)
+    ).toBeGreaterThan(0);
   });
   it("delivers images through the actual AI SDK image model", async () => {
     const result = await generateImage({

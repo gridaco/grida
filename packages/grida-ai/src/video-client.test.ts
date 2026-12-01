@@ -514,10 +514,13 @@ describe("VideoClient public operation", () => {
     expect(get).toHaveBeenCalledTimes(2);
     expect(download).not.toHaveBeenCalled();
     const [url, init] = request.mock.calls[0];
-    expect(url).toBe("https://ai-gateway.vercel.sh/v3/ai/video-model");
+    expect(url).toBe("https://ai-gateway.vercel.sh/v4/ai/video-model");
     expect(new Headers(init?.headers).get("authorization")).toBe(
       `Bearer ${KEY}`
     );
+    expect(
+      new Headers(init?.headers).get("ai-video-model-specification-version")
+    ).toBe("4");
     expect(JSON.parse(String(init?.body))).toMatchObject({
       prompt: PROMPT,
       n: 1,
@@ -529,6 +532,20 @@ describe("VideoClient public operation", () => {
       seed: 7,
     });
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an upload-only Gateway result without retrying or downloading", async () => {
+    const { client, request, download } = setup();
+    request.mockImplementation(async () =>
+      sse([{ type: "uploaded", mediaType: "video/mp4" }])
+    );
+    const operation = await client.resolve({
+      model_id: ID,
+      provider: "vercel",
+    });
+    await failure(operation.generate({ prompt: PROMPT }), "invalid_response");
+    expect(request).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
   });
 
   it.each(["google/veo-3.1", "bytedance/seedance-2.0", "alibaba/wan-3.0"])(
@@ -911,7 +928,7 @@ describe("VideoClient public operation", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
-  it("refuses the pinned Vercel AI Gateway adapter's unrepresentable zero seed before key lookup", async () => {
+  it("refuses a zero seed on the Vercel AI Gateway route before key lookup", async () => {
     const { client, request, get } = setup();
     const operation = await client.resolve({
       model_id: ID,

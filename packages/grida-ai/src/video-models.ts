@@ -14,7 +14,7 @@ export namespace videoModels {
   export const maxBytes = MediaInputs.limits.video;
   export const maxEnvelopeBytes = Math.ceil(maxBytes / 3) * 4 + 64 * 1024;
   export const vercelAiGatewayVideoBaseUrl =
-    "https://ai-gateway.vercel.sh/v3/ai";
+    "https://ai-gateway.vercel.sh/v4/ai";
   const falHosts = ["fal.run", "*.fal.run", "fal.media", "*.fal.media"];
   const openRouterBase = "https://openrouter.ai/api/v1/videos";
   export type Input = {
@@ -49,6 +49,7 @@ export namespace videoModels {
       fetch: request.transport(videoModels.maxEnvelopeBytes).request,
     }).videoModel(id);
     // Call the model directly: the high-level SDK adds retries and automatic URL downloads.
+    if (!model.doGenerate) throw new MediaRequest.Failure("generation_failed");
     const result = await request.wait(
       model.doGenerate({
         prompt: input.prompt,
@@ -58,6 +59,9 @@ export namespace videoModels {
         duration: input.duration,
         fps: input.fps,
         seed: input.seed,
+        generateAudio: undefined,
+        frameImages: undefined,
+        inputReferences: undefined,
         image: input.image_url
           ? { type: "url", url: input.image_url }
           : undefined,
@@ -65,6 +69,9 @@ export namespace videoModels {
         abortSignal: request.signal,
       })
     );
+    // This operation returns video bytes and has no caller-managed upload destination.
+    if (!result.videos.every((video) => video.type !== "uploaded"))
+      throw new MediaRequest.Failure("invalid_response");
     return result.videos;
   }
 

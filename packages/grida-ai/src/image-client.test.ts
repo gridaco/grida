@@ -260,12 +260,13 @@ describe("ImageClient public operations", () => {
         prompt: PROMPT,
         quality: "low",
         size: "256x256",
+        seed: 0,
       })
     ).toEqual({ images: [{ data: PNG, media_type: "image/png" }] });
     expect(request).toHaveBeenCalledOnce();
     const [url, init] = request.mock.calls[0];
     expect(String(url)).toMatch(
-      /^https:\/\/ai-gateway\.vercel\.sh\/v3\/ai\/image-model$/
+      /^https:\/\/ai-gateway\.vercel\.sh\/v4\/ai\/image-model$/
     );
     expect(new Headers(init?.headers).get("authorization")).toBe(
       "Bearer " + KEY
@@ -273,10 +274,15 @@ describe("ImageClient public operations", () => {
     expect(new Headers(init?.headers).get("ai-model-id")).toBe(
       view.image.binding(card, "vercel")!.id
     );
-    expect(JSON.parse(String(init?.body))).toMatchObject({
+    expect(
+      new Headers(init?.headers).get("ai-image-model-specification-version")
+    ).toBe("4");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
       size: "256x256",
       providerOptions: { openai: { quality: "low" } },
     });
+    expect(body).not.toHaveProperty("seed");
     expect(download).not.toHaveBeenCalled();
   });
 

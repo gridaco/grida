@@ -85,6 +85,12 @@ describe("funded Vercel AI Gateway authority", () => {
     await vercelAiGateway("fixture/model").doGenerate({ prompt: [] });
 
     expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(
+      "https://ai-gateway.vercel.sh/v4/ai/language-model"
+    );
+    expect(
+      requests[0].headers.get("ai-language-model-specification-version")
+    ).toBe("4");
     expect(requests[0].headers.get("authorization")).toBe(
       "Bearer fixture-gg-key"
     );
@@ -151,6 +157,12 @@ describe("funded Vercel AI Gateway authority", () => {
       embedTextUnbilled("fixture/embedding", "query")
     ).resolves.toEqual([0.25, 0.5]);
 
+    expect(requests[0].url).toBe(
+      "https://ai-gateway.vercel.sh/v4/ai/embedding-model"
+    );
+    expect(
+      requests[0].headers.get("ai-embedding-model-specification-version")
+    ).toBe("4");
     expect(requests[0].headers.get("authorization")).toBe(`Bearer ${token}`);
     expect(billing.entitlement).not.toHaveBeenCalled();
     expect(billing.complete).not.toHaveBeenCalled();

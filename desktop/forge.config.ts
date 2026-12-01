@@ -14,6 +14,7 @@ import * as dotenv from "dotenv";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 // cli flags
 const IS_INSIDERS = process.argv.includes("--insiders");
@@ -29,9 +30,9 @@ dotenv.config();
 const productName = IS_INSIDERS ? "Grida Insiders" : "Grida";
 const appBundleId = IS_INSIDERS ? "co.grida.insiders" : "co.grida.desktop";
 const icon = IS_INSIDERS ? "./images/insiders/icon" : "./images/icon";
-const { version: desktopVersion } = JSON.parse(
+const { version: desktopVersion, dependencies } = JSON.parse(
   fs.readFileSync(path.join(__dirname, "package.json"), "utf8")
-) as { version: string };
+) as { version: string; dependencies: Record<string, string> };
 // GRIDA-SEC-005 — deep-link scheme, per channel so a dev build and an installed
 // Grida never fight over one OS handler. Insiders targets the localhost editor
 // (like dev) and so registers `grida-dev` to match the editor's dev redirect
@@ -79,30 +80,23 @@ const osxNotarize =
 // node-pty). This is a known forge bug
 // (electron/forge#3738, #3917, #4045).
 //
-// Idiomatic fix: package.json `dependencies` are EXACTLY the modules left
-// `external` in vite.*.config.ts; everything bundled lives in devDependencies.
-// electron-packager's `prune` (default) then ships exactly the production
-// dependency closure — no hand-rolled walker. We only override `ignore` to undo
-// the Vite plugin's node_modules strip. scripts/verify-packaged-bundle.mjs (the
-// postPackage hook) fails the build if any external is still missing, so a
-// misclassified dependency can't ship.
+// The manifest's dependencies are the Vite externals. Select their
+// production closure at copy time. Electron Packager's default pruner also
+// walks linked dev dependencies, whose pnpm transitive dependencies can
+// resolve outside Desktop's hoisted node_modules layout.
 //
-// `@grida/*` are bundled (devDependencies, never external — enforced by
-// vite.guards.ts); keeping them out of `dependencies` also keeps their `link:`
-// symlinks out of the pruner's path.
+// scripts/verify-packaged-bundle.mjs independently uses the emitted bundles
+// to check the resulting archive for missing or extra dependencies.
+let includeRuntimePackage: ReturnType<typeof runtimePackageFilter> | undefined;
 function packageIgnore(file: string): boolean {
   if (!file) return false; // app root
   if (file === "/package.json") return false;
   if (/^\/\.vite\/native-resources(?:\/|$)/.test(file)) return true;
   if (file.startsWith("/.vite")) return false;
-  // `@grida/*` are bundled (devDependencies); their node_modules entries are
-  // `link:` symlinks to ../../packages that point out of the package and make
-  // asar fail ("links out of the package"). Exclude them explicitly.
-  if (/^\/node_modules\/@grida(?:\/|$)/.test(file)) return true;
-  // pnpm internals (.pnpm store, .bin shims, lockfile metadata) — not needed at
-  // runtime; the hoisted prod deps are real dirs at the top level.
-  if (file.startsWith("/node_modules/.")) return true;
-  if (file.startsWith("/node_modules")) return false; // pruner keeps only prod deps
+  if (file === "/node_modules" || file.startsWith("/node_modules/")) {
+    includeRuntimePackage ??= runtimePackageFilter(__dirname, dependencies);
+    return !includeRuntimePackage(file);
+  }
   return true; // src, tsconfig, configs — Vite already bundled what's needed
 }
 
@@ -144,9 +138,7 @@ const config: ForgeConfig = {
     // bundle on update. Windows/Linux keep "desktop": the exe name is
     // load-bearing for Squirrel shortcuts/updates and package paths.
     executableName: process.platform === "darwin" ? undefined : "desktop",
-    // Undo the Vite plugin's node_modules strip so the production deps
-    // (package.json `dependencies` = the vite externals) ship; `prune` then
-    // keeps just those. See GRIDA-DESKTOP-BUILD-GUARD above.
+    prune: false,
     ignore: packageIgnore,
     // node-pty ships native binaries that must be unpacked. Its
     // native `pty.node` addon and `spawn-helper` executable cannot load/run
@@ -156,6 +148,25 @@ const config: ForgeConfig = {
     asar: {
       unpack: "**/node_modules/{node-pty,@parcel/watcher,@parcel/watcher-*}/**",
     },
+    // Set the execute bit on the macOS spawn-helper before archiving.
+    // The installed app can be mounted read-only.
+    beforeAsar: [
+      (buildPath, _version, _platform, _arch, done) => {
+        const prebuilds = path.join(
+          buildPath,
+          "node_modules",
+          "node-pty",
+          "prebuilds"
+        );
+        if (fs.existsSync(prebuilds)) {
+          for (const dir of fs.readdirSync(prebuilds)) {
+            const helper = path.join(prebuilds, dir, "spawn-helper");
+            if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+          }
+        }
+        done();
+      },
+    ],
     appBundleId: appBundleId,
     icon: icon,
     osxSign,
@@ -197,6 +208,7 @@ const config: ForgeConfig = {
     prePackage: async () => {
       packageVerified = false;
       nativeArtifactRoot();
+      includeRuntimePackage = undefined;
     },
     packageAfterCopy: async (
       _forgeConfig,
@@ -228,26 +240,6 @@ const config: ForgeConfig = {
         ],
         { stdio: "inherit" }
       );
-    },
-    // node-pty's npm tarball ships the darwin prebuilt `spawn-helper`
-    // with mode 0644 (no exec bit) and never chmods it, so PTY spawn
-    // fails with `posix_spawnp failed`. Fix the bit BEFORE asar packing:
-    // the installed app can be mounted read-only (macOS app
-    // translocation), so a runtime chmod can't be the only fix. asar
-    // preserves the mode into app.asar.unpacked. The dev tree is handled
-    // at runtime by terminal-host.ts `ensureSpawnHelperExecutable`.
-    packageAfterPrune: async (_forgeConfig, buildPath) => {
-      const prebuilds = path.join(
-        buildPath,
-        "node_modules",
-        "node-pty",
-        "prebuilds"
-      );
-      if (!fs.existsSync(prebuilds)) return;
-      for (const dir of fs.readdirSync(prebuilds)) {
-        const helper = path.join(prebuilds, dir, "spawn-helper");
-        if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
-      }
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the

@@ -165,13 +165,9 @@ async function loadPty(): Promise<typeof import("node-pty")> {
 }
 
 /**
- * node-pty@1.1.0 ships its darwin prebuilt `spawn-helper` without the
- * executable bit — the npm tarball itself carries mode 0644 and nothing
- * in the package ever chmods it — so the first PTY spawn fails with
- * `posix_spawnp failed`. The packaged app fixes the bit at build time
- * (forge.config.ts `packageAfterPrune`), because the installed bundle
- * can be mounted read-only (macOS app translocation). This runtime pass
- * covers the dev tree, and no-ops once the bit is present.
+ * PTY startup on macOS requires an executable `spawn-helper`. Forge sets
+ * the execute bit before archiving because the installed app can be
+ * mounted read-only. This runtime check also covers the development tree.
  *
  * The helper is anchored at `app.getAppPath()` (the directory holding
  * package.json in dev; app.asar when packaged) rather than

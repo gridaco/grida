@@ -252,7 +252,7 @@ describe("resolveImageModel", () => {
         const body = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
         expect(String(request.mock.calls[0]?.[0])).toBe(
           explicit === "vercel"
-            ? "https://ai-gateway.vercel.sh/v3/ai/image-model"
+            ? "https://ai-gateway.vercel.sh/v4/ai/image-model"
             : "https://grida.test/api/v1/ai/operations"
         );
         expect(

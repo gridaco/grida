@@ -1,6 +1,6 @@
 // GRIDA-SEC-004 — synthetic image adapters retain provider/request and download separation.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ImageModelV3CallOptions } from "@ai-sdk/provider";
+import type { ImageModelV4CallOptions } from "@ai-sdk/provider";
 import {
   FalImageModel,
   OpenRouterImageModel,
@@ -8,10 +8,9 @@ import {
 } from "./image-byok";
 import { ProviderHttp } from "./http";
 
-/** Minimal full ImageModelV3CallOptions with overridable fields. */
 function callOptions(
-  over: Partial<ImageModelV3CallOptions> = {}
-): ImageModelV3CallOptions {
+  over: Partial<ImageModelV4CallOptions> = {}
+): ImageModelV4CallOptions {
   return {
     prompt: "a red apple",
     n: 1,
@@ -690,7 +689,7 @@ describe("makeImageModelFor", () => {
       (input: string | URL | Request, init?: MockInit) => Promise<Response>
     >(async (input: string | URL | Request, init: MockInit = {}) => {
       expect(String(input)).toBe(
-        "https://ai-gateway.vercel.sh/v3/ai/image-model"
+        "https://ai-gateway.vercel.sh/v4/ai/image-model"
       );
       expect(init.method).toBe("POST");
       return new Response(

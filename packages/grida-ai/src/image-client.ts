@@ -5,7 +5,7 @@ import { models, VisualModels } from "./catalogue";
 import { InputSchema } from "./input-schema";
 import { MediaInputs } from "./media-inputs";
 import { MediaRoutes } from "./media-routes";
-import type { ImageModelV3 } from "@ai-sdk/provider";
+import type { ImageModelV4 } from "@ai-sdk/provider";
 import { generateImage } from "ai";
 import { makeImageModelFor } from "./image-byok";
 import { GridaGatewayImageModel } from "./image-gg";
@@ -245,7 +245,7 @@ export class ImageClient {
       if (signal?.aborted) throw new ImageClient.Failure("aborted");
       // The AI SDK logs warnings after generation. Provider warning text is
       // untrusted output, so remove it before that logger sees the result.
-      const safeModel: ImageModelV3 = {
+      const safeModel: ImageModelV4 = {
         specificationVersion: model.specificationVersion,
         provider: model.provider,
         modelId: model.modelId,
@@ -265,7 +265,8 @@ export class ImageClient {
         n: args.n,
         size: args.size,
         aspectRatio: args.aspect_ratio,
-        seed: args.seed,
+        // A zero seed selects the provider default on the Vercel image route.
+        seed: provider === "vercel" && args.seed === 0 ? undefined : args.seed,
         abortSignal: signal,
         // Respect provider batch limits; never retry a failed paid batch.
         maxRetries: 0,

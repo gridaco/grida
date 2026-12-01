@@ -1,17 +1,13 @@
 // GRIDA-SEC-006 — see /SECURITY.md
 // GRIDA-GG: gateway — see docs/wg/platform/hosted-ai.md
 /**
- * CONTRACT tests: the ACTUAL `@ai-sdk/openai-compatible` client (what
- * the desktop sidecar's `grida` provider is built on) drives the ACTUAL
- * route handler through its custom-fetch hook — no HTTP server.
+ * The `@ai-sdk/openai-compatible` client drives the route handler through
+ * its custom fetch implementation.
  *
- * Pins: the V3 prompt survives the wire roundtrip verbatim; streamed
- * tool-call argument text reassembles byte-for-byte; usage numbers
- * arrive intact (streamed + non-streamed); the trusted GG adapter
- * owns the charge, so no native receipt is admitted or completed;
- * 401 for invalid/expired/foreign tokens (a Supabase-style token MUST
- * fail); 402 is a clean pre-stream response; 404 before any provider
- * call.
+ * The round trip preserves provider prompts, streamed tool-call arguments,
+ * and reported usage. GG owns charging. Invalid, expired, and foreign
+ * tokens receive 401. Billing failure returns 402 before streaming, and
+ * an unknown model returns 404 before provider execution.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ProductBilling } from "@/lib/platform/product-billing";
@@ -35,10 +31,10 @@ vi.mock("@/lib/ai/openai-compat/limits", () => ({
 import { SignJWT } from "jose";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type {
-  LanguageModelV3,
-  LanguageModelV3CallOptions,
-  LanguageModelV3StreamPart,
-  LanguageModelV3Usage,
+  LanguageModelV4,
+  LanguageModelV4CallOptions,
+  LanguageModelV4StreamPart,
+  LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 
 const h = vi.hoisted(() => ({
@@ -84,7 +80,7 @@ vi.mock("@/lib/auth/organization", () => ({
 vi.mock("@/lib/ai/gateway-product", async (orig) => {
   const real = await orig<typeof import("@/lib/ai/gateway-product")>();
   const fakeLanguageModel = (modelId: string) => ({
-    specificationVersion: "v3" as const,
+    specificationVersion: "v4" as const,
     provider: "gg",
     modelId,
     supportedUrls: {},
@@ -123,7 +119,7 @@ vi.mock("@/lib/ai/gateway-product", async (orig) => {
       imageModel: () => {
         throw new Error("unused in this suite");
       },
-      textEmbeddingModel: () => {
+      embeddingModel: () => {
         throw new Error("unused in this suite");
       },
     },
@@ -148,7 +144,7 @@ const SECRET = "contract-secret-0123456789abcdef0123456789abcdef";
 const MODEL = "anthropic/claude-sonnet-5";
 const ORG = 7;
 
-const USAGE: LanguageModelV3Usage = {
+const USAGE: LanguageModelV4Usage = {
   inputTokens: {
     total: 100,
     noCache: 90,
@@ -158,7 +154,7 @@ const USAGE: LanguageModelV3Usage = {
   outputTokens: { total: 20, text: 15, reasoning: 5 },
 };
 
-function clientModel(token: string, modelId = MODEL): LanguageModelV3 {
+function clientModel(token: string, modelId = MODEL): LanguageModelV4 {
   const provider = createOpenAICompatible({
     name: "gg",
     baseURL: "http://grida.test/api/v1/ai",
@@ -167,7 +163,7 @@ function clientModel(token: string, modelId = MODEL): LanguageModelV3 {
     fetch: (async (input: string | URL | Request, init?: RequestInit) =>
       POST(new Request(input, init))) as typeof fetch,
   });
-  return provider(modelId) as unknown as LanguageModelV3;
+  return provider(modelId);
 }
 
 async function mintedToken(): Promise<string> {
@@ -222,12 +218,12 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const PROMPT: LanguageModelV3CallOptions["prompt"] = [
+const PROMPT: LanguageModelV4CallOptions["prompt"] = [
   { role: "system", content: "be helpful" },
   { role: "user", content: [{ type: "text", text: "weather in Seoul?" }] },
 ];
 
-const TOOLS: LanguageModelV3CallOptions["tools"] = [
+const TOOLS: LanguageModelV4CallOptions["tools"] = [
   {
     type: "function",
     name: "get_weather",
@@ -524,7 +520,7 @@ describe("POST /api/v1/ai/chat/completions (contract)", () => {
             gg: { requestId: id, billingStatus: status, chargedMills: amount },
           },
         },
-      ] satisfies LanguageModelV3StreamPart[];
+      ] satisfies LanguageModelV4StreamPart[];
       const response = await POST(
         new Request("http://grida.test/api/v1/ai/chat/completions", {
           method: "POST",
@@ -618,7 +614,23 @@ describe("POST /api/v1/ai/chat/completions (contract)", () => {
       warnings: [],
     };
     const model = clientModel(await mintedToken());
-    const result = await model.doGenerate({ prompt: PROMPT, tools: TOOLS });
+    const promptWithImage: LanguageModelV4CallOptions["prompt"] = [
+      ...PROMPT,
+      {
+        role: "user",
+        content: [
+          {
+            type: "file",
+            data: { type: "data", data: "QUJD" },
+            mediaType: "image/png",
+          },
+        ],
+      },
+    ];
+    const result = await model.doGenerate({
+      prompt: promptWithImage,
+      tools: TOOLS,
+    });
 
     expect(result.content).toEqual([
       expect.objectContaining({ type: "text", text: "It is sunny." }),
@@ -628,9 +640,9 @@ describe("POST /api/v1/ai/chat/completions (contract)", () => {
     expect(result.usage.inputTokens.cacheRead).toBe(10);
     expect(result.usage.outputTokens.reasoning).toBe(5);
 
-    // The server-side model saw the SAME V3 prompt the client sent.
-    const serverOptions = h.lastCallOptions as LanguageModelV3CallOptions;
-    expect(serverOptions.prompt).toEqual(PROMPT);
+    // The server-side model saw the same prompt the client sent.
+    const serverOptions = h.lastCallOptions as LanguageModelV4CallOptions;
+    expect(serverOptions.prompt).toEqual(promptWithImage);
     expect(serverOptions.tools).toEqual([
       expect.objectContaining({
         type: "function",
@@ -671,12 +683,12 @@ describe("POST /api/v1/ai/chat/completions (contract)", () => {
         finishReason: { unified: "tool-calls", raw: "tool_calls" },
         usage: USAGE,
       },
-    ] satisfies LanguageModelV3StreamPart[];
+    ] satisfies LanguageModelV4StreamPart[];
 
     const model = clientModel(await mintedToken());
     const { stream } = await model.doStream({ prompt: PROMPT, tools: TOOLS });
 
-    const received: LanguageModelV3StreamPart[] = [];
+    const received: LanguageModelV4StreamPart[] = [];
     const reader = stream.getReader();
     for (;;) {
       const { done, value } = await reader.read();
@@ -702,7 +714,7 @@ describe("POST /api/v1/ai/chat/completions (contract)", () => {
 
     const finish = received.find((p) => p.type === "finish") as {
       finishReason: { unified: string };
-      usage: LanguageModelV3Usage;
+      usage: LanguageModelV4Usage;
     };
     expect(finish.finishReason.unified).toBe("tool-calls");
     expect(finish.usage.inputTokens.total).toBe(100);

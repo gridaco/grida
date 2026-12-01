@@ -1,7 +1,14 @@
 // No hosted runtime or provider credentials. Fixture only the HTTP boundary.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { generateText, generateImage, Output, jsonSchema } from "ai";
+import {
+  generateText,
+  generateImage,
+  isStepCount,
+  Output,
+  jsonSchema,
+  streamText,
+} from "ai";
 import {
   gatewayFetch,
   gatewayWait,
@@ -21,11 +28,19 @@ const imageDefaults = {
   size: undefined,
   aspectRatio: undefined,
 };
+const namedObject = jsonSchema<{ name: string }>({
+  type: "object",
+  properties: { name: { type: "string" } },
+  required: ["name"],
+  additionalProperties: false,
+});
 let submitted: RequestInit[] = [];
 let text = "hello";
 let status = 200;
 let statusUnavailable = false;
 let streamUsage: WireUsage | undefined;
+let completeStream: boolean;
+let toolCall: boolean;
 const requestId = "req_fixture";
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=";
@@ -35,6 +50,8 @@ beforeEach(() => {
   status = 200;
   statusUnavailable = false;
   streamUsage = undefined;
+  completeStream = true;
+  toolCall = false;
   vi.stubEnv("GRIDA_AI_GATEWAY_ORIGIN", "http://127.0.0.1:8080");
   vi.stubEnv("GRIDA_AI_GATEWAY_ALLOW_LOCAL", "1");
   vi.stubEnv("GRIDA_AI_GATEWAY_KEY_ID", "product-test");
@@ -86,11 +103,16 @@ beforeEach(() => {
           { headers: { "X-Request-ID": requestId } }
         );
       }
-      if (JSON.parse(init.body as string).stream === true) {
+      const body = JSON.parse(init.body as string);
+      if (body.stream === true) {
         const payloads: unknown[] = [
           { choices: [{ index: 0, delta: { content: text } }] },
-          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
         ];
+        if (completeStream) {
+          payloads.push({
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          });
+        }
         if (streamUsage !== undefined) {
           payloads.push({ choices: [], usage: streamUsage });
         }
@@ -106,6 +128,7 @@ beforeEach(() => {
           }
         );
       }
+      const requestsTool = toolCall && submitted.length === 1;
       return Response.json(
         {
           id: "completion_fixture",
@@ -114,8 +137,19 @@ beforeEach(() => {
           choices: [
             {
               index: 0,
-              message: { role: "assistant", content: text },
-              finish_reason: "stop",
+              message: requestsTool
+                ? {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        type: "function",
+                        id: "call_inspect",
+                        function: { name: "inspect", arguments: "{}" },
+                      },
+                    ],
+                  }
+                : { role: "assistant", content: text },
+              finish_reason: requestsTool ? "tool_calls" : "stop",
             },
           ],
           usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
@@ -167,7 +201,7 @@ describe("trusted GG product adapter", () => {
       providerOptions: opts,
     });
     expect(r.text).toBe("hello");
-    expect(gatewayCostMills(r.providerMetadata)).toBe(0.25);
+    expect(gatewayCostMills(r.finalStep.providerMetadata)).toBe(0.25);
     expect(submitted).toHaveLength(1);
     expect(
       new Headers(submitted[0].headers).get("Idempotency-Key")
@@ -228,16 +262,10 @@ describe("trusted GG product adapter", () => {
     text = '{"name":"cube"}';
     const r = await generateText({
       model: gatewayLanguageModel("openai/gpt-5.6-luna"),
+      instructions: "Reply as a JSON object.",
       prompt: "hello",
       providerOptions: opts,
-      output: Output.object({
-        schema: jsonSchema<{ name: string }>({
-          type: "object",
-          properties: { name: { type: "string" } },
-          required: ["name"],
-          additionalProperties: false,
-        }),
-      }),
+      output: Output.object({ schema: namedObject }),
       tools: {
         inspect: {
           inputSchema: jsonSchema({
@@ -252,6 +280,92 @@ describe("trusted GG product adapter", () => {
     const body = JSON.parse(submitted[0].body as string);
     expect(body.response_format.type).toBe("json_schema");
     expect(body.tools[0].function.name).toBe("inspect");
+    expect(body.messages[0]).toEqual({
+      role: "system",
+      content: "Reply as a JSON object.",
+    });
+  });
+
+  it("streams structured output for the playgrounds", async () => {
+    text = '{"name":"cube"}';
+    const result = streamText({
+      model: gatewayLanguageModel("openai/gpt-5.6-luna"),
+      prompt: "Name the object.",
+      providerOptions: opts,
+      output: Output.object({ schema: namedObject }),
+    });
+    const partials = await Array.fromAsync(result.partialOutputStream);
+
+    expect(partials.at(-1)).toEqual({ name: "cube" });
+    expect(await result.output).toEqual({ name: "cube" });
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("rejects malformed JSON after delivering available structured deltas", async () => {
+    text = '{"name":"cube"';
+    const result = streamText({
+      model: gatewayLanguageModel("openai/gpt-5.6-luna"),
+      prompt: "Name the object.",
+      providerOptions: opts,
+      output: Output.object({ schema: namedObject }),
+    });
+
+    const partials = await Array.fromAsync(result.partialOutputStream);
+    expect(partials.at(-1)).toEqual({ name: "cube" });
+    await expect(result.output).rejects.toMatchObject({
+      name: "AI_NoObjectGeneratedError",
+    });
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("executes a local tool once and sends its result to the next Gateway step", async () => {
+    toolCall = true;
+    const execute = vi.fn<() => string>(() => "cube");
+    const result = await generateText({
+      model: gatewayLanguageModel("openai/gpt-5.6-luna"),
+      prompt: "Inspect the object.",
+      providerOptions: opts,
+      tools: {
+        inspect: {
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute,
+        },
+      },
+      stopWhen: isStepCount(2),
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(submitted).toHaveLength(2);
+    expect(JSON.parse(submitted[1].body as string).messages).toContainEqual({
+      role: "tool",
+      tool_call_id: "call_inspect",
+      content: "cube",
+    });
+    expect(result.text).toBe("hello");
+    expect(result.usage.totalTokens).toBe(32);
+    expect(result.finalStep.usage.totalTokens).toBe(16);
+  });
+
+  it("keeps partial text and reports a truncated Gateway stream without resubmitting", async () => {
+    completeStream = false;
+    const result = await gatewayLanguageModel("openai/gpt-5.6-luna").doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+      providerOptions: opts,
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const wire = await new Response(
+        result.stream.pipeThrough(
+          streamEncoder("openai/gpt-5.6-luna", { includeUsage: true })
+        )
+      ).text();
+      expect(wire).toContain('"content":"hello"');
+      expect(wire).toContain('"code":"stream_error"');
+      expect(wire).not.toContain("[DONE]");
+      expect(submitted).toHaveLength(1);
+    } finally {
+      errorLog.mockRestore();
+    }
   });
   it("never retries rejected or uncertain paid submissions", async () => {
     status = 503;
@@ -284,8 +398,8 @@ describe("trusted GG product adapter", () => {
       providerOptions: opts,
     });
     expect(r.text).toBe("hello");
-    expect(gatewayCostMills(r.providerMetadata)).toBeUndefined();
-    expect(r.providerMetadata?.gg).toMatchObject({
+    expect(gatewayCostMills(r.finalStep.providerMetadata)).toBeUndefined();
+    expect(r.finalStep.providerMetadata?.gg).toMatchObject({
       requestId,
       billingStatus: "pending",
       chargedMills: null,
