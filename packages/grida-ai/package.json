@@ -74,10 +74,10 @@
     "typecheck": "node ../../scripts/ai-catalogue/generate.mjs --check && tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "4.0.159",
+    "@ai-sdk/gateway": "4.0.158",
     "@ai-sdk/provider": "4.0.39",
     "@grida/ai-models": "2.20261121.1",
-    "ai": "7.0.186"
+    "ai": "7.0.185"
   },
   "devDependencies": {
     "tsdown": "^0.22.1",

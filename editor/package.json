@@ -23,7 +23,7 @@
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.97",
     "@ai-sdk/provider": "4.0.39",
-    "@ai-sdk/rsc": "3.0.186",
+    "@ai-sdk/rsc": "3.0.185",
     "@app/database": "workspace:*",
     "@app/ui": "workspace:*",
     "@aws-sdk/client-s3": "3.1147.0",
@@ -143,7 +143,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.10.0",
-    "ai": "7.0.186",
+    "ai": "7.0.185",
     "ajv": "^8.20.0",
     "axios": "^1",
     "canvas-confetti": "^1.9.3",
