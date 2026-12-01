@@ -29,8 +29,11 @@ shared Tailwind token sheet exported to the editor and other apps.
 
 ## Authoring rules
 
-- For base primitives, run `shadcn` against this package. The local registry
-  config is [`components.json`](components.json).
+- The local registry config, [`components.json`](components.json), manages the
+  existing `src/components/` set. For Desktop's Mira components, generate the
+  desired Base Mira registry output with preset `b1D0dv72` in a scratch project
+  and bring the reviewed components into `src/mira/components/`. See the
+  [Desktop renderer UI instructions](../../desktop/AGENTS.md).
 - Use `lucide-react` icons when an icon is needed for a generic component.
 - Keep styles override-friendly: expose `className`, use `cn(...)`, and avoid
   closed wrappers that consumers cannot restyle.
@@ -57,6 +60,7 @@ shared Tailwind token sheet exported to the editor and other apps.
 Consumers should import package exports instead of reaching into `src`:
 
 - Primitives: `@app/ui/components/*`
+- Desktop-owned primitives: `@app/ui/mira/components/*`
 - AI elements: `@app/ui/ai-elements/*`
 - Hooks: `@app/ui/hooks/*`
 - Utilities: `@app/ui/lib/*`
