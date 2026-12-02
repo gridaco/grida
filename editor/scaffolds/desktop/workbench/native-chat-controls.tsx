@@ -23,6 +23,7 @@ import {
   CopyIcon,
   RotateCcwIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   EyeOffIcon,
   FolderIcon,
   GitForkIcon,
@@ -95,14 +96,20 @@ export function NativeChatHeader({
   workingDirectory,
   disabled = false,
   onChatSelected,
+  onOpenWindow,
 }: {
   controller: NativeChatController;
   state: NativeChatView;
   workingDirectory?: string;
   disabled?: boolean;
   onChatSelected?: () => void;
+  onOpenWindow?: (attachmentId: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const [optionsMenu, setOptionsMenu] = useState<{ scope: number } | null>(
+    null
+  );
+  const [openingWindow, setOpeningWindow] = useState(false);
   const pickerOpen = useRef(false);
   const [chatQuery, setChatQuery] = useState("");
   const selecting = useRef(false);
@@ -112,6 +119,14 @@ export function NativeChatHeader({
     ? controller.chatTitle(state.selected)
     : NEW_CHAT_TITLE;
   const entry = state.catalogEntry;
+  const currentOptions =
+    optionsMenu?.scope === state.scope ? optionsMenu : null;
+  const canOpenWindow =
+    !!onOpenWindow &&
+    !disabled &&
+    !state.loading &&
+    state.selected !== null &&
+    !!controller.presentedAttachmentId;
   useEffect(() => {
     if (disabled) return;
     const visible = () => pickerOpen.current && !document.hidden;
@@ -125,6 +140,32 @@ export function NativeChatHeader({
       release();
     };
   }, [controller, disabled]);
+
+  async function openChatWindow() {
+    const { scope, selected, loading } = controller.read();
+    const attachmentId = controller.presentedAttachmentId;
+    if (
+      !onOpenWindow ||
+      !currentOptions ||
+      disabled ||
+      openingWindow ||
+      loading ||
+      scope !== state.scope ||
+      selected !== state.selected ||
+      !selected ||
+      !attachmentId
+    )
+      return;
+    setOpeningWindow(true);
+    try {
+      await onOpenWindow(attachmentId);
+      setOptionsMenu((menu) => (menu === currentOptions ? null : menu));
+    } catch {
+      toast.error("Couldn't open this chat in a new window.");
+    } finally {
+      setOpeningWindow(false);
+    }
+  }
 
   async function archiveChat() {
     const profileId = state.profiles?.active ?? undefined;
@@ -357,8 +398,13 @@ export function NativeChatHeader({
       >
         <PlusIcon className="size-4" />
       </Button>
-      {(entry || state.catalogEntryError) && (
-        <DropdownMenu>
+      {(entry || state.catalogEntryError || canOpenWindow) && (
+        <DropdownMenu
+          open={currentOptions !== null}
+          onOpenChange={(open) =>
+            setOptionsMenu(open ? { scope: state.scope } : null)
+          }
+        >
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
@@ -384,6 +430,25 @@ export function NativeChatHeader({
               renaming.current = false;
             }}
           >
+            {canOpenWindow && (
+              <>
+                <DropdownMenuItem
+                  disabled={openingWindow}
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    void openChatWindow();
+                  }}
+                >
+                  <ExternalLinkIcon aria-hidden />
+                  {openingWindow
+                    ? "Opening chat window…"
+                    : "Open in Chat Window"}
+                </DropdownMenuItem>
+                {(entry || state.catalogEntryError) && (
+                  <DropdownMenuSeparator />
+                )}
+              </>
+            )}
             {entry && (
               <>
                 <DropdownMenuItem

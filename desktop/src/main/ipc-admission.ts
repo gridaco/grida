@@ -126,7 +126,10 @@ export namespace ipc_admission {
             pathname === "/desktop/workspace" ||
             pathname === "/desktop/file"
           );
-        if (channel === IPC_CHANNELS.NATIVE_CHAT_TURN_CAPABILITIES)
+        if (
+          channel === IPC_CHANNELS.NATIVE_CHAT_TURN_CAPABILITIES ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW
+        )
           return (
             pathname === "/desktop/workspace" &&
             !nestedDeck &&

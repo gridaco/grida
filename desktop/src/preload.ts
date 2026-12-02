@@ -964,6 +964,10 @@ const bridge: DesktopBridge = {
     create: () => nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CREATE),
     load: (sessionId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_LOAD, sessionId),
+    openWindow: (...args) =>
+      workspaceRoute()
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, ...args)
+        : Promise.reject(new Error("native_chat_scope_changed")),
     openSideChat: (attachmentId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_SIDE, attachmentId),
     closeSideChat: async (sideAttachmentId) => {

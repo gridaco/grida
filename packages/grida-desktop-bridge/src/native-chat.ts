@@ -1458,6 +1458,8 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     input: NativeChatRevisionInput
   ): Promise<NativeChatRevisionReceipt>;
   load(sessionId: string): Promise<NativeChatAttachment>;
+  /** Open a saved workspace chat from its current top-level attachment. */
+  openWindow?(attachmentId: string): Promise<void>;
   /**
    * Open a new side chat of an attached chat. A chat can have several side
    * chats open; each is attached to this frame only.

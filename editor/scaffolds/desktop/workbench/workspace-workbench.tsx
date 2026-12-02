@@ -43,7 +43,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { HouseIcon } from "lucide-react";
 import { usePanelRef } from "react-resizable-panels";
 import { Button } from "@app/ui/components/button";
@@ -84,11 +84,13 @@ import { FileTreePane } from "./file-tree-pane";
 import { EditorPane, WorkspaceExplorerToggleButton } from "./editor-pane";
 import { WorkspaceTitleMenu } from "./workspace-title-menu";
 import { AgentPane } from "./agent-pane";
+import type { NativeFirstMessage } from "./native-agent-pane";
 import { Browser } from "@/lib/desktop/browser";
 import {
   BrowserOpen,
   BrowserPreview,
 } from "@/lib/desktop/browser-open-context";
+import { welcome_message } from "@/lib/desktop/welcome-message";
 import { WorkspaceUtilities } from "./workspace-utilities";
 import { WorkspaceUtilitiesPanel } from "./workspace-utilities-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
@@ -177,6 +179,30 @@ export function WorkspaceWorkbench({
   initialActiveRelPath?: string;
 }) {
   const router = useRouter();
+  const params = useSearchParams();
+  // Navigation can update the URL while the next workspace is resolving.
+  const chatWorkspaceMatches = params.get("id") === workspace.id;
+  const initialSession = params.get("session");
+  const initialProfileId =
+    chatWorkspaceMatches && initialSession && typeof window !== "undefined"
+      ? (new URLSearchParams(window.location.hash.slice(1)).get(
+          "chat-profile"
+        ) ?? undefined)
+      : undefined;
+  const firstMessage = useMemo<NativeFirstMessage | undefined>(() => {
+    if (!chatWorkspaceMatches || initialSession) return;
+    const pending = welcome_message.pending(workspace.id);
+    if (!pending) return;
+    const { message, waiting, peek, take } = pending;
+    return {
+      profileId: message.profileId,
+      composer: message,
+      waiting,
+      peek,
+      take,
+      transferNextDraft: message.transferNextDraft,
+    };
+  }, [chatWorkspaceMatches, initialSession, workspace.id]);
   const [workbench] = useState(
     () =>
       new WorkspaceChatWorkbench(
@@ -540,14 +566,20 @@ export function WorkspaceWorkbench({
               <div className={`min-h-0 flex-1 ${styles.chatPane}`}>
                 <BrowserOpen value={openWeb}>
                   <BrowserPreview value={previews}>
-                    <AgentPane
-                      workspace={workspace}
-                      surfaceHost={workbench}
-                      onProjectOnly={workbench.openProjectView}
-                      sideChatPlacement={sideChatPlacement}
-                      subagentPlacement={subagentPlacement}
-                      onProcessesChange={setProcesses}
-                    />
+                    {chatWorkspaceMatches && (
+                      <AgentPane
+                        workspace={workspace}
+                        initialSession={initialSession}
+                        initialProfileId={initialProfileId}
+                        firstMessage={firstMessage}
+                        allowChatWindow
+                        surfaceHost={workbench}
+                        onProjectOnly={workbench.openProjectView}
+                        sideChatPlacement={sideChatPlacement}
+                        subagentPlacement={subagentPlacement}
+                        onProcessesChange={setProcesses}
+                      />
+                    )}
                   </BrowserPreview>
                 </BrowserOpen>
               </div>

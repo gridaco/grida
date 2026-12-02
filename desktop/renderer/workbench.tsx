@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-images";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
+import { NATIVE_CHAT_WINDOW_PARAM } from "../src/bridge/native-chat-window";
 
 const imageSources = DesktopImagePolicy.sources([
   process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
@@ -16,9 +17,28 @@ const WorkspacePage = lazy(() =>
     default: module.WorkspacePage,
   }))
 );
+const NativeChatWindow = lazy(() => import("./native-chat-window"));
 
 function WorkspaceRoute() {
   const params = useSearchParams();
+  if (params.get(NATIVE_CHAT_WINDOW_PARAM) === "1") {
+    const session = params.get("session");
+    const profile = session
+      ? new URLSearchParams(location.hash.slice(1)).get("chat-profile")
+      : null;
+    return (
+      <WorkspacePage
+        workspaceId={params.get("id")}
+        renderWorkspace={(workspace) => (
+          <NativeChatWindow
+            workspace={workspace}
+            initialSession={session}
+            initialProfileId={profile ?? undefined}
+          />
+        )}
+      />
+    );
+  }
   return (
     <WorkspacePage
       workspaceId={params.get("id")}

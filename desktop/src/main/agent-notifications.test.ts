@@ -13,6 +13,7 @@ import { NativeAgentProcess } from "./native-agent-process";
 import {
   focusNativeChat,
   notifyNativeChat,
+  openNativeChatWindow,
   takeNativeNotificationFocus,
 } from "./agent-notifications";
 
@@ -20,6 +21,7 @@ const host = vi.hoisted(() => ({
   focus: vi.fn<() => void>(),
   windows: vi.fn<() => unknown[]>(),
   open: vi.fn<(options: unknown) => unknown>(),
+  path: vi.fn<(options: unknown) => string>(),
   shown: vi.fn<(options: unknown) => void>(),
   click: undefined as (() => void) | undefined,
 }));
@@ -40,9 +42,13 @@ vi.mock("electron", () => ({
     }
   },
 }));
-vi.mock("../window", () => ({ open_workspace_window: host.open }));
+vi.mock("../window", () => ({
+  open_workspace_window: host.open,
+  workspaceWindowPath: host.path,
+}));
 
 const workspaceId = "eac20941e6a410aa";
+const chatWindowUrl = `grida-app://desktop/desktop/workspace?chat-window=1&id=${workspaceId}`;
 const event: NativeChatLifecycle = {
   kind: "settled",
   status: "succeeded",
@@ -78,13 +84,16 @@ function workspaceWindow() {
     isLoadingMainFrame: () => state.loading,
     mainFrame: frame,
   });
-  const window = {
+  const window = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     isFocused: () => state.focused,
     isMinimized: () => false,
     focus: vi.fn<() => void>(),
+    loadURL: vi
+      .fn<(url: string) => Promise<void>>()
+      .mockResolvedValue(undefined),
     webContents: sender,
-  };
+  });
   const take = (requestedFrame = frame) =>
     takeNativeNotificationFocus({
       sender,
@@ -250,6 +259,121 @@ it("focuses an existing workspace and delivers the restored chat without a notif
   expect(target.take()).toEqual({ sessionId: "restored" });
   expect(host.open).not.toHaveBeenCalled();
   expect(host.shown).not.toHaveBeenCalled();
+});
+
+it("opens a separate workspace chat and reuses it while loading and after it is ready", () => {
+  const chatPresentation = vi.fn<() => boolean | undefined>(() => undefined);
+  const nav = { ...navigation(), chatPresentation };
+  const workspace = workspaceWindow();
+  const detached = workspaceWindow();
+  detached.state.url = "";
+  detached.state.loading = true;
+  host.windows.mockReturnValue([workspace.window]);
+  host.open.mockReturnValueOnce(detached.window);
+  const profileId = "b".repeat(64);
+  const first = { session: { id: "first-chat" }, profileId };
+  const second = { session: { id: "second-chat" }, profileId };
+  const firstPath = `/desktop/workspace?chat-window=1&id=${workspaceId}&session=first-chat`;
+  const secondPath = `/desktop/workspace?chat-window=1&id=${workspaceId}&session=second-chat`;
+  host.path.mockReturnValueOnce(secondPath).mockReturnValueOnce(firstPath);
+
+  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
+  expect(host.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      workspace_id: workspaceId,
+      session_id: first.session.id,
+      profile_id: profileId,
+      chat_window: true,
+    })
+  );
+  expect(nav.register).toHaveBeenCalledExactlyOnceWith(detached.window);
+  expect(workspace.window.focus).not.toHaveBeenCalled();
+
+  expect(openNativeChatWindow(workspaceId, second, nav)).toBe(true);
+  expect(host.path).toHaveBeenLastCalledWith({
+    workspace_id: workspaceId,
+    session_id: second.session.id,
+    profile_id: profileId,
+    chat_window: true,
+  });
+  expect(detached.window.loadURL).toHaveBeenLastCalledWith(
+    `grida-app://desktop${secondPath}`
+  );
+  expect(detached.send).not.toHaveBeenCalled();
+
+  detached.state.url = chatWindowUrl;
+  detached.state.loading = false;
+  host.windows.mockReturnValue([detached.window]);
+  expect(
+    focusNativeChat(
+      workspaceId,
+      { sessionId: "stale" },
+      nav,
+      () => true,
+      () => true
+    )
+  ).toBe(true);
+  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
+  expect(detached.window.focus).toHaveBeenCalledTimes(3);
+  expect(detached.window.loadURL).toHaveBeenLastCalledWith(
+    `grida-app://desktop${firstPath}`
+  );
+  expect(detached.take()).toBeNull();
+  expect(detached.window.loadURL).toHaveBeenCalledTimes(2);
+  expect(host.open).toHaveBeenCalledOnce();
+
+  chatPresentation.mockReturnValueOnce(true);
+  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
+  expect(detached.window.focus).toHaveBeenCalledTimes(4);
+  expect(chatPresentation).toHaveBeenLastCalledWith(
+    detached.sender,
+    first.session
+  );
+  expect(detached.window.loadURL).toHaveBeenCalledTimes(2);
+
+  detached.window.emit("closed");
+  const reopened = workspaceWindow();
+  host.open.mockReturnValueOnce(reopened.window);
+  expect(openNativeChatWindow(workspaceId, second, nav)).toBe(true);
+  expect(nav.register).toHaveBeenLastCalledWith(reopened.window);
+  reopened.window.emit("closed");
+});
+
+it("restores the Workbench when a detached chat is open in the same workspace", () => {
+  const nav = navigation();
+  const detached = workspaceWindow();
+  detached.state.url = chatWindowUrl;
+  const workspace = workspaceWindow();
+  host.windows.mockReturnValue([detached.window, workspace.window]);
+
+  expect(focusNativeChat(workspaceId, { sessionId: "restored" }, nav)).toBe(
+    true
+  );
+  expect(detached.window.focus).not.toHaveBeenCalled();
+  expect(workspace.take()).toEqual({ sessionId: "restored" });
+});
+
+it("routes a completion to the detached window showing its chat", async () => {
+  const detached = workspaceWindow();
+  detached.state.url = chatWindowUrl;
+  detached.state.focused = true;
+  const workspace = workspaceWindow();
+  const nav = {
+    ...navigation(),
+    chatPresentation: (sender: unknown) =>
+      sender === detached.sender ? true : undefined,
+  };
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+
+  await notifyNativeChat(workspaceId, event, nav, () => true);
+  expect(host.shown).not.toHaveBeenCalled();
+
+  detached.state.focused = false;
+  workspace.state.focused = true;
+  await notifyNativeChat(workspaceId, event, nav, () => true);
+  host.click!();
+  expect(workspace.window.focus).not.toHaveBeenCalled();
+  expect(detached.take()).toEqual({ sessionId: event.sessionId });
 });
 
 it("shows the actual question on a background side tab and routes only to its owning frame", () => {

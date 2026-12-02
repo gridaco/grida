@@ -116,6 +116,11 @@ const WELCOME_PERMISSION_UNVERIFIED = new Set([
   "control_worker_interrupted",
 ]);
 
+export type NativeChatWindowTarget = Readonly<{
+  session: NativeChatSession;
+  profileId?: string;
+}>;
+
 export type NativeWelcomeWorkspace = Readonly<{
   workspaceId: string;
   workspaceName: string;
@@ -2098,6 +2103,53 @@ export class NativeChatIpc {
     sessionId: string
   ): Promise<NativeChatAttachment> {
     return this.attach(event, (chat) => chat.load(sessionId));
+  }
+
+  async openWindow(
+    event: IpcMainInvokeEvent,
+    open:
+      | ((workspaceId: string, target: NativeChatWindowTarget) => boolean)
+      | undefined,
+    ...args: unknown[]
+  ): Promise<void> {
+    const [id] = args;
+    if (args.length !== 1 || !token(id))
+      throw new Error("native_chat_window_request_invalid");
+    if (
+      !open ||
+      ipc_sender.pathname(event.senderFrame?.url) !== "/desktop/workspace"
+    )
+      throw new Error("native_chat_window_unavailable");
+    const { owner, attachment } = this.requireAttachment(event, id);
+    if (attachment.sideOf) throw new Error("native_chat_window_unavailable");
+
+    const { workspaceId, chat } = owner.active;
+    const session = attachment.session;
+    const check = () => {
+      this.revalidate(owner, attachment);
+      if (this.deleting.has(session) || chat.ownsSession?.(session) === false)
+        throw new Error("native_chat_session_deleted");
+    };
+    check();
+    const saved = await this.selections?.read(
+      workspaceId,
+      session.id,
+      undefined,
+      check
+    );
+    check();
+    const profileId = saved?.selection
+      ? saved.selection.profileId
+      : owner.active.profileId !== undefined
+        ? owner.active.profileId
+        : this.profile(owner.sender, owner.frame, workspaceId)?.id;
+    if (
+      !open(workspaceId, {
+        session,
+        ...(profileId && { profileId }),
+      })
+    )
+      throw new Error("native_chat_window_unavailable");
   }
 
   commands(

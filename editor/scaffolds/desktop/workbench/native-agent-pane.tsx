@@ -132,6 +132,9 @@ export type NativeFirstMessage = Readonly<{
 
 type NativeChatPresentation = {
   subagentPlacement?: SubagentPlacement;
+  allowChatWindow?: boolean;
+  draftScope?: string;
+  onInitialSessionOpened?: () => void;
   /** Working directory already resolved by the owning workspace UI. */
   workingDirectory?: string;
   /** Registered project folder to open from the access confirmation. */
@@ -155,13 +158,17 @@ type ConnectionRecovery = {
 export function NativeAgentPaneGate({
   bridge,
   selectionKey,
+  draftScope,
   workspaceId,
   workingDirectory,
   projectFolderId,
   initialSession,
+  initialProfileId,
+  onInitialSessionOpened,
   editorSurfaces,
   sideChatPlacement,
   firstMessage,
+  allowChatWindow,
   onProjectOnly,
   onProcessesChange,
   subagentPlacement,
@@ -170,6 +177,7 @@ export function NativeAgentPaneGate({
   selectionKey?: string;
   workspaceId?: string;
   initialSession: string | null;
+  initialProfileId?: string;
   editorSurfaces?: NativeChatEditorSurfaces;
   /** Where this chat's side chats are shown. */
   sideChatPlacement: SideChatPlacement;
@@ -186,31 +194,30 @@ export function NativeAgentPaneGate({
     recovered?: NativeChatProfileSelection;
   }>();
   useEffect(() => {
-    // A first message starts on the connection chosen with it, not on the
-    // workspace's remembered model.
+    // Start with the connection chosen for the first message or saved chat
+    // before falling back to the workspace's remembered model.
     const message = firstMessage?.waiting() ? firstMessage : undefined;
-    const remembered = message
+    const memoryKey = selectionKey && `grida.nativeChat.${selectionKey}`;
+    const profileId = message
       ? message.profileId
-      : NativeChatController.rememberedProfile(
-          selectionMemory,
-          selectionKey && `grida.nativeChat.${selectionKey}`
-        );
+      : (initialProfileId ??
+        NativeChatController.rememberedProfile(selectionMemory, memoryKey));
     return NativeChatController.watchReadiness(
       bridge,
       (readiness, recommendedProfileId) =>
         setSelection({ bridge, attempt, readiness, recommendedProfileId }),
-      remembered
+      profileId
         ? {
             kind:
               message && !message.composer?.preparedSessionId ? "new" : "saved",
-            id: remembered,
+            id: profileId,
           }
         : null,
       message
         ? undefined
         : {
             memory: selectionMemory,
-            key: selectionKey && `grida.nativeChat.${selectionKey}`,
+            key: memoryKey,
             initialSession,
           },
       workspaceId ? "workspace" : "file"
@@ -220,6 +227,7 @@ export function NativeAgentPaneGate({
     attempt,
     selectionKey,
     firstMessage,
+    initialProfileId,
     initialSession,
     workspaceId,
   ]);
@@ -308,10 +316,13 @@ export function NativeAgentPaneGate({
         readiness === "native-ready" ? selection?.recovered : undefined
       }
       selectionKey={selectionKey}
+      draftScope={draftScope}
       workspaceId={workspaceId}
       workingDirectory={workingDirectory}
       projectFolderId={projectFolderId}
       initialSession={initialSession}
+      initialProfileId={initialProfileId}
+      onInitialSessionOpened={onInitialSessionOpened}
       startupProfileId={
         readiness === "native-ready"
           ? selection?.recommendedProfileId
@@ -320,6 +331,7 @@ export function NativeAgentPaneGate({
       editorSurfaces={editorSurfaces}
       sideChatPlacement={sideChatPlacement}
       firstMessage={firstMessage}
+      allowChatWindow={allowChatWindow}
       onProcessesChange={onProcessesChange}
       subagentPlacement={subagentPlacement}
     />
@@ -361,16 +373,20 @@ export function NativeAgentPane({
   recovery,
   recovered,
   selectionKey,
+  draftScope,
   workspaceId,
   readWorkspaceDirectory,
   workingDirectory,
   projectFolderId,
   initialSession,
+  initialProfileId,
+  onInitialSessionOpened,
   startupProfileId,
   editorSurfaces,
   libraryRequestSource,
   sideChatPlacement,
   firstMessage,
+  allowChatWindow,
   onProcessesChange,
   subagentPlacement,
 }: {
@@ -386,6 +402,8 @@ export function NativeAgentPane({
   workspaceId?: string;
   readWorkspaceDirectory?: WorkspaceArtifact.Readdir;
   initialSession: string | null;
+  /** An explicit profile for the saved session requested by the host. */
+  initialProfileId?: string;
   /** An untouched chat's recommended connection, selected before startup. */
   startupProfileId?: string;
   editorSurfaces?: NativeChatEditorSurfaces;
@@ -404,18 +422,43 @@ export function NativeAgentPane({
       editorSurfaces,
       !!workspaceId || !!libraryRequestSource
     );
-    created.keepDrafts(COMPOSER_DRAFTS, workspaceId ?? "standalone", {
-      sessionId:
-        initialSession ?? firstMessage?.composer?.preparedSessionId ?? null,
-      home: firstMessage?.waiting() ? firstMessage.composer : undefined,
-    });
+    created.keepDrafts(
+      COMPOSER_DRAFTS,
+      draftScope ?? workspaceId ?? "standalone",
+      {
+        sessionId:
+          initialSession ?? firstMessage?.composer?.preparedSessionId ?? null,
+        home: firstMessage?.waiting() ? firstMessage.composer : undefined,
+      }
+    );
     return created;
-  }, [bridge, selectionKey, editorSurfaces, workspaceId, libraryRequestSource]);
+  }, [
+    bridge,
+    selectionKey,
+    draftScope,
+    editorSurfaces,
+    workspaceId,
+    libraryRequestSource,
+  ]);
   useLayoutEffect(() => {
     const destination = controller.composerDraft();
     if (destination && firstMessage?.waiting())
       firstMessage.transferNextDraft?.(destination);
   }, [controller, firstMessage]);
+  useEffect(() => {
+    if (!initialSession || !onInitialSessionOpened) return;
+    const stop = controller.subscribe(() => {
+      if (
+        controller.read().selected !== initialSession ||
+        !controller.presentedAttachmentId
+      )
+        return;
+      stop();
+      // The controller persists the selection immediately after publishing it.
+      queueMicrotask(onInitialSessionOpened);
+    });
+    return stop;
+  }, [controller, initialSession, onInitialSessionOpened]);
   useEffect(() => {
     const publish = () =>
       onProcessesChange?.(
@@ -450,10 +493,6 @@ export function NativeAgentPane({
     ]
   );
   useEffect(() => {
-    const profile =
-      workspaceId && initialSession
-        ? new URLSearchParams(window.location.hash.slice(1)).get("chat-profile")
-        : null;
     if (starting) return;
     // A message that could not be sent stays with this effect's chat. The
     // controller retains late failures in their original draft before returning.
@@ -473,7 +512,7 @@ export function NativeAgentPane({
     else
       controller.connect(
         initialSession,
-        profile ?? startupProfileId,
+        initialProfileId ?? startupProfileId,
         recovered
       );
     const stopFocus =
@@ -495,6 +534,7 @@ export function NativeAgentPane({
     bridge,
     controller,
     initialSession,
+    initialProfileId,
     startupProfileId,
     recovered,
     firstMessage,
@@ -529,6 +569,7 @@ export function NativeAgentPane({
           workingDirectory={workingDirectory}
           disabled={starting || connectionRequired}
           onChatSelected={() => draft.current?.focus()}
+          onOpenWindow={allowChatWindow ? bridge.openWindow : undefined}
         />
       )}
     />

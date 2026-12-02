@@ -198,6 +198,7 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_UPDATE_SELECTION: "grida:native-chat:update-selection",
   NATIVE_CHAT_CREATE_FROM_DRAFT: "grida:native-chat:create-from-draft",
   NATIVE_CHAT_LOAD: "grida:native-chat:load",
+  NATIVE_CHAT_OPEN_WINDOW: "grida:native-chat:open-window",
   NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",
   NATIVE_CHAT_CLOSE_SIDE: "grida:native-chat:close-side",
   NATIVE_CHAT_DETACH: "grida:native-chat:detach",

@@ -21,8 +21,10 @@ import {
   NativeAgentPaneGate,
   NativeSideChatPane,
 } from "./native-agent-pane";
+import { AgentPane } from "./agent-pane";
 import { PanelTabContent } from "./workbench-panel-content";
 import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+import type { Workspace } from "@/lib/desktop/bridge";
 import "@/app/ui.css";
 
 vi.mock("@/app/(library)/library/attachment", () => ({
@@ -63,10 +65,14 @@ async function setup(
     waitForHistory = true,
     sideChat = false,
     workingDirectory,
+    allowChatWindow,
+    workspace,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
     workingDirectory?: string;
+    allowChatWindow?: boolean;
+    workspace?: Workspace;
   } = {}
 ) {
   (
@@ -164,6 +170,14 @@ async function setup(
     unsubscribe: async () => {},
     ...overrides,
   };
+  if (workspace)
+    vi.stubGlobal("grida", {
+      protocol: DESKTOP_BRIDGE_PROTOCOL,
+      caps: { native: {} },
+      window: {},
+      workspaces: { list: async () => [workspace] },
+      nativeChat: bridge,
+    });
   const container = document.createElement("section");
   container.className = "flex h-[760px] w-[820px] flex-col bg-background";
   document.body.append(container);
@@ -181,7 +195,11 @@ async function setup(
     side.connect(null);
     await side.opened();
   }
-  const render = (initialSession: string, presented = true) =>
+  const render = (
+    initialSession: string | null,
+    presented = true,
+    persistenceScope?: string
+  ) =>
     act(async () =>
       root.render(
         <>
@@ -203,11 +221,20 @@ async function setup(
                 ),
               }}
             />
+          ) : workspace ? (
+            <AgentPane
+              workspace={workspace}
+              initialSession={initialSession}
+              allowChatWindow={allowChatWindow}
+              persistenceScope={persistenceScope}
+              sideChatPlacement={{ present() {}, withdraw() {} }}
+            />
           ) : (
             <NativeAgentPane
               bridge={bridge}
               initialSession={initialSession}
               workingDirectory={workingDirectory}
+              allowChatWindow={allowChatWindow}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
           )}
@@ -249,6 +276,103 @@ async function click(name: string) {
     page.getByRole("button", { name, exact: true }).click()
   );
 }
+
+it("opens the attached saved chat in a window while keeping the composer", async () => {
+  const pending = Promise.withResolvers<void>();
+  const openWindow = vi
+    .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
+    .mockReturnValue(pending.promise);
+  const { first, composer } = await setup(
+    { openWindow },
+    { allowChatWindow: true }
+  );
+  await act(async () => userEvent.fill(composer, "Unsent Workbench draft"));
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
+  );
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
+  await expect
+    .element(page.getByRole("menuitem", { name: "Opening chat window…" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await act(async () => pending.reject(new Error("window failed")));
+  await expect
+    .element(page.getByText("Couldn't open this chat in a new window."))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Open in Chat Window" }))
+    .toBeEnabled();
+  openWindow.mockResolvedValueOnce();
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
+  );
+  expect(openWindow.mock.calls).toEqual([[first], [first]]);
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  expect(composer.textContent).toBe("Unsent Workbench draft");
+});
+
+it("keeps another chat's options open when the previous chat window opens", async () => {
+  const pending = Promise.withResolvers<void>();
+  const openWindow = vi
+    .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
+    .mockReturnValue(pending.promise);
+  const { first } = await setup({ openWindow }, { allowChatWindow: true });
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
+  );
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
+  await act(async () => userEvent.keyboard("{Escape}"));
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  await click("Open chat list");
+  await act(async () =>
+    page.getByRole("option", { name: /Second chat/ }).click()
+  );
+  await expect.element(page.getByText("Second saved request")).toBeVisible();
+  await click("Chat options");
+
+  await act(async () => pending.resolve());
+  await expect
+    .element(page.getByRole("menu", { name: "Chat options" }))
+    .toHaveAttribute("data-state", "open");
+});
+
+it("keeps selection and drafts separate between the Workbench and Chat window", async () => {
+  const workspace = {
+    id: crypto.randomUUID(),
+    root: "/fixture/workspace",
+    name: "Workspace",
+    opened_at: 0,
+    pinned: false,
+  };
+  const openWindow = vi.fn<NonNullable<DesktopNativeChat["openWindow"]>>();
+  const f = await setup({ openWindow }, { workspace });
+  const composer = () =>
+    f.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  await act(async () => userEvent.fill(composer(), "Workbench unsent draft"));
+  await f.render(f.first, true, "chat-window");
+  await expect.poll(() => composer()?.textContent).toBe("");
+  await act(async () => userEvent.fill(composer(), "Window unsent draft"));
+  await f.render(f.first);
+  await expect
+    .poll(() => composer()?.textContent)
+    .toBe("Workbench unsent draft");
+  await f.render(f.first, true, "chat-window");
+  await expect.poll(() => composer()?.textContent).toBe("Window unsent draft");
+  await click("Chat options");
+  await expect
+    .element(page.getByRole("menuitem", { name: "Open in Chat Window" }))
+    .not.toBeInTheDocument();
+  await act(async () => userEvent.keyboard("{Escape}"));
+
+  await f.render(f.second, true, "chat-window");
+  await expect.element(page.getByText("Second saved request")).toBeVisible();
+  await f.render(null);
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  await f.render(null, true, "chat-window");
+  await expect.element(page.getByText("Second saved request")).toBeVisible();
+});
 
 it("copies the saved chat ID and workspace path and forks through the existing command", async () => {
   const workingDirectory = "/projects/fixture";
@@ -481,6 +605,55 @@ it("clears a manual unread mark on an empty chat only after its retained history
     .toEqual([[f.first, { kind: "acknowledge", revision: 6, replyId: null }]]);
 });
 
+it.each(["Chat window", "Workbench"] as const)(
+  "starts the saved chat's explicit connection before the default in %s",
+  async (surface) => {
+    const f = await setup();
+    const workspaceId = crypto.randomUUID();
+    const selectionKey =
+      surface === "Chat window" ? `${workspaceId}/chat-window` : workspaceId;
+    const memoryKey = `grida.nativeChat.${selectionKey}`;
+    const profileId = "b".repeat(64);
+    if (surface === "Workbench")
+      localStorage.setItem(
+        memoryKey,
+        JSON.stringify({ profileId: "a".repeat(64), sessions: [f.first] })
+      );
+    const start = vi.fn<NonNullable<DesktopNativeChat["startWorkspaceChat"]>>(
+      async (selection) => ({
+        readiness:
+          selection?.kind === "saved" && selection.id === profileId
+            ? "native-ready"
+            : "native-gateway-unavailable",
+      })
+    );
+    try {
+      await act(async () =>
+        f.root.render(
+          <NativeAgentPaneGate
+            bridge={{
+              ...f.bridge,
+              status: async () => "native-starting",
+              startWorkspaceChat: start,
+            }}
+            workspaceId={workspaceId}
+            selectionKey={selectionKey}
+            initialSession={f.first}
+            initialProfileId={profileId}
+            sideChatPlacement={{ present() {}, withdraw() {} }}
+          />
+        )
+      );
+      await expect
+        .poll(() => start.mock.calls)
+        .toEqual([[{ kind: "saved", id: profileId }]]);
+      await expect.element(page.getByText("First saved request")).toBeVisible();
+    } finally {
+      localStorage.removeItem(memoryKey);
+    }
+  }
+);
+
 it("keeps a plain Welcome message available through workspace startup retries", async () => {
   const f = await setup();
   const open = vi.fn<NonNullable<DesktopNativeChat["startWorkspaceChat"]>>(
@@ -504,6 +677,7 @@ it("keeps a plain Welcome message available through workspace startup retries", 
           take,
         }}
         initialSession={null}
+        initialProfileId={"a".repeat(64)}
         sideChatPlacement={{ present() {}, withdraw() {} }}
       />
     )
@@ -513,6 +687,7 @@ it("keeps a plain Welcome message available through workspace startup retries", 
     .toHaveTextContent("Your message from Home is still waiting to send.");
   await click("Retry");
   await expect.poll(() => open.mock.calls.length).toBe(2);
+  expect(open.mock.calls).toEqual([[undefined], [undefined]]);
   expect(take).not.toHaveBeenCalled();
 });
 

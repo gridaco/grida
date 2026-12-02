@@ -1,0 +1,68 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Workspace } from "@/lib/desktop/bridge";
+import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
+import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
+import {
+  SideChatInlinePlacement,
+  SideChatInlineRegion,
+} from "@/scaffolds/desktop/workbench/side-chat-inline-placement";
+
+const appliedLaunchKey = "grida.nativeChatWindow.appliedLaunch";
+
+export default function NativeChatWindow({
+  workspace,
+  initialSession,
+  initialProfileId,
+}: {
+  workspace: Workspace;
+  initialSession: string | null;
+  initialProfileId?: string;
+}) {
+  const [sideChats] = useState(() => new SideChatInlinePlacement());
+  const [startup] = useState(() => {
+    const launch = window.location.href;
+    return sessionStorage.getItem(appliedLaunchKey) === launch
+      ? { launch, session: null }
+      : { launch, session: initialSession, profile: initialProfileId };
+  });
+  const markLaunchApplied = useCallback(() => {
+    // Keep the address stable because Main binds the attachment to it.
+    sessionStorage.setItem(appliedLaunchKey, startup.launch);
+  }, [startup.launch]);
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = `${workspace.name} · Chat`;
+    return () => {
+      document.title = previous;
+    };
+  }, [workspace.name]);
+
+  return (
+    <main
+      className="flex h-full min-h-0 flex-col bg-background"
+      aria-label="Chat window"
+      data-testid="native-chat-window"
+    >
+      <TitleBar className="border-b-0" navigationDisabled>
+        <h1 className="truncate font-medium text-foreground">
+          {workspace.name}
+        </h1>
+      </TitleBar>
+      <AgentPane
+        className="min-h-0 flex-1"
+        workspace={workspace}
+        initialSession={startup.session}
+        initialProfileId={startup.profile}
+        onInitialSessionOpened={markLaunchApplied}
+        persistenceScope="chat-window"
+        nativeOnly
+        sideChatPlacement={sideChats}
+      />
+      <SideChatInlineRegion
+        placement={sideChats}
+        className="h-[40%] shrink-0 border-t"
+      />
+    </main>
+  );
+}

@@ -48,7 +48,12 @@ import {
   registerWorkspaceMediaScheme,
   handleWorkspaceMediaProtocol,
 } from "./main/workspace-media-protocol";
-import { focusNativeChat, notifyNativeChat } from "./main/agent-notifications";
+import {
+  focusNativeChat,
+  notifyNativeChat,
+  openNativeChatWindow,
+} from "./main/agent-notifications";
+import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
 import type { NativeChatIpc } from "./main/native-chat-ipc";
 import type { NativeChatLifecycle } from "./main/native-agent-chat";
 import { NativeCommandProfiles } from "./main/native-agent-command-profile";
@@ -353,7 +358,9 @@ function requestDesktopUpdateRestart(install: () => void): void {
         !!url.searchParams.get("id") &&
         !url.searchParams.get("docId");
       return (
-        (url.pathname === "/desktop/workspace" || standaloneDeck) &&
+        ((url.pathname === "/desktop/workspace" &&
+          !isNativeChatWindowUrl(url)) ||
+          standaloneDeck) &&
         !dirtyState.hasReport(webContents.id)
       );
     })
@@ -849,6 +856,12 @@ app.on("ready", async () => {
     (url, init) => session.defaultSession.fetch(url, init)
   );
   let chatIpc: NativeChatIpc | undefined;
+  const chatNavigation = {
+    ...windowAdmission,
+    chatPresentation: (
+      ...args: Parameters<NativeChatIpc["chatPresentation"]>
+    ) => chatIpc?.chatPresentation(...args),
+  };
   const onNativeLifecycle = (
     workspaceId: string,
     event: NativeChatLifecycle,
@@ -858,11 +871,7 @@ app.on("ready", async () => {
     notifyNativeChat(
       workspaceId,
       event,
-      {
-        ...windowAdmission,
-        chatPresentation: (sender, session) =>
-          chatIpc?.chatPresentation(sender, session),
-      },
+      chatNavigation,
       current,
       profileId
     ).catch(() =>
@@ -1198,6 +1207,8 @@ app.on("ready", async () => {
     chat_catalog: createDesktopChatCatalog(native, profile.resourcesPath),
     open_restored_chat: (workspaceId, sessionId) =>
       focusNativeChat(workspaceId, { sessionId }, windowAdmission),
+    open_native_chat_window: (workspaceId, target) =>
+      openNativeChatWindow(workspaceId, target, chatNavigation),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
     recent_files: recentFiles,

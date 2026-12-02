@@ -75,6 +75,7 @@ import {
   NativeChatIpc,
   type ActiveNativeChat,
   type NativeChatNestedDeckOwner,
+  type NativeChatWindowTarget,
   type NativeWelcomeWorkspace,
 } from "./native-chat-ipc";
 import type { NativeDocumentFiles } from "./native-document-files";
@@ -111,6 +112,10 @@ type RegisterIpcHandlersOptions = {
   archives?: NativeArchives;
   chat_catalog?: DesktopChatCatalog;
   open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
+  open_native_chat_window?: (
+    workspaceId: string,
+    target: NativeChatWindowTarget
+  ) => boolean;
   global_hooks?: NativeAgentHooks;
   personalization?: DesktopPersonalization;
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
@@ -940,6 +945,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   );
   guarded(IPC_CHANNELS.NATIVE_CHAT_LOAD, (event, id: string) =>
     nativeChat.load(event, id)
+  );
+  guarded(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, (event, ...args: unknown[]) =>
+    nativeChat.openWindow(event, options.open_native_chat_window, ...args)
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_CONTROL_SUBAGENT_CHILD,

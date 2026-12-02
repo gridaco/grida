@@ -30,9 +30,11 @@ import {
 import type { NativeChatNotificationFocus } from "@grida/desktop-bridge";
 import { agent_notifications } from "./agent-notifications-policy";
 import { IPC_CHANNELS } from "../bridge/contract";
-import { open_workspace_window } from "../window";
+import { isNativeChatWindowUrl } from "../bridge/native-chat-window";
+import { open_workspace_window, workspaceWindowPath } from "../window";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
 import { ipc_sender } from "./ipc-sender";
+import type { NativeChatWindowTarget } from "./native-chat-ipc";
 import type {
   NativeChatCompletionPreview,
   NativeChatLifecycle,
@@ -46,6 +48,7 @@ type PendingFocus = Readonly<{
   release: () => void;
 }>;
 const pendingFocus = new WeakMap<WebContents, PendingFocus>();
+const chatWindows = new Map<string, BrowserWindow>();
 
 function workspaceFor(raw: string): string | undefined {
   const url = URL.parse(raw);
@@ -56,6 +59,22 @@ function workspaceFor(raw: string): string | undefined {
     return;
   const [id, duplicate] = url.searchParams.getAll("id");
   return id && duplicate === undefined ? id : undefined;
+}
+
+function ordinaryWorkspace(window: BrowserWindow): boolean {
+  const url = URL.parse(window.webContents.getURL());
+  return !!url && !isNativeChatWindowUrl(url);
+}
+
+function presentsChatWindow(
+  window: BrowserWindow,
+  workspaceId: string
+): boolean {
+  const raw = window.webContents.getURL();
+  const url = URL.parse(raw);
+  return (
+    !!url && isNativeChatWindowUrl(url) && workspaceFor(raw) === workspaceId
+  );
 }
 
 function liveMainFrame(sender: WebContents) {
@@ -161,6 +180,56 @@ type AgentNotificationNavigation = {
   ) => boolean | undefined;
 };
 
+/** Open one separate chat window for the admitted workspace. */
+export function openNativeChatWindow(
+  workspaceId: string,
+  intent: NativeChatWindowTarget,
+  navigation: AgentNotificationNavigation
+): boolean {
+  if (!navigation.can_open()) return false;
+  app.focus({ steal: true });
+  const target = {
+    workspace_id: workspaceId,
+    session_id: intent.session.id,
+    profile_id: intent.profileId,
+    chat_window: true,
+  };
+  const existing = chatWindows.get(workspaceId);
+  if (
+    existing &&
+    !existing.isDestroyed() &&
+    navigation.admits(existing) &&
+    (presentsChatWindow(existing, workspaceId) ||
+      (!existing.webContents.getURL() &&
+        existing.webContents.isLoadingMainFrame()))
+  ) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    pendingFocus.get(existing.webContents)?.release();
+    if (
+      navigation.chatPresentation?.(existing.webContents, intent.session) ===
+      undefined
+    )
+      void existing
+        .loadURL(`${BUNDLED_RENDERER_BASE_URL}${workspaceWindowPath(target)}`)
+        .catch(() => {});
+    return true;
+  }
+
+  const window = open_workspace_window({
+    app,
+    base_url: BUNDLED_RENDERER_BASE_URL,
+    ...target,
+  });
+  if (!navigation.register(window)) return false;
+  chatWindows.set(workspaceId, window);
+  window.once("closed", () => {
+    if (chatWindows.get(workspaceId) === window)
+      chatWindows.delete(workspaceId);
+  });
+  return true;
+}
+
 /**
  * Bring the user to the chat (RFC `events` §click-to-attend).
  * Re-resolves the window at click time — it may have opened or closed
@@ -174,11 +243,13 @@ function attendSession(
   profileId?: string
 ) {
   const question = event.kind === "question_asked" ? event : undefined;
+  const presented = question ?? (event.kind === "settled" ? event : undefined);
   const owning =
-    question &&
+    presented &&
     ((window: BrowserWindow) =>
-      navigation.chatPresentation?.(window.webContents, question.session) !==
-      undefined);
+      (question !== undefined || !ordinaryWorkspace(window)) &&
+      navigation.chatPresentation?.(window.webContents, presented.session) !==
+        undefined);
   focusNativeChat(
     workspaceId,
     {
@@ -207,7 +278,9 @@ export function focusNativeChat(
   if (!current()) return false;
   const target =
     (owning && resolveWorkspaceWindow(workspaceId, navigation, owning)) ??
-    (intent.side ? null : resolveWorkspaceWindow(workspaceId, navigation));
+    (intent.side
+      ? null
+      : resolveWorkspaceWindow(workspaceId, navigation, ordinaryWorkspace));
   if (!target && intent.side) return false;
   // macOS can leave the app in the background after BrowserWindow.focus().
   app.focus({ steal: true });

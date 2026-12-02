@@ -102,6 +102,13 @@ and independent forks stay in place. A chat with running, paused, queued or
 uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
 after you confirm.
 
+## Open a chat in its own window
+
+In Workbench, open a saved chat and choose **Chat options → Open in Chat Window**.
+Both windows show the same conversation and its replies. Each window keeps its
+own unsent draft. Opening another saved chat this way switches the existing Chat
+window for that workspace to the selected conversation.
+
 ## Reopen chats after an update
 
 After an update, reopening a chat shows its saved messages and work without

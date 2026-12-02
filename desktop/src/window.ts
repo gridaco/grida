@@ -7,6 +7,7 @@ import {
   type BaseWindowConstructorOptions,
   type Rectangle,
 } from "electron";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   NATIVE_DOCUMENT_ARGUMENT,
@@ -20,6 +21,7 @@ import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
 import { ipc_sender } from "./main/ipc-sender";
 import { RUNTIME_APP_ICON } from "./branding";
 import { DESKTOP_LAUNCH, IS_DEV } from "./env";
+import { NATIVE_CHAT_WINDOW_PARAM } from "./bridge/native-chat-window";
 
 /**
  * Title-bar row height in CSS pixels. Its controls center at 22px. The
@@ -578,18 +580,10 @@ export function open_settings_window({
  * workspace window for this id if one is open, else spawn."
  *
  * Window/tab UX is the host's concern (see
- * `docs/wg/desktop/process-model.md`). Today: one workspace = one
- * Electron BrowserWindow. The SDK doesn't care.
+ * `docs/wg/desktop/process-model.md`). Each workspace can have a Workbench
+ * window and a separate Chat window.
  */
-export function open_workspace_window({
-  app,
-  base_url: baseUrl,
-  workspace_id: workspaceId,
-  session_id: sessionId,
-  profile_id: profileId,
-}: {
-  app: App;
-  base_url: string;
+type WorkspaceWindowTarget = {
   workspace_id: string;
   /**
    * Optional agent session to bring into view on first load (RFC `events`
@@ -600,16 +594,38 @@ export function open_workspace_window({
   session_id?: string;
   /** Saved native model connection that owns the requested session. */
   profile_id?: string;
-}) {
-  const query = new URLSearchParams({ id: workspaceId });
+  chat_window?: boolean;
+};
+
+export function workspaceWindowPath({
+  workspace_id: workspaceId,
+  session_id: sessionId,
+  profile_id: profileId,
+  chat_window: chatWindow,
+}: WorkspaceWindowTarget): string {
+  const query = new URLSearchParams();
+  if (chatWindow) {
+    query.set(NATIVE_CHAT_WINDOW_PARAM, "1");
+    query.set("launch", randomUUID());
+  }
+  query.set("id", workspaceId);
   if (sessionId) query.set("session", sessionId);
   const profile =
     sessionId && profileId
       ? `#chat-profile=${encodeURIComponent(profileId)}`
       : "";
+  return `/desktop/workspace?${query}${profile}`;
+}
+
+export function open_workspace_window({
+  app,
+  base_url: baseUrl,
+  ...target
+}: WorkspaceWindowTarget & { app: App; base_url: string }) {
   return create_desktop_window({
     base_url: baseUrl,
-    urlPath: `/desktop/workspace?${query}${profile}`,
+    urlPath: workspaceWindowPath(target),
+    ...(target.chat_window && { presentation: "compact", title: "Grida Chat" }),
     additionalArguments: buildDesktopArguments({ app }),
   });
 }
