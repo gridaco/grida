@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { ArchiveRestoreIcon, Loader2, RefreshCwIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { toast } from "sonner";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import type { SettingsArchives } from "@/lib/desktop/settings-archives";

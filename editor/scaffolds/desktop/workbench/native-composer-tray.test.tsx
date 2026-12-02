@@ -1,6 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TooltipProvider } from "@app/ui/components/tooltip";
+import { TooltipProvider } from "@app/ui/mira/components/tooltip";
 import type { DragEndEvent } from "@dnd-kit/core";
 import type {
   DesktopNativeChat,

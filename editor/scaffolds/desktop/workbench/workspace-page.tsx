@@ -8,7 +8,7 @@ import {
   workspaces as workspacesNs,
   type Workspace,
 } from "@/lib/desktop/bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { WorkspaceWorkbench } from "./workspace-workbench";
 import { WorkspaceOpening } from "./workspace-workbench-url";
 

@@ -13,7 +13,7 @@ import {
   SelectContent,
   SelectItem,
   SelectValue,
-} from "@app/ui/components/select";
+} from "@app/ui/mira/components/select";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 
 /**
@@ -44,7 +44,14 @@ export function VideoModelPicker({
     )
   );
   return (
-    <Select value={value} onValueChange={onValueChange} disabled={disabled}>
+    <Select
+      value={value}
+      items={listed.map(({ id, label }) => ({ value: id, label }))}
+      onValueChange={(id) => {
+        if (id !== null) onValueChange(id);
+      }}
+      disabled={disabled}
+    >
       <MediaModelPickerTrigger>
         <SelectValue placeholder="Choose a model" />
       </MediaModelPickerTrigger>

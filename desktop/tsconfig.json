@@ -15,6 +15,7 @@
     "paths": {
       "@/*": ["../editor/*"],
       "@app/ui/components/*": ["../packages/ui/src/components/*.tsx"],
+      "@app/ui/mira/components/*": ["../packages/ui/src/mira/components/*.tsx"],
       "next/*": ["../editor/node_modules/next/*"],
       "react": ["./node_modules/@types/react"],
       "react/*": ["./node_modules/@types/react/*"]

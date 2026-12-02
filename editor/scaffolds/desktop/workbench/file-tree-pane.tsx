@@ -25,7 +25,7 @@ import {
   type AsyncTreeSourceHandle,
 } from "@grida/tree-view/async";
 import { TreeProvider, useTree, useTreeSnapshot } from "@grida/tree-view/react";
-import { ScrollArea } from "@app/ui/components/scroll-area";
+import { ScrollArea } from "@app/ui/mira/components/scroll-area";
 import { cn } from "@app/ui/lib/utils";
 import {
   workspaces as workspacesNs,

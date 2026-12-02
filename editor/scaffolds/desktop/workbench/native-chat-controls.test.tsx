@@ -22,9 +22,9 @@ vi.mock("@/lib/desktop/bridge", async (importOriginal) => {
   };
 });
 
-vi.mock("@app/ui/components/command", async (importOriginal) => {
+vi.mock("@app/ui/mira/components/command", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@app/ui/components/command")>();
+    await importOriginal<typeof import("@app/ui/mira/components/command")>();
   return {
     ...actual,
     CommandItem: (props: ComponentProps<typeof actual.CommandItem>) => {
@@ -42,7 +42,7 @@ const popover = vi.hoisted(() => ({
   change: undefined as ((open: boolean) => void) | undefined,
 }));
 
-vi.mock("@app/ui/components/popover", () => {
+vi.mock("@app/ui/mira/components/popover", () => {
   const Container = ({ children }: { children?: ReactNode }) => <>{children}</>;
   return {
     Popover: ({
@@ -56,7 +56,7 @@ vi.mock("@app/ui/components/popover", () => {
       return <>{children}</>;
     },
     PopoverContent: Container,
-    PopoverTrigger: Container,
+    PopoverTrigger: ({ render }: { render?: ReactNode }) => <>{render}</>,
   };
 });
 

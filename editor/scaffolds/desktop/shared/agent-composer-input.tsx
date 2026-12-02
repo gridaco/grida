@@ -58,7 +58,7 @@ import {
 } from "./composer-dictation-controls";
 import voiceStyles from "./composer-dictation.module.css";
 import { EditorSelectionIndicator } from "@/kits/agent-chat/editor-selection-indicator";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { cn } from "@app/ui/lib/utils";
 import {
   ComposerAttachmentStrip,
@@ -625,7 +625,7 @@ function AgentComposerInner({
         }
       }}
       className={cn(
-        "@container relative select-none rounded-xl border bg-accent transition-colors [&_button:focus-visible]:ring-1! [&_button:focus-visible]:ring-inset",
+        "@container relative select-none rounded-xl border bg-muted transition-colors [&_button:focus-visible]:ring-1! [&_button:focus-visible]:ring-inset",
         className,
         voiceState.settings && voiceStyles.composer,
         voiceState.active && voiceState.compact && voiceStyles.compact

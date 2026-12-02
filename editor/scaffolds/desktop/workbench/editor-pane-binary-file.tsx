@@ -1,7 +1,7 @@
 "use client";
 
 import { FolderOpenIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import type { Workspace } from "@/lib/desktop/bridge";
 import { WorkspaceFileIcon } from "./workspace-file-icon";
 import { WorkspaceFileKind } from "./workspace-file-kind";

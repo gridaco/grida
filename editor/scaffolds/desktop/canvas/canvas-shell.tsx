@@ -23,12 +23,12 @@ import { Play, Plus, Trash2 } from "lucide-react";
 import type { SvgEditor } from "@grida/svg-editor";
 import { SvgEditorProvider } from "@grida/svg-editor/react";
 import { dotcanvas } from "dotcanvas";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@app/ui/components/resizable";
+} from "@app/ui/mira/components/resizable";
 import {
   SlideListFocusScope,
   SlideRow,

@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { TooltipProvider } from "@app/ui/components/tooltip";
+import { TooltipProvider } from "@app/ui/mira/components/tooltip";
 import { ComposerContent, ComposerProvider } from "@/kits/composer";
 import { WorkspaceWorkbench } from "./workspace-workbench";
 import "@/app/ui.css";

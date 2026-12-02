@@ -3,14 +3,14 @@
 import { useSyncExternalStore } from "react";
 import { LoaderCircleIcon, SquareIcon } from "lucide-react";
 import type { NativeChatBackgroundProcess } from "@grida/desktop-bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 
 /** The selected chat’s retained processes, presented in Workspace utilities. */
 export function NativeBackgroundProcessList({
@@ -32,7 +32,7 @@ export function NativeBackgroundProcessList({
     view.stopping === "all" ||
     (Array.isArray(view.stopping) && view.stopping.includes(id));
   return (
-    <TooltipProvider delayDuration={200}>
+    <TooltipProvider delay={200}>
       <section
         data-testid="native-background-process-list"
         aria-label="Background processes for this chat"
@@ -84,30 +84,34 @@ export function NativeBackgroundProcessList({
               </div>
               {process.state === "running" && (
                 <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      className="shrink-0 text-muted-foreground"
-                      disabled={!!view.stopping}
-                      aria-label={`Stop ${process.command}`}
-                      aria-busy={stopping(process.processId)}
-                      onClick={() => void controller.stop([process.processId])}
-                    >
-                      {stopping(process.processId) ? (
-                        <LoaderCircleIcon
-                          className="size-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <SquareIcon
-                          className="size-3 fill-current"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
-                  </TooltipTrigger>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="shrink-0 text-muted-foreground"
+                        disabled={!!view.stopping}
+                        aria-label={`Stop ${process.command}`}
+                        aria-busy={stopping(process.processId)}
+                        onClick={() =>
+                          void controller.stop([process.processId])
+                        }
+                      >
+                        {stopping(process.processId) ? (
+                          <LoaderCircleIcon
+                            className="size-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <SquareIcon
+                            className="size-3 fill-current"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </Button>
+                    }
+                  />
                   <TooltipContent>
                     {stopping(process.processId) ? "Stopping…" : "Stop process"}
                   </TooltipContent>

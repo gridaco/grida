@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { getDesktopBridge, type Workspace } from "@/lib/desktop/bridge";
 import { FirstRunOnboarding } from "./first-run-onboarding";
 

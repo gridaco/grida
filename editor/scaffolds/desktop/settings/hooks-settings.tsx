@@ -2,7 +2,7 @@
 
 import { FileCodeIcon, Loader2, RefreshCwIcon } from "lucide-react";
 import type { NativeHookEvent } from "@grida/desktop-bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { useSettingsHooks } from "@/lib/desktop/settings-hooks-react";
 import { SettingsGroup, SettingsSection } from "./settings-layout";
 

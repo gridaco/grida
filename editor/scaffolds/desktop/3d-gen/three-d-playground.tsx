@@ -3,14 +3,14 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { Box, FileUp, FolderSearch, Loader2, X } from "lucide-react";
 import { catalog as models } from "@grida/ai/catalogue";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "@app/ui/components/empty";
+} from "@app/ui/mira/components/empty";
 import {
   Select,
   SelectContent,
@@ -18,8 +18,8 @@ import {
   SelectItem,
   SelectLabel,
   SelectValue,
-} from "@app/ui/components/select";
-import { Tabs, TabsList, TabsTrigger } from "@app/ui/components/tabs";
+} from "@app/ui/mira/components/select";
+import { Tabs, TabsList, TabsTrigger } from "@app/ui/mira/components/tabs";
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 import type { ModelGenerationForm } from "./model-generation-form";
 import { modelGeneration, type MediaItem } from "@/lib/desktop/bridge";
@@ -123,6 +123,7 @@ export function ThreeDPlayground({
   const modelPicker = (
     <Select
       value={modelId}
+      items={availableModels.map(({ id, label }) => ({ value: id, label }))}
       disabled={locked || availableModels.length === 0}
       onValueChange={(id) => {
         const model = availableModels.find((model) => model.id === id);
@@ -132,7 +133,7 @@ export function ThreeDPlayground({
       <MediaModelPickerTrigger aria-label="3D model" className="max-w-48">
         <SelectValue placeholder="Select a model" />
       </MediaModelPickerTrigger>
-      <SelectContent position="popper" align="start" side="top">
+      <SelectContent alignItemWithTrigger={false} align="start" side="top">
         {falModels.length > 0 && (
           <SelectGroup>
             <SelectLabel>Hunyuan &amp; TRELLIS</SelectLabel>

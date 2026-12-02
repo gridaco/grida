@@ -28,19 +28,19 @@ import {
 } from "@dnd-kit/modifiers";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@app/ui/lib/utils";
-import { Button } from "@app/ui/components/button";
-import { Textarea } from "@app/ui/components/textarea";
+import { Button } from "@app/ui/mira/components/button";
+import { Textarea } from "@app/ui/mira/components/textarea";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
+} from "@app/ui/mira/components/dropdown-menu";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -396,21 +396,25 @@ function QueueRow({
       />
       {item.steerable === true && (
         <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="text-muted-foreground shrink-0"
-              disabled={
-                locked || !!view.queueDraft || !controller.canSteerQueued(item)
-              }
-              onClick={() => void controller.steerQueued(item.inputId)}
-            >
-              <CornerDownRightIcon className="size-3.5" />
-              Steer
-            </Button>
-          </TooltipTrigger>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="text-muted-foreground shrink-0"
+                disabled={
+                  locked ||
+                  !!view.queueDraft ||
+                  !controller.canSteerQueued(item)
+                }
+                onClick={() => void controller.steerQueued(item.inputId)}
+              >
+                <CornerDownRightIcon className="size-3.5" />
+                Steer
+              </Button>
+            }
+          />
           <TooltipContent>Submit without interrupting the model</TooltipContent>
         </Tooltip>
       )}
@@ -427,29 +431,31 @@ function QueueRow({
         <Trash2Icon />
       </TrayIcon>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            className="text-muted-foreground shrink-0"
-            aria-label="More queue actions"
-            disabled={rowLocked}
-          >
-            <EllipsisIcon />
-          </Button>
-        </DropdownMenuTrigger>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="text-muted-foreground shrink-0"
+              aria-label="More queue actions"
+              disabled={rowLocked}
+            >
+              <EllipsisIcon />
+            </Button>
+          }
+        />
         <DropdownMenuContent align="end" className="rounded-xl">
           <DropdownMenuItem
             disabled={!editable}
-            onSelect={() => void controller.editQueuedText(item.inputId)}
+            onClick={() => void controller.editQueuedText(item.inputId)}
           >
             <PencilIcon className="size-4" />
             Edit
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={rowLocked || position === 0}
-            onSelect={() =>
+            onClick={() =>
               void controller.editQueue({
                 action: "move",
                 inputId: item.inputId,
@@ -462,7 +468,7 @@ function QueueRow({
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={rowLocked || position + 1 >= queued}
-            onSelect={() =>
+            onClick={() =>
               void controller.editQueue({
                 action: "move",
                 inputId: item.inputId,
@@ -662,19 +668,21 @@ function TrayIcon({
 }) {
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          className="text-muted-foreground shrink-0"
-          aria-label={label}
-          disabled={disabled}
-          onClick={onClick}
-        >
-          {children}
-        </Button>
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            className="text-muted-foreground shrink-0"
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+          >
+            {children}
+          </Button>
+        }
+      />
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );

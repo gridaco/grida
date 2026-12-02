@@ -1,7 +1,7 @@
 "use client";
 
 import { Download } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 
 /** Browser-local download for an already materialized File. */
 export function FileDownloadButton({ file }: { file: File }) {

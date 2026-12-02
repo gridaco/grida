@@ -8,12 +8,12 @@ import {
   ShieldCheckIcon,
   ShieldQuestionMarkIcon,
 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@app/ui/components/popover";
+} from "@app/ui/mira/components/popover";
 import { cn } from "@app/ui/lib/utils";
 import {
   ComposerActionMenu,
@@ -75,24 +75,26 @@ export function AgentComposerTools({
               access?.uncertain ? "Check permissions" : "Change permissions"
             }
           >
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className={cn(
-                  composerToolbarButtonClassName,
-                  full
-                    ? "text-amber-600 hover:text-amber-600"
-                    : "text-muted-foreground"
-                )}
-                aria-label={`Access: ${label}`}
-                disabled={access?.busy}
-              >
-                <AccessIcon className="size-3.5" />
-                <span className={composerToolbarLabelClassName}>{label}</span>
-              </Button>
-            </PopoverTrigger>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className={cn(
+                    composerToolbarButtonClassName,
+                    full
+                      ? "text-amber-600 hover:text-amber-600"
+                      : "text-muted-foreground"
+                  )}
+                  aria-label={`Access: ${label}`}
+                  disabled={access?.busy}
+                >
+                  <AccessIcon className="size-3.5" />
+                  <span className={composerToolbarLabelClassName}>{label}</span>
+                </Button>
+              }
+            />
           </ComposerToolbarTooltip>
           <PopoverContent
             side="top"

@@ -1,9 +1,10 @@
 import { lazy, Suspense, type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { usePathname } from "next/navigation";
-import { Button } from "@app/ui/components/button";
-import { Toaster } from "@app/ui/components/sonner";
-import { TooltipProvider } from "@app/ui/components/tooltip";
+import { TooltipProvider as LegacyTooltipProvider } from "@app/ui/components/tooltip";
+import { Button } from "@app/ui/mira/components/button";
+import { Toaster } from "@app/ui/mira/components/sonner";
+import { TooltipProvider } from "@app/ui/mira/components/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import type { DesktopBridge } from "@grida/desktop-bridge";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
@@ -116,19 +117,21 @@ if (!root) throw new Error("Desktop renderer root is missing");
 const bridge = (window as Window & { grida?: DesktopBridge }).grida;
 createRoot(root).render(
   <ThemeProvider disableTransitionOnChange={false}>
-    <TooltipProvider>
-      <Suspense
-        fallback={
-          <DesktopPage>
-            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-              Loading…
-            </div>
-          </DesktopPage>
-        }
-      >
-        <App bridge={bridge} />
-      </Suspense>
-      <Toaster />
-    </TooltipProvider>
+    <LegacyTooltipProvider>
+      <TooltipProvider delay={0}>
+        <Suspense
+          fallback={
+            <DesktopPage>
+              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                Loading…
+              </div>
+            </DesktopPage>
+          }
+        >
+          <App bridge={bridge} />
+        </Suspense>
+        <Toaster />
+      </TooltipProvider>
+    </LegacyTooltipProvider>
   </ThemeProvider>
 );

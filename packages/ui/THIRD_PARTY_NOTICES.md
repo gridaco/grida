@@ -1,12 +1,11 @@
 # Third-party notices
 
-## ElevenLabs UI
+## MIT-licensed components
 
-`LiveWaveform` is adapted from the [ElevenLabs UI registry](https://github.com/elevenlabs/ui/blob/main/apps/www/registry/elevenlabs-ui/ui/live-waveform.tsx).
+- `LiveWaveform` is adapted from the [ElevenLabs UI registry](https://github.com/elevenlabs/ui/blob/main/apps/www/registry/elevenlabs-ui/ui/live-waveform.tsx). Copyright (c) 2025 Eleven Labs Inc.
+- Mira components are adapted from shadcn/ui. Copyright (c) 2023 shadcn.
 
 MIT License
-
-Copyright (c) 2025 Eleven Labs Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

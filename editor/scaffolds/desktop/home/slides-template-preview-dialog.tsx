@@ -3,14 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { WheelGesturesPlugin } from "embla-carousel-wheel-gestures";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { cn } from "@app/ui/lib/utils";
 import {
   Carousel,
   CarouselContent,
   CarouselItem,
   type CarouselApi,
-} from "@app/ui/components/carousel";
+} from "@app/ui/mira/components/carousel";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +18,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@app/ui/components/dialog";
+} from "@app/ui/mira/components/dialog";
 import type { SlidesTemplate } from "@/lib/slides-templates";
 
 /**
@@ -114,64 +114,58 @@ export function SlidesTemplatePreviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl">
-        <DialogHeader>
-          <DialogTitle>{template.title}</DialogTitle>
-          <DialogDescription>{count} slides</DialogDescription>
-        </DialogHeader>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)_auto_auto] overflow-auto p-0 sm:max-w-xl">
+        <div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-4 px-4 pt-4">
+          <DialogHeader className="pr-6">
+            <DialogTitle>{template.title}</DialogTitle>
+            <DialogDescription>{count} slides</DialogDescription>
+          </DialogHeader>
 
-        <div className="aspect-video overflow-hidden rounded-lg border">
-          {/* eslint-disable-next-line @next/next/no-img-element -- blob object URL; next/image can't optimize it */}
-          <img
-            src={template.pages[page]?.url}
-            alt={template.pages[page]?.name}
-            draggable={false}
-            className="size-full object-cover"
-          />
+          <div className="aspect-video min-h-0 max-h-full overflow-hidden rounded-lg border">
+            {/* eslint-disable-next-line @next/next/no-img-element -- blob object URL; next/image can't optimize it */}
+            <img
+              src={template.pages[page]?.url}
+              alt={template.pages[page]?.name}
+              draggable={false}
+              className="size-full object-contain"
+            />
+          </div>
+
+          <div className="flex items-center justify-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => thumbApi?.scrollPrev()}
+              disabled={page === 0}
+              aria-label="Previous slide"
+            >
+              <ChevronLeftIcon className="size-4" />
+            </Button>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {page + 1} / {count}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => thumbApi?.scrollNext()}
+              disabled={page === count - 1}
+              aria-label="Next slide"
+            >
+              <ChevronRightIcon className="size-4" />
+            </Button>
+          </div>
         </div>
 
-        <div className="flex items-center justify-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => thumbApi?.scrollPrev()}
-            disabled={page === 0}
-            aria-label="Previous slide"
-          >
-            <ChevronLeftIcon className="size-4" />
-          </Button>
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {page + 1} / {count}
-          </span>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => thumbApi?.scrollNext()}
-            disabled={page === count - 1}
-            aria-label="Next slide"
-          >
-            <ChevronRightIcon className="size-4" />
-          </Button>
-        </div>
-
-        {/* Thumbnail filmstrip — a real embla carousel (magnet snap, arrow-key
-            a11y, wheel/trackpad). Full-bleed past the dialog's `p-6` so it runs
-            edge-to-edge instead of being culled by the padding: the canonical
-            bleed idiom (`w-[calc(100%+3rem)] -mx-6`) keeps it occupying exactly
-            the column in layout — so it can't blow the dialog width out — while
-            painting 48px (2×`p-6`) wider; `min-w-0` stops the `shrink-0` thumbs
-            from forcing the column wider. The inner track re-adds the inset
-            (`px-6`) so the first/last thumb line up with the content, plus
-            `py-1.5` so the selected thumb's `ring` isn't clipped by the embla
-            viewport's `overflow-hidden`, and each edge fades under a gradient. */}
-        <div className="relative -mx-6 w-[calc(100%+3rem)] min-w-0">
+        {/* Keep the full-width filmstrip inside the popup. The track inset
+            lines up with the header, with room for the selected thumb ring. */}
+        <div className="relative min-w-0">
           <Carousel
             setApi={setThumbApi}
             opts={carouselOpts}
             plugins={carouselPlugins}
             className="w-full"
           >
-            <CarouselContent className="ml-0 gap-2 px-6 py-1.5">
+            <CarouselContent className="ml-0 gap-2 px-4 py-1.5">
               {template.pages.map((p, i) => (
                 <CarouselItem key={p.id} className="basis-auto pl-0">
                   <button
@@ -191,19 +185,18 @@ export function SlidesTemplatePreviewDialog({
                       src={p.url}
                       alt={p.name}
                       draggable={false}
-                      className="size-full object-cover"
+                      className="size-full object-contain"
                     />
                   </button>
                 </CarouselItem>
               ))}
             </CarouselContent>
           </Carousel>
-          {/* Edge fades — same width as the restored `px-6` inset. */}
-          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-background to-transparent" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-background to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-popover to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-4 bg-gradient-to-l from-popover to-transparent" />
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="px-4 pb-4">
           {selected ? (
             // Already picked — don't offer a deselect here (the composer chip
             // and the card own removal); just let the user return to the home,

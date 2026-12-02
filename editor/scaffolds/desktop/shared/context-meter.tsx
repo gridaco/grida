@@ -8,12 +8,12 @@
 
 "use client";
 
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@app/ui/components/popover";
+} from "@app/ui/mira/components/popover";
 import {
   ComposerToolbarTooltip,
   composerToolbarButtonClassName,
@@ -86,20 +86,22 @@ export function ContextMeter({
   return (
     <Popover>
       <ComposerToolbarTooltip label={`Context window · ${pct} used`}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className={cn(
-              composerToolbarButtonClassName,
-              "w-7 text-muted-foreground"
-            )}
-            aria-label={`Context: ${pct} used`}
-          >
-            <Ring ratio={ratio} />
-          </Button>
-        </PopoverTrigger>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className={cn(
+                composerToolbarButtonClassName,
+                "w-7 text-muted-foreground"
+              )}
+              aria-label={`Context: ${pct} used`}
+            >
+              <Ring ratio={ratio} />
+            </Button>
+          }
+        />
       </ComposerToolbarTooltip>
 
       <PopoverContent align="start" className="w-72 rounded-xl p-0">

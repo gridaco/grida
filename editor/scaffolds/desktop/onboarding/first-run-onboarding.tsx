@@ -12,7 +12,7 @@
 
 import { useCallback, useState } from "react";
 import { CheckIcon, Loader2 } from "lucide-react";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { OpenAILogo } from "@grida/react-icons/logos";
 import * as chatgptSubscription from "@/lib/desktop/chatgpt-subscription";
 import { useChatGptSubscription } from "@/lib/desktop/chatgpt-subscription-react";
@@ -222,28 +222,41 @@ function ChatGptStep({ next }: OnboardingStepProps) {
 
       <div className="mt-auto flex flex-col items-center gap-1 pt-8">
         {subscription.kind === "loading" ? (
-          <Button className="w-full max-w-64" disabled>
+          <Button size="lg" className="h-10 w-full max-w-64 text-sm" disabled>
             <Loader2 className="size-4 animate-spin" />
             Continue with ChatGPT
           </Button>
         ) : ready ? (
-          <Button className="w-full max-w-64" onClick={next}>
+          <Button
+            size="lg"
+            className="h-10 w-full max-w-64 text-sm"
+            onClick={next}
+          >
             Continue
           </Button>
         ) : signingIn ? (
           <Button
+            size="lg"
             variant="outline"
-            className="w-full max-w-64"
+            className="h-10 w-full max-w-64 text-sm"
             onClick={() => void cancel()}
           >
             Cancel sign-in
           </Button>
         ) : subscription.kind === "unsupported" ? null : connected ? (
-          <Button className="w-full max-w-64" onClick={() => void connect()}>
+          <Button
+            size="lg"
+            className="h-10 w-full max-w-64 text-sm"
+            onClick={() => void connect()}
+          >
             Reconnect ChatGPT
           </Button>
         ) : (
-          <Button className="w-full max-w-64" onClick={() => void connect()}>
+          <Button
+            size="lg"
+            className="h-10 w-full max-w-64 text-sm"
+            onClick={() => void connect()}
+          >
             <OpenAILogo aria-hidden="true" className="size-4" />
             Continue with ChatGPT
           </Button>
@@ -251,8 +264,8 @@ function ChatGptStep({ next }: OnboardingStepProps) {
         {!ready ? (
           <Button
             variant="link"
-            size="sm"
-            className="text-muted-foreground"
+            size="lg"
+            className="h-10 text-sm text-muted-foreground"
             onClick={next}
           >
             Skip

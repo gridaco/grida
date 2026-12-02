@@ -19,7 +19,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@app/ui/components/alert-dialog";
+} from "@app/ui/mira/components/alert-dialog";
 
 /**
  * Save-time conflict resolver. Shown when a Cmd+S is rejected because the file

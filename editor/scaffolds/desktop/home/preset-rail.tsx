@@ -1,18 +1,18 @@
 "use client";
 
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { cn } from "@app/ui/lib/utils";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import {
   HoverCard,
   HoverCardContent,
   HoverCardTrigger,
-} from "@app/ui/components/hover-card";
+} from "@app/ui/mira/components/hover-card";
 import {
   ApplicationPreset,
   type ApplicationPresetId,
@@ -44,7 +44,7 @@ export function PresetRail({
       <Button
         type="button"
         variant="ghost"
-        size="icon-sm"
+        size="icon-lg"
         onClick={soon ? undefined : () => onChange(p.id)}
         aria-label={soon ? `${p.label} (coming soon)` : p.label}
         aria-current={active ? "page" : undefined}
@@ -62,7 +62,7 @@ export function PresetRail({
     if (!p.art) {
       return (
         <Tooltip key={p.id}>
-          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipTrigger render={button} />
           <TooltipContent side="right">
             {soon ? `${p.label} — coming soon` : p.label}
           </TooltipContent>
@@ -70,8 +70,8 @@ export function PresetRail({
       );
     }
     return (
-      <HoverCard key={p.id} openDelay={120} closeDelay={80}>
-        <HoverCardTrigger asChild>{button}</HoverCardTrigger>
+      <HoverCard key={p.id}>
+        <HoverCardTrigger delay={120} closeDelay={80} render={button} />
         <HoverCardContent
           side="right"
           align="start"

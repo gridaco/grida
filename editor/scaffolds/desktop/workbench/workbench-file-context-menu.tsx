@@ -6,7 +6,7 @@
  * not be mutated.
  *
  * Built on shadcn's `ContextMenu` primitives, which wrap Radix. The
- * `<ContextMenuTrigger asChild>` pattern means the trigger element
+ * `<ContextMenuTrigger render={element}>` pattern means the trigger element
  * the caller passes in keeps its own click/focus handlers — we're
  * just attaching the right-click behaviour around it.
  *
@@ -18,7 +18,7 @@
  */
 "use client";
 
-import type { ReactNode } from "react";
+import type { ReactElement } from "react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -26,7 +26,7 @@ import {
   ContextMenuSeparator,
   ContextMenuShortcut,
   ContextMenuTrigger,
-} from "@app/ui/components/context-menu";
+} from "@app/ui/mira/components/context-menu";
 import type { Workspace } from "@/lib/desktop/bridge";
 import {
   confirmAndTrashEntry,
@@ -67,24 +67,24 @@ export function FileContextMenu({
   /** Optional surface-level reaction, such as dismissing a tab preview. */
   onOpenChange?: (open: boolean) => void;
   /** The right-click target — usually a tree row button or a tab. */
-  children: ReactNode;
+  children: ReactElement;
 }) {
   // `.canvas` bundles open on click (the tree renders them as opaque leaves),
   // so there's no longer a dedicated "Open as Canvas" item here.
   return (
     <ContextMenu onOpenChange={onOpenChange}>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuTrigger render={children} />
       <ContextMenuContent className="min-w-[200px]">
         <ContextMenuItem
           className="text-xs"
-          onSelect={() => void revealInFinder(workspace, relPath)}
+          onClick={() => void revealInFinder(workspace, relPath)}
         >
           Reveal in Finder
           <ContextMenuShortcut>{REVEAL_SHORTCUT_HINT}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           className="text-xs"
-          onSelect={() => void copyAbsolutePath(workspace, relPath)}
+          onClick={() => void copyAbsolutePath(workspace, relPath)}
         >
           Copy path
           <ContextMenuShortcut>{COPY_PATH_SHORTCUT_HINT}</ContextMenuShortcut>
@@ -92,7 +92,7 @@ export function FileContextMenu({
         {relPath.length > 0 && (
           <ContextMenuItem
             className="text-xs"
-            onSelect={() => void copyRelativePath(relPath)}
+            onClick={() => void copyRelativePath(relPath)}
           >
             Copy relative path
             <ContextMenuShortcut>
@@ -106,7 +106,7 @@ export function FileContextMenu({
             <ContextMenuItem
               className="text-xs"
               variant="destructive"
-              onSelect={() =>
+              onClick={() =>
                 void confirmAndTrashEntry(workspace, relPath, isDirectory).then(
                   (trashed) => {
                     if (trashed) onTrashed?.();

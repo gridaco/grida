@@ -1,6 +1,6 @@
 "use client";
 
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import type { OnboardingStepProps } from "../types";
 
 export function WelcomeStep({ next }: OnboardingStepProps) {
@@ -19,7 +19,11 @@ export function WelcomeStep({ next }: OnboardingStepProps) {
       </div>
 
       <div className="mt-auto flex justify-center pt-8">
-        <Button className="w-full max-w-64" onClick={next}>
+        <Button
+          size="lg"
+          className="h-10 w-full max-w-64 text-sm"
+          onClick={next}
+        >
           Continue
         </Button>
       </div>

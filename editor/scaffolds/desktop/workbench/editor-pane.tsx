@@ -36,20 +36,20 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { Toggle } from "@app/ui/components/toggle";
+import { Toggle } from "@app/ui/mira/components/toggle";
 import {
   ContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
-} from "@app/ui/components/context-menu";
-import { Kbd } from "@app/ui/components/kbd";
+} from "@app/ui/mira/components/context-menu";
+import { Kbd } from "@app/ui/mira/components/kbd";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import { cn } from "@app/ui/lib/utils";
 import { getDesktopBridge, type Workspace } from "@/lib/desktop/bridge";
 import { DESKTOP_WINDOW_CONTROLS_RIGHT_INSET } from "@/scaffolds/desktop/chrome/title-bar";
@@ -662,16 +662,18 @@ export function EditorTitleBar({
       {!onlyQuickStart && (
         <TooltipProvider>
           <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="New tab"
-                onClick={onOpenStart}
-                className="desktop-no-drag mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
-            </TooltipTrigger>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="New tab"
+                  onClick={onOpenStart}
+                  className="desktop-no-drag mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <PlusIcon className="size-3.5" />
+                </button>
+              }
+            />
             <TooltipContent
               side="bottom"
               sideOffset={6}
@@ -1084,35 +1086,37 @@ function BrowserTabItem({
         if (open) previewController.dismiss();
       }}
     >
-      <ContextMenuTrigger asChild>
-        <WorkbenchPanelTab
-          ref={ref}
-          aria-keyshortcuts={TAB_MOVE_SHORTCUTS}
-          title={title || "Browser"}
-          icon={
-            entry?.page?.loading ? (
-              <Loader2Icon className="size-3.5 animate-spin" />
-            ) : (
-              <BrowserTabIcon favicon={entry?.favicon} />
-            )
-          }
-          active={active}
-          onSelect={onSelect}
-          onClose={onClose}
-          onPointerEnter={(event) =>
-            previewController.pointerEnter(
-              { tabKey, anchor: event.currentTarget },
-              event.pointerType
-            )
-          }
-          onPointerLeave={(event) =>
-            previewController.pointerLeave(tabKey, event.pointerType)
-          }
-        />
-      </ContextMenuTrigger>
+      <ContextMenuTrigger
+        render={
+          <WorkbenchPanelTab
+            ref={ref}
+            aria-keyshortcuts={TAB_MOVE_SHORTCUTS}
+            title={title || "Browser"}
+            icon={
+              entry?.page?.loading ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <BrowserTabIcon favicon={entry?.favicon} />
+              )
+            }
+            active={active}
+            onSelect={onSelect}
+            onClose={onClose}
+            onPointerEnter={(event) =>
+              previewController.pointerEnter(
+                { tabKey, anchor: event.currentTarget },
+                event.pointerType
+              )
+            }
+            onPointerLeave={(event) =>
+              previewController.pointerLeave(tabKey, event.pointerType)
+            }
+          />
+        }
+      />
       <ContextMenuContent>
-        <ContextMenuItem onSelect={onClose}>Close tab</ContextMenuItem>
-        <ContextMenuItem onSelect={onCloseOthers}>
+        <ContextMenuItem onClick={onClose}>Close tab</ContextMenuItem>
+        <ContextMenuItem onClick={onCloseOthers}>
           Close other tabs
         </ContextMenuItem>
       </ContextMenuContent>

@@ -11,14 +11,14 @@ import {
 } from "react";
 import { MicIcon, SettingsIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { LiveWaveform } from "@app/ui/components/live-waveform";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import { cn } from "@app/ui/lib/utils";
 import {
   ComposerToolbarTooltip,
@@ -131,20 +131,22 @@ export function DictationSetupButton({ label }: { label: string }) {
   const [open, setOpen] = useState(false);
 
   return (
-    <TooltipProvider delayDuration={200}>
+    <TooltipProvider delay={200}>
       <Tooltip open={open} onOpenChange={setOpen}>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className={cn(dictateButtonClass, "text-muted-foreground/60")}
-            aria-label={label}
-            onClick={openVoiceSettings}
-          >
-            <MicIcon aria-hidden="true" className="size-4" />
-          </Button>
-        </TooltipTrigger>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className={cn(dictateButtonClass, "text-muted-foreground/60")}
+              aria-label={label}
+              onClick={openVoiceSettings}
+            >
+              <MicIcon aria-hidden="true" className="size-4" />
+            </Button>
+          }
+        />
         <TooltipContent
           aria-label={label}
           side="top"

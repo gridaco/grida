@@ -42,7 +42,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { XIcon } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { cn } from "@app/ui/lib/utils";
 import {
   getDesktopBridge,

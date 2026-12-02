@@ -8,7 +8,8 @@ import {
   type RefObject,
 } from "react";
 import { Trash2Icon } from "lucide-react";
-import { RadioGroup } from "radix-ui";
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -17,8 +18,8 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@app/ui/components/alert-dialog";
-import { Button } from "@app/ui/components/button";
+} from "@app/ui/mira/components/alert-dialog";
+import { Button } from "@app/ui/mira/components/button";
 import {
   Dialog,
   DialogClose,
@@ -28,17 +29,17 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "@app/ui/components/dialog";
-import { Input } from "@app/ui/components/input";
-import { Label } from "@app/ui/components/label";
+} from "@app/ui/mira/components/dialog";
+import { Input } from "@app/ui/mira/components/input";
+import { Label } from "@app/ui/mira/components/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@app/ui/components/select";
-import { Switch } from "@app/ui/components/switch";
+} from "@app/ui/mira/components/select";
+import { Switch } from "@app/ui/mira/components/switch";
 import { models } from "@grida/ai/catalogue";
 import { GG_PROVIDER_ID, OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai-host";
 import {
@@ -254,9 +255,16 @@ export function VoiceSettings() {
                 </div>
                 <Select
                   value={state.settings.language}
-                  onValueChange={(language) =>
-                    void changeSettings({ language })
-                  }
+                  items={[
+                    { value: "auto", label: "Auto-detect" },
+                    ...voiceLanguages.map(({ id, label }) => ({
+                      value: id,
+                      label,
+                    })),
+                  ]}
+                  onValueChange={(language) => {
+                    if (language !== null) void changeSettings({ language });
+                  }}
                   disabled={pending}
                 >
                   <SelectTrigger
@@ -267,7 +275,7 @@ export function VoiceSettings() {
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent position="popper" align="end">
+                  <SelectContent alignItemWithTrigger={false} align="end">
                     <SelectItem value="auto">Auto-detect</SelectItem>
                     {voiceLanguages.map(({ id, label }) => (
                       <SelectItem key={id} value={id}>
@@ -304,13 +312,7 @@ export function VoiceSettings() {
         open={deleteOpen}
         onOpenChange={(next) => !pending && setDeleteOpen(next)}
       >
-        <AlertDialogContent
-          size="sm"
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            modelAction.current?.focus();
-          }}
-        >
+        <AlertDialogContent size="sm" finalFocus={modelAction}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Voice API key?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -482,16 +484,18 @@ function SpeechModelSetting({
                   Delete
                 </Button>
               ) : (
-                <DialogTrigger asChild>
-                  <Button
-                    ref={modelAction}
-                    type="button"
-                    size="sm"
-                    disabled={pending}
-                  >
-                    Configure
-                  </Button>
-                </DialogTrigger>
+                <DialogTrigger
+                  render={
+                    <Button
+                      ref={modelAction}
+                      type="button"
+                      size="sm"
+                      disabled={pending}
+                    >
+                      Configure
+                    </Button>
+                  }
+                />
               )}
             </div>
           </div>
@@ -502,10 +506,7 @@ function SpeechModelSetting({
         data-testid="voice-key-dialog"
         showCloseButton={!pending}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          modelAction.current?.focus();
-        }}
+        finalFocus={modelAction}
       >
         <DialogHeader className="pr-6 text-left">
           <DialogTitle>Configure {voiceModel.label}</DialogTitle>
@@ -513,7 +514,7 @@ function SpeechModelSetting({
             Grida sends recordings to your selected provider for transcription.
           </DialogDescription>
         </DialogHeader>
-        <RadioGroup.Root
+        <RadioGroup
           aria-label="Voice provider"
           className="grid grid-cols-2 gap-2 sm:grid-cols-4"
           value={selected}
@@ -529,10 +530,10 @@ function SpeechModelSetting({
             const setup = voiceProviderSetup[id];
             const Logo = BYOK_PROVIDER_LOGOS[setup.logoId];
             return (
-              <RadioGroup.Item
+              <Radio.Root
                 key={id}
                 value={id}
-                className="flex min-h-22 flex-col items-center justify-center gap-2 rounded-lg border px-1.5 py-2 text-center text-xs font-medium outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 data-[state=checked]:border-foreground data-[state=checked]:bg-muted"
+                className="flex min-h-22 flex-col items-center justify-center gap-2 rounded-lg border px-1.5 py-2 text-center text-xs font-medium outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 data-disabled:opacity-50 data-checked:border-foreground data-checked:bg-muted"
               >
                 {Logo && (
                   <Logo
@@ -542,10 +543,10 @@ function SpeechModelSetting({
                   />
                 )}
                 <span>{setup.label}</span>
-              </RadioGroup.Item>
+              </Radio.Root>
             );
           })}
-        </RadioGroup.Root>
+        </RadioGroup>
 
         <form key={selected} className="space-y-4" onSubmit={saveKey}>
           <p className="text-sm text-muted-foreground">
@@ -585,11 +586,13 @@ function SpeechModelSetting({
             )}
           </div>
           <DialogFooter>
-            <DialogClose asChild>
-              <Button type="button" variant="outline" disabled={pending}>
-                Cancel
-              </Button>
-            </DialogClose>
+            <DialogClose
+              render={
+                <Button type="button" variant="outline" disabled={pending}>
+                  Cancel
+                </Button>
+              }
+            />
             <Button type="submit" disabled={pending}>
               Save
             </Button>
@@ -655,7 +658,20 @@ function MicrophoneSetting({
           Follows your system setting unless you choose a device.
         </p>
       </div>
-      <Select value={selection} onValueChange={onSelect} disabled={disabled}>
+      <Select
+        value={selection}
+        items={[
+          { value: "default", label: "System default" },
+          ...(unavailableSelection
+            ? [{ value: selection, label: "Previously selected microphone" }]
+            : []),
+          ...devices.map(({ deviceId, label }) => ({ value: deviceId, label })),
+        ]}
+        onValueChange={(value) => {
+          if (value !== null) onSelect(value);
+        }}
+        disabled={disabled}
+      >
         <SelectTrigger
           id="voice-input"
           aria-describedby="voice-input-description"
@@ -664,7 +680,7 @@ function MicrophoneSetting({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent position="popper" align="end">
+        <SelectContent alignItemWithTrigger={false} align="end">
           <SelectItem value="default">System default</SelectItem>
           {unavailableSelection && (
             <SelectItem value={selection} disabled>
@@ -767,11 +783,18 @@ function VoiceDictionary({
               : "Entries are saved for providers with dictionary support."}
           </p>
         </div>
-        <DialogTrigger asChild>
-          <Button type="button" size="sm" variant="outline" disabled={pending}>
-            Manage
-          </Button>
-        </DialogTrigger>
+        <DialogTrigger
+          render={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pending}
+            >
+              Manage
+            </Button>
+          }
+        />
       </section>
       <DialogContent
         data-testid="voice-dictionary-dialog"

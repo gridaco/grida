@@ -1,14 +1,17 @@
 "use client";
 
 import { useTheme } from "next-themes";
-import { Label } from "@app/ui/components/label";
-import { RadioGroup, RadioGroupItem } from "@app/ui/components/radio-group";
+import { Label } from "@app/ui/mira/components/label";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@app/ui/components/tooltip";
+} from "@app/ui/mira/components/tooltip";
 import { cn } from "@app/ui/lib/utils";
+import {
+  RadioGroup,
+  RadioGroupItem,
+} from "@app/ui/mira/components/radio-group";
 
 const THEMES = [
   { value: "system", label: "System" },
@@ -34,33 +37,36 @@ export function AppearanceSettings() {
       </header>
       <RadioGroup
         aria-label="Theme"
-        orientation="horizontal"
         value={theme ?? "system"}
         onValueChange={setTheme}
         className="max-w-md grid-cols-3 gap-3.5"
       >
         {THEMES.map(({ value, label }) => (
           <Tooltip key={value}>
-            <TooltipTrigger asChild>
-              <Label
-                htmlFor={`appearance-${value}`}
-                className="group block min-w-0 cursor-pointer"
-              >
-                <RadioGroupItem
-                  id={`appearance-${value}`}
-                  aria-label={label}
-                  value={value}
-                  className="sr-only"
-                />
-                <span
-                  aria-hidden
-                  className="relative block aspect-[8/5] overflow-hidden rounded-xl border border-border group-hover:border-foreground/30 group-has-data-[state=checked]:border-transparent group-has-data-[state=checked]:ring-2 group-has-data-[state=checked]:ring-foreground group-has-[:focus-visible]:outline-2 group-has-[:focus-visible]:outline-offset-4 group-has-[:focus-visible]:outline-ring"
+            <TooltipTrigger
+              render={
+                <Label
+                  htmlFor={`appearance-${value}`}
+                  className="group block min-w-0 cursor-pointer"
                 >
-                  <WindowSample tone={value === "dark" ? "dark" : "light"} />
-                  {value === "system" && <WindowSample tone="dark" rightHalf />}
-                </span>
-              </Label>
-            </TooltipTrigger>
+                  <RadioGroupItem
+                    id={`appearance-${value}`}
+                    aria-label={label}
+                    value={value}
+                    className="sr-only"
+                  />
+                  <span
+                    aria-hidden
+                    className="relative block aspect-[8/5] overflow-hidden rounded-xl border border-border group-hover:border-foreground/30 group-has-aria-checked:border-transparent group-has-aria-checked:ring-2 group-has-aria-checked:ring-foreground group-has-[:focus-visible]:outline-2 group-has-[:focus-visible]:outline-offset-4 group-has-[:focus-visible]:outline-ring"
+                  >
+                    <WindowSample tone={value === "dark" ? "dark" : "light"} />
+                    {value === "system" && (
+                      <WindowSample tone="dark" rightHalf />
+                    )}
+                  </span>
+                </Label>
+              }
+            />
             <TooltipContent side="bottom" sideOffset={6}>
               {label}
             </TooltipContent>

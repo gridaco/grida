@@ -2,8 +2,8 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import { ImagesIcon, XIcon } from "lucide-react";
-import { Button } from "@app/ui/components/button";
-import { Input } from "@app/ui/components/input";
+import { Button } from "@app/ui/mira/components/button";
+import { Input } from "@app/ui/mira/components/input";
 import {
   Dialog,
   DialogContent,
@@ -11,7 +11,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@app/ui/components/dialog";
+} from "@app/ui/mira/components/dialog";
 import { ReferenceGallery } from "@/scaffolds/desktop/home/reference-gallery";
 import {
   LibraryExplorerView,

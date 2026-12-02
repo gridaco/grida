@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { TooltipProvider } from "@app/ui/components/tooltip";
+import { TooltipProvider } from "@app/ui/mira/components/tooltip";
 import type {
   DesktopNativeChat,
   NativeChatMessage,

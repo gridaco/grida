@@ -4,7 +4,7 @@ import type {
   NativeChatApproval,
   NativeChatApprovalDecision,
 } from "@grida/desktop-bridge";
-import { Button } from "@app/ui/components/button";
+import { Button } from "@app/ui/mira/components/button";
 import { ShieldAlertIcon } from "lucide-react";
 import { AgentPromptCard } from "@/kits/agent-chat/prompt-card";
 

@@ -7,7 +7,7 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-} from "@app/ui/components/resizable";
+} from "@app/ui/mira/components/resizable";
 import { terminal, type Workspace } from "@/lib/desktop/bridge";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 import { NativeActivityFixtures } from "./native-agent-activity.fixtures";

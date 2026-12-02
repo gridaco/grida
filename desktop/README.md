@@ -541,6 +541,14 @@ Restart the command to pick up renderer changes. The Next.js dev server
 supplies sign-in, Account, and hosted APIs. Turbo reuses cached dependency
 builds when their sources have not changed.
 
+Run `just desktop --fresh` to test first-run sign-in and onboarding. It starts
+the same local services and creates a new private temporary profile on each
+launch. Browser state, agent configuration and credentials, managed projects,
+and media start empty. The launcher prints the profile path for inspection.
+The local Supabase database and your usual Desktop profile retain their data.
+Quit any other Grida Dev window before testing browser sign-in because source
+launches share the `grida-dev://` callback scheme.
+
 Import renderer artwork, cursors, and icons from source so Vite emits them
 with the code that uses them. Package verification checks the Vite manifest
 and staged resources inside `app.asar`. The Electron check decodes the Home
