@@ -2,7 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 
 function findPackageDir(root, fromDir, name) {
-  let dir = fromDir;
+  const relativeDir = path.relative(root, fromDir);
+  if (
+    relativeDir === ".." ||
+    relativeDir.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativeDir)
+  ) {
+    return undefined;
+  }
+  let dir = path.join(root, relativeDir);
   for (;;) {
     const candidate = path.join(dir, "node_modules", name);
     if (fs.existsSync(path.join(candidate, "package.json"))) return candidate;
@@ -13,11 +21,13 @@ function findPackageDir(root, fromDir, name) {
 
 /** Walk the installed production tree within one Desktop source or archive. */
 export function runtimePackages(root, roots) {
+  // Forge's TypeScript loader can supply Windows paths with forward slashes.
+  const packageRoot = path.resolve(root);
   const packages = new Set();
   const missing = [];
 
   function visit({ name, from, requiredBy, optional = false }) {
-    const dir = findPackageDir(root, from, name);
+    const dir = findPackageDir(packageRoot, from, name);
     if (!dir) {
       if (!optional) missing.push({ spec: name, requiredBy });
       return;

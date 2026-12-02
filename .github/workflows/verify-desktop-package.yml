@@ -104,6 +104,13 @@ jobs:
           pnpm --dir desktop run build:renderer-packages
 
       - name: Verify package and make unsigned installers
+        # Successful Windows runs take 10–16 minutes. Allow room for cold
+        # builds while bounding stalls in the package or installer maker.
+        timeout-minutes: ${{ runner.os == 'Windows' && 35 || 360 }}
+        env:
+          # Forge reports when copying finishes. Packager adds earlier download,
+          # extraction, and staging timestamps so a stalled copy can be located.
+          DEBUG: ${{ runner.os == 'Windows' && 'electron-packager' || '' }}
         run: pnpm run make --arch="${{ matrix.arch }}"
 
       - name: Verify chat recovery and tool bindings with the packaged native host
