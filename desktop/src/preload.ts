@@ -19,6 +19,7 @@ import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
 import { NativeChatInvoke } from "./bridge/native-chat-invoke";
 import { catalogWorkspaceId } from "./bridge/chat-catalog-route";
+import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
 import {
   DesktopBrowser,
   NativeEditorSelection,
@@ -28,6 +29,7 @@ import {
   type DesktopPersonalizationSettings,
   type DesktopVoiceSettings,
   type NativeEditorSurfaceOpen,
+  type NativeChatWindowState,
 } from "@grida/desktop-bridge";
 import {
   DESKTOP_BRIDGE_PROTOCOL,
@@ -967,6 +969,36 @@ const bridge: DesktopBridge = {
     openWindow: (...args) =>
       workspaceRoute()
         ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, ...args)
+        : Promise.reject(new Error("native_chat_scope_changed")),
+    getWindowState: () =>
+      workspaceRoute()
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE)
+        : Promise.reject(new Error("native_chat_scope_changed")),
+    onWindowStateChange: (listener) => {
+      const initial = new URL(location.href);
+      const notify = (
+        _event: Electron.IpcRendererEvent,
+        state: NativeChatWindowState
+      ) => {
+        const current = new URL(location.href);
+        if (
+          workspaceRoute() &&
+          current.searchParams.get("id") === initial.searchParams.get("id") &&
+          isNativeChatWindowUrl(initial) === isNativeChatWindowUrl(current)
+        )
+          listener(state);
+      };
+      if (!workspaceRoute()) return () => {};
+      ipcRenderer.on(IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE_CHANGED, notify);
+      return () =>
+        ipcRenderer.removeListener(
+          IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE_CHANGED,
+          notify
+        );
+    },
+    returnToMainWindow: () =>
+      isNativeChatWindowUrl(new URL(location.href))
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW)
         : Promise.reject(new Error("native_chat_scope_changed")),
     openSideChat: (attachmentId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_SIDE, attachmentId),

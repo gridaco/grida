@@ -104,10 +104,14 @@ after you confirm.
 
 ## Open a chat in its own window
 
-In Workbench, open a saved chat and choose **Chat options → Open in Chat Window**.
-Both windows show the same conversation and its replies. Each window keeps its
-own unsent draft. Opening another saved chat this way switches the existing Chat
-window for that workspace to the selected conversation.
+Open a saved chat and select **Pop out chat** in its header or in **Chat
+options**. The chat opens in a separate window. Once that window connects to
+the chat, the main workspace content fills the space freed by the sidebar.
+
+Select **Return to main window** in the chat window to bring the sidebar back
+and focus the original window. Closing the chat window also restores the
+sidebar with its selected chat and draft. Each window keeps its own unsent
+draft. Temporary side chats that are open in the workbench stay there.
 
 ## Reopen chats after an update
 

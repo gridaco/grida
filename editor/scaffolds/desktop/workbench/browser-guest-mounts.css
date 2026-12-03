@@ -4,6 +4,12 @@
   --desktop-content-border: 1px;
 }
 
+/* Browser guests live beside the workbench, outside the frame itself. */
+:root:has(.grida-content-frame[data-edge-to-edge]) {
+  --desktop-content-radius: 0px;
+  --desktop-content-border: 0px;
+}
+
 .grida-content-frame {
   border-width: var(--desktop-content-border);
   border-radius: var(--desktop-content-radius);

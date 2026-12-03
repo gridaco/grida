@@ -440,8 +440,11 @@ describe("ipc_admission", () => {
     );
   });
 
-  it("admits opening a chat window only in the authenticated workspace", () => {
-    const channel = IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW;
+  it.each([
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW,
+    IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE,
+    IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW,
+  ])("admits %s only in the authenticated workspace", (channel) => {
     expect(allowedFor("main", "/desktop/workspace")).toContain(channel);
     for (const route of [
       "/desktop/welcome",

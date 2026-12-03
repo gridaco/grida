@@ -29,11 +29,13 @@ export namespace SubagentPlacement {
    */
   export function connect(
     parent: Parent,
-    placement: SubagentPlacement
+    placement: SubagentPlacement,
+    retainChat?: () => () => void
   ): () => void {
     type Binding = {
       controller: NativeSubagentController;
       unsubscribe(): void;
+      releaseChat?: () => void;
       shown: boolean;
       focus: number | null;
     };
@@ -44,6 +46,7 @@ export namespace SubagentPlacement {
       const previous = current;
       current = undefined;
       previous?.unsubscribe();
+      previous?.releaseChat?.();
       if (!previous?.shown) return;
       previous.shown = false;
       placement.withdraw();
@@ -62,12 +65,15 @@ export namespace SubagentPlacement {
           binding.shown = false;
           binding.focus = null;
           placement.withdraw();
+          binding.releaseChat?.();
+          binding.releaseChat = undefined;
         }
         return;
       }
       if (binding.shown && binding.focus === view.focus) return;
       binding.shown = true;
       binding.focus = view.focus;
+      binding.releaseChat ??= retainChat?.();
       placement.present({
         controller,
         focus: view.focus,

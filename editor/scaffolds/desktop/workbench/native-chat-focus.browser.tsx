@@ -23,7 +23,10 @@ import {
 } from "./native-agent-pane";
 import { AgentPane } from "./agent-pane";
 import { PanelTabContent } from "./workbench-panel-content";
-import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+import {
+  NativeChatController,
+  type NativeChatEditorSurfaces,
+} from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
 import "@/app/ui.css";
 
@@ -67,12 +70,14 @@ async function setup(
     workingDirectory,
     allowChatWindow,
     workspace,
+    surfaceHost,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
     workingDirectory?: string;
     allowChatWindow?: boolean;
     workspace?: Workspace;
+    surfaceHost?: NativeChatEditorSurfaces;
   } = {}
 ) {
   (
@@ -227,6 +232,8 @@ async function setup(
               initialSession={initialSession}
               allowChatWindow={allowChatWindow}
               persistenceScope={persistenceScope}
+              showMainChat={presented}
+              surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
           ) : (
@@ -277,38 +284,41 @@ async function click(name: string) {
   );
 }
 
-it("opens the attached saved chat in a window while keeping the composer", async () => {
+it("opens the Workspace chat from the header while keeping its draft", async () => {
   const pending = Promise.withResolvers<void>();
   const openWindow = vi
     .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
     .mockReturnValue(pending.promise);
+  const workspace = {
+    id: crypto.randomUUID(),
+    root: "/fixture/workspace",
+    name: "Workspace",
+    opened_at: 0,
+    pinned: false,
+  };
   const { first, composer } = await setup(
     { openWindow },
-    { allowChatWindow: true }
+    { allowChatWindow: true, workspace }
   );
-  await act(async () => userEvent.fill(composer, "Unsent Workbench draft"));
-  await click("Chat options");
-  await act(async () =>
-    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
-  );
+  const openButton = page.getByRole("button", {
+    name: "Pop out chat",
+  });
+  await act(async () => userEvent.fill(composer, "Unsent draft"));
+  await click("Pop out chat");
   expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
-  await expect
-    .element(page.getByRole("menuitem", { name: "Opening chat window…" }))
-    .toHaveAttribute("aria-disabled", "true");
+  await expect.element(openButton).toBeDisabled();
   await act(async () => pending.reject(new Error("window failed")));
   await expect
-    .element(page.getByText("Couldn't open this chat in a new window."))
+    .element(page.getByText("Couldn't pop out this chat."))
     .toBeVisible();
-  await expect
-    .element(page.getByRole("menuitem", { name: "Open in Chat Window" }))
-    .toBeEnabled();
+  await expect.element(openButton).toBeEnabled();
   openWindow.mockResolvedValueOnce();
-  await act(async () =>
-    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
-  );
+  await click("Pop out chat");
   expect(openWindow.mock.calls).toEqual([[first], [first]]);
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-  expect(composer.textContent).toBe("Unsent Workbench draft");
+  expect(composer.textContent).toBe("Unsent draft");
+
+  await click("New chat");
+  await expect.element(openButton).not.toBeInTheDocument();
 });
 
 it("keeps another chat's options open when the previous chat window opens", async () => {
@@ -319,7 +329,7 @@ it("keeps another chat's options open when the previous chat window opens", asyn
   const { first } = await setup({ openWindow }, { allowChatWindow: true });
   await click("Chat options");
   await act(async () =>
-    page.getByRole("menuitem", { name: "Open in Chat Window" }).click()
+    page.getByRole("menuitem", { name: "Pop out chat" }).click()
   );
   expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
   await act(async () => userEvent.keyboard("{Escape}"));
@@ -362,7 +372,7 @@ it("keeps selection and drafts separate between the Workbench and Chat window", 
   await expect.poll(() => composer()?.textContent).toBe("Window unsent draft");
   await click("Chat options");
   await expect
-    .element(page.getByRole("menuitem", { name: "Open in Chat Window" }))
+    .element(page.getByRole("menuitem", { name: "Pop out chat" }))
     .not.toBeInTheDocument();
   await act(async () => userEvent.keyboard("{Escape}"));
 
@@ -372,7 +382,79 @@ it("keeps selection and drafts separate between the Workbench and Chat window", 
   await expect.element(page.getByText("First saved request")).toBeVisible();
   await f.render(null, true, "chat-window");
   await expect.element(page.getByText("Second saved request")).toBeVisible();
+
+  const previousComposer = composer();
+  await act(async () => f.root.render(null));
+  expect(previousComposer.isConnected).toBe(false);
+  await f.render(null);
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  await expect
+    .poll(() => composer()?.textContent)
+    .toBe("Workbench unsent draft");
 });
+
+it.each(["view only", "editor idle", "editor open"])(
+  "removes the docked view and keeps only needed attachments (%s)",
+  async (consumer) => {
+    const workspace = {
+      id: crypto.randomUUID(),
+      root: "/fixture/workspace",
+      name: "Workspace",
+      opened_at: 0,
+      pinned: false,
+    };
+    const detach = vi.fn<DesktopNativeChat["detach"]>(async () => {});
+    let open = consumer === "editor open";
+    let editorChanged = () => {};
+    const f = await setup(
+      { detach },
+      {
+        workspace,
+        surfaceHost: consumer.startsWith("editor")
+          ? {
+              readEditorSurfaces: () => ({
+                active: open ? "file:scene.svg" : null,
+                open: open ? ["file:scene.svg"] : [],
+                truncated: false,
+              }),
+              subscribeToEditorSurfaces: (listener) => {
+                editorChanged = listener;
+                return () => {};
+              },
+            }
+          : undefined,
+      }
+    );
+    await click("Open chat list");
+    await act(async () =>
+      page.getByRole("option", { name: "Second chat" }).click()
+    );
+    await expect.element(page.getByText("Second saved request")).toBeVisible();
+    await expect.poll(() => detach.mock.calls).toEqual([[f.first]]);
+    detach.mockClear();
+    const composer = f.container.querySelector<HTMLElement>(
+      '[contenteditable="true"]'
+    )!;
+    await act(async () => userEvent.fill(composer, "Unsent draft"));
+    await f.render(f.first, false);
+    expect(composer.isConnected).toBe(false);
+    if (consumer === "editor open") {
+      expect(detach).not.toHaveBeenCalled();
+      await act(async () => {
+        open = false;
+        editorChanged();
+      });
+    }
+    await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
+    await f.render(f.first);
+    await expect.element(page.getByText("Second saved request")).toBeVisible();
+    await expect
+      .poll(
+        () => f.container.querySelector('[contenteditable="true"]')?.textContent
+      )
+      .toBe("Unsent draft");
+  }
+);
 
 it("copies the saved chat ID and workspace path and forks through the existing command", async () => {
   const workingDirectory = "/projects/fixture";

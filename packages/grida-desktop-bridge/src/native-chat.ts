@@ -1303,6 +1303,11 @@ export type NativeChatNotificationFocus = Readonly<{
 }>;
 
 /** Available for a native chat in the exact scope selected by Main. */
+export type NativeChatWindowState = {
+  poppedOut: boolean;
+  canReturn: boolean;
+};
+
 export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** This launch cannot provide native chat for an independently opened file. */
   readonly documentUnavailable?: true;
@@ -1460,6 +1465,11 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   load(sessionId: string): Promise<NativeChatAttachment>;
   /** Open a saved workspace chat from its current top-level attachment. */
   openWindow?(attachmentId: string): Promise<void>;
+  getWindowState?(): Promise<NativeChatWindowState>;
+  onWindowStateChange?(
+    listener: (state: NativeChatWindowState) => void
+  ): () => void;
+  returnToMainWindow?(): Promise<void>;
   /**
    * Open a new side chat of an attached chat. A chat can have several side
    * chats open; each is attached to this frame only.

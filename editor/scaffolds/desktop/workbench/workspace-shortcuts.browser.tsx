@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { TooltipProvider } from "@app/ui/components/tooltip";
+import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
 import { ComposerContent, ComposerProvider } from "@/kits/composer";
 import { welcome_message } from "@/lib/desktop/welcome-message";
 import { AgentPane } from "./agent-pane";
@@ -26,16 +27,25 @@ vi.mock("../shared/agent-library-attachment-picker", () => ({
 
 // Keep the document viewers out of this keyboard interaction fixture.
 vi.mock("./editor-pane", () => ({
-  EditorPane: () => <div>Workspace document</div>,
+  EditorPane: ({ titleBarLeading }: { titleBarLeading?: React.ReactNode }) => (
+    <div>
+      {titleBarLeading}
+      <div>Workspace document</div>
+    </div>
+  ),
   WorkspaceExplorerToggleButton: () => <div>File tree controls</div>,
 }));
 
 vi.mock("./agent-pane", () => ({
-  AgentPane: vi.fn<typeof AgentPane>(() => (
-    <ComposerProvider catalog={{ commands: [], mentions: [] }}>
-      <ComposerContent />
-    </ComposerProvider>
-  )),
+  AgentPane: vi.fn<typeof AgentPane>(({ showMainChat = true }) =>
+    showMainChat ? (
+      <ComposerProvider catalog={{ commands: [], mentions: [] }}>
+        <ComposerContent />
+      </ComposerProvider>
+    ) : (
+      <></>
+    )
+  ),
 }));
 
 it("lets the composer claim Bold before the workspace toggles the file tree", async () => {
@@ -81,6 +91,84 @@ it("lets the composer claim Bold before the workspace toggles the file tree", as
       await userEvent.keyboard(`{${bold}>}b{/${bold}}`);
     });
     await expect.element(tree).toBeVisible();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("unmounts the docked chat while popped out and recreates it on return", async () => {
+  const workspace = {
+    id: "workspace-pop-out",
+    root: "/fixture/workspace",
+    name: "Workspace chat",
+    opened_at: 0,
+    pinned: false,
+  };
+  const docked = { poppedOut: false, canReturn: false };
+  const initialState = Promise.withResolvers<typeof docked>();
+  let publish = (_state: typeof docked) => {};
+  useSearchParams.mockReturnValue(new URLSearchParams({ id: workspace.id }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("grida", {
+    protocol: DESKTOP_BRIDGE_PROTOCOL,
+    caps: { native: {} },
+    window: { set_document_edited: async () => {} },
+    workspaces: {},
+    nativeChat: {
+      getWindowState: () => initialState.promise,
+      onWindowStateChange: (listener: typeof publish) => {
+        publish = listener;
+        return () => {};
+      },
+    },
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <WorkspaceWorkbench workspace={workspace} />
+        </TooltipProvider>
+      );
+    });
+    const composer = container.querySelector<HTMLElement>(
+      "[data-composer-editor]"
+    )!;
+    const chat = composer.closest<HTMLElement>("[data-panel]")!;
+    const content = chat.parentElement!.lastElementChild!;
+    const dockedWidth = chat.getBoundingClientRect().width;
+    const separator = page.getByRole("separator", {
+      name: "Resize chat and document",
+    });
+    expect(dockedWidth).toBeGreaterThan(0);
+    await expect.element(separator).toBeVisible();
+
+    await act(async () => {
+      publish({ poppedOut: true, canReturn: false });
+      initialState.resolve(docked);
+    });
+    expect(chat.getBoundingClientRect().width).toBe(0);
+    expect(composer.isConnected).toBe(false);
+    expect(content.getBoundingClientRect().width).toBeCloseTo(
+      chat.parentElement!.getBoundingClientRect().width
+    );
+    await expect.element(separator).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Home" }))
+      .toBeVisible();
+
+    await act(async () => publish(docked));
+    expect(chat.getBoundingClientRect().width).toBeCloseTo(dockedWidth);
+    await expect.element(separator).toBeVisible();
+    const returned = container.querySelector<HTMLElement>(
+      "[data-composer-editor]"
+    );
+    expect(returned).not.toBeNull();
+    expect(returned).not.toBe(composer);
   } finally {
     await act(async () => root.unmount());
     container.remove();

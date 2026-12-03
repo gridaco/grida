@@ -2108,7 +2108,11 @@ export class NativeChatIpc {
   async openWindow(
     event: IpcMainInvokeEvent,
     open:
-      | ((workspaceId: string, target: NativeChatWindowTarget) => boolean)
+      | ((
+          workspaceId: string,
+          target: NativeChatWindowTarget,
+          current: () => boolean
+        ) => boolean | Promise<boolean>)
       | undefined,
     ...args: unknown[]
   ): Promise<void> {
@@ -2125,6 +2129,7 @@ export class NativeChatIpc {
 
     const { workspaceId, chat } = owner.active;
     const session = attachment.session;
+    const wasPresented = attachment.presented === true;
     const check = () => {
       this.revalidate(owner, attachment);
       if (this.deleting.has(session) || chat.ownsSession?.(session) === false)
@@ -2144,10 +2149,18 @@ export class NativeChatIpc {
         ? owner.active.profileId
         : this.profile(owner.sender, owner.frame, workspaceId)?.id;
     if (
-      !open(workspaceId, {
-        session,
-        ...(profileId && { profileId }),
-      })
+      !(await open(
+        workspaceId,
+        { session, ...(profileId && { profileId }) },
+        () => {
+          try {
+            check();
+            return !wasPresented || attachment.presented === true;
+          } catch {
+            return false;
+          }
+        }
+      ))
     )
       throw new Error("native_chat_window_unavailable");
   }

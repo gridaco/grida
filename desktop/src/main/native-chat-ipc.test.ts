@@ -1025,9 +1025,11 @@ describe("native chat IPC", () => {
     await expect(
       ipc.openWindow(first.event, open, opened.attachmentId)
     ).resolves.toBeUndefined();
-    expect(open).toHaveBeenCalledExactlyOnceWith(WORKSPACE, {
-      session: { id: opened.sessionId },
-    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      WORKSPACE,
+      { session: { id: opened.sessionId } },
+      expect.any(Function)
+    );
     chat.ownsSession = () => false;
     await expect(
       ipc.openWindow(first.event, open, opened.attachmentId)
@@ -4234,6 +4236,7 @@ describe("native chat IPC", () => {
       (key) =>
         (key.startsWith("NATIVE_CHAT_") || key.startsWith("WELCOME_CHAT_")) &&
         key !== "NATIVE_CHAT_UPDATE" &&
+        key !== "NATIVE_CHAT_WINDOW_STATE_CHANGED" &&
         key !== "NATIVE_CHAT_EDITOR_SURFACE_OPEN" &&
         key !== "NATIVE_CHAT_EDITOR_SVG_TEXT" &&
         key !== "NATIVE_CHAT_EDITOR_SVG_SELECTION"
@@ -5181,10 +5184,11 @@ describe("saved selection IPC", () => {
       (workspaceId: string, target: NativeChatWindowTarget) => boolean
     >(() => true);
     await ipc.openWindow(first.event, open, saved.attachmentId);
-    expect(open).toHaveBeenCalledExactlyOnceWith(WORKSPACE, {
-      session: { id: saved.sessionId },
-      profileId: profile,
-    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      WORKSPACE,
+      { session: { id: saved.sessionId }, profileId: profile },
+      expect.any(Function)
+    );
     expect(selections.read).toHaveBeenCalledExactlyOnceWith(
       WORKSPACE,
       saved.sessionId,
@@ -5214,6 +5218,29 @@ describe("saved selection IPC", () => {
     pending.resolve(state(saved.sessionId));
     await expect(opening).rejects.toThrow("native_chat_attachment_unavailable");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("withdraws a chat window launch when the source stops presenting its attachment during popup loading", async () => {
+    const { first, ipc } = setup();
+    const saved = await ipc.load(first.event, "saved-chat");
+    ipc.setPresented(first.event, saved.attachmentId, true);
+    const loading = Promise.withResolvers<void>();
+    const open = vi.fn<
+      (
+        id: string,
+        target: NativeChatWindowTarget,
+        current: () => boolean
+      ) => Promise<boolean>
+    >(async (_id, _target, current) => {
+      expect(current()).toBe(true);
+      await loading.promise;
+      return current();
+    });
+    const opening = ipc.openWindow(first.event, open, saved.attachmentId);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    ipc.setPresented(first.event, saved.attachmentId, false);
+    loading.resolve();
+    await expect(opening).rejects.toThrow("native_chat_window_unavailable");
   });
 
   function draftPromotion() {

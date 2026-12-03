@@ -1207,8 +1207,8 @@ app.on("ready", async () => {
     chat_catalog: createDesktopChatCatalog(native, profile.resourcesPath),
     open_restored_chat: (workspaceId, sessionId) =>
       focusNativeChat(workspaceId, { sessionId }, windowAdmission),
-    open_native_chat_window: (workspaceId, target) =>
-      openNativeChatWindow(workspaceId, target, chatNavigation),
+    open_native_chat_window: (workspaceId, target, event, current) =>
+      openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
     recent_files: recentFiles,

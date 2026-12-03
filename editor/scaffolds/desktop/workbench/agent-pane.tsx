@@ -37,6 +37,10 @@ export type AgentPaneProps = {
   persistenceScope?: string;
   /** Shows the native chat without the external-agent panel. */
   nativeOnly?: boolean;
+  /** Whether to mount the primary chat presentation owned by this pane. */
+  showMainChat?: boolean;
+  /** The workspace Processes panel uses the chat's live process controls. */
+  showBackgroundProcesses?: boolean;
   /** Artifact presentation supplied by the host. */
   surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
@@ -58,6 +62,8 @@ export function AgentPane({
   allowChatWindow,
   persistenceScope,
   nativeOnly,
+  showMainChat,
+  showBackgroundProcesses,
   surfaceHost,
   onProjectOnly,
   sideChatPlacement,
@@ -122,6 +128,8 @@ export function AgentPane({
             subagentPlacement={subagentPlacement}
             firstMessage={firstMessage}
             allowChatWindow={allowChatWindow}
+            showMainChat={showMainChat}
+            showBackgroundProcesses={showBackgroundProcesses}
             onProjectOnly={onProjectOnly}
             onProcessesChange={onProcessesChange}
           />

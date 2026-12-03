@@ -620,11 +620,17 @@ export function workspaceWindowPath({
 export function open_workspace_window({
   app,
   base_url: baseUrl,
+  defer_navigation = false,
   ...target
-}: WorkspaceWindowTarget & { app: App; base_url: string }) {
+}: WorkspaceWindowTarget & {
+  app: App;
+  base_url: string;
+  defer_navigation?: boolean;
+}) {
   return create_desktop_window({
     base_url: baseUrl,
-    urlPath: workspaceWindowPath(target),
+    urlPath: defer_navigation ? null : workspaceWindowPath(target),
+    show: !defer_navigation,
     ...(target.chat_window && { presentation: "compact", title: "Grida Chat" }),
     additionalArguments: buildDesktopArguments({ app }),
   });

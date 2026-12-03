@@ -11,11 +11,15 @@ import {
 } from "./native-agent-chat";
 import { NativeAgentProcess } from "./native-agent-process";
 import {
+  confirmNativeChatWindowPresentation,
   focusNativeChat,
   notifyNativeChat,
   openNativeChatWindow,
+  readNativeChatWindowState,
+  returnNativeChatToMainWindow,
   takeNativeNotificationFocus,
 } from "./agent-notifications";
+import { IPC_CHANNELS } from "../bridge/contract";
 
 const host = vi.hoisted(() => ({
   focus: vi.fn<() => void>(),
@@ -28,7 +32,16 @@ const host = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   app: { focus: host.focus },
-  BrowserWindow: { getAllWindows: host.windows },
+  BrowserWindow: {
+    getAllWindows: host.windows,
+    fromWebContents: (sender: unknown) =>
+      host
+        .windows()
+        .find(
+          (window) =>
+            (window as { webContents: unknown }).webContents === sender
+        ),
+  },
   Notification: class {
     static isSupported() {
       return true;
@@ -69,37 +82,47 @@ function navigation() {
 function workspaceWindow() {
   const href = `grida-app://desktop/desktop/workspace?id=${workspaceId}`;
   const send = vi.fn<(channel: string, payload: unknown) => void>();
-  const state = { url: href, loading: false, focused: false };
+  const state = { url: href, loading: false, focused: false, destroyed: false };
   const frame = {
     get url() {
       return state.url;
     },
-    isDestroyed: () => false,
+    isDestroyed: () => state.destroyed,
     detached: false,
     send,
   };
   const sender = Object.assign(new EventEmitter(), {
     getURL: () => state.url,
-    isDestroyed: () => false,
+    isDestroyed: () => state.destroyed,
     isLoadingMainFrame: () => state.loading,
     mainFrame: frame,
   });
-  const window = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false,
+  const events = new EventEmitter();
+  const close = vi.fn<() => void>(() => {
+    state.destroyed = true;
+    events.emit("closed");
+  });
+  const window = Object.assign(events, {
+    isDestroyed: () => state.destroyed,
     isFocused: () => state.focused,
     isMinimized: () => false,
     focus: vi.fn<() => void>(),
+    show: vi.fn<() => void>(),
+    close,
+    destroy: vi.fn<() => void>(() => close()),
     loadURL: vi
       .fn<(url: string) => Promise<void>>()
       .mockResolvedValue(undefined),
     webContents: sender,
   });
-  const take = (requestedFrame = frame) =>
-    takeNativeNotificationFocus({
+  const invoke = (requestedFrame = frame) =>
+    ({
       sender,
       senderFrame: requestedFrame,
-    } as unknown as IpcMainInvokeEvent);
-  return { href, send, state, frame, sender, window, take };
+    }) as unknown as IpcMainInvokeEvent;
+  const take = (requestedFrame = frame) =>
+    takeNativeNotificationFocus(invoke(requestedFrame));
+  return { href, send, state, frame, sender, window, take, invoke };
 }
 
 beforeEach(() => {
@@ -261,82 +284,295 @@ it("focuses an existing workspace and delivers the restored chat without a notif
   expect(host.shown).not.toHaveBeenCalled();
 });
 
-it("opens a separate workspace chat and reuses it while loading and after it is ready", () => {
-  const chatPresentation = vi.fn<() => boolean | undefined>(() => undefined);
-  const nav = { ...navigation(), chatPresentation };
-  const workspace = workspaceWindow();
+function detachedWindow() {
   const detached = workspaceWindow();
   detached.state.url = "";
-  detached.state.loading = true;
-  host.windows.mockReturnValue([workspace.window]);
+  detached.window.loadURL.mockImplementation(async (url) => {
+    detached.state.url = url;
+  });
   host.open.mockReturnValueOnce(detached.window);
-  const profileId = "b".repeat(64);
-  const first = { session: { id: "first-chat" }, profileId };
-  const second = { session: { id: "second-chat" }, profileId };
-  const firstPath = `/desktop/workspace?chat-window=1&id=${workspaceId}&session=first-chat`;
-  const secondPath = `/desktop/workspace?chat-window=1&id=${workspaceId}&session=second-chat`;
-  host.path.mockReturnValueOnce(secondPath).mockReturnValueOnce(firstPath);
+  host.path.mockImplementation((options) => {
+    const { session_id } = options as { session_id: string };
+    return `/desktop/workspace?chat-window=1&id=${workspaceId}&session=${session_id}`;
+  });
+  return detached;
+}
 
-  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
+const handoffStateChannel = IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE_CHANGED;
+const standalone = { poppedOut: false, canReturn: false };
+const originDetached = { ...standalone, poppedOut: true };
+const popupPaired = { ...standalone, canReturn: true };
+const firstChat = { session: { id: "first-chat" }, profileId: "b".repeat(64) };
+const secondChat = { session: { id: "second-chat" } };
+
+it("collapses the source only after the popup presents the requested chat and restores it on Return", async () => {
+  const workspace = workspaceWindow();
+  const detached = detachedWindow();
+  let presented: NativeChatSession | undefined;
+  const nav = {
+    ...navigation(),
+    chatPresentation: (sender: unknown, session: NativeChatSession) =>
+      sender === detached.sender && presented === session ? true : undefined,
+  };
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+  const load = Promise.withResolvers<void>();
+  detached.window.loadURL.mockImplementationOnce(async (url) => {
+    await load.promise;
+    detached.state.url = url;
+  });
+  const open = openNativeChatWindow(
+    workspaceId,
+    firstChat,
+    nav,
+    workspace.invoke()
+  );
+
+  await vi.waitFor(() =>
+    expect(detached.window.loadURL).toHaveBeenCalledOnce()
+  );
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  expect(workspace.send).not.toHaveBeenCalled();
+  load.resolve();
+  await expect(open).resolves.toBe(true);
+  expect(nav.register).toHaveBeenCalledExactlyOnceWith(detached.window);
   expect(host.open).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       workspace_id: workspaceId,
-      session_id: first.session.id,
-      profile_id: profileId,
+      session_id: firstChat.session.id,
+      profile_id: firstChat.profileId,
       chat_window: true,
     })
   );
-  expect(nav.register).toHaveBeenCalledExactlyOnceWith(detached.window);
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  presented = secondChat.session;
+  confirmNativeChatWindowPresentation(detached.invoke());
+  expect(workspace.send).not.toHaveBeenCalled();
+  presented = firstChat.session;
+  confirmNativeChatWindowPresentation(detached.invoke(workspace.frame));
+  expect(workspace.send).not.toHaveBeenCalled();
+  confirmNativeChatWindowPresentation(detached.invoke());
+  expect(workspace.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    originDetached
+  );
+  expect(detached.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    popupPaired
+  );
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  expect(readNativeChatWindowState(detached.invoke())).toEqual(popupPaired);
+  expect(() => returnNativeChatToMainWindow(workspace.invoke())).toThrow(
+    "native_chat_window_origin_unavailable"
+  );
+  expect(() =>
+    returnNativeChatToMainWindow(detached.invoke(workspace.frame))
+  ).toThrow("native_chat_window_origin_unavailable");
+  returnNativeChatToMainWindow(detached.invoke());
+  expect(detached.window.close).toHaveBeenCalledOnce();
+  expect(workspace.window.focus).toHaveBeenCalledOnce();
+  expect(workspace.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    standalone
+  );
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+});
+
+it("replaces a popup on retarget and reuses it for the chat it already presents", async () => {
+  const presented = new Map<unknown, NativeChatSession>();
+  const chatPresentation = (sender: unknown, session: NativeChatSession) =>
+    presented.get(sender) === session ? true : undefined;
+  const nav = { ...navigation(), chatPresentation };
+  const first = workspaceWindow();
+  const second = workspaceWindow();
+  const detached = detachedWindow();
+  const replacement = detachedWindow();
+  host.windows.mockReturnValue([
+    first.window,
+    second.window,
+    detached.window,
+    replacement.window,
+  ]);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, first.invoke())
+  ).resolves.toBe(true);
+  presented.set(detached.sender, firstChat.session);
+  confirmNativeChatWindowPresentation(detached.invoke());
+  await expect(
+    openNativeChatWindow(workspaceId, secondChat, nav, second.invoke())
+  ).resolves.toBe(true);
+  expect(detached.window.destroy).toHaveBeenCalledOnce();
+  expect(replacement.window.loadURL).toHaveBeenCalledExactlyOnceWith(
+    `${chatWindowUrl}&session=second-chat`
+  );
+  expect(first.send).toHaveBeenLastCalledWith(handoffStateChannel, standalone);
+  expect(readNativeChatWindowState(second.invoke())).toEqual(standalone);
+  presented.set(replacement.sender, secondChat.session);
+  confirmNativeChatWindowPresentation(replacement.invoke());
+  expect(second.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    originDetached
+  );
+  expect(readNativeChatWindowState(replacement.invoke())).toEqual(popupPaired);
+  await expect(
+    openNativeChatWindow(workspaceId, secondChat, nav, second.invoke())
+  ).resolves.toBe(true);
+  expect(host.open).toHaveBeenCalledTimes(2);
+  expect(replacement.window.loadURL).toHaveBeenCalledOnce();
+  replacement.window.close();
+  expect(second.send).toHaveBeenLastCalledWith(handoffStateChannel, standalone);
+  expect(second.window.loadURL).not.toHaveBeenCalled();
+});
+
+it("leaves the docked chat in place if the popup closes before presenting the chat", async () => {
+  const workspace = workspaceWindow();
+  const detached = detachedWindow();
+  const nav = { ...navigation(), chatPresentation: () => undefined };
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(true);
+  detached.window.close();
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  expect(workspace.send).not.toHaveBeenCalled();
+});
+
+it("replaces a popup that attached the requested chat without presenting it", async () => {
+  const workspace = workspaceWindow();
+  const detached = detachedWindow();
+  const replacement = detachedWindow();
+  const chatPresentation = vi.fn<() => boolean | undefined>(() => false);
+  const nav = { ...navigation(), chatPresentation };
+  host.windows.mockReturnValue([
+    workspace.window,
+    detached.window,
+    replacement.window,
+  ]);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(true);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(true);
+  expect(host.open).toHaveBeenCalledTimes(2);
+  expect(detached.window.destroy).toHaveBeenCalledOnce();
+  expect(replacement.window.loadURL).toHaveBeenCalledOnce();
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  chatPresentation.mockReturnValue(true);
+  confirmNativeChatWindowPresentation(replacement.invoke());
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  replacement.window.close();
+});
+
+it("keeps a popup usable without Return after its exact source leaves the workspace", async () => {
+  const nav = navigation();
+  const workspace = workspaceWindow();
+  const detached = detachedWindow();
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+  await expect(
+    openNativeChatWindow("ffffffffffffffff", firstChat, nav, workspace.invoke())
+  ).resolves.toBe(false);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(true);
+  workspace.state.url =
+    "grida-app://desktop/desktop/workspace?id=ffffffffffffffff";
+  workspace.sender.emit("did-navigate-in-page", {}, workspace.state.url, true);
+  expect(detached.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    standalone
+  );
+  expect(readNativeChatWindowState(detached.invoke())).toEqual(standalone);
+  expect(() => returnNativeChatToMainWindow(detached.invoke())).toThrow(
+    "native_chat_window_origin_unavailable"
+  );
+  expect(detached.window.close).not.toHaveBeenCalled();
   expect(workspace.window.focus).not.toHaveBeenCalled();
+  detached.window.close();
+});
 
-  expect(openNativeChatWindow(workspaceId, second, nav)).toBe(true);
-  expect(host.path).toHaveBeenLastCalledWith({
-    workspace_id: workspaceId,
-    session_id: second.session.id,
-    profile_id: profileId,
-    chat_window: true,
-  });
-  expect(detached.window.loadURL).toHaveBeenLastCalledWith(
-    `grida-app://desktop${secondPath}`
-  );
-  expect(detached.send).not.toHaveBeenCalled();
+it.each(["source selection changes", "replacement fails to load"])(
+  "preserves the original popup and handoff when the %s",
+  async (failure) => {
+    const nav = navigation();
+    const first = workspaceWindow();
+    const second = workspaceWindow();
+    const detached = detachedWindow();
+    const replacement = detachedWindow();
+    host.windows.mockReturnValue([
+      first.window,
+      second.window,
+      detached.window,
+      replacement.window,
+    ]);
+    await expect(
+      openNativeChatWindow(workspaceId, firstChat, nav, first.invoke())
+    ).resolves.toBe(true);
 
-  detached.state.url = chatWindowUrl;
-  detached.state.loading = false;
-  host.windows.mockReturnValue([detached.window]);
-  expect(
-    focusNativeChat(
+    let active = true;
+    const loading = Promise.withResolvers<void>();
+    replacement.window.loadURL.mockImplementationOnce(async (url) => {
+      await loading.promise;
+      replacement.state.url = url;
+    });
+    const opening = openNativeChatWindow(
       workspaceId,
-      { sessionId: "stale" },
+      secondChat,
       nav,
-      () => true,
-      () => true
-    )
-  ).toBe(true);
-  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
-  expect(detached.window.focus).toHaveBeenCalledTimes(3);
-  expect(detached.window.loadURL).toHaveBeenLastCalledWith(
-    `grida-app://desktop${firstPath}`
-  );
-  expect(detached.take()).toBeNull();
-  expect(detached.window.loadURL).toHaveBeenCalledTimes(2);
-  expect(host.open).toHaveBeenCalledOnce();
+      second.invoke(),
+      () => active
+    );
+    await vi.waitFor(() =>
+      expect(replacement.window.loadURL).toHaveBeenCalledOnce()
+    );
+    expect(replacement.window.show).not.toHaveBeenCalled();
+    expect(detached.window.loadURL).toHaveBeenCalledOnce();
+    expect(readNativeChatWindowState(detached.invoke())).toEqual(popupPaired);
 
-  chatPresentation.mockReturnValueOnce(true);
-  expect(openNativeChatWindow(workspaceId, first, nav)).toBe(true);
-  expect(detached.window.focus).toHaveBeenCalledTimes(4);
-  expect(chatPresentation).toHaveBeenLastCalledWith(
-    detached.sender,
-    first.session
-  );
-  expect(detached.window.loadURL).toHaveBeenCalledTimes(2);
+    if (failure === "replacement fails to load") {
+      loading.reject(new Error("load failed"));
+    } else {
+      active = false;
+      loading.resolve();
+    }
+    await expect(opening).resolves.toBe(false);
+    expect(replacement.window.destroy).toHaveBeenCalledOnce();
+    expect(replacement.window.show).not.toHaveBeenCalled();
+    expect(detached.window.destroy).not.toHaveBeenCalled();
+    expect(detached.state.url).toBe(`${chatWindowUrl}&session=first-chat`);
+    expect(first.send).toHaveBeenLastCalledWith(
+      handoffStateChannel,
+      originDetached
+    );
+    expect(second.send).not.toHaveBeenCalled();
+    expect(readNativeChatWindowState(detached.invoke())).toEqual(popupPaired);
+    returnNativeChatToMainWindow(detached.invoke());
+    expect(first.window.focus).toHaveBeenCalledOnce();
+    expect(second.window.focus).not.toHaveBeenCalled();
+  }
+);
 
-  detached.window.emit("closed");
-  const reopened = workspaceWindow();
-  host.open.mockReturnValueOnce(reopened.window);
-  expect(openNativeChatWindow(workspaceId, second, nav)).toBe(true);
-  expect(nav.register).toHaveBeenLastCalledWith(reopened.window);
-  reopened.window.emit("closed");
+it("keeps Chat visible in its source when opening fails and restores it if the popup renderer dies", async () => {
+  const nav = navigation();
+  const workspace = workspaceWindow();
+  let detached = detachedWindow();
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+  detached.window.loadURL.mockRejectedValueOnce(new Error("load failed"));
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(false);
+  expect(workspace.send).not.toHaveBeenCalled();
+
+  detached = detachedWindow();
+  host.windows.mockReturnValue([workspace.window, detached.window]);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(true);
+  detached.sender.emit("render-process-gone");
+  expect(workspace.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    standalone
+  );
+  detached.window.close();
 });
 
 it("restores the Workbench when a detached chat is open in the same workspace", () => {
@@ -376,44 +612,68 @@ it("routes a completion to the detached window showing its chat", async () => {
   expect(detached.take()).toEqual({ sessionId: event.sessionId });
 });
 
-it("shows the actual question on a background side tab and routes only to its owning frame", () => {
-  const owner = workspaceWindow();
-  const other = workspaceWindow();
-  owner.state.focused = true;
-  host.windows.mockReturnValue([other.window, owner.window]);
-  let presented: boolean | undefined = true;
-  const session = { id: "side/session" };
-  const question: NativeChatLifecycle = {
-    kind: "question_asked",
-    sessionId: session.id,
-    turnId: "turn",
-    session,
-    side: true,
-    waitId: "w",
-    title: "Poster",
-    question: "Which paper size?",
-  };
-  const nav = {
-    ...navigation(),
-    chatPresentation: (sender: unknown, source: unknown) =>
-      sender === owner.sender && source === session ? presented : undefined,
-  };
-  notifyNativeChat(workspaceId, question, nav, () => true);
-  expect(host.shown).not.toHaveBeenCalled();
-  presented = false;
-  notifyNativeChat(workspaceId, question, nav, () => true);
-  expect(host.shown).toHaveBeenCalledExactlyOnceWith({
-    title: "Poster",
-    body: "Which paper size?",
-  });
-  host.click!();
-  expect(owner.take()).toEqual({ sessionId: session.id, side: true });
-  expect(other.take()).toBeNull();
-  presented = undefined;
-  host.click!();
-  expect(owner.take()).toBeNull();
-  expect(host.open).not.toHaveBeenCalled();
-});
+it.each(["docked", "popped out"])(
+  "notifies for a hidden side tab and focuses its owner with the main chat %s",
+  async (chat) => {
+    const owner = workspaceWindow();
+    const other = workspaceWindow();
+    const poppedOut = chat === "popped out";
+    const popup = poppedOut ? detachedWindow() : workspaceWindow();
+    owner.state.focused = true;
+    host.windows.mockReturnValue([
+      other.window,
+      owner.window,
+      ...(poppedOut ? [popup.window] : []),
+    ]);
+    let presented: boolean | undefined = true;
+    const session = { id: "side/session" };
+    const question: NativeChatLifecycle = {
+      kind: "question_asked",
+      sessionId: session.id,
+      turnId: "turn",
+      session,
+      side: true,
+      waitId: "w",
+      title: "Poster",
+      question: "Which paper size?",
+    };
+    const nav = {
+      ...navigation(),
+      chatPresentation: (sender: unknown, source: unknown) => {
+        if (sender === popup.sender && source === firstChat.session)
+          return true;
+        if (sender === owner.sender && source === session) return presented;
+      },
+    };
+    const opened = poppedOut
+      ? await openNativeChatWindow(workspaceId, firstChat, nav, owner.invoke())
+      : false;
+    const expectedOrigin = poppedOut ? originDetached : standalone;
+    expect(opened).toBe(poppedOut);
+    expect(readNativeChatWindowState(owner.invoke())).toEqual(expectedOrigin);
+
+    await notifyNativeChat(workspaceId, question, nav, () => true);
+    expect(host.shown).not.toHaveBeenCalled();
+    presented = false;
+    await notifyNativeChat(workspaceId, question, nav, () => true);
+    expect(host.shown).toHaveBeenCalledExactlyOnceWith({
+      title: "Poster",
+      body: "Which paper size?",
+    });
+    host.click!();
+    expect(owner.take()).toEqual({ sessionId: session.id, side: true });
+    expect(other.take()).toBeNull();
+    expect(readNativeChatWindowState(owner.invoke())).toEqual(expectedOrigin);
+    expect(readNativeChatWindowState(popup.invoke())).toEqual(
+      poppedOut ? popupPaired : standalone
+    );
+    popup.window.close();
+    presented = undefined;
+    host.click!();
+    expect(owner.take()).toBeNull();
+    expect(host.open).toHaveBeenCalledTimes(poppedOut ? 1 : 0);
+  }
+);
 
 it("opens the exact saved chat on notification click and withdraws a retired click", () => {
   const nav = navigation();

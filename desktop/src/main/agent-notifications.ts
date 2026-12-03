@@ -27,7 +27,10 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import type { NativeChatNotificationFocus } from "@grida/desktop-bridge";
+import type {
+  NativeChatNotificationFocus,
+  NativeChatWindowState,
+} from "@grida/desktop-bridge";
 import { agent_notifications } from "./agent-notifications-policy";
 import { IPC_CHANNELS } from "../bridge/contract";
 import { isNativeChatWindowUrl } from "../bridge/native-chat-window";
@@ -49,6 +52,19 @@ type PendingFocus = Readonly<{
 }>;
 const pendingFocus = new WeakMap<WebContents, PendingFocus>();
 const chatWindows = new Map<string, BrowserWindow>();
+const openingChatWindows = new Map<string, Promise<boolean>>();
+const preparingChatWindows = new WeakSet<BrowserWindow>();
+
+type ChatWindowHandoff = {
+  origin: BrowserWindow;
+  popup: BrowserWindow;
+  presented: boolean;
+  current: () => boolean;
+  release: () => void;
+  confirmPresentation: () => void;
+};
+const byOrigin = new WeakMap<BrowserWindow, ChatWindowHandoff>();
+const byPopup = new WeakMap<BrowserWindow, ChatWindowHandoff>();
 
 function workspaceFor(raw: string): string | undefined {
   const url = URL.parse(raw);
@@ -64,6 +80,10 @@ function workspaceFor(raw: string): string | undefined {
 function ordinaryWorkspace(window: BrowserWindow): boolean {
   const url = URL.parse(window.webContents.getURL());
   return !!url && !isNativeChatWindowUrl(url);
+}
+
+function hasVisibleChat(window: BrowserWindow): boolean {
+  return !windowState(window).poppedOut;
 }
 
 function presentsChatWindow(
@@ -161,6 +181,7 @@ function resolveWorkspaceWindow(
     BrowserWindow.getAllWindows().find((window) => {
       return (
         !window.isDestroyed() &&
+        !preparingChatWindows.has(window) &&
         navigation.admits(window) &&
         workspaceFor(window.webContents.getURL()) === workspaceId &&
         matches(window)
@@ -180,54 +201,240 @@ type AgentNotificationNavigation = {
   ) => boolean | undefined;
 };
 
+function requestWindow(event: IpcMainInvokeEvent) {
+  const { sender, senderFrame } = event;
+  if (!senderFrame || senderFrame !== liveMainFrame(sender)) return;
+  const window = BrowserWindow.fromWebContents(sender);
+  if (window?.webContents === sender) return window;
+}
+
+function windowState(window: BrowserWindow): NativeChatWindowState {
+  const handoff = byOrigin.get(window);
+  return {
+    poppedOut: handoff?.presented === true && handoff.current(),
+    canReturn: byPopup.get(window)?.current() === true,
+  };
+}
+
+function publishWindowState(window: BrowserWindow) {
+  if (window.isDestroyed()) return;
+  const frame = liveMainFrame(window.webContents);
+  if (!frame || !workspaceFor(frame.url)) return;
+  try {
+    frame.send(
+      IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE_CHANGED,
+      windowState(window)
+    );
+  } catch {
+    // The popup or its source may navigate before the event arrives.
+  }
+}
+
+export function readNativeChatWindowState(event: IpcMainInvokeEvent) {
+  const window = requestWindow(event);
+  return window ? windowState(window) : { poppedOut: false, canReturn: false };
+}
+
+export function confirmNativeChatWindowPresentation(event: IpcMainInvokeEvent) {
+  const popup = requestWindow(event);
+  if (popup) byPopup.get(popup)?.confirmPresentation();
+}
+
+export function returnNativeChatToMainWindow(event: IpcMainInvokeEvent): void {
+  const popup = requestWindow(event);
+  const handoff = popup && byPopup.get(popup);
+  const url = URL.parse(event.senderFrame?.url ?? "");
+  if (!popup || !handoff?.current() || !url || !isNativeChatWindowUrl(url))
+    throw new Error("native_chat_window_origin_unavailable");
+  popup.once("closed", () => {
+    if (!handoff.current()) return;
+    app.focus({ steal: true });
+    if (handoff.origin.isMinimized()) handoff.origin.restore();
+    handoff.origin.focus();
+  });
+  popup.close();
+}
+
 /** Open one separate chat window for the admitted workspace. */
-export function openNativeChatWindow(
+export async function openNativeChatWindow(
   workspaceId: string,
   intent: NativeChatWindowTarget,
-  navigation: AgentNotificationNavigation
-): boolean {
-  if (!navigation.can_open()) return false;
-  app.focus({ steal: true });
-  const target = {
-    workspace_id: workspaceId,
-    session_id: intent.session.id,
-    profile_id: intent.profileId,
-    chat_window: true,
+  navigation: AgentNotificationNavigation,
+  event: IpcMainInvokeEvent,
+  attachmentCurrent: () => boolean = () => true
+): Promise<boolean> {
+  const origin = requestWindow(event);
+  const { sender, senderFrame } = event;
+  const originUrl = URL.parse(senderFrame?.url ?? "");
+  if (!origin || !senderFrame || !originUrl || isNativeChatWindowUrl(originUrl))
+    return false;
+  const sameScope = (raw: string) => {
+    const url = URL.parse(raw);
+    return (
+      !!url && workspaceFor(raw) === workspaceId && !isNativeChatWindowUrl(url)
+    );
   };
-  const existing = chatWindows.get(workspaceId);
-  if (
-    existing &&
-    !existing.isDestroyed() &&
-    navigation.admits(existing) &&
-    (presentsChatWindow(existing, workspaceId) ||
-      (!existing.webContents.getURL() &&
-        existing.webContents.isLoadingMainFrame()))
-  ) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
-    pendingFocus.get(existing.webContents)?.release();
-    if (
-      navigation.chatPresentation?.(existing.webContents, intent.session) ===
-      undefined
-    )
-      void existing
-        .loadURL(`${BUNDLED_RENDERER_BASE_URL}${workspaceWindowPath(target)}`)
-        .catch(() => {});
-    return true;
-  }
+  let openingSourceIsCurrent = true;
+  const current = () =>
+    openingSourceIsCurrent &&
+    navigation.can_open() &&
+    !origin.isDestroyed() &&
+    navigation.admits(origin) &&
+    senderFrame === liveMainFrame(sender) &&
+    sameScope(senderFrame.url);
+  if (!current()) return false;
+  const stopWatchingOpening = ipc_sender.watchNavigation(
+    sender,
+    () => (openingSourceIsCurrent = false),
+    sameScope
+  );
 
-  const window = open_workspace_window({
-    app,
-    base_url: BUNDLED_RENDERER_BASE_URL,
-    ...target,
-  });
-  if (!navigation.register(window)) return false;
-  chatWindows.set(workspaceId, window);
-  window.once("closed", () => {
-    if (chatWindows.get(workspaceId) === window)
-      chatWindows.delete(workspaceId);
-  });
-  return true;
+  const previous = openingChatWindows.get(workspaceId) ?? Promise.resolve();
+  const opening: Promise<boolean> = previous
+    .catch(() => {})
+    .then(async () => {
+      if (!current() || !attachmentCurrent()) return false;
+      const target = {
+        workspace_id: workspaceId,
+        session_id: intent.session.id,
+        profile_id: intent.profileId,
+        chat_window: true,
+      };
+      const existing = chatWindows.get(workspaceId);
+      const reused =
+        existing &&
+        !existing.isDestroyed() &&
+        navigation.admits(existing) &&
+        presentsChatWindow(existing, workspaceId) &&
+        navigation.chatPresentation?.(existing.webContents, intent.session) ===
+          true;
+      const popup = reused
+        ? existing
+        : open_workspace_window({
+            app,
+            base_url: BUNDLED_RENDERER_BASE_URL,
+            defer_navigation: true,
+            ...target,
+          });
+      if (!reused) {
+        // Prepare a replacement without navigating the live Chat window.
+        preparingChatWindows.add(popup);
+        try {
+          if (!navigation.register(popup)) return false;
+          await popup.loadURL(
+            `${BUNDLED_RENDERER_BASE_URL}${workspaceWindowPath(target)}`
+          );
+          if (
+            !current() ||
+            !attachmentCurrent() ||
+            popup.isDestroyed() ||
+            !navigation.admits(popup) ||
+            !presentsChatWindow(popup, workspaceId)
+          )
+            return false;
+          chatWindows.set(workspaceId, popup);
+        } catch {
+          return false;
+        } finally {
+          preparingChatWindows.delete(popup);
+          if (chatWindows.get(workspaceId) !== popup && !popup.isDestroyed())
+            popup.destroy();
+        }
+        popup.once("closed", () => {
+          if (chatWindows.get(workspaceId) === popup)
+            chatWindows.delete(workspaceId);
+          byPopup.get(popup)?.release();
+        });
+        if (
+          existing &&
+          !existing.isDestroyed() &&
+          navigation.admits(existing) &&
+          presentsChatWindow(existing, workspaceId)
+        )
+          existing.destroy();
+      }
+      pendingFocus.get(popup.webContents)?.release();
+      if (byPopup.get(popup)?.origin !== origin) {
+        byOrigin.get(origin)?.release();
+        byPopup.get(popup)?.release();
+        const contents = popup.webContents;
+        const release = () => {
+          stopWatchingOrigin();
+          contents.off("render-process-gone", release);
+          contents.off("did-start-navigation", popupNavigating);
+          if (byOrigin.get(origin) === handoff) byOrigin.delete(origin);
+          if (byPopup.get(popup) === handoff) byPopup.delete(popup);
+          if (handoff.presented && current()) publishWindowState(origin);
+          if (!popup.isDestroyed() && navigation.admits(popup))
+            publishWindowState(popup);
+        };
+        const popupNavigating = ({
+          isMainFrame,
+          url,
+        }: {
+          isMainFrame: boolean;
+          url: string;
+        }) => {
+          if (!isMainFrame) return;
+          const parsed = URL.parse(url);
+          if (
+            !parsed ||
+            !isNativeChatWindowUrl(parsed) ||
+            workspaceFor(url) !== workspaceId
+          )
+            release();
+        };
+        const stopWatchingOrigin = ipc_sender.watchNavigation(
+          sender,
+          release,
+          sameScope
+        );
+        const handoff: ChatWindowHandoff = {
+          origin,
+          popup,
+          current,
+          release,
+          presented: false,
+          confirmPresentation: () => {
+            if (
+              handoff.presented ||
+              !current() ||
+              !attachmentCurrent() ||
+              popup.isDestroyed() ||
+              !navigation.admits(popup) ||
+              !presentsChatWindow(popup, workspaceId)
+            )
+              return;
+            if (
+              navigation.chatPresentation &&
+              navigation.chatPresentation(contents, intent.session) !== true
+            )
+              return;
+            handoff.presented = true;
+            publishWindowState(origin);
+          },
+        };
+        byOrigin.set(origin, handoff);
+        byPopup.set(popup, handoff);
+        contents.once("render-process-gone", release);
+        contents.on("did-start-navigation", popupNavigating);
+        handoff.confirmPresentation();
+      }
+      publishWindowState(popup);
+      app.focus({ steal: true });
+      if (popup.isMinimized()) popup.restore();
+      popup.show();
+      popup.focus();
+      return true;
+    });
+  openingChatWindows.set(workspaceId, opening);
+  try {
+    return await opening;
+  } finally {
+    stopWatchingOpening();
+    if (openingChatWindows.get(workspaceId) === opening)
+      openingChatWindows.delete(workspaceId);
+  }
 }
 
 /**
@@ -277,6 +484,12 @@ export function focusNativeChat(
   }
   if (!current()) return false;
   const target =
+    (owning &&
+      resolveWorkspaceWindow(
+        workspaceId,
+        navigation,
+        (window) => hasVisibleChat(window) && owning(window)
+      )) ??
     (owning && resolveWorkspaceWindow(workspaceId, navigation, owning)) ??
     (intent.side
       ? null
@@ -294,6 +507,7 @@ export function focusNativeChat(
       workspaceFor(target.webContents.getURL()) === workspaceId &&
       (!intent.side || owning?.(target) === true);
     if (!admitted() || !current()) return false;
+    if (!intent.side) byOrigin.get(target)?.release();
     stageFocus(
       target.webContents,
       workspaceId,
@@ -353,9 +567,9 @@ function shouldNotifyInBackground(
   if (event.kind === "question_asked" || event.kind === "settled") {
     const presentation = (window: BrowserWindow) =>
       navigation.chatPresentation?.(window.webContents, event.session);
+    const sideQuestion = event.kind === "question_asked" && event.side;
     if (
-      event.kind === "question_asked" &&
-      event.side &&
+      sideQuestion &&
       !resolveWorkspaceWindow(
         workspaceId,
         navigation,
@@ -366,10 +580,17 @@ function shouldNotifyInBackground(
     return !resolveWorkspaceWindow(
       workspaceId,
       navigation,
-      (w) => w.isFocused() && presentation(w) === true
+      (w) =>
+        w.isFocused() &&
+        (sideQuestion || hasVisibleChat(w)) &&
+        presentation(w) === true
     );
   }
-  return !resolveWorkspaceWindow(workspaceId, navigation, (w) => w.isFocused());
+  return !resolveWorkspaceWindow(
+    workspaceId,
+    navigation,
+    (w) => w.isFocused() && hasVisibleChat(w)
+  );
 }
 
 function showNotification(

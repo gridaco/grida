@@ -82,7 +82,12 @@ import type { NativeDocumentFiles } from "./native-document-files";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import { NativeExternalRunIpc } from "./native-external-run-ipc";
 import type { NativeExternalRuns } from "./native-external-runs";
-import { takeNativeNotificationFocus } from "./agent-notifications";
+import {
+  confirmNativeChatWindowPresentation,
+  readNativeChatWindowState,
+  returnNativeChatToMainWindow,
+  takeNativeNotificationFocus,
+} from "./agent-notifications";
 import { NativeArchiveIpc } from "./native-archive-ipc";
 import { confirmChatDeletion } from "./chat-deletion-dialog";
 import { listDesktopChats, DesktopChatCatalogIpc } from "./chat-catalog-ipc";
@@ -114,8 +119,10 @@ type RegisterIpcHandlersOptions = {
   open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
   open_native_chat_window?: (
     workspaceId: string,
-    target: NativeChatWindowTarget
-  ) => boolean;
+    target: NativeChatWindowTarget,
+    event: IpcMainInvokeEvent,
+    current: () => boolean
+  ) => Promise<boolean>;
   global_hooks?: NativeAgentHooks;
   personalization?: DesktopPersonalization;
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
@@ -946,8 +953,29 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(IPC_CHANNELS.NATIVE_CHAT_LOAD, (event, id: string) =>
     nativeChat.load(event, id)
   );
-  guarded(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, (event, ...args: unknown[]) =>
-    nativeChat.openWindow(event, options.open_native_chat_window, ...args)
+  guarded(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, (event, ...args: unknown[]) => {
+    const open = options.open_native_chat_window;
+    return nativeChat.openWindow(
+      event,
+      open &&
+        ((workspaceId, target, current) =>
+          open(workspaceId, target, event, current)),
+      ...args
+    );
+  });
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE,
+    (event, ...args: unknown[]) => {
+      if (args.length) throw new Error("native_chat_window_request_invalid");
+      return readNativeChatWindowState(event);
+    }
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW,
+    (event, ...args: unknown[]) => {
+      if (args.length) throw new Error("native_chat_window_request_invalid");
+      return returnNativeChatToMainWindow(event);
+    }
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_CONTROL_SUBAGENT_CHILD,
@@ -1171,8 +1199,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_SET_PRESENTED,
-    (event, id: string, visible: unknown) =>
-      nativeChat.setPresented(event, id, visible)
+    (event, id: string, visible: unknown) => {
+      nativeChat.setPresented(event, id, visible);
+      if (visible === true) confirmNativeChatWindowPresentation(event);
+    }
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_PREDICT_PROMPT,

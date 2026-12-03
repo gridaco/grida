@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Workspace } from "@/lib/desktop/bridge";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
+import { ReturnChatToMainWindowButton } from "@/scaffolds/desktop/workbench/native-chat-controls";
 import {
   SideChatInlinePlacement,
   SideChatInlineRegion,
@@ -48,6 +49,7 @@ export default function NativeChatWindow({
         <h1 className="truncate font-medium text-foreground">
           {workspace.name}
         </h1>
+        <ReturnChatToMainWindowButton />
       </TitleBar>
       <AgentPane
         className="min-h-0 flex-1"

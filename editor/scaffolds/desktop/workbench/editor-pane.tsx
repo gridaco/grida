@@ -107,8 +107,10 @@ export type EditorPaneProps = {
   treeVisible: boolean;
   onToggleTree: () => void;
   hasBottomPane?: boolean;
+  edgeToEdge?: boolean;
   utilitiesVisible?: boolean;
   onToggleUtilities?: () => void;
+  titleBarLeading?: ReactNode;
   className?: string;
   onSaved?: () => void;
   /** Called after a tab's "Move to Trash" succeeds (drops the tab +
@@ -136,8 +138,10 @@ export function EditorPane({
   treeVisible,
   onToggleTree,
   hasBottomPane = false,
+  edgeToEdge = false,
   utilitiesVisible = false,
   onToggleUtilities,
+  titleBarLeading,
   className,
   onSaved,
   onFileTrashed,
@@ -334,6 +338,7 @@ export function EditorPane({
         onToggleTree={onToggleTree}
         utilitiesVisible={utilitiesVisible}
         onToggleUtilities={onToggleUtilities}
+        leading={titleBarLeading}
         onFileTrashed={onFileTrashed}
       />
       <div className="min-h-0 flex-1">
@@ -342,14 +347,19 @@ export function EditorPane({
              surface remains clipped so only its shadow escapes. */
           <div
             className={cn(
-              "h-full min-h-0 pr-3",
-              hasBottomPane ? "pb-1.5" : "pb-3",
+              "h-full min-h-0",
+              !edgeToEdge && (hasBottomPane ? "pr-3 pb-1.5" : "pr-3 pb-3"),
               !showContent && "invisible"
             )}
           >
             <div
               tabIndex={-1}
-              className="grida-content-frame relative h-full overflow-hidden border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]"
+              data-edge-to-edge={edgeToEdge ? "" : undefined}
+              className={cn(
+                "grida-content-frame relative h-full overflow-hidden border-border bg-background",
+                !edgeToEdge &&
+                  "shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]"
+              )}
             >
               {showStart && (
                 <StartTabContent
@@ -448,6 +458,7 @@ export function EditorTitleBar({
   onToggleTree,
   utilitiesVisible,
   onToggleUtilities,
+  leading,
   onFileTrashed,
 }: {
   workspace: Workspace;
@@ -467,6 +478,7 @@ export function EditorTitleBar({
   onToggleTree?: () => void;
   utilitiesVisible: boolean;
   onToggleUtilities?: () => void;
+  leading?: ReactNode;
   onFileTrashed?: (relPath: string) => void;
 }) {
   const onlyQuickStart =
@@ -561,6 +573,7 @@ export function EditorTitleBar({
           : DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
       }}
     >
+      {leading}
       <DndContext
         sensors={[pointerSensor]}
         collisionDetection={closestCenter}

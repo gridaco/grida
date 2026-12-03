@@ -98,10 +98,12 @@ import { NativeChatHeader } from "./native-chat-controls";
 import { attachedChatActivity } from "@/lib/agent-chat/native-chat-activity";
 import { ChatActivityIndicators } from "./chat-activity-indicators";
 import layout from "./native-chat-layout.module.css";
+import { ChatControllerDemand } from "./chat-controller-demand";
 
 const NO_COMMANDS: ComposerCatalog["commands"] = [];
 const MAX_DRAFT_BYTES = 512 * 1024;
 const readNoActivity = () => null;
+const readNoEditorSurfaces = () => false;
 const subscribeNoActivity = () => () => {};
 const readNoEditorSelection = () => undefined;
 const selectionMemory = {
@@ -132,6 +134,8 @@ export type NativeFirstMessage = Readonly<{
 
 type NativeChatPresentation = {
   subagentPlacement?: SubagentPlacement;
+  showMainChat?: boolean;
+  showBackgroundProcesses?: boolean;
   allowChatWindow?: boolean;
   draftScope?: string;
   onInitialSessionOpened?: () => void;
@@ -169,6 +173,8 @@ export function NativeAgentPaneGate({
   sideChatPlacement,
   firstMessage,
   allowChatWindow,
+  showMainChat = true,
+  showBackgroundProcesses = false,
   onProjectOnly,
   onProcessesChange,
   subagentPlacement,
@@ -185,6 +191,38 @@ export function NativeAgentPaneGate({
   firstMessage?: NativeFirstMessage;
   onProjectOnly?: () => void;
 } & NativeChatPresentation) {
+  const watchEditorSurfaces = useCallback(
+    (listener: () => void) =>
+      editorSurfaces?.subscribeToEditorSurfaces(listener) ??
+      subscribeNoActivity(),
+    [editorSurfaces]
+  );
+  const hasOpenEditorSurfaces = useSyncExternalStore(
+    watchEditorSurfaces,
+    () => (editorSurfaces?.readEditorSurfaces().open.length ?? 0) > 0,
+    readNoEditorSurfaces
+  );
+  const hostNeedsChat =
+    showMainChat || hasOpenEditorSurfaces || showBackgroundProcesses;
+  const [demand] = useState(() => new ChatControllerDemand(hostNeedsChat));
+  useLayoutEffect(
+    () => demand.setHostDemand(hostNeedsChat),
+    [demand, hostNeedsChat]
+  );
+  const needsController = useSyncExternalStore(
+    demand.subscribe,
+    demand.read,
+    demand.read
+  );
+  const [releasedLaunch, setReleasedLaunch] = useState<string | null>(null);
+  // A returning pane resumes the selection rather than replaying its launch URL.
+  useLayoutEffect(() => {
+    if (!needsController) setReleasedLaunch(initialSession);
+  }, [needsController, initialSession]);
+  const restoreSelection =
+    initialSession !== null && releasedLaunch === initialSession;
+  const launchSession = restoreSelection ? null : initialSession;
+  const launchProfile = restoreSelection ? undefined : initialProfileId;
   const [attempt, setAttempt] = useState(0);
   const [selection, setSelection] = useState<{
     bridge: DesktopNativeChat;
@@ -194,13 +232,17 @@ export function NativeAgentPaneGate({
     recovered?: NativeChatProfileSelection;
   }>();
   useEffect(() => {
+    if (!needsController) {
+      setSelection(undefined);
+      return;
+    }
     // Start with the connection chosen for the first message or saved chat
     // before falling back to the workspace's remembered model.
     const message = firstMessage?.waiting() ? firstMessage : undefined;
     const memoryKey = selectionKey && `grida.nativeChat.${selectionKey}`;
     const profileId = message
       ? message.profileId
-      : (initialProfileId ??
+      : (launchProfile ??
         NativeChatController.rememberedProfile(selectionMemory, memoryKey));
     return NativeChatController.watchReadiness(
       bridge,
@@ -218,7 +260,7 @@ export function NativeAgentPaneGate({
         : {
             memory: selectionMemory,
             key: memoryKey,
-            initialSession,
+            initialSession: launchSession,
           },
       workspaceId ? "workspace" : "file"
     );
@@ -227,8 +269,9 @@ export function NativeAgentPaneGate({
     attempt,
     selectionKey,
     firstMessage,
-    initialProfileId,
-    initialSession,
+    needsController,
+    launchProfile,
+    launchSession,
     workspaceId,
   ]);
   const readiness =
@@ -252,9 +295,12 @@ export function NativeAgentPaneGate({
   const unavailable =
     !starting && readiness !== "native-ready" && !connectionRequired;
   useEffect(() => {
-    if (unavailable || connectionRequired) onProjectOnly?.();
-  }, [unavailable, connectionRequired, onProjectOnly]);
+    if (needsController && (unavailable || connectionRequired))
+      onProjectOnly?.();
+  }, [needsController, unavailable, connectionRequired, onProjectOnly]);
+  if (!needsController) return null;
   if (unavailable) {
+    if (!showMainChat) return null;
     const pending = firstMessage?.peek?.();
     return (
       <div className="flex flex-col gap-2 px-3 py-2 text-xs">
@@ -320,8 +366,8 @@ export function NativeAgentPaneGate({
       workspaceId={workspaceId}
       workingDirectory={workingDirectory}
       projectFolderId={projectFolderId}
-      initialSession={initialSession}
-      initialProfileId={initialProfileId}
+      initialSession={launchSession}
+      initialProfileId={launchProfile}
       onInitialSessionOpened={onInitialSessionOpened}
       startupProfileId={
         readiness === "native-ready"
@@ -332,6 +378,8 @@ export function NativeAgentPaneGate({
       sideChatPlacement={sideChatPlacement}
       firstMessage={firstMessage}
       allowChatWindow={allowChatWindow}
+      showMainChat={showMainChat}
+      attachmentDemand={demand}
       onProcessesChange={onProcessesChange}
       subagentPlacement={subagentPlacement}
     />
@@ -387,6 +435,8 @@ export function NativeAgentPane({
   sideChatPlacement,
   firstMessage,
   allowChatWindow,
+  showMainChat = true,
+  attachmentDemand,
   onProcessesChange,
   subagentPlacement,
 }: {
@@ -412,6 +462,8 @@ export function NativeAgentPane({
   sideChatPlacement: SideChatPlacement;
   /** Sent once as a new chat's first turn; see {@link NativeAgentPaneGate}. */
   firstMessage?: NativeFirstMessage;
+  /** Lets window-owned dependents retain the controller independently of its view. */
+  attachmentDemand?: ChatControllerDemand;
 } & NativeChatPresentation) {
   const connectionRequired = !!recovery;
   const controller = useMemo(() => {
@@ -474,6 +526,14 @@ export function NativeAgentPane({
     };
   }, [controller, onProcessesChange, starting, connectionRequired]);
   const draft = useRef<NativeChatComposer>(null);
+  useLayoutEffect(
+    () =>
+      attachmentDemand?.track(
+        controller.subscribe,
+        () => controller.read().sideChats.length > 0
+      ),
+    [attachmentDemand, controller]
+  );
   // Side chats show wherever the host places them.
   useEffect(
     () =>
@@ -544,8 +604,19 @@ export function NativeAgentPane({
   ]);
   useEffect(() => {
     if (!subagentPlacement || starting || connectionRequired) return;
-    return SubagentPlacement.connect(controller, subagentPlacement);
-  }, [controller, subagentPlacement, starting, connectionRequired]);
+    return SubagentPlacement.connect(
+      controller,
+      subagentPlacement,
+      attachmentDemand?.retain
+    );
+  }, [
+    attachmentDemand,
+    controller,
+    subagentPlacement,
+    starting,
+    connectionRequired,
+  ]);
+  if (!showMainChat) return null;
   return (
     <NativeChatPane
       controller={controller}

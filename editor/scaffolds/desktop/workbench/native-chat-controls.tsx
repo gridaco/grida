@@ -29,6 +29,7 @@ import {
   GitForkIcon,
   HashIcon,
   ListIcon,
+  PanelLeftOpenIcon,
   PencilIcon,
   PlusIcon,
   SparklesIcon,
@@ -89,6 +90,41 @@ import {
   type NativeChatView,
 } from "@/lib/agent-chat/native-chat-controller";
 import layout from "./native-chat-layout.module.css";
+import { useNativeChatWindowState } from "./use-native-chat-window-state";
+
+export function ReturnChatToMainWindowButton() {
+  const returnToMainWindow = useDesktopBridge()?.nativeChat?.returnToMainWindow;
+  const { canReturn } = useNativeChatWindowState();
+  const [returning, setReturning] = useState(false);
+  if (!canReturn || !returnToMainWindow) return null;
+
+  async function returnChat() {
+    if (!returnToMainWindow || returning) return;
+    setReturning(true);
+    try {
+      await returnToMainWindow();
+    } catch {
+      toast.error("Couldn't return chat to the main window.");
+    } finally {
+      setReturning(false);
+    }
+  }
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      className="desktop-no-drag ms-auto"
+      disabled={returning}
+      aria-label="Return to main window"
+      title="Return to main window"
+      onClick={() => void returnChat()}
+    >
+      <PanelLeftOpenIcon aria-hidden className="size-3.5" />
+    </Button>
+  );
+}
 
 export function NativeChatHeader({
   controller,
@@ -146,7 +182,6 @@ export function NativeChatHeader({
     const attachmentId = controller.presentedAttachmentId;
     if (
       !onOpenWindow ||
-      !currentOptions ||
       disabled ||
       openingWindow ||
       loading ||
@@ -161,7 +196,7 @@ export function NativeChatHeader({
       await onOpenWindow(attachmentId);
       setOptionsMenu((menu) => (menu === currentOptions ? null : menu));
     } catch {
-      toast.error("Couldn't open this chat in a new window.");
+      toast.error("Couldn't pop out this chat.");
     } finally {
       setOpeningWindow(false);
     }
@@ -398,6 +433,20 @@ export function NativeChatHeader({
       >
         <PlusIcon className="size-4" />
       </Button>
+      {canOpenWindow && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          disabled={openingWindow}
+          aria-busy={openingWindow}
+          aria-label="Pop out chat"
+          title="Pop out chat"
+          onClick={() => void openChatWindow()}
+        >
+          <ExternalLinkIcon aria-hidden className="size-3.5" />
+        </Button>
+      )}
       {(entry || state.catalogEntryError || canOpenWindow) && (
         <DropdownMenu
           open={currentOptions !== null}
@@ -440,9 +489,7 @@ export function NativeChatHeader({
                   }}
                 >
                   <ExternalLinkIcon aria-hidden />
-                  {openingWindow
-                    ? "Opening chat window…"
-                    : "Open in Chat Window"}
+                  {openingWindow ? "Popping out chat…" : "Pop out chat"}
                 </DropdownMenuItem>
                 {(entry || state.catalogEntryError) && (
                   <DropdownMenuSeparator />
