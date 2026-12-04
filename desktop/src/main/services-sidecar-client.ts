@@ -43,6 +43,7 @@ import {
 import type { ProtectedRoots } from "@grida/daemon/server";
 import { NativeProviderSelection } from "./native-provider-selection";
 import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
+import { WorkspaceLifecycle } from "./workspace-lifecycle";
 import { NativeWorkspaceReads } from "./native-workspace-reads";
 import { NativeWorkspaceWrites } from "./native-workspace-writes";
 import type { WorkspaceFileWorkers } from "./workspace-file-worker";
@@ -128,25 +129,35 @@ export namespace servicesSidecarClient {
     forget: (filePath: string) => client().recent.forget(filePath),
   };
 
-  /**
-   * Register an opened directory as a workspace. Used by the "Open
-   * Folder…" menu (main process drives the native folder picker, then
-   * calls this) so the welcome window can `bridge.workspaces.list()` and
-   * surface it without re-doing the dialog dance.
-   *
-   * The native profile captures the exact directory selected by Main.
-   */
   let workspaceMembershipChanged: (() => Promise<void>) | undefined;
   export function onWorkspaceMembershipChange(listener: () => Promise<void>) {
     workspaceMembershipChanged = listener;
   }
 
-  export async function openWorkspace(rootPath: string): Promise<Workspace> {
-    const workspace = catalog
-      ? await catalog.openSelected(rootPath)
-      : await client().workspaces.open(rootPath);
+  async function workspaceOpened(opening: Promise<Workspace>) {
+    const workspace = await opening;
     await workspaceMembershipChanged?.();
     return workspace;
+  }
+
+  export const workspaces = new WorkspaceLifecycle({
+    list: listWorkspaces,
+    openSelected: (root, identity) =>
+      workspaceOpened(
+        catalog
+          ? catalog.openSelected(root, identity)
+          : client().workspaces.open(root)
+      ),
+    reopen: (root, recoveryIdentity) =>
+      workspaceOpened(
+        catalog
+          ? catalog.reopen(root, recoveryIdentity)
+          : client().workspaces.open(root, !recoveryIdentity)
+      ),
+  });
+
+  export function openWorkspace(root: string) {
+    return workspaces.openSelected(root);
   }
 
   export async function listWorkspaces(): Promise<Workspace[]> {
@@ -159,11 +170,8 @@ export namespace servicesSidecarClient {
       : ((await listWorkspaces()).find((entry) => entry.id === id) ?? null);
   }
 
-  export async function reopenWorkspace(root: string): Promise<Workspace> {
-    if (!catalog) return openWorkspace(root);
-    const workspace = await catalog.reopen(root);
-    await workspaceMembershipChanged?.();
-    return workspace;
+  export function reopenWorkspace(root: string) {
+    return workspaces.reopen(root);
   }
 
   export async function createWorkspace(name?: string): Promise<Workspace> {

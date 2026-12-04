@@ -8,12 +8,7 @@ import {
   type VideoHostState,
 } from "../bridge/video-comment";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
-import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
-
-export type VideoWorkspaceCatalog = Pick<NativeWorkspaceCatalog, "list">;
-
 type VideoChatScope = Pick<VideoHostState, "workspace" | "error">;
-const WORKSPACE_LOOKUP_TIMEOUT_MS = 1500;
 
 export function videoWorkspaceUrl(projectId: string, workspaceId?: string) {
   const url = new URL("/desktop/workspace", BUNDLED_RENDERER_BASE_URL);
@@ -36,7 +31,6 @@ export class VideoChatHost {
   constructor(
     private readonly window: BrowserWindow,
     private readonly admits: () => boolean,
-    private readonly catalog: VideoWorkspaceCatalog | undefined,
     bindProject: (frame: WebFrameMain) => Promise<void>
   ) {
     VideoChatHost.hosts.set(window, this);
@@ -61,39 +55,17 @@ export class VideoChatHost {
     this.publishState();
   }
 
-  async prepareWorkspace(root: string): Promise<VideoChatScope> {
-    if (!this.catalog) return {};
-    let timeout: NodeJS.Timeout | undefined;
-    const deadline = new Promise<undefined>((resolve) => {
-      timeout = setTimeout(
-        () => resolve(undefined),
-        WORKSPACE_LOOKUP_TIMEOUT_MS
-      );
-    });
-    try {
-      const workspaces = await Promise.race([this.catalog.list(), deadline]);
-      const workspace =
-        workspaces?.find(({ root: candidate }) => candidate === root) ??
-        workspaces?.find(({ is_default }) => is_default);
-      if (workspace) return { workspace };
-    } catch {
-      // A failed catalogue leaves the film usable on its own.
-    } finally {
-      clearTimeout(timeout);
-    }
-    return { error: "Couldn't open Chat." };
-  }
-
   activate(
     project: Required<
       Pick<VideoHostState, "projectId" | "projectTitle" | "chatScope">
     >,
-    scope: VideoChatScope
+    scope: VideoChatScope,
+    chatOpen: boolean
   ): void {
     this.state = {
       ...scope,
       ...project,
-      chatOpen: !!this.catalog,
+      chatOpen,
     };
   }
 

@@ -2106,9 +2106,15 @@ Today:
 - The isolated native Desktop profile registers workspaces through the
   [Main catalog](desktop/src/main/native-workspace-catalog.ts). The current
   native folder picker or a Main-owned OS open admits a new directory.
-  Reopening from the renderer must match a registered canonical path and
-  directory identity. The catalog lives outside Chromium state under the
-  instance-locked profile. Its [bounded reader](packages/grida-daemon/src/workspaces/catalog-reader.ts)
+  Reopening a raw renderer-supplied path must match a registered canonical
+  path and directory identity. The [workspace lifecycle](desktop/src/main/workspace-lifecycle.ts)
+  can import a legacy directory entry on explicit open by opaque ID from a
+  Main-owned private recent-project index. Main
+  verifies the canonical project folder and records its directory identity.
+  Subsequent opens require the retained identity and current membership.
+  Browsing Recents and opening individual files cannot import folders.
+  The catalog lives outside Chromium state under the instance-locked profile.
+  Its [bounded reader](packages/grida-daemon/src/workspaces/catalog-reader.ts)
   validates each committed scope and the [directory identity](packages/grida-daemon/src/workspaces/directory-identity.ts).
   The confined compatibility carrier mounts only its guarded file routes
   for that catalog, and the sandbox denies writes to the catalog directory.
@@ -2305,6 +2311,7 @@ Today:
 - `desktop/src/main/protocol-router.ts` — deep-link protocol guard; the auth callback arm is bound by GRIDA-SEC-005.
 - `desktop/src/main/desktop-profile.ts` and `desktop/src/main/media-host.ts` — one media root resolved by Main for the launch and its purpose-scoped adapter. The renderer can list, read, reveal, or save a copy by opaque item ID, or open the fixed library folder. Paths and filesystem details stay in Main. Whole-file reads are serialized, save-copy admits one active picker, and the recent view is capped at 20 records.
 - `desktop/src/main/ipc-handlers.ts`, `desktop/src/main/ipc-sender.ts`, and `desktop/src/main/ipc-admission.ts` — validate sender frame, window role, pathname and channel before executing OS capabilities. Diagnostics redact URL credentials, query and fragment. Sign-in and onboarding use closed entry-role allowlists. Media library channels require the exact main-role `/desktop/tools` route. Save-copy revokes its admission on main-frame navigation or teardown and rechecks it after the picker and before publication. Custom endpoint changes require the exact Settings main frame; explicit Connect/Save records full-destination consent in protected Main state.
+- `desktop/src/main/workspace-lifecycle.ts` — keeps registered reopens distinct from explicit opens and verifies legacy recent-project recovery.
 - `packages/grida-daemon/src/daemon-server.ts` — lifecycle owner for the same guarded Hono app in either loopback-listening or socketless host-delivered `fetch(Request)` mode; shutdown cancels and joins active response streams.
 - `packages/grida-daemon/src/http/server.ts` — daemon route registration and the `DaemonTenant` seam behind shared guards; the media tenant from `packages/grida-ai-host/src/media-server.ts` is the only tenant.
 - `packages/grida-ai-host/src/http/routes/secrets.ts` — BYOK key presence/set/delete route group; no key-read route.

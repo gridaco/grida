@@ -57,6 +57,24 @@ describe("POST /workspaces/create (auto-create)", () => {
     expect(await fs.readdir(ws.root)).toEqual([]);
   });
 
+  it("reopens only registered canonical folders in registered-only mode", async () => {
+    const root = await fs.realpath(baseDir);
+    const open = (path: string, registered_only: boolean) =>
+      app.request("/workspaces/open", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path, registered_only }),
+      });
+
+    expect((await open(root, true)).status).toBe(400);
+    const selected = await open(root, false);
+    expect(selected.status).toBe(200);
+    const reopened = await open(root, true);
+    expect(reopened.status).toBe(200);
+    expect((await reopened.json()).id).toBe((await selected.json()).id);
+    expect((await open(root + "/.", true)).status).toBe(400);
+  });
+
   it("ignores an unexpected `seed` body — no document reaches disk", async () => {
     // A stale/hostile client might still post a `seed`. It must be inert: the
     // route no longer accepts it, so the project stays empty (no injection).

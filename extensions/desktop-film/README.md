@@ -18,6 +18,9 @@ Projects without a usable cover show the Film icon.
 
 Source launches use the pinned npm packages by default and can select a local
 `gridaco/nothing` checkout. The Film skill is declared for repository use.
-Film comments go to the selected Chat session with its existing workspace
-capabilities.
+Film uses the regular Desktop workspace registry. Open, Create, and opening a
+project folder from Recents bind Chat to that folder. Opening an older recent
+project registers the folder on first use. Subsequent opens check its recorded
+directory identity and workspace membership. Opening a standalone scene uses an
+existing registration for its containing folder.
 [Local development](../../docs/contributing/desktop-video.md) · [Release verification](../../docs/contributing/desktop-release.md#verify-film-packaging)

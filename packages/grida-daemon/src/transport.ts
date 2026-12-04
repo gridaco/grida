@@ -270,8 +270,14 @@ export namespace DaemonTransport {
     readonly workspaces = {
       list: async (): Promise<Workspace[]> =>
         await this.postJson<Workspace[]>("/workspaces/list"),
-      open: async (rootPath: string): Promise<Workspace> =>
-        await this.postJson<Workspace>("/workspaces/open", { path: rootPath }),
+      open: async (
+        rootPath: string,
+        registeredOnly?: boolean
+      ): Promise<Workspace> =>
+        await this.postJson<Workspace>("/workspaces/open", {
+          path: rootPath,
+          registered_only: registeredOnly,
+        }),
       // Auto-create a fresh project (managed root, seeded `.canvas` board) and
       // register it. Powers the desktop home's "auto-create, ask nothing" flow.
       create: async (input: WorkspaceCreateInput): Promise<Workspace> =>

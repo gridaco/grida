@@ -33,6 +33,8 @@ export type RecentEntry = {
   path: string;
   pinned: boolean;
   opened_at: number;
+  /** Directory identity captured when this project was bound to a workspace. */
+  workspace_identity?: string;
 };
 
 const MAX_ENTRIES = 50;
@@ -77,7 +79,12 @@ export class RecentStore {
               typeof e.pinned === "boolean" &&
               typeof e.opened_at === "number"
           )
-          .map(({ path, pinned, opened_at }) => ({ path, pinned, opened_at }));
+          .map(({ path, pinned, opened_at, workspace_identity }) => ({
+            path,
+            pinned,
+            opened_at,
+            ...(workspace_identity !== undefined && { workspace_identity }),
+          }));
       }
     } catch {
       // A malformed recent list starts empty.
@@ -141,13 +148,19 @@ export class RecentStore {
    * existed. Trims to `MAX_ENTRIES`, evicting un-pinned entries
    * first (pinned items are guaranteed to survive).
    */
-  touch(filePath: string): Promise<void> {
+  touch(filePath: string, workspaceIdentity?: string): Promise<void> {
     return this.serialize(() => {
-      const pinned =
-        this.entries.find((entry) => entry.path === filePath)?.pinned ?? false;
+      const previous = this.entries.find((entry) => entry.path === filePath);
+      const workspace_identity =
+        workspaceIdentity ?? previous?.workspace_identity;
       return this.persist(
         this.trim([
-          { path: filePath, pinned, opened_at: Date.now() },
+          {
+            path: filePath,
+            pinned: previous?.pinned ?? false,
+            opened_at: Date.now(),
+            ...(workspace_identity !== undefined && { workspace_identity }),
+          },
           ...this.entries.filter((entry) => entry.path !== filePath),
         ])
       );

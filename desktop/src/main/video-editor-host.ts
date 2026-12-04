@@ -7,7 +7,7 @@ import {
 } from "electron";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { RecentStore } from "@grida/daemon/server";
@@ -15,22 +15,25 @@ import { bindViewer } from "@nothing-sdk/n4-editor/electron-main";
 import {
   VIDEO_EDITOR_FOCUS,
   VIDEO_PROJECT_READY,
+  type VideoHostState,
   type VideoRecentProject,
 } from "../bridge/video-comment";
 import { ipc_sender } from "./ipc-sender";
-import {
-  VideoChatHost,
-  videoWorkspaceUrl,
-  type VideoWorkspaceCatalog,
-} from "./video-chat-host";
+import { VideoChatHost, videoWorkspaceUrl } from "./video-chat-host";
 import { VideoProjectCovers } from "./video-project-covers";
+import type { WorkspaceLifecycle } from "./workspace-lifecycle";
 
-type ChatScope = Awaited<ReturnType<VideoChatHost["prepareWorkspace"]>>;
-type VideoGrant = { id: string; path: string; scope: ChatScope };
+type ChatScope = Pick<VideoHostState, "workspace" | "error">;
+type VideoGrant = {
+  id: string;
+  path: string;
+  recentPath: string;
+  scope: ChatScope;
+};
 type EntryBinding = {
   window: BrowserWindow;
   chat: VideoChatHost;
-  remember(film: string, scope: ChatScope): string;
+  remember(film: string, recentPath: string, scope: ChatScope): string;
   revoke(): void;
 };
 
@@ -78,7 +81,8 @@ export class VideoEditorHost {
     private readonly host: string,
     userData: string,
     readonly admits: (window: BrowserWindow) => boolean,
-    private readonly catalog?: VideoWorkspaceCatalog
+    private readonly workspaces: WorkspaceLifecycle,
+    private readonly chatAvailable: boolean
   ) {
     this.recents = new RecentStore(path.join(userData, "n4-editor"), {
       privateFile: true,
@@ -128,7 +132,7 @@ export class VideoEditorHost {
         check();
         if (!project)
           throw new Error("This video project is no longer in Recents.");
-        return await this.prepareProject(parent, project, check);
+        return await this.prepareProject(parent, project, "recent", check);
       }
 
       const create = selection === "create";
@@ -144,17 +148,17 @@ export class VideoEditorHost {
       check();
       const selected = result.filePaths[0];
       if (result.canceled || !selected) return;
+      if (!create)
+        return await this.prepareProject(parent, selected, "picker", check);
 
-      if (create) {
-        const folder = await realpath(selected);
-        if (!(await stat(folder)).isDirectory())
-          throw new Error("Choose a folder for the new video project.");
-        check();
-        await promisify(execFile)(this.host, ["--init", folder], {
-          timeout: 30_000,
-        });
-      }
-      return await this.prepareProject(parent, selected, check);
+      const folder = await realpath(selected);
+      if (!(await stat(folder)).isDirectory())
+        throw new Error("Choose a folder for the new video project.");
+      check();
+      await promisify(execFile)(this.host, ["--init", folder], {
+        timeout: 30_000,
+      });
+      return await this.prepareProject(parent, folder, "picker", check);
     } finally {
       this.selecting = false;
     }
@@ -163,13 +167,18 @@ export class VideoEditorHost {
   private async prepareProject(
     window: BrowserWindow,
     selected: string,
+    source: "picker" | "recent",
     check: () => void
   ): Promise<string> {
     const canonical = await realpath(selected);
+    if (source === "recent" && canonical !== selected)
+      throw new Error(
+        "This recent video project has moved. Open it again from Videos."
+      );
     const info = await stat(canonical);
     const file = path.basename(canonical);
     if (info.isDirectory()) {
-      const index = await stat(
+      const index = await lstat(
         path.join(canonical, "composition.timeline")
       ).catch(() => undefined);
       if (!index?.isFile())
@@ -188,9 +197,26 @@ export class VideoEditorHost {
       file === "composition.timeline" && info.isFile() ? root : canonical;
     const entry =
       this.entry?.window === window ? this.entry : this.bindEntry(window);
-    const scope = await entry.chat.prepareWorkspace(root);
+    let scope: ChatScope;
+    try {
+      if (!info.isDirectory()) {
+        scope = { workspace: await this.workspaces.reopen(root) };
+      } else if (source === "recent") {
+        scope = {
+          workspace: await this.workspaces.openRecent(root, this.recents),
+        };
+      } else {
+        scope = {
+          workspace: await this.workspaces.openSelected(root, this.recents),
+        };
+      }
+    } catch {
+      scope = this.chatAvailable
+        ? { error: "Chat couldn’t open this project’s workspace." }
+        : {};
+    }
     check();
-    return entry.remember(film, scope);
+    return entry.remember(film, canonical, scope);
   }
 
   private bindEntry(window: BrowserWindow): EntryBinding {
@@ -224,7 +250,6 @@ export class VideoEditorHost {
     const chat = new VideoChatHost(
       window,
       () => this.admits(window),
-      this.catalog,
       async (frame) => {
         const url = frame.url;
         const grant = grants.get(url);
@@ -259,7 +284,8 @@ export class VideoEditorHost {
             projectTitle: path.basename(grant.path),
             chatScope: `video/${recentId(grant.path)}`,
           },
-          grant.scope
+          grant.scope,
+          this.chatAvailable
         );
       }
     );
@@ -303,7 +329,7 @@ export class VideoEditorHost {
       chat.setProjectTitle(
         title.trim().slice(0, 512) || path.basename(grant.path)
       );
-      return this.recents.touch(grant.path).catch((error) => {
+      return this.recents.touch(grant.recentPath).catch((error) => {
         console.warn("[grida] Couldn't update recent video projects.", error);
       });
     });
@@ -311,14 +337,14 @@ export class VideoEditorHost {
     const entry: EntryBinding = {
       window,
       chat,
-      remember: (film, scope) => {
+      remember: (film, recentPath, scope) => {
         // Keep grants for this window's history so Forward can reopen a film.
         const history = contents.navigationHistory;
         const urls = new Set(history.getAllEntries().map((entry) => entry.url));
         for (const url of grants.keys()) if (!urls.has(url)) grants.delete(url);
         const id = randomUUID();
         const url = new URL(videoWorkspaceUrl(id, scope.workspace?.id));
-        grants.set(url.href, { id, path: film, scope });
+        grants.set(url.href, { id, path: film, recentPath, scope });
         return url.pathname + url.search;
       },
       revoke: () => {

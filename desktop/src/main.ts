@@ -200,7 +200,8 @@ const windowAdmission = {
       ? nativeDocuments !== undefined
       : open_handoff.isSupportedFile(filePath) &&
         nativeDocumentOwner(filePath) !== undefined,
-  native_workspaces: () => nativeFileWorkspaces,
+  native_workspaces: () =>
+    nativeFileWorkspaces && servicesSidecarClient.workspaces,
   register: (window: BrowserWindow) => {
     if (entryWindow) return entryWindow.registerSecondary(window);
     window.close();
@@ -574,16 +575,13 @@ async function openDocumentWindowForPath(filePath: string) {
  * expansion — and open (or focus) its canvas window.
  */
 async function openCanvasBundleForPath(dirPath: string) {
-  const owner = nativeFileWorkspaces;
-  if (!owner && !getServicesSidecarInfo()) {
+  if (!nativeFileWorkspaces && !getServicesSidecarInfo()) {
     console.warn("[grida] cannot open .canvas: services sidecar not ready");
     return;
   }
   let workspaceId: string;
   try {
-    const workspace = owner
-      ? await owner.openSelected(dirPath)
-      : await servicesSidecarClient.openWorkspace(dirPath);
+    const workspace = await servicesSidecarClient.openWorkspace(dirPath);
     workspaceId = workspace.id;
   } catch (err) {
     console.error("[grida] open .canvas failed:", err);
@@ -1112,7 +1110,8 @@ app.on("ready", async () => {
         profile.userData,
         (window) =>
           window === entryWindow?.window && windowAdmission.admits(window),
-        nativeDesktopAgent && { list: servicesSidecarClient.listWorkspaces }
+        servicesSidecarClient.workspaces,
+        !!nativeDesktopAgent
       )
     : undefined;
   let rendererMigration: Promise<void> | undefined;

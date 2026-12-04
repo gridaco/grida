@@ -39,6 +39,8 @@ import {
 } from "./workspaces/directory-identity";
 
 export type Workspace = {
+  /** A Film project has composition.timeline at the workspace root. */
+  kind?: "film";
   /** sha256(realRoot).slice(0,16) — stable across launches. */
   id: string;
   /** Absolute, realpath'd directory the caller opened. */
@@ -68,7 +70,14 @@ type StoredWorkspace = Workspace & {
 
 function workspaceView(entry: StoredWorkspace): Workspace {
   const { id, root, name, opened_at, pinned } = entry;
-  return { id, root, name, opened_at, pinned };
+  return {
+    id,
+    root,
+    name,
+    opened_at,
+    pinned,
+    ...(entry.kind === "film" && { kind: entry.kind }),
+  };
 }
 
 export class WorkspaceRegistry {
@@ -145,9 +154,14 @@ export class WorkspaceRegistry {
    */
   async open(
     rootPath: string,
-    expectedIdentity?: WorkspaceDirectoryIdentity
+    options: {
+      expectedIdentity?: WorkspaceDirectoryIdentity;
+      registeredOnly?: boolean;
+    } = {}
   ): Promise<Workspace> {
     const real = await fs.realpath(rootPath);
+    if (options.registeredOnly && real !== rootPath)
+      throw new Error("workspace_not_registered");
     this.assertAllowed(real);
     const stat = await fs.lstat(real, { bigint: true });
     if (!stat.isDirectory()) {
@@ -157,8 +171,8 @@ export class WorkspaceRegistry {
       ? directoryIdentity(stat)
       : undefined;
     if (
-      expectedIdentity &&
-      (!identity || !sameDirectoryIdentity(expectedIdentity, identity))
+      options.expectedIdentity &&
+      (!identity || !sameDirectoryIdentity(options.expectedIdentity, identity))
     )
       throw new Error("workspace_directory_changed");
     // The workspace root is exactly what the user opened — never expand to a
@@ -170,9 +184,14 @@ export class WorkspaceRegistry {
       .digest("hex")
       .slice(0, 16);
 
+    const manifest = await fs
+      .lstat(path.join(resolvedRoot, "composition.timeline"))
+      .catch(() => null);
     await this.ensureLoaded();
     const now = Date.now();
     const idx = this.entries.findIndex((e) => e.id === id);
+    if (options.registeredOnly && idx < 0)
+      throw new Error("workspace_not_registered");
     let entry: StoredWorkspace;
     if (idx >= 0) {
       entry = { ...this.entries[idx], opened_at: now };
@@ -186,6 +205,8 @@ export class WorkspaceRegistry {
         pinned: false,
       };
     }
+    if (manifest?.isFile()) entry.kind = "film";
+    else delete entry.kind;
     if (identity) entry.directory_identity = identity;
     this.entries.unshift(entry);
     this.trim();

@@ -20,7 +20,7 @@ import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
 import { bundledRendererSession } from "./main/bundled-renderer";
 import { getServicesSidecarInfo } from "./main/services-sidecar-supervisor";
 import { servicesSidecarClient } from "./main/services-sidecar-client";
-import type { NativeWorkspaceCatalog } from "./main/native-workspace-catalog";
+import type { WorkspaceLifecycle } from "./main/workspace-lifecycle";
 import { focusWindowByUrl } from "./main/window-focus";
 import { openAboutWindow } from "./main/about-window";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "./bridge/contract";
@@ -31,7 +31,7 @@ export type DesktopWindowAdmission = {
   can_open: () => boolean;
   native_file_available?: (filePath?: string) => boolean;
   native_workspaces?: () =>
-    | Pick<NativeWorkspaceCatalog, "list" | "openSelected" | "reopen">
+    | Pick<WorkspaceLifecycle, "list" | "openSelected" | "reopen">
     | undefined;
   register: (window: BrowserWindow) => boolean;
   focus_entry: () => void;
