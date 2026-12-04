@@ -30,6 +30,7 @@ import {
   type NativeChatEditorSurfaces,
 } from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
+import layout from "./native-chat-layout.module.css";
 import "@/app/ui.css";
 
 vi.mock("@/app/(library)/library/attachment", () => ({
@@ -2315,9 +2316,10 @@ describe("Native chat composer focus", () => {
     move(140);
     end();
     await expect.element(dialog).toBeVisible();
-    expect(dialog.element()).toContainElement(
-      document.activeElement as HTMLElement
-    );
+    expect(f.composer).toBe(document.activeElement);
+    dialog.element().scrollLeft = 100;
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(f.composer).toBe(document.activeElement);
   });
 
   it("starts a fresh swipe after the list button takes over a swipe preview", async () => {
@@ -2358,23 +2360,60 @@ describe("Native chat composer focus", () => {
     );
   });
 
-  it("opens chat history from a horizontal wheel over the transcript", async () => {
+  it("moves the chat list through partial positions during a Chromium scroll gesture", async () => {
     await setup();
+    const surface = page.getByTestId("workspace-native-chat").element();
+    const trigger = page.getByRole("button", { name: "Open chat list" });
     const message = page
       .getByText("First saved request", { exact: true })
       .element();
     const box = message.getBoundingClientRect();
     const frame = window.frameElement?.getBoundingClientRect();
-    await (cdp() as CDPSession).send("Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x: (frame?.left ?? 0) + box.left + box.width / 2,
-      y: (frame?.top ?? 0) + box.top + box.height / 2,
-      deltaX: -120,
-      deltaY: 0,
-    });
-    await expect
-      .element(page.getByRole("dialog", { name: "Chat list" }))
-      .toBeVisible();
+    const samples: {
+      scrollLeft: number;
+      panelLeft: number;
+      expanded: boolean;
+    }[] = [];
+    let animationFrame: number;
+    const sample = () => {
+      const panel = surface.querySelector(
+        `[data-swipe-preview] .${layout.chatListPanel}`
+      );
+      if (panel && !surface.hasAttribute("data-swipe-opening-settling")) {
+        samples.push({
+          scrollLeft: surface.scrollLeft,
+          panelLeft:
+            panel.getBoundingClientRect().left -
+            surface.getBoundingClientRect().left,
+          expanded: trigger.element().getAttribute("aria-expanded") === "true",
+        });
+      }
+      animationFrame = requestAnimationFrame(sample);
+    };
+    animationFrame = requestAnimationFrame(sample);
+    try {
+      await (cdp() as CDPSession).send("Input.synthesizeScrollGesture", {
+        x: (frame?.left ?? 0) + box.left + box.width / 2,
+        y: (frame?.top ?? 0) + box.top + box.height / 2,
+        xDistance: 150,
+        speed: 300,
+        gestureSourceType: "mouse",
+        preventFling: true,
+      });
+      await expect
+        .element(page.getByRole("dialog", { name: "Chat list" }))
+        .toBeVisible();
+    } finally {
+      cancelAnimationFrame(animationFrame);
+    }
+    expect(
+      new Set(samples.map(({ panelLeft }) => Math.round(panelLeft))).size
+    ).toBeGreaterThan(3);
+    for (const { scrollLeft, panelLeft, expanded } of samples) {
+      expect(expanded).toBe(false);
+      expect(scrollLeft).toBeGreaterThan(0);
+      expect(panelLeft).toBeCloseTo(-scrollLeft, 0);
+    }
   });
 
   it("tracks the horizontal scroll offset and commits dismissal on scrollend", async () => {
@@ -2401,12 +2440,16 @@ describe("Native chat composer focus", () => {
       expect(overlay.hasAttribute("data-swipe-settling")).toBe(false);
       expect(list.getBoundingClientRect().left).toBeCloseTo(origin, 0);
     });
-    // A fresh scroll past the threshold dismisses and returns keyboard focus.
+    // A fresh scroll past the threshold dismisses without focusing the trigger.
+    const trigger = page
+      .getByRole("button", { name: "Open chat list" })
+      .element();
+    const focus = vi.fn<() => void>();
+    trigger.addEventListener("focus", focus);
     overlay.scrollLeft = 100;
     await expect.element(dialog).not.toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Open chat list" }))
-      .toHaveFocus();
+    await new Promise(requestAnimationFrame);
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it("catches a closing chat list with a second wheel gesture", async () => {

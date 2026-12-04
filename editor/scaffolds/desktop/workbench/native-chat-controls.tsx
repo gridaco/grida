@@ -3,7 +3,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -120,6 +119,141 @@ function ChatListButton({ className, ...props }: ComponentProps<"button">) {
   );
 }
 
+function ChatListNewChatButton(props: ComponentProps<"button">) {
+  return (
+    <ChatListButton
+      className="mx-3 mt-3 h-8 justify-start px-2.5 text-sm"
+      {...props}
+    >
+      <PlusIcon aria-hidden className="size-4 text-muted-foreground" />
+      New chat
+    </ChatListButton>
+  );
+}
+
+function ChatListDivider() {
+  return (
+    <div
+      aria-hidden
+      data-slot="separator"
+      className="my-1 h-px shrink-0 bg-linear-to-r from-foreground/12 to-transparent rtl:bg-linear-to-l"
+    />
+  );
+}
+
+function ChatListBackdrop() {
+  return (
+    <div aria-hidden className={layout.chatListBackdrop}>
+      <span />
+      <span />
+      <span />
+    </div>
+  );
+}
+
+const chatListPanelClassName = `relative z-10 flex h-full flex-col font-normal text-foreground ${layout.chatListPanel}`;
+const chatListRowClassName =
+  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50";
+
+function ChatListRowContents({
+  title,
+  unread,
+  activity,
+}: {
+  title: string;
+  unread?: boolean;
+  activity: ReturnType<typeof chatActivity>;
+}) {
+  return (
+    <>
+      <span className={`min-w-0 flex-1 ${layout.chatListTitle}`}>
+        <span>{title}</span>
+      </span>
+      {unread && (
+        <span
+          role="img"
+          aria-label="Unread"
+          className="size-2 shrink-0 rounded-full bg-primary"
+        />
+      )}
+      <ChatActivityIndicators {...activity} appearance="tinted" />
+    </>
+  );
+}
+
+/** The gesture preview is visual only. Mounting cmdk would scroll its selected
+ *  row into view and move the very scroll surface driving the gesture. */
+function ChatListSwipePreview({
+  controller,
+  state,
+}: {
+  controller: NativeChatController;
+  state: NativeChatView;
+}) {
+  return (
+    <div aria-hidden inert data-swipe-preview="" className={layout.chatList}>
+      <div className={`@container ${layout.chatListViewport}`}>
+        <ChatListBackdrop />
+        <div className={chatListPanelClassName}>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ChatListNewChatButton />
+            <ChatListDivider />
+            <div className="min-h-0 flex-1 overflow-clip px-2">
+              {state.sessions.length === 0 && (
+                <p className="py-6 text-center text-sm">
+                  {state.catalogLoading ? "Loading chats…" : "No chats found."}
+                </p>
+              )}
+              {chatsByDate(state.sessions, controller).map(([heading, ids]) => (
+                <div key={heading} className="overflow-hidden p-1">
+                  <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                    {heading}
+                  </div>
+                  {ids.map((id) => (
+                    <div
+                      key={id}
+                      className={cn(
+                        chatListRowClassName,
+                        state.selected === id && "bg-foreground/8"
+                      )}
+                    >
+                      <ChatListRowContents
+                        title={controller.chatTitle(id)}
+                        unread={controller.chatReadState(id)?.unread}
+                        activity={chatActivity(state, id)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+          {state.catalogError && (
+            <p className="px-5 py-2 text-xs text-destructive">
+              {state.catalogError}
+            </p>
+          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 pt-1 pb-3">
+            <ChatListButton className="size-6">
+              <SearchIcon aria-hidden className="size-3" />
+            </ChatListButton>
+            {(state.catalogCursor || state.catalogError) && (
+              <ChatListButton className="h-6 px-2 text-xs">
+                Newest chats
+              </ChatListButton>
+            )}
+            {state.nextCatalogCursor && (
+              <ChatListButton className="h-6 px-2 text-xs">
+                Older chats
+              </ChatListButton>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ReturnChatToMainWindowButton() {
   const returnToMainWindow = useDesktopBridge()?.nativeChat?.returnToMainWindow;
   const { canReturn } = useNativeChatWindowState();
@@ -180,7 +314,7 @@ export function NativeChatHeader({
   const [openingWindow, setOpeningWindow] = useState(false);
   const pickerOpen = useRef(false);
   const pickerPreview = useRef(false);
-  const pickerDidOpen = useRef(false);
+  const returnFocusToTrigger = useRef(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const chatListPanel = useRef<HTMLDivElement>(null);
   const chatListGutter = useRef<HTMLDivElement>(null);
@@ -223,7 +357,7 @@ export function NativeChatHeader({
     (presentation: "open" | "swipe") => {
       pickerOpen.current = true;
       pickerPreview.current = false;
-      pickerDidOpen.current = true;
+      returnFocusToTrigger.current = presentation === "open";
       setPresentation(presentation);
       selecting.current = false;
       listRename.current = null;
@@ -255,12 +389,6 @@ export function NativeChatHeader({
     [closeChatList, disabled, openChatList]
   );
 
-  useLayoutEffect(() => {
-    if (presentation === "swipe")
-      chatListPanel.current
-        ?.querySelector<HTMLElement>("[cmdk-root]")
-        ?.focus({ preventScroll: true });
-  }, [presentation]);
   const bindChatList = useCallback(
     (backdrop: HTMLButtonElement | null) => {
       // Own the gesture for the lifetime of this DOM node. Radix can recompose
@@ -274,7 +402,10 @@ export function NativeChatHeader({
           panel,
           backdrop,
           gutter,
-          closeChatList
+          (source) => {
+            if (source === "gesture") returnFocusToTrigger.current = false;
+            closeChatList();
+          }
         );
     },
     [closeChatList]
@@ -364,6 +495,9 @@ export function NativeChatHeader({
       data-testid="native-chat-header"
       className={`flex h-10 shrink-0 items-center gap-2 text-xs font-medium ${layout.contentInset}`}
     >
+      {previewing && (
+        <ChatListSwipePreview controller={controller} state={state} />
+      )}
       <Dialog
         modal={false}
         open={open}
@@ -386,21 +520,14 @@ export function NativeChatHeader({
         </DialogTrigger>
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          aria-hidden={previewing || undefined}
           inert={!open}
-          forceMount={previewing ? true : undefined}
-          data-swipe-preview={previewing ? "" : undefined}
           data-swipe-opened={presentation === "swipe" ? "" : undefined}
           className={layout.chatList}
           onOpenAutoFocus={(event) => {
-            if (pickerPreview.current) event.preventDefault();
+            if (presentation === "swipe") event.preventDefault();
           }}
           onCloseAutoFocus={(event) => {
-            if (!pickerDidOpen.current) {
-              event.preventDefault();
-              return;
-            }
-            pickerDidOpen.current = false;
+            if (!returnFocusToTrigger.current) event.preventDefault();
             const rename = listRename.current;
             listRename.current = null;
             if (rename) {
@@ -411,8 +538,7 @@ export function NativeChatHeader({
               });
               return;
             }
-            // Selecting a chat hands focus to its composer; dismissing the
-            // list still returns focus to its trigger.
+            // Selecting a chat hands focus to its composer.
             if (selecting.current) {
               event.preventDefault();
               onChatSelected?.();
@@ -422,15 +548,8 @@ export function NativeChatHeader({
         >
           <div className={`@container ${layout.chatListViewport}`}>
             <DialogTitle className="sr-only">Chat list</DialogTitle>
-            <div aria-hidden className={layout.chatListBackdrop}>
-              <span />
-              <span />
-              <span />
-            </div>
-            <div
-              ref={chatListPanel}
-              className={`relative z-10 flex h-full flex-col font-normal text-foreground ${layout.chatListPanel}`}
-            >
+            <ChatListBackdrop />
+            <div ref={chatListPanel} className={chatListPanelClassName}>
               <CommandPrimitive
                 tabIndex={0}
                 className="flex min-h-0 flex-1 flex-col rounded-md outline-none"
@@ -445,23 +564,12 @@ export function NativeChatHeader({
                     : undefined
                 }
               >
-                <ChatListButton
-                  className="mx-3 mt-3 h-8 justify-start px-2.5 text-sm"
+                <ChatListNewChatButton
                   disabled={disabled || state.profileBusy}
                   onKeyDown={(event) => event.stopPropagation()}
                   onClick={() => selectChatFromList(null)}
-                >
-                  <PlusIcon
-                    aria-hidden
-                    className="size-4 text-muted-foreground"
-                  />
-                  New chat
-                </ChatListButton>
-                <div
-                  aria-hidden
-                  data-slot="separator"
-                  className="my-1 h-px shrink-0 bg-linear-to-r from-foreground/12 to-transparent rtl:bg-linear-to-l"
                 />
+                <ChatListDivider />
                 <CommandPrimitive.List
                   label="Chats"
                   className="min-h-0 flex-1 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none [inline-size:100cqi] [scrollbar-width:none] [&>[cmdk-list-sizer]]:relative [&>[cmdk-list-sizer]]:min-h-full"
@@ -493,28 +601,17 @@ export function NativeChatHeader({
                                 disabled={state.profileBusy}
                                 aria-current={activeRow ? "true" : undefined}
                                 className={cn(
-                                  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
+                                  chatListRowClassName,
                                   activeRow
                                     ? "bg-foreground/8"
                                     : "group-hover/chat-row:bg-foreground/5 data-[selected=true]:bg-foreground/5"
                                 )}
                                 onSelect={() => selectChatFromList(id)}
                               >
-                                <span
-                                  className={`min-w-0 flex-1 ${layout.chatListTitle}`}
-                                >
-                                  <span>{chatTitle}</span>
-                                </span>
-                                {readState?.unread && (
-                                  <span
-                                    role="img"
-                                    aria-label="Unread"
-                                    className="size-2 shrink-0 rounded-full bg-primary"
-                                  />
-                                )}
-                                <ChatActivityIndicators
-                                  {...chatActivity(state, id)}
-                                  appearance="tinted"
+                                <ChatListRowContents
+                                  title={chatTitle}
+                                  unread={readState?.unread}
+                                  activity={chatActivity(state, id)}
                                 />
                               </CommandPrimitive.Item>
                             );

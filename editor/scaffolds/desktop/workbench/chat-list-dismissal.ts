@@ -7,7 +7,7 @@ export function bindChatListDismissal(
   panel: HTMLDivElement,
   backdrop: HTMLButtonElement,
   gutter: HTMLDivElement,
-  dismiss: () => void
+  dismiss: (source: "gesture" | "click") => void
 ) {
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -55,7 +55,7 @@ export function bindChatListDismissal(
       if (!shouldDismiss) return;
       // Keep the backdrop mounted through a captured pointer's release and click.
       dismissFrame = window.requestAnimationFrame(() => {
-        if (dialog.dataset.state === "open") dismiss();
+        if (dialog.dataset.state === "open") dismiss("gesture");
       });
     };
     if (transition) void transition.finished.then(finish, finish);
@@ -188,7 +188,7 @@ export function bindChatListDismissal(
         (event.detail > 0 && swipe.consumePointerClick())
       )
         return;
-      dismiss();
+      dismiss("click");
     },
     { signal }
   );
