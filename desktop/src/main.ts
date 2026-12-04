@@ -30,6 +30,7 @@ import {
 } from "./main/bundled-renderer";
 import { HostedAccountWindows } from "./main/hosted-account-windows";
 import { migrateHostedRendererDrafts } from "./main/renderer-draft-migration";
+import { watchRendererReload } from "./main/renderer-reload";
 import { USE_DEV_INSIDERS_BRANDING, create_runtime_app_icon } from "./branding";
 import {
   configureServicesSidecar,
@@ -48,7 +49,13 @@ import {
   registerWorkspaceMediaScheme,
   handleWorkspaceMediaProtocol,
 } from "./main/workspace-media-protocol";
-import { focusNativeChat, notifyNativeChat } from "./main/agent-notifications";
+import {
+  focusNativeChat,
+  hasNativeChatWindowHandoff,
+  notifyNativeChat,
+  openNativeChatWindow,
+} from "./main/agent-notifications";
+import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
 import type { NativeChatIpc } from "./main/native-chat-ipc";
 import type { NativeChatLifecycle } from "./main/native-agent-chat";
 import { NativeCommandProfiles } from "./main/native-agent-command-profile";
@@ -353,7 +360,9 @@ function requestDesktopUpdateRestart(install: () => void): void {
         !!url.searchParams.get("id") &&
         !url.searchParams.get("docId");
       return (
-        (url.pathname === "/desktop/workspace" || standaloneDeck) &&
+        ((url.pathname === "/desktop/workspace" &&
+          !isNativeChatWindowUrl(url)) ||
+          standaloneDeck) &&
         !dirtyState.hasReport(webContents.id)
       );
     })
@@ -713,13 +722,16 @@ async function runEntryOperationWithRetry(
       await operation();
       return true;
     } catch (error) {
-      // Never inspect/log account callback errors: Electron navigation errors
-      // may contain the single-use code in their URL.
+      // Log only the failed stage. Raw navigation errors may include an auth code.
       const savedWorkUnavailable = error instanceof RendererDraftMigrationError;
+      const accountUnavailable =
+        error instanceof DesktopEntryWindow.AccountUnavailableError;
       console.error(
         savedWorkUnavailable
           ? "[grida] could not restore saved Desktop drafts"
-          : "[grida] account entry operation unavailable"
+          : accountUnavailable
+            ? "[grida] could not verify the Grida account session"
+            : "[grida] could not complete Desktop entry"
       );
       const result = await dialog.showMessageBox({
         type: "warning",
@@ -770,10 +782,24 @@ app.on("ready", async () => {
   }
   const nativeProfile = profile.nativeChat === "preview";
   const rendererSession = bundledRendererSession();
-  installBundledRenderer(
-    path.join(app.getAppPath(), ".vite", "renderer", "desktop"),
-    EDITOR_BASE_URL
+  const rendererDirectory = path.join(
+    app.getAppPath(),
+    ".vite",
+    "renderer",
+    "desktop"
   );
+  installBundledRenderer(rendererDirectory, EDITOR_BASE_URL);
+  if (!app.isPackaged && process.env.GRIDA_DESKTOP_RENDERER_HOT === "1") {
+    const stop = watchRendererReload(rendererDirectory, {
+      session: rendererSession,
+      admits: (window) => !!entryWindow?.ipcRoleFor(window),
+      shouldDefer: (window) =>
+        dirtyState.is(window.webContents.id) ||
+        hasNativeChatWindowHandoff(window) ||
+        browserHost?.hasLiveGuests(window) === true,
+    });
+    app.once("will-quit", stop);
+  }
   const modelCatalogue = new ModelCatalogueStore({
     directory: profile.catalogueDirectory,
     fetch: net.fetch,
@@ -849,6 +875,12 @@ app.on("ready", async () => {
     (url, init) => session.defaultSession.fetch(url, init)
   );
   let chatIpc: NativeChatIpc | undefined;
+  const chatNavigation = {
+    ...windowAdmission,
+    chatPresentation: (
+      ...args: Parameters<NativeChatIpc["chatPresentation"]>
+    ) => chatIpc?.chatPresentation(...args),
+  };
   const onNativeLifecycle = (
     workspaceId: string,
     event: NativeChatLifecycle,
@@ -858,11 +890,7 @@ app.on("ready", async () => {
     notifyNativeChat(
       workspaceId,
       event,
-      {
-        ...windowAdmission,
-        chatPresentation: (sender, session) =>
-          chatIpc?.chatPresentation(sender, session),
-      },
+      chatNavigation,
       current,
       profileId
     ).catch(() =>
@@ -1198,6 +1226,8 @@ app.on("ready", async () => {
     chat_catalog: createDesktopChatCatalog(native, profile.resourcesPath),
     open_restored_chat: (workspaceId, sessionId) =>
       focusNativeChat(workspaceId, { sessionId }, windowAdmission),
+    open_native_chat_window: (workspaceId, target, event, current) =>
+      openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
     recent_files: recentFiles,

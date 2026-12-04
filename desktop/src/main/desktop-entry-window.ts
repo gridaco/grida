@@ -19,6 +19,7 @@ export type DesktopAuthControlPath = "sign-in" | "complete";
 const LEGACY_RENDERER_ONBOARDING_KEY = "grida.desktop.onboarding.completed.v1";
 const LEGACY_RENDERER_ONBOARDING_MIGRATION_PATH =
   "/desktop/auth/migrate-onboarding";
+const STARTUP_ACCOUNT_RETRY_DELAYS_MS = [250, 1_000, 2_500];
 
 type DesktopEntryWindowOptions = {
   app: App;
@@ -166,6 +167,7 @@ export class DesktopEntryWindow {
       await this.#reconcile({
         main_path: this.#nextMainPath(),
         focus: true,
+        retry_unavailable: this.#role === "booting",
         auth_control_revision: authControlRevision,
         auth_control_path: authControlPath,
       });
@@ -496,18 +498,34 @@ export class DesktopEntryWindow {
   async #reconcile({
     main_path: mainPath,
     focus,
+    retry_unavailable: retryUnavailable = false,
     auth_control_revision: authControlRevision,
     auth_control_path: authControlPath,
     force_navigation: forceNavigation = false,
   }: {
     main_path: string;
     focus: boolean;
+    retry_unavailable?: boolean;
     auth_control_revision: number;
     auth_control_path?: DesktopAuthControlPath;
     force_navigation?: boolean;
   }): Promise<void> {
     if (this.#shuttingDown) return;
-    const account = await this.#options.account.status();
+    let account = await this.#options.account.status();
+    if (retryUnavailable) {
+      for (const delay of STARTUP_ACCOUNT_RETRY_DELAYS_MS) {
+        if (
+          account !== "unavailable" ||
+          this.#isAuthControlSuperseded(authControlRevision)
+        )
+          break;
+        // The cookie-bearing account read can fail while the server warms up.
+        // Keep the entry unadmitted and retry only that read.
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (this.#isAuthControlSuperseded(authControlRevision)) return;
+        account = await this.#options.account.status();
+      }
+    }
     if (this.#isAuthControlSuperseded(authControlRevision)) return;
     const subject = this.#options.account.currentSubject?.();
     const identityChanged =

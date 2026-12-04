@@ -64,11 +64,15 @@ describe("workspace_links", () => {
     expect(html).toContain("Make Space for Wonder</a>");
   });
 
-  it("shows a file link as text where there is no workspace", () => {
-    const html = render("See [the kit](kit/index.html).", null);
+  it("shows workspace file links as text when the host cannot open them", () => {
+    const html = render(
+      "See [the kit](kit/index.html) and [the poster](file:///fixture/poster.svg).",
+      null
+    );
     expect(html).not.toContain("[blocked]");
     expect(html).not.toContain("<a");
     expect(html).toContain("the kit");
+    expect(html).toContain("the poster");
   });
 
   it("keeps web links and still refuses unsafe ones", () => {

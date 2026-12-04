@@ -595,19 +595,76 @@ describe("DesktopEntryWindow lifecycle", () => {
     expect(entry.role).toBe("main");
   });
 
-  it("never treats an unavailable account probe as signed-out", async () => {
-    const window = makeWindow();
-    windowFactory.mockReturnValue(window);
-    const entry = makeController(makeAccount(["unavailable"]), {
-      onboarding_complete: true,
-    });
+  it("retries an unavailable startup account probe before showing the window", async () => {
+    vi.useFakeTimers();
+    try {
+      const window = makeWindow();
+      const account = makeAccount(["unavailable", "unavailable", "signed-in"]);
+      windowFactory.mockReturnValue(window);
+      const entry = makeController(account, { onboarding_complete: true });
 
-    await expect(entry.open()).rejects.toThrow(
-      "the Grida account session is unavailable"
-    );
-    expect(entry.role).toBe("booting");
-    expect(window.loadURL).not.toHaveBeenCalled();
-    expect(applyPresentation).not.toHaveBeenCalled();
+      const opening = entry.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(account.status).toHaveBeenCalledOnce();
+      expect(entry.ipcRoleFor(window as never)).toBeNull();
+      expect(window.show).not.toHaveBeenCalled();
+      expect(window.loadURL).not.toHaveBeenCalled();
+
+      await vi.runAllTimersAsync();
+      await opening;
+      expect(account.status).toHaveBeenCalledTimes(3);
+      expect(entry.role).toBe("main");
+      expect(window.loadURL).toHaveBeenCalledExactlyOnceWith(
+        "https://grida.test/desktop/welcome"
+      );
+      expect(window.show).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps persistent account unavailability out of the sign-in role", async () => {
+    vi.useFakeTimers();
+    try {
+      const window = makeWindow();
+      const account = makeAccount([]);
+      account.status.mockResolvedValue("unavailable");
+      windowFactory.mockReturnValue(window);
+      const entry = makeController(account, { onboarding_complete: true });
+
+      await Promise.all([
+        expect(entry.open()).rejects.toThrow(
+          "the Grida account session is unavailable"
+        ),
+        vi.runAllTimersAsync(),
+      ]);
+      expect(account.status).toHaveBeenCalledTimes(4);
+      expect(entry.role).toBe("booting");
+      expect(window.loadURL).not.toHaveBeenCalled();
+      expect(applyPresentation).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops startup account retries when shutdown begins", async () => {
+    vi.useFakeTimers();
+    try {
+      const window = makeWindow();
+      const account = makeAccount(["unavailable", "signed-in"]);
+      windowFactory.mockReturnValue(window);
+      const entry = makeController(account, { onboarding_complete: true });
+
+      const opening = entry.open();
+      await vi.advanceTimersByTimeAsync(0);
+      entry.beginShutdown();
+      await vi.runAllTimersAsync();
+      await opening;
+      expect(account.status).toHaveBeenCalledOnce();
+      expect(window.loadURL).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps auth navigation pending until a probe restores canonical main", async () => {

@@ -402,6 +402,11 @@ it.each([
     false,
   ],
   ["grida-app://desktop/desktop/workspace?id=eac20941e6a410aa", true, true],
+  [
+    "grida-app://desktop/desktop/workspace?chat-window=1&id=eac20941e6a410aa",
+    true,
+    false,
+  ],
 ] as const)(
   "routes native Close by configured editor origin and actual application Session: %s/%s",
   async (url, applicationSession, workbench) => {

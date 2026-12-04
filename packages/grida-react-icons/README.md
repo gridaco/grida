@@ -158,10 +158,8 @@ every trait they'd choose on.** Be explicit, not terse.
   form.
 - **`Icon`** suffix — always.
 
-> **A variant must never wear the canonical name.** `PauseFilledRoundedIcon`
-> carries `Rounded` because it is rounded, while its sharp-cornered pair keeps
-> the unmarked `PlayFilledIcon` — so the rounded one can never masquerade as
-> the canonical form.
+> `PlayFilledIcon` is the sharp-cornered triangle. The rounded transport pair
+> is `PlayFilledRoundedIcon` and `PauseFilledRoundedIcon`.
 
 **Logos** use `<Brand>Logo` — no `Icon` suffix (a logo isn't a glyph):
 `AppleLogo`, `GoogleLogo`, `SlackLogo`. When a brand ships more than one mark,

@@ -11,7 +11,10 @@ import {
   ChevronLastIcon,
 } from "lucide-react";
 import React, { useMemo } from "react";
-import { PauseFilledRoundedIcon, PlayFilledIcon } from "@grida/react-icons";
+import {
+  PauseFilledRoundedIcon,
+  PlayFilledRoundedIcon,
+} from "@grida/react-icons";
 import AudioMediaSessionProvider, {
   useMediaSession,
 } from "@/components/mediaplayer";
@@ -44,7 +47,7 @@ export function ContentAudio({
                 playing ? (
                   <PauseFilledRoundedIcon className="size-4" />
                 ) : (
-                  <PlayFilledIcon className="size-4" />
+                  <PlayFilledRoundedIcon className="size-4" />
                 )
               }
             />

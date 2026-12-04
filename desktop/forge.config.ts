@@ -113,9 +113,22 @@ function nativeArtifactRoot(): string {
 let packageVerified = false;
 
 async function buildDesktopRenderer(mode: "development" | "production") {
+  const configFile = path.join(__dirname, "vite.renderer.config.ts");
+  if (
+    mode === "development" &&
+    process.env.GRIDA_DESKTOP_RENDERER_HOT === "1"
+  ) {
+    const { watchDesktopRenderer } =
+      await import("./scripts/watch-desktop-renderer.mjs");
+    await watchDesktopRenderer(
+      configFile,
+      path.join(__dirname, ".vite", "renderer")
+    );
+    return;
+  }
   const { build } = await import("vite");
   await build({
-    configFile: path.join(__dirname, "vite.renderer.config.ts"),
+    configFile,
     logLevel: "warn",
     mode,
   });

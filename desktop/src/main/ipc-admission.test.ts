@@ -440,6 +440,28 @@ describe("ipc_admission", () => {
     );
   });
 
+  it.each([
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW,
+    IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE,
+    IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW,
+  ])("admits %s only in the authenticated workspace", (channel) => {
+    expect(allowedFor("main", "/desktop/workspace")).toContain(channel);
+    for (const route of [
+      "/desktop/welcome",
+      "/desktop/workspace/extra",
+      "/desktop/file",
+      "/desktop/tools",
+      "/desktop/settings",
+    ])
+      expect(allowedFor("main", route)).not.toContain(channel);
+    expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
+      channel
+    );
+    expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
+      channel
+    );
+  });
+
   it("admits saved chat discovery only in Home and the main workbench", () => {
     const list = IPC_CHANNELS.CHAT_CATALOG_LIST;
     expect(allowedFor("main", "/desktop/welcome")).toContain(list);

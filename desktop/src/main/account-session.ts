@@ -13,6 +13,7 @@ const NATIVE_ACCOUNT_SESSION_HEADER =
 const NATIVE_SIGN_OUT_INTENT = "sign-out" as const;
 const NATIVE_MINT_AI_INTENT = "mint-ai" as const;
 const NATIVE_AUTH_EXCHANGE_INTENT = "exchange-code" as const;
+const ACCOUNT_STATUS_TIMEOUT_MS = 5_000;
 const GATEWAY_MINT_TIMEOUT_MS = 10_000;
 const GATEWAY_GRANT_MAX_BYTES = 24 * 1024;
 const GATEWAY_GRANT_MAX_LIFETIME_MS = 16 * 60_000;
@@ -145,7 +146,10 @@ export class DesktopAccountSession {
   async status(): Promise<DesktopAccountState> {
     let response: Response;
     try {
-      response = await this.deps.fetch(this.meUrl, requestInit("GET"));
+      response = await this.deps.fetch(this.meUrl, {
+        ...requestInit("GET"),
+        signal: AbortSignal.timeout(ACCOUNT_STATUS_TIMEOUT_MS),
+      });
     } catch {
       return "unavailable";
     }

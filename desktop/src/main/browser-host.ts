@@ -443,6 +443,27 @@ export class DesktopBrowserHost {
       if (owner.background?.scope.id === scopeId) this.#retire(owner);
   }
 
+  hasLiveGuests(window: BrowserWindow): boolean {
+    const owner = this.#owners.get(window.webContents.id);
+    if (!owner || owner.window !== window) return false;
+    for (const candidate of this.#owners.values()) {
+      if ((candidate.background?.workbench ?? candidate) !== owner) continue;
+      for (const page of candidate.pages.values()) {
+        if (page.mount || (page.guest && !page.guest.isDestroyed()))
+          return true;
+        for (const retiring of page.retiring)
+          if (!retiring.isDestroyed()) return true;
+      }
+    }
+    for (const popup of this.#popups.values())
+      if (
+        (popup.owner.background?.workbench ?? popup.owner) === owner &&
+        !popup.contents.isDestroyed()
+      )
+        return true;
+    return false;
+  }
+
   #automationWorkbench(scope: BrowserAutomationScope): Owner {
     if (!scope.live() || this.#clearing)
       throw new Error("browser_attachment_expired");

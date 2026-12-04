@@ -87,9 +87,30 @@ import {
   open_document_window,
   open_settings_window,
   set_desktop_window_presentation,
+  workspaceWindowPath,
 } from "./window";
 
 const BASE = "https://grida.co";
+
+it("gives repeated pop-outs of the same chat distinct launch URLs", () => {
+  const target = {
+    workspace_id: "workspace",
+    session_id: "chat",
+    profile_id: "profile",
+    chat_window: true,
+  };
+  const first = new URL(workspaceWindowPath(target), BASE);
+  const second = new URL(workspaceWindowPath(target), BASE);
+  expect(first.searchParams.get("launch")).toBeTruthy();
+  expect(second.searchParams.get("launch")).toBeTruthy();
+  expect(first.searchParams.get("launch")).not.toBe(
+    second.searchParams.get("launch")
+  );
+  for (const url of [first, second]) {
+    expect(url.searchParams.get("session")).toBe("chat");
+    expect(url.hash).toBe("#chat-profile=profile");
+  }
+});
 
 it("selects the dedicated partition for the bundled renderer", () => {
   const baseUrl = "grida-app://desktop";

@@ -1,17 +1,13 @@
 /**
  * Workspace agent pane — the native agent's chat over the user's workspace.
  *
- * This file only routes: it waits for the workbench route to settle on this
- * workspace and mounts the native chat (`native-agent-pane.tsx`) plus the
- * external-agent panel when Desktop offers one. A message left by the Welcome
- * composer for this workspace is handed to the chat as its first message.
- * The chat itself runs in the native agent supervised by Desktop Main.
+ * Mounts native chat and the external-agent panel when Desktop offers one.
+ * The host supplies the startup session or first message for this workspace.
  */
 
 "use client";
 
 import { useMemo } from "react";
-import { useSearchParams } from "next/navigation";
 import { cn } from "@app/ui/lib/utils";
 import {
   useDesktopBridge,
@@ -22,7 +18,6 @@ import { reply_images } from "@/kits/agent-chat/reply-images";
 import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
 import type { SubagentPlacement } from "./subagent-placement";
-import { welcome_message } from "@/lib/desktop/welcome-message";
 import {
   NativeAgentPaneGate,
   type NativeFirstMessage,
@@ -32,8 +27,22 @@ import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-
 
 export type AgentPaneProps = {
   workspace: Workspace;
-  /** Host-owned artifact presentation for this workbench's editor group. */
-  surfaceHost: NativeChatEditorSurfaces;
+  initialSession: string | null;
+  initialProfileId?: string;
+  onInitialSessionOpened?: () => void;
+  firstMessage?: NativeFirstMessage;
+  /** Offers the native window action for an attached saved chat. */
+  allowChatWindow?: boolean;
+  /** Keeps this presentation's selection and composer drafts independent. */
+  persistenceScope?: string;
+  /** Shows the native chat without the external-agent panel. */
+  nativeOnly?: boolean;
+  /** Whether to mount the primary chat presentation owned by this pane. */
+  showMainChat?: boolean;
+  /** The workspace Processes panel uses the chat's live process controls. */
+  showBackgroundProcesses?: boolean;
+  /** Artifact presentation supplied by the host. */
+  surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
   /** Where the chat's side chat is shown in this workbench. */
   sideChatPlacement: SideChatPlacement;
@@ -46,6 +55,15 @@ export type AgentPaneProps = {
 
 export function AgentPane({
   workspace,
+  initialSession,
+  initialProfileId,
+  onInitialSessionOpened,
+  firstMessage,
+  allowChatWindow,
+  persistenceScope,
+  nativeOnly,
+  showMainChat,
+  showBackgroundProcesses,
   surfaceHost,
   onProjectOnly,
   sideChatPlacement,
@@ -54,12 +72,12 @@ export function AgentPane({
   className,
 }: AgentPaneProps) {
   const bridge = useDesktopBridge();
-  const params = useSearchParams();
-  const initialSession = params.get("session");
   const chat = bridge?.nativeChat;
-  // Read per workspace; the chat takes the complete request when it sends.
   const workspaceId = workspace.id;
   const workspaceRoot = workspace.root;
+  const persistenceKey = persistenceScope
+    ? `${workspaceId}/${persistenceScope}`
+    : workspaceId;
   const resolveImage = useMemo(
     () =>
       reply_images.workspaceResolver(workspaceRoot, (path) =>
@@ -67,26 +85,9 @@ export function AgentPane({
       ),
     [workspaceId, workspaceRoot]
   );
-  const firstMessage = useMemo<NativeFirstMessage | undefined>(() => {
-    const pending = initialSession
-      ? null
-      : welcome_message.pending(workspaceId);
-    if (!pending) return;
-    const { message, waiting, peek, take } = pending;
-    return {
-      profileId: message.profileId,
-      composer: message,
-      waiting,
-      peek,
-      take,
-      transferNextDraft: message.transferNextDraft,
-    };
-  }, [workspaceId, initialSession]);
-  // The route can still be resolving the next workspace after navigation.
-  const ready = !!chat && params.get("id") === workspace.id;
   return (
     <div className={cn("flex h-full flex-col bg-background", className)}>
-      {ready && bridge?.nativeExternalAgent && (
+      {!nativeOnly && chat && bridge?.nativeExternalAgent && (
         <NativeExternalAgentPanel
           key={`local/${workspace.id}`}
           bridge={bridge.nativeExternalAgent}
@@ -110,19 +111,25 @@ export function AgentPane({
           </a>
         </p>
       )}
-      {chat && ready && (
+      {chat && (
         <reply_images.Workspace value={resolveImage}>
           <NativeAgentPaneGate
             key={workspaceId}
             bridge={chat}
-            selectionKey={workspaceId}
+            selectionKey={persistenceKey}
+            draftScope={persistenceKey}
             workspaceId={workspaceId}
             workingDirectory={workspaceRoot}
             initialSession={initialSession}
+            initialProfileId={initialProfileId}
+            onInitialSessionOpened={onInitialSessionOpened}
             editorSurfaces={surfaceHost}
             sideChatPlacement={sideChatPlacement}
             subagentPlacement={subagentPlacement}
             firstMessage={firstMessage}
+            allowChatWindow={allowChatWindow}
+            showMainChat={showMainChat}
+            showBackgroundProcesses={showBackgroundProcesses}
             onProjectOnly={onProjectOnly}
             onProcessesChange={onProcessesChange}
           />

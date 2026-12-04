@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { FolderXIcon } from "lucide-react";
 import {
@@ -15,15 +15,18 @@ import { WorkspaceOpening } from "./workspace-workbench-url";
 export function WorkspacePage({
   workspaceId,
   initialActiveRelPath,
+  renderWorkspace,
 }: {
   workspaceId: string | null;
   initialActiveRelPath?: string;
+  renderWorkspace?: (workspace: Workspace) => ReactNode;
 }) {
   return (
     <WorkspaceRoute
       key={workspaceId}
       workspaceId={workspaceId}
       initialActiveRelPath={initialActiveRelPath}
+      renderWorkspace={renderWorkspace}
     />
   );
 }
@@ -31,9 +34,11 @@ export function WorkspacePage({
 function WorkspaceRoute({
   workspaceId,
   initialActiveRelPath,
+  renderWorkspace,
 }: {
   workspaceId: string | null;
   initialActiveRelPath?: string;
+  renderWorkspace?: (workspace: Workspace) => ReactNode;
 }) {
   const [opening] = useState(() => WorkspaceOpening.peek(workspaceId));
   const [state, setState] = useState<
@@ -87,6 +92,7 @@ function WorkspaceRoute({
   if (state.kind === "error") {
     return <ErrorScreen message={state.message} onRetry={resolve} />;
   }
+  if (renderWorkspace) return renderWorkspace(state.workspace);
   return (
     <WorkspaceWorkbench
       key={state.workspace.id}

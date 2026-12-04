@@ -68,7 +68,11 @@ const LOGOS: IconEntry[] = entriesOf(
 const group = (names: readonly (keyof typeof icons)[]): IconEntry[] =>
   entriesOf(ICONS_NS, names);
 
-const MEDIA = group(["PlayFilledIcon", "PauseFilledRoundedIcon"]);
+const MEDIA = group([
+  "PlayFilledIcon",
+  "PlayFilledRoundedIcon",
+  "PauseFilledRoundedIcon",
+]);
 
 const FILTER_FX = group([
   "FeNoiseIcon",

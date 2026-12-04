@@ -43,7 +43,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { HouseIcon } from "lucide-react";
 import { usePanelRef } from "react-resizable-panels";
 import { Button } from "@app/ui/components/button";
@@ -84,11 +84,13 @@ import { FileTreePane } from "./file-tree-pane";
 import { EditorPane, WorkspaceExplorerToggleButton } from "./editor-pane";
 import { WorkspaceTitleMenu } from "./workspace-title-menu";
 import { AgentPane } from "./agent-pane";
+import type { NativeFirstMessage } from "./native-agent-pane";
 import { Browser } from "@/lib/desktop/browser";
 import {
   BrowserOpen,
   BrowserPreview,
 } from "@/lib/desktop/browser-open-context";
+import { welcome_message } from "@/lib/desktop/welcome-message";
 import { WorkspaceUtilities } from "./workspace-utilities";
 import { WorkspaceUtilitiesPanel } from "./workspace-utilities-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
@@ -99,6 +101,7 @@ import { WorkbenchPanels } from "./workbench-panels";
 import { SideChatTabPlacement } from "./side-chat-tab-placement";
 import { SubagentTabPlacement } from "./subagent-tab-placement";
 import { WorkspaceCanvasCreation } from "./workspace-canvas-creation";
+import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import styles from "./workspace-workbench.module.css";
 import "./browser-guest-mounts.css";
 
@@ -177,6 +180,31 @@ export function WorkspaceWorkbench({
   initialActiveRelPath?: string;
 }) {
   const router = useRouter();
+  const params = useSearchParams();
+  const { poppedOut } = useNativeChatWindowState();
+  // Navigation can update the URL while the next workspace is resolving.
+  const chatWorkspaceMatches = params.get("id") === workspace.id;
+  const initialSession = params.get("session");
+  const initialProfileId =
+    chatWorkspaceMatches && initialSession && typeof window !== "undefined"
+      ? (new URLSearchParams(window.location.hash.slice(1)).get(
+          "chat-profile"
+        ) ?? undefined)
+      : undefined;
+  const firstMessage = useMemo<NativeFirstMessage | undefined>(() => {
+    if (!chatWorkspaceMatches || initialSession) return;
+    const pending = welcome_message.pending(workspace.id);
+    if (!pending) return;
+    const { message, waiting, peek, take } = pending;
+    return {
+      profileId: message.profileId,
+      composer: message,
+      waiting,
+      peek,
+      take,
+      transferNextDraft: message.transferNextDraft,
+    };
+  }, [chatWorkspaceMatches, initialSession, workspace.id]);
   const [workbench] = useState(
     () =>
       new WorkspaceChatWorkbench(
@@ -487,6 +515,36 @@ export function WorkspaceWorkbench({
     router.push("/desktop/welcome");
   }
 
+  const workspaceTitleBar = (
+    <TitleBar
+      className={`border-b-0${poppedOut ? " max-w-[45%]" : ""}`}
+      reserveRightWindowControls={false}
+      hideNavigationTo="home"
+      navigationScope="workspace"
+      leading={
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="desktop-no-drag"
+              aria-label="Home"
+              onClick={goHome}
+            >
+              <HouseIcon className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Home</TooltipContent>
+        </Tooltip>
+      }
+    >
+      <div className="flex min-w-0 flex-1 items-center">
+        <WorkspaceTitleMenu workspace={workspace} />
+      </div>
+    </TitleBar>
+  );
+
   return (
     <WorkspaceChangesProvider workspaceId={workspace.id}>
       <WindowContentMarker workspaceId={workspace.id} surface="workbench" />
@@ -506,48 +564,32 @@ export function WorkspaceWorkbench({
             defaultSize={AGENT_PANE_DEFAULT}
             minSize={AGENT_PANE_MIN}
             className="bg-background"
+            hidden={poppedOut}
           >
             <div className="flex h-full min-h-0 flex-col">
-              <TitleBar
-                className="border-b-0"
-                reserveRightWindowControls={false}
-                hideNavigationTo="home"
-                navigationScope="workspace"
-                leading={
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="desktop-no-drag"
-                        aria-label="Home"
-                        onClick={goHome}
-                      >
-                        <HouseIcon className="size-3.5" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">Home</TooltipContent>
-                  </Tooltip>
-                }
-              >
-                {/* The menu owns name truncation; keep this wrapper unclipped so
-                    its external keyboard-focus ring can paint in full. */}
-                <div className="flex min-w-0 flex-1 items-center">
-                  <WorkspaceTitleMenu workspace={workspace} />
-                </div>
-              </TitleBar>
+              {!poppedOut && workspaceTitleBar}
               <div className={`min-h-0 flex-1 ${styles.chatPane}`}>
                 <BrowserOpen value={openWeb}>
                   <BrowserPreview value={previews}>
-                    <AgentPane
-                      workspace={workspace}
-                      surfaceHost={workbench}
-                      onProjectOnly={workbench.openProjectView}
-                      sideChatPlacement={sideChatPlacement}
-                      subagentPlacement={subagentPlacement}
-                      onProcessesChange={setProcesses}
-                    />
+                    {chatWorkspaceMatches && (
+                      <AgentPane
+                        workspace={workspace}
+                        initialSession={initialSession}
+                        initialProfileId={initialProfileId}
+                        firstMessage={firstMessage}
+                        allowChatWindow
+                        showMainChat={!poppedOut}
+                        showBackgroundProcesses={
+                          utilitiesVisible &&
+                          utilityView.activeTab === "processes"
+                        }
+                        surfaceHost={workbench}
+                        onProjectOnly={workbench.openProjectView}
+                        sideChatPlacement={sideChatPlacement}
+                        subagentPlacement={subagentPlacement}
+                        onProcessesChange={setProcesses}
+                      />
+                    )}
                   </BrowserPreview>
                 </BrowserOpen>
               </div>
@@ -557,6 +599,8 @@ export function WorkspaceWorkbench({
           <ResizableHandle
             aria-label="Resize chat and document"
             className={CHAT_PANE_RESIZE_HANDLE_CLASS}
+            hidden={poppedOut}
+            disabled={poppedOut}
             onPointerDown={captureResizeHandlePointer}
             onPointerUp={finishResizeHandlePointer}
             onPointerCancel={finishResizeHandlePointer}
@@ -602,6 +646,10 @@ export function WorkspaceWorkbench({
                             onCreateCanvas={createCanvas}
                             treeVisible={showTree}
                             onToggleTree={toggleTree}
+                            titleBarLeading={
+                              poppedOut ? workspaceTitleBar : undefined
+                            }
+                            edgeToEdge={poppedOut}
                             hasBottomPane={
                               utilityView.mounted && utilitiesVisible
                             }
@@ -635,8 +683,20 @@ export function WorkspaceWorkbench({
                           defaultSize={UTILITY_PANE_DEFAULT}
                           minSize={UTILITY_PANE_MIN}
                         >
-                          <div className={FLOATING_BOTTOM_SURFACE_GUTTER_CLASS}>
-                            <div className={FLOATING_UTILITY_SURFACE_CLASS}>
+                          <div
+                            className={
+                              poppedOut
+                                ? "h-full min-h-0"
+                                : FLOATING_BOTTOM_SURFACE_GUTTER_CLASS
+                            }
+                          >
+                            <div
+                              className={
+                                poppedOut
+                                  ? "relative h-full overflow-hidden border-t border-border bg-background"
+                                  : FLOATING_UTILITY_SURFACE_CLASS
+                              }
+                            >
                               <WorkspaceUtilitiesPanel
                                 workspace={workspace}
                                 utilities={utilities}
