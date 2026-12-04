@@ -1,4 +1,5 @@
 import type { BrowserWindow, Session } from "electron";
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { watchRendererReload } from "./renderer-reload";
 
@@ -25,28 +26,29 @@ function windowAt(href: string) {
     deferred: false,
   };
   const reload = vi.fn<() => void>();
+  const contents = new (class extends EventEmitter {
+    get session() {
+      return state.session;
+    }
+    getType = () => state.type;
+    isDestroyed = () => state.destroyed;
+    isLoadingMainFrame = () => state.loading;
+    reloadIgnoringCache = reload;
+    mainFrame = {
+      get url() {
+        return state.href;
+      },
+      get detached() {
+        return state.detached;
+      },
+      isDestroyed: () => state.destroyed,
+    };
+  })();
   const window = {
     isDestroyed: () => state.destroyed,
-    webContents: {
-      get session() {
-        return state.session;
-      },
-      getType: () => state.type,
-      isDestroyed: () => state.destroyed,
-      isLoadingMainFrame: () => state.loading,
-      mainFrame: {
-        get url() {
-          return state.href;
-        },
-        get detached() {
-          return state.detached;
-        },
-        isDestroyed: () => state.destroyed,
-      },
-      reloadIgnoringCache: reload,
-    },
+    webContents: contents,
   } as unknown as BrowserWindow;
-  return { window, state, reload };
+  return { window, state, reload, contents };
 }
 
 async function start(...targets: ReturnType<typeof windowAt>[]) {
@@ -128,26 +130,45 @@ it("holds the latest build until the existing document is eligible again", async
   navigated.state.deferred = true;
   const revoked = windowAt(`${shell}/file?docId=work`);
   revoked.state.deferred = true;
-  await start(busy, loading, navigated, revoked);
+  const transitioning = windowAt(`${shell}/welcome`);
+  transitioning.state.loading = true;
+  transitioning.state.admitted = false;
+  await start(busy, loading, navigated, revoked, transitioning);
 
   await publish("second");
   await publish("third");
   for (const target of [busy, loading, navigated, revoked])
     expect(target.reload).not.toHaveBeenCalled();
   busy.state.deferred = false;
+  busy.state.href = `${shell}/workspace?id=ffffffffffffffff`;
+  busy.contents.emit("did-start-navigation", {
+    isMainFrame: true,
+    isSameDocument: true,
+  });
+  busy.contents.emit("did-navigate-in-page");
   loading.state.loading = false;
+  navigated.contents.emit("did-start-navigation", {
+    isMainFrame: true,
+    isSameDocument: false,
+  });
   navigated.state.href = `${shell}/welcome`;
+  navigated.contents.emit("did-navigate");
   revoked.state.admitted = false;
   await vi.advanceTimersByTimeAsync(300);
   expect(busy.reload).toHaveBeenCalledOnce();
   expect(loading.reload).toHaveBeenCalledOnce();
+  expect(transitioning.reload).not.toHaveBeenCalled();
 
   navigated.state.deferred = false;
   revoked.state.admitted = true;
   revoked.state.deferred = false;
+  transitioning.state.admitted = true;
+  transitioning.state.loading = false;
+  transitioning.contents.emit("did-navigate");
   await vi.advanceTimersByTimeAsync(600);
   expect(navigated.reload).not.toHaveBeenCalled();
-  expect(revoked.reload).not.toHaveBeenCalled();
+  expect(revoked.reload).toHaveBeenCalledOnce();
+  expect(transitioning.reload).toHaveBeenCalledOnce();
 });
 
 it("keeps the current renderer after a missing or invalid marker and stops polling on cleanup", async () => {

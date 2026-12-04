@@ -52,6 +52,7 @@ describe("ChatListSwipe", () => {
 
   it.each([
     { pull: 8, target: "restore" },
+    { pull: 4, target: "restore" },
     { pull: 1, target: "commit" },
   ])(
     "settles a nearly closed drawer to $target after a $pull px reverse swipe",
@@ -62,6 +63,20 @@ describe("ChatListSwipe", () => {
       swipe.interruptCommit(0.95, 320, 40);
       swipe.scrollTo(304 - pull, 320, 80);
       swipe.endScroll(88);
+      expect(swipe.state).toMatchObject({ phase: "settling", target });
+    }
+  );
+
+  it.each([
+    { last: 64, target: "restore" },
+    { last: 92, target: "commit" },
+  ])(
+    "settles to $target when pointer samples share a timestamp",
+    ({ last, target }) => {
+      const swipe = new ChatListSwipe("ltr");
+      swipe.beginPointer(1, 200, 0, 0, 256);
+      swipe.movePointer(1, 120, 0, 20);
+      swipe.endPointer(1, 200 - last, 0, 20);
       expect(swipe.state).toMatchObject({ phase: "settling", target });
     }
   );

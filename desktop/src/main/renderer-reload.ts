@@ -1,4 +1,8 @@
-import { BrowserWindow, type Session } from "electron";
+import {
+  BrowserWindow,
+  type Session,
+  type WebContentsDidStartNavigationEventParams,
+} from "electron";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -20,7 +24,7 @@ export function watchRendererReload(
   policy: ReloadPolicy
 ): () => void {
   const marker = path.join(directory, markerName);
-  const pending = new Map<BrowserWindow, string>();
+  const pending = new Map<BrowserWindow, () => void>();
   let timer: NodeJS.Timeout | undefined;
   let generation: string | undefined;
   let closed = false;
@@ -34,8 +38,8 @@ export function watchRendererReload(
     }
   }
 
-  function admittedUrl(window: BrowserWindow) {
-    if (window.isDestroyed() || !policy.admits(window)) return;
+  function shellContents(window: BrowserWindow) {
+    if (window.isDestroyed()) return;
     const contents = window.webContents;
     if (
       contents.isDestroyed() ||
@@ -43,27 +47,60 @@ export function watchRendererReload(
       contents.session !== policy.session
     )
       return;
+    return contents;
+  }
+
+  function queue(window: BrowserWindow) {
+    pending.get(window)?.();
+    const contents = shellContents(window);
+    if (!contents) return;
+    let navigating = false;
+    const startNavigation = ({
+      isMainFrame,
+      isSameDocument,
+    }: WebContentsDidStartNavigationEventParams) => {
+      if (isMainFrame && !isSameDocument) navigating = true;
+    };
+    const commitNavigation = () => {
+      // A full navigation that started after publication loaded the new build.
+      if (navigating) forget();
+    };
+    const forget = () => {
+      pending.delete(window);
+      contents.off("did-start-navigation", startNavigation);
+      contents.off("did-navigate", commitNavigation);
+      contents.off("destroyed", forget);
+    };
+    pending.set(window, forget);
+    contents.on("did-start-navigation", startNavigation);
+    contents.on("did-navigate", commitNavigation);
+    contents.once("destroyed", forget);
+  }
+
+  function isRendererDocument(contents: BrowserWindow["webContents"]) {
     const frame = contents.mainFrame;
-    if (frame.isDestroyed() || frame.detached) return;
-    const href = frame.url;
-    const url = URL.parse(href);
-    if (
-      url &&
-      isBundledRendererUrl(url) &&
-      isBundledRendererRoute(url.pathname)
-    )
-      return href;
+    if (frame.isDestroyed() || frame.detached) return false;
+    const url = URL.parse(frame.url);
+    return (
+      !!url && isBundledRendererUrl(url) && isBundledRendererRoute(url.pathname)
+    );
   }
 
   function reloadPending() {
-    for (const [window, href] of pending) {
-      if (admittedUrl(window) !== href) {
-        pending.delete(window);
+    for (const [window, forget] of pending) {
+      const contents = shellContents(window);
+      if (!contents) {
+        forget();
         continue;
       }
-      const contents = window.webContents;
-      if (contents.isLoadingMainFrame() || policy.shouldDefer(window)) continue;
-      pending.delete(window);
+      if (
+        contents.isLoadingMainFrame() ||
+        !policy.admits(window) ||
+        !isRendererDocument(contents) ||
+        policy.shouldDefer(window)
+      )
+        continue;
+      forget();
       try {
         contents.reloadIgnoringCache();
       } catch {
@@ -78,12 +115,8 @@ export function watchRendererReload(
     if (closed) return;
     if (next && next !== generation) {
       generation = next;
-      if (!baseline) {
-        for (const window of BrowserWindow.getAllWindows()) {
-          const href = admittedUrl(window);
-          if (href) pending.set(window, href);
-        }
-      }
+      if (!baseline)
+        for (const window of BrowserWindow.getAllWindows()) queue(window);
     }
     reloadPending();
     timer = setTimeout(() => void poll(), pollIntervalMs).unref();
@@ -93,6 +126,6 @@ export function watchRendererReload(
   return () => {
     closed = true;
     clearTimeout(timer);
-    pending.clear();
+    for (const forget of pending.values()) forget();
   };
 }

@@ -2165,22 +2165,8 @@ export class NativeChatIpc {
     };
     let targetRoute = owner.active;
     if ((profileId ?? null) !== (sourceProfileId ?? null)) {
-      let resolved = resolveRoute();
-      if (!resolved) {
-        const profiles = this.profilesOwner;
-        if (!profiles) throw new Error("native_chat_window_unavailable");
-        await this.workspaceOpenings.run(workspaceId, async () => {
-          check();
-          if (resolveRoute()) return;
-          await profiles.select(
-            workspaceId,
-            profileId ? { kind: "saved", id: profileId } : { kind: "default" },
-            check
-          );
-        });
-        check();
-        resolved = resolveRoute();
-      }
+      // Starting another connection can drain this workspace's live worker.
+      const resolved = resolveRoute();
       if (!resolved) throw new Error("native_chat_window_unavailable");
       targetRoute = resolved;
     }

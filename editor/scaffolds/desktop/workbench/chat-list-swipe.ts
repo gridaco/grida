@@ -5,6 +5,7 @@ const POINTER_SLOP = 6;
 const VELOCITY_WINDOW_MS = 64;
 const PROJECTION_MS = 100;
 const REVERSE_SPEED_PX_PER_MS = 0.12;
+const CATCH_REVERSAL_DISTANCE = 2;
 const SETTLE_MS = 180;
 
 type Axis = "horizontal" | "vertical";
@@ -26,6 +27,7 @@ export class ChatListSwipe {
   private motion: Motion = { phase: "ready", progress: 0 };
   private readonly direction: 1 | -1;
   private scrollWidth = 0;
+  private caughtPosition: number | undefined;
   private ignoreScroll = false;
   private pointer: {
     id: number;
@@ -56,6 +58,7 @@ export class ChatListSwipe {
     progress = Math.max(0, Math.min(1, progress));
     this.scrollWidth = Math.max(1, width);
     const position = progress * this.scrollWidth;
+    this.caughtPosition = position;
     this.lastMove = { time, position, velocity: 0 };
     this.ignoreScroll = false;
     this.motion = { phase: "ready", progress };
@@ -83,6 +86,7 @@ export class ChatListSwipe {
     if (this.scrollWidth && !this.ignoreScroll)
       this.settle(this.scrollWidth, time);
     this.scrollWidth = 0;
+    this.caughtPosition = undefined;
     this.ignoreScroll = false;
     if (!this.pointer) this.lastMove = { time, position: 0, velocity: 0 };
   }
@@ -165,10 +169,13 @@ export class ChatListSwipe {
     const progress = bounded / width;
     if (progress !== this.motion.progress) {
       const elapsed = time - this.lastMove.time;
+      const delta = bounded - this.lastMove.position;
       const velocity =
         elapsed > 0
-          ? (bounded - this.lastMove.position) / elapsed
-          : this.lastMove.velocity;
+          ? delta / elapsed
+          : delta < 0
+            ? Math.min(0, this.lastMove.velocity)
+            : this.lastMove.velocity;
       this.lastMove = { time, position: bounded, velocity };
       this.motion = { phase: "ready", progress };
     }
@@ -187,6 +194,8 @@ export class ChatListSwipe {
     const commit =
       !cancelled &&
       velocity > -REVERSE_SPEED_PX_PER_MS &&
+      (this.caughtPosition === undefined ||
+        this.caughtPosition - position < CATCH_REVERSAL_DISTANCE) &&
       position > 0 &&
       (position === width ||
         position + velocity * PROJECTION_MS >=

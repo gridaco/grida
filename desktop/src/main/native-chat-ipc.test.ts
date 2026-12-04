@@ -5164,7 +5164,7 @@ describe("saved selection IPC", () => {
   }
 
   it.each([true, false])(
-    "loads the chat window's saved selection on its target connection (already running: %s)",
+    "opens the saved selection without switching the workspace's live connection (target running: %s)",
     async (running) => {
       const selections = owner(
         vi.fn<NativeChatSelections["read"]>(async (_, sessionId) =>
@@ -5196,22 +5196,20 @@ describe("saved selection IPC", () => {
         profileId: profile,
       };
       if (running) routes.set(profile, targetRoute);
-      select.mockImplementation(async (_, __, check) => {
-        check();
-        routes.set(profile, targetRoute);
-      });
       const open = vi.fn<
         (workspaceId: string, target: NativeChatWindowTarget) => boolean
       >(() => true);
-      await ipc.openWindow(first.event, open, saved.attachmentId);
-      expect(select).toHaveBeenCalledTimes(running ? 0 : 1);
-      expect(load).toHaveBeenCalledExactlyOnceWith(saved.sessionId);
-      expect(open.mock.calls[0]?.[1].session).toBe(target);
-      expect(open).toHaveBeenCalledExactlyOnceWith(
-        WORKSPACE,
-        { session: { id: saved.sessionId }, profileId: profile },
-        expect.any(Function)
+      const opening = ipc.openWindow(first.event, open, saved.attachmentId);
+      const result = await opening.catch((error: unknown) => error);
+      expect(result).toEqual(
+        running ? undefined : new Error("native_chat_window_unavailable")
       );
+      expect(select).not.toHaveBeenCalled();
+      expect(load.mock.calls).toEqual(running ? [[saved.sessionId]] : []);
+      expect(open.mock.calls[0]?.[1].session).toBe(
+        running ? target : undefined
+      );
+      ipc.setPresented(first.event, saved.attachmentId, true);
       expect(selections.read).toHaveBeenCalledExactlyOnceWith(
         WORKSPACE,
         saved.sessionId,

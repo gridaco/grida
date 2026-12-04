@@ -22,7 +22,7 @@ explicitly; Grida does not borrow a different chat's current composer choice.
 
 Open the chat list at the top left of the chat pane. It shows every chat in
 this workspace, whichever model it used. Select **Search chats** to open the
-search palette, or choose **Older chats** to browse more. Choose **New chat**
+search palette for the current page, or choose **Older chats** to browse more. Choose **New chat**
 at the top of the list to open a blank draft. The chat is created when you
 send its first message. Each chat keeps its own draft when you switch, even
 while a send is being confirmed.

@@ -1838,6 +1838,15 @@ it("shows a reopened chat's catalog title in the header and picker when the titl
     .element(page.getByRole("option", { name: initial.title! }))
     .toBeVisible();
 
+  await click("Search chats");
+  const palette = page.getByRole("dialog", { name: "Search chats" });
+  await act(async () =>
+    palette.getByPlaceholder("Search chats…").fill("Spring")
+  );
+  await expect
+    .element(palette.getByText("No matches on this page."))
+    .toBeVisible();
+
   f.entries.set(f.second, {
     ...initial,
     revision: initial.revision + 1,
@@ -1845,10 +1854,11 @@ it("shows a reopened chat's catalog title in the header and picker when the titl
     titleGenerationPending: undefined,
   });
   await expect
-    .element(page.getByRole("option", { name: "Spring launch kit" }), {
+    .element(palette.getByRole("option", { name: "Spring launch kit" }), {
       timeout: 5_000,
     })
     .toBeVisible();
+  await act(async () => userEvent.keyboard("{Escape}"));
   await expect.element(page.getByTitle("Spring launch kit")).toBeVisible();
   expect(transcript).not.toHaveBeenCalled();
 });
@@ -2335,6 +2345,15 @@ describe("Native chat composer focus", () => {
         surface.scrollLeft = width - distance;
         surface.dispatchEvent(new Event("scroll"));
       });
+
+    const conversation = surface.querySelector<HTMLElement>(
+      `.${layout.chatListSwipeViewport}`
+    )!;
+    conversation.inert = true;
+    swipe(Math.round(width * 0.6));
+    expect(surface.querySelector("[data-swipe-preview]")).toBeNull();
+    surface.dispatchEvent(new Event("scrollend"));
+    conversation.inert = false;
 
     swipe(Math.round(width * 0.6));
     expect(surface.querySelector("[data-swipe-preview]")).not.toBeNull();

@@ -374,7 +374,7 @@ export function NativeChatHeader({
       if (!surface || disabled) return;
       return bindChatListOpening(
         surface,
-        () => !pickerOpen.current,
+        () => !pickerOpen.current && !header?.closest("[inert]"),
         () => {
           pickerPreview.current = true;
           setPresentation("preview");
@@ -703,7 +703,7 @@ export function NativeChatHeader({
                   open={searchOpen}
                   onOpenChange={setSearchOpen}
                   title="Search chats"
-                  description="Find and open a saved chat"
+                  description="Search the current page of saved chats"
                   onCloseAutoFocus={(event) => {
                     if (!pickerOpen.current) event.preventDefault();
                   }}
@@ -721,15 +721,14 @@ export function NativeChatHeader({
                     <CommandEmpty>
                       {state.catalogLoading
                         ? "Loading chats…"
-                        : "No chats found."}
+                        : "No matches on this page."}
                     </CommandEmpty>
                     {state.sessions.map((id) => {
                       const title = controller.chatTitle(id);
                       return (
                         <CommandItem
                           key={id}
-                          value={id}
-                          keywords={[title]}
+                          value={`${id} ${title}`}
                           disabled={state.profileBusy}
                           onSelect={() => selectChatFromList(id)}
                         >
