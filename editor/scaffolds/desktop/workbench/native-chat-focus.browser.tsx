@@ -73,14 +73,22 @@ async function setup(
     workingDirectory,
     allowChatWindow,
     workspace,
+    initialPersistenceScope,
+    bindCapturedInput,
     surfaceHost,
+    personalization,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
     workingDirectory?: string;
     allowChatWindow?: boolean;
     workspace?: Workspace;
+    initialPersistenceScope?: string;
+    bindCapturedInput?: (controller: NativeChatController) => () => void;
     surfaceHost?: NativeChatEditorSurfaces;
+    personalization?: Parameters<
+      NativeChatController["connectPersonalization"]
+    >[0];
   } = {}
 ) {
   (
@@ -185,6 +193,7 @@ async function setup(
       window: {},
       workspaces: { list: async () => [workspace] },
       nativeChat: bridge,
+      personalization,
     });
   const container = document.createElement("section");
   container.className = "flex h-[760px] w-[820px] flex-col bg-background";
@@ -206,7 +215,8 @@ async function setup(
   const render = (
     initialSession: string | null,
     presented = true,
-    persistenceScope?: string
+    persistenceScope?: string,
+    needsCapturedInput = false
   ) =>
     act(async () =>
       root.render(
@@ -236,6 +246,8 @@ async function setup(
               allowChatWindow={allowChatWindow}
               persistenceScope={persistenceScope}
               showMainChat={presented}
+              bindCapturedInput={bindCapturedInput}
+              needsCapturedInput={needsCapturedInput}
               surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
@@ -252,7 +264,7 @@ async function setup(
         </>
       )
     );
-  await render(first);
+  await render(first, true, initialPersistenceScope);
   if (waitForHistory)
     await expect
       .element(page.getByText("First saved request", { exact: true }))
@@ -287,42 +299,48 @@ async function click(name: string) {
   );
 }
 
-it("opens the Workspace chat from the header while keeping its draft", async () => {
-  const pending = Promise.withResolvers<void>();
-  const openWindow = vi
-    .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
-    .mockReturnValue(pending.promise);
-  const workspace = {
-    id: crypto.randomUUID(),
-    root: "/fixture/workspace",
-    name: "Workspace",
-    opened_at: 0,
-    pinned: false,
-  };
-  const { first, composer } = await setup(
-    { openWindow },
-    { allowChatWindow: true, workspace }
-  );
-  const openButton = page.getByRole("button", {
-    name: "Pop out chat",
-  });
-  await act(async () => userEvent.fill(composer, "Unsent draft"));
-  await click("Pop out chat");
-  expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
-  await expect.element(openButton).toBeDisabled();
-  await act(async () => pending.reject(new Error("window failed")));
-  await expect
-    .element(page.getByText("Couldn't pop out this chat."))
-    .toBeVisible();
-  await expect.element(openButton).toBeEnabled();
-  openWindow.mockResolvedValueOnce();
-  await click("Pop out chat");
-  expect(openWindow.mock.calls).toEqual([[first], [first]]);
-  expect(composer.textContent).toBe("Unsent draft");
+it.each([
+  { workbench: "workspace", initialPersistenceScope: undefined },
+  { workbench: "video", initialPersistenceScope: "video" },
+])(
+  "opens the $workbench chat from the header while keeping its draft",
+  async ({ initialPersistenceScope }) => {
+    const pending = Promise.withResolvers<void>();
+    const openWindow = vi
+      .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
+      .mockReturnValue(pending.promise);
+    const workspace = {
+      id: crypto.randomUUID(),
+      root: "/fixture/workspace",
+      name: "Workspace",
+      opened_at: 0,
+      pinned: false,
+    };
+    const { first, composer } = await setup(
+      { openWindow },
+      { allowChatWindow: true, initialPersistenceScope, workspace }
+    );
+    const openButton = page.getByRole("button", {
+      name: "Pop out chat",
+    });
+    await act(async () => userEvent.fill(composer, "Unsent draft"));
+    await click("Pop out chat");
+    expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
+    await expect.element(openButton).toBeDisabled();
+    await act(async () => pending.reject(new Error("window failed")));
+    await expect
+      .element(page.getByText("Couldn't pop out this chat."))
+      .toBeVisible();
+    await expect.element(openButton).toBeEnabled();
+    openWindow.mockResolvedValueOnce();
+    await click("Pop out chat");
+    expect(openWindow.mock.calls).toEqual([[first], [first]]);
+    expect(composer.textContent).toBe("Unsent draft");
 
-  await selectChat(null);
-  await expect.element(openButton).not.toBeInTheDocument();
-});
+    await selectChat(null);
+    await expect.element(openButton).not.toBeInTheDocument();
+  }
+);
 
 it("keeps another chat's options open when the previous chat window opens", async () => {
   const pending = Promise.withResolvers<void>();
@@ -393,7 +411,7 @@ it("keeps selection and drafts separate between the Workbench and Chat window", 
     .toBe("Workbench unsent draft");
 });
 
-it.each(["view only", "editor idle", "editor open"])(
+it.each(["view only", "video input", "editor idle", "editor open"])(
   "removes the docked view and keeps only needed attachments (%s)",
   async (consumer) => {
     const workspace = {
@@ -404,12 +422,18 @@ it.each(["view only", "editor idle", "editor open"])(
       pinned: false,
     };
     const detach = vi.fn<DesktopNativeChat["detach"]>(async () => {});
+    const releaseInput = vi.fn<() => void>();
+    const bindCapturedInput = vi.fn<
+      (controller: NativeChatController) => () => void
+    >(() => releaseInput);
     let open = consumer === "editor open";
     let editorChanged = () => {};
     const f = await setup(
       { detach },
       {
         workspace,
+        bindCapturedInput:
+          consumer === "video input" ? bindCapturedInput : undefined,
         surfaceHost: consumer.startsWith("editor")
           ? {
               readEditorSurfaces: () => ({
@@ -436,16 +460,27 @@ it.each(["view only", "editor idle", "editor open"])(
       '[contenteditable="true"]'
     )!;
     await act(async () => userEvent.fill(composer, "Unsent draft"));
-    await f.render(f.first, false);
+    await f.render(f.first, false, undefined, consumer === "video input");
     expect(composer.isConnected).toBe(false);
-    if (consumer === "editor open") {
-      expect(detach).not.toHaveBeenCalled();
-      await act(async () => {
-        open = false;
-        editorChanged();
-      });
+    if (consumer === "video input") {
+      expect(bindCapturedInput).toHaveBeenCalledOnce();
+      expect(releaseInput).not.toHaveBeenCalled();
     }
-    await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
+    if (consumer === "view only" || consumer === "editor idle") {
+      await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
+    } else {
+      expect(detach).not.toHaveBeenCalled();
+      if (consumer === "editor open") {
+        await act(async () => {
+          open = false;
+          editorChanged();
+        });
+      } else {
+        await f.render(f.first, false);
+        expect(releaseInput).toHaveBeenCalledOnce();
+      }
+      await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
+    }
     await f.render(f.first);
     await expect.element(page.getByText("Second saved request")).toBeVisible();
     await expect
@@ -455,6 +490,58 @@ it.each(["view only", "editor idle", "editor open"])(
       .toBe("Unsent draft");
   }
 );
+
+it("keeps personalization on the controller while captured input uses it without a view", async () => {
+  const workspace = {
+    id: crypto.randomUUID(),
+    root: "/fixture/workspace",
+    name: "Workspace",
+    opened_at: 0,
+    pinned: false,
+  };
+  const preferences: DesktopPersonalizationSettings = {
+    suggestedPrompts: false,
+    webSearch: "live",
+    revision: 1,
+  };
+  let receive = (_value: DesktopPersonalizationSettings) => {};
+  const unsubscribe = vi.fn<() => void>();
+  const bind = vi.fn<(controller: NativeChatController) => () => void>(
+    () => () => {}
+  );
+  const f = await setup(
+    {
+      turnCapabilities: async () => ({
+        status: "available",
+        speeds: [],
+        webSearch: true,
+      }),
+    },
+    {
+      workspace,
+      bindCapturedInput: bind,
+      personalization: {
+        get: async () => preferences,
+        onChange: (listener) => {
+          receive = listener;
+          return unsubscribe;
+        },
+      },
+    }
+  );
+  const controller = bind.mock.calls[0]![0];
+  await expect.poll(() => controller.read().webSearch).toBe(true);
+  await f.render(f.first, false, undefined, true);
+  expect(f.composer.isConnected).toBe(false);
+  expect(controller.read().webSearch).toBe(true);
+  expect(unsubscribe).not.toHaveBeenCalled();
+  await act(async () =>
+    receive({ ...preferences, webSearch: "disabled", revision: 2 })
+  );
+  expect(controller.read().webSearch).toBe(false);
+  await f.render(f.first, false);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
 
 it("copies the saved chat ID and workspace path and forks through the existing command", async () => {
   const workingDirectory = "/projects/fixture";

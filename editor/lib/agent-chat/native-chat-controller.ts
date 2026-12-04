@@ -645,6 +645,7 @@ type Outgoing = {
   receipt?: NativeChatAcceptance;
   checkedQueueRevision?: number;
   discarding?: true;
+  capturedInputAccepted?: () => void;
 };
 
 const MISSING_DRAFT_ATTACHMENT =
@@ -5817,17 +5818,33 @@ export class NativeChatController {
       document?: unknown;
       turnOptions?: NativeChatInitialComposer["turnOptions"];
       retryBlocked?: true;
+    },
+    captured?: {
+      attachment?: Extract<SelectedAttachment, { kind: "image" }>;
+      accept: () => void;
     }
   ): Outgoing {
     const { text, requestId, turnOptions, document, retryBlocked, skills } =
       input;
     const id = requestId ?? crypto.randomUUID();
-    const attachment = scope.selectedAttachment;
-    const attachments = scope.attachmentBatch;
-    const messageContext = input.messageContext ?? scope.messageContext;
+    const attachment = captured
+      ? captured.attachment
+      : scope.selectedAttachment;
+    const attachments = captured ? undefined : scope.attachmentBatch;
+    const attachmentDraft = captured
+      ? captured.attachment && {
+          kind: "image" as const,
+          name: captured.attachment.name,
+          size: captured.attachment.file.size,
+          mimeType: captured.attachment.mimeType,
+        }
+      : this.view.attachmentDraft;
+    const messageContext = captured
+      ? input.messageContext
+      : (input.messageContext ?? scope.messageContext);
     const model = scope.selection?.selection;
     const editorToolContextId =
-      !retryBlocked && text.trim() && !messageContext
+      !captured && !retryBlocked && text.trim() && !messageContext
         ? this.captureEditorSelection(scope, this.view.operatingRegime)
         : undefined;
     const mode = this.needsQueue ? "enqueue" : "submit";
@@ -5862,8 +5879,8 @@ export class NativeChatController {
         ...(document !== undefined && { document }),
         ...(retryBlocked && { retryBlocked: true as const }),
         ...(!attachment &&
-          this.view.attachmentDraft && {
-            missingAttachmentName: this.view.attachmentDraft.name.slice(0, 256),
+          attachmentDraft && {
+            missingAttachmentName: attachmentDraft.name.slice(0, 256),
           }),
         ...(model && {
           model: {
@@ -5882,9 +5899,7 @@ export class NativeChatController {
       view: {
         id,
         text,
-        ...(this.view.attachmentDraft && {
-          attachment: this.view.attachmentDraft,
-        }),
+        ...(attachmentDraft && { attachment: attachmentDraft }),
         ...(attachments?.length && {
           attachments: attachments.map(({ card }) => card),
         }),
@@ -5898,8 +5913,15 @@ export class NativeChatController {
       turnOptions,
       homeCommit: input.commit,
       homeRelease: input.release,
+      capturedInputAccepted: captured?.accept,
     };
     this.outgoing.set(id, outgoing);
+    if (captured) {
+      // The source keeps this input until acceptance. Leave the composer's
+      // document, attachments, and pending send slot with their own author.
+      outgoing.stageCommitted = true;
+      return outgoing;
+    }
     outgoing.stage = this.stageOutgoing(outgoing);
     scope.selectedAttachment = undefined;
     scope.attachmentBatch = undefined;
@@ -6050,7 +6072,7 @@ export class NativeChatController {
           // Observing this exact queued or authored input proves admission
           // even when the request reply never reaches the renderer.
           outgoing.observed = true;
-          if (outgoing.key && this.drafts)
+          if (outgoing.key && this.drafts && !outgoing.capturedInputAccepted)
             void this.drafts.store
               .completePending(outgoing.key, nativeInputId)
               .catch(() => {});
@@ -6091,6 +6113,79 @@ export class NativeChatController {
         reject
       );
     });
+  }
+
+  /** The bound scope available to a mounted surface with its own input. */
+  get capturedInputScope(): number | null {
+    const scope = this.scope;
+    return scope?.draftRestored &&
+      !scope.pendingRestoreFailed &&
+      !this.fixed &&
+      !this.view.loading &&
+      !this.view.connectionRecovery
+      ? scope.id
+      : null;
+  }
+
+  /** Admit an authored input from a mounted surface without using its composer. */
+  async submitCapturedInput(
+    input: Readonly<{
+      requestId: string;
+      text: string;
+      messageContext: NativeChatMessageContext;
+      image?: File;
+    }>,
+    scopeId: number
+  ): Promise<void> {
+    const scope = this.scope;
+    if (!scope || scope.id !== scopeId)
+      throw new Error(
+        "The selected chat changed. Open it before sending again."
+      );
+    if (this.capturedInputScope !== scopeId)
+      throw new Error("The selected chat is unavailable. Try again shortly.");
+    const previous = this.outgoing.get(input.requestId);
+    if (
+      previous?.receipt &&
+      previous.capturedInputAccepted &&
+      this.outgoingBelongsTo(previous, scope)
+    )
+      return;
+    if (
+      previous ||
+      this.view.submitting ||
+      this.unsettledOutgoing(scope) ||
+      scope.pending
+    )
+      throw new Error("This chat has a send in progress. Try again shortly.");
+    const { image } = input;
+    if (!input.messageContext)
+      throw new Error("This input is missing its captured message context.");
+    if (image && (!image.size || image.size > 20 * 1024 * 1024))
+      throw new Error("This image is too large or empty.");
+    const acceptance = Promise.withResolvers<void>();
+    const outgoing = this.captureOutgoing(scope, input, {
+      accept: acceptance.resolve,
+      attachment: image && {
+        kind: "image",
+        name: image.name.slice(0, 256),
+        file: image,
+        mimeType: image.type,
+      },
+    });
+    void this.send(input.text, scopeId, { outgoing })
+      .then(() => {
+        if (!outgoing.receipt && !outgoing.observed)
+          throw new Error("Couldn't confirm the send.");
+      })
+      .catch((error: unknown) => {
+        if (outgoing.receipt || outgoing.observed) return;
+        if (this.outgoing.get(input.requestId) === outgoing)
+          this.outgoing.delete(input.requestId);
+        this.update({});
+        acceptance.reject(error);
+      });
+    return acceptance.promise;
   }
 
   submit(
@@ -6438,6 +6533,28 @@ export class NativeChatController {
       const attachment = this.attachment(scope);
       if (outgoing) outgoing.key = this.outgoingKey(scope);
       const submissionScope = scope;
+      if (outgoing?.capturedInputAccepted) {
+        // The source may be retrying after the prior reply was lost. Check the
+        // accepted input before applying the chat's current mode or settings.
+        const receipt = await this.bridge
+          .inputReceipt(attachment.attachmentId, outgoing.pending.inputId)
+          .catch((error: unknown) => {
+            if (error instanceof Error && error.message === "input_unavailable")
+              return null;
+            throw error;
+          });
+        if (receipt) {
+          await this.completeSubmission(
+            scope,
+            outgoing.pending,
+            receipt,
+            onAccepted,
+            outgoing
+          );
+          return;
+        }
+        this.attachment(scope);
+      }
       const model = outgoing?.pending.outgoing?.model;
       if (
         model &&
@@ -6488,8 +6605,9 @@ export class NativeChatController {
       const pending: NonNullable<Scope["pending"]> = retained ?? {
         text,
         inputId:
-          scope.firstInputId ??
-          outgoing?.pending.inputId ??
+          (outgoing?.capturedInputAccepted
+            ? outgoing.pending.inputId
+            : (scope.firstInputId ?? outgoing?.pending.inputId)) ??
           crypto.randomUUID(),
         mode,
         operatingRegime,
@@ -6568,7 +6686,12 @@ export class NativeChatController {
         this.attachment(scope);
         if (!outgoing) scope.pending = pending;
         const draftKey = this.scopeDraftKey(scope);
-        if (draftKey && this.drafts && !this.fixed)
+        if (
+          draftKey &&
+          this.drafts &&
+          !this.fixed &&
+          !outgoing?.capturedInputAccepted
+        )
           await this.drafts.store.writePending(
             draftKey,
             this.pendingRecord(pending)
@@ -8413,6 +8536,12 @@ export class NativeChatController {
     outgoing?: Outgoing
   ): Promise<void> {
     if (outgoing?.observed) return;
+    if (
+      outgoing?.capturedInputAccepted &&
+      (accepted.inputId !== pending.inputId ||
+        accepted.sessionId !== scope.attachment?.sessionId)
+    )
+      throw new Error("Couldn't confirm this input in the selected chat.");
     if (accepted.disposition === "queued")
       scope.queuedComposerInputs = [
         accepted,
@@ -8423,7 +8552,7 @@ export class NativeChatController {
         .sort((left, right) => right.inputPosition - left.inputPosition)
         .slice(0, 32);
     const key = this.scopeDraftKey(scope);
-    if (key && this.drafts)
+    if (key && this.drafts && !outgoing?.capturedInputAccepted)
       await this.drafts.store
         .completePending(key, pending.inputId)
         .catch(() => {});
@@ -8436,6 +8565,7 @@ export class NativeChatController {
         status: "accepted",
         placement: accepted.disposition === "queued" ? "queue" : "transcript",
       };
+      outgoing.capturedInputAccepted?.();
     }
     if (scope.pending === pending) scope.pending = undefined;
     if (
@@ -10781,6 +10911,7 @@ export class NativeChatController {
     const wasBlocked = focus && this.focusBlocked();
     const next = { ...this.view, ...change };
     next.outgoing = this.presentOutgoing(next, (outgoing) => {
+      outgoing.capturedInputAccepted?.();
       const scope = this.scope;
       if (scope?.firstInputId === outgoing.pending.inputId)
         scope.firstInputId = undefined;

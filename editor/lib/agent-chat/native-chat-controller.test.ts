@@ -317,6 +317,175 @@ function fixture() {
   };
 }
 
+describe("captured chat input", () => {
+  const messageContext = {
+    modelText: "Captured at 00:02",
+    displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+  };
+  const message = {
+    requestId: "captured-input",
+    text: "/stop",
+    messageContext,
+  };
+
+  it("queues its own image while keeping the selected chat's composer draft", async () => {
+    const { bridge, controller, running } = fixture();
+    const drafts = durableDrafts();
+    const key = "workspace:chat-a";
+    const document = { type: "doc", content: [{ type: "paragraph" }] };
+    const composerContext = { modelText: "Other context", displayParts: [] };
+    const image = new File(["capture"], "capture.jpg", { type: "image/jpeg" });
+    drafts.write(key, document);
+    drafts.writeMessageContext(key, composerContext);
+    bridge.acceptsFile = async () => true;
+    bridge.submitFile = vi.fn<NonNullable<DesktopNativeChat["submitFile"]>>();
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>(
+      async (sessionId, request) => ({
+        sessionId,
+        inputId: request.inputId,
+        disposition: "queued",
+        inputPosition: 1,
+        turnId: null,
+      })
+    );
+    bridge.submitSelectedImage = submit;
+    controller.keepDrafts(drafts, "workspace");
+    running.add("chat-a");
+
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      await controller.pickAttachment(
+        scope,
+        "file",
+        new File(["draft"], "draft.txt")
+      );
+      await controller.submitCapturedInput({ ...message, image }, scope);
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("chat-a", {
+        action: "enqueue",
+        inputId: message.requestId,
+        text: message.text,
+        file: image,
+        operatingRegime: "act",
+        messageContext,
+      });
+      expect(controller.read().attachmentDraft?.name).toBe("draft.txt");
+      expect(controller.read().draftMessageContext).toEqual(composerContext);
+      expect(drafts.read(key)).toEqual(document);
+      expect(await drafts.readPending(key)).toBeNull();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("promotes the current new-chat draft with the captured request identity", async () => {
+    const { bridge, controller } = fixture();
+    const drafts = durableDrafts();
+    const restore = Promise.withResolvers<null>();
+    vi.spyOn(drafts, "readPending").mockReturnValueOnce(restore.promise);
+    const document = { type: "doc", content: [{ type: "paragraph" }] };
+    const create = vi.fn<DesktopNativeChat["create"]>(async () => ({
+      attachmentId: "chat-new",
+      sessionId: "chat-new",
+      firstInputId: "ordinary-first-input",
+    }));
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, request) => bridge.submit(id, request.inputId, request.text)
+    );
+    bridge.create = create;
+    bridge.submitMessage = submit;
+    controller.keepDrafts(drafts, "workspace");
+    try {
+      const selected = controller.select(null);
+      expect(controller.read().loading).toBe(false);
+      expect(controller.capturedInputScope).toBeNull();
+      restore.resolve(null);
+      await selected;
+      drafts.write(controller.draftKey()!, document);
+      const { scope } = controller.read();
+      expect(controller.capturedInputScope).toBe(scope);
+      await controller.submitCapturedInput(message, scope);
+
+      expect(create).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledExactlyOnceWith("chat-new", {
+        action: "submit",
+        inputId: message.requestId,
+        text: message.text,
+        operatingRegime: "act",
+        messageContext,
+      });
+      expect(controller.read()).toMatchObject({ selected: "chat-new", scope });
+      expect(drafts.read(controller.draftKey()!)).toEqual(document);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("checks the exact native receipt when retrying a lost reply", async () => {
+    const { bridge, controller } = fixture();
+    const submit = vi
+      .fn<NonNullable<DesktopNativeChat["submitMessage"]>>()
+      .mockRejectedValue(new Error("lost reply"));
+    const receipt = vi
+      .spyOn(bridge, "inputReceipt")
+      .mockRejectedValueOnce(new Error("input_unavailable"))
+      .mockRejectedValueOnce(new Error("receipt unavailable"));
+    bridge.submitMessage = submit;
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      await expect(
+        controller.submitCapturedInput(message, scope)
+      ).rejects.toThrow("lost reply");
+      expect(controller.read().outgoing).toEqual([]);
+      receipt.mockResolvedValue({
+        sessionId: "chat-a",
+        inputId: message.requestId,
+        disposition: "claimed",
+        turnId: "turn-chat-a",
+        inputPosition: 1,
+      });
+      await controller.submitCapturedInput(message, scope);
+
+      expect(receipt).toHaveBeenLastCalledWith("chat-a", message.requestId);
+      expect(submit).toHaveBeenCalledOnce();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("refuses dispatch if the target changes while opening the native send", async () => {
+    const { bridge, controller } = fixture();
+    const reading = Promise.withResolvers<NativeChatAcceptance>();
+    const receipt = vi
+      .spyOn(bridge, "inputReceipt")
+      .mockReturnValue(reading.promise);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    bridge.submitMessage = submit;
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      const send = controller.submitCapturedInput(message, scope);
+      await vi.waitFor(() =>
+        expect(receipt).toHaveBeenCalledWith("chat-a", message.requestId)
+      );
+      await controller.select("chat-b");
+      reading.reject(new Error("input_unavailable"));
+      await expect(send).rejects.toThrow("native_chat_selection_changed");
+      await expect(
+        controller.submitCapturedInput(message, scope)
+      ).rejects.toThrow("The selected chat changed");
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
+
 it("moves a submitted attachment out of the composer before native acceptance", async () => {
   const { bridge, controller, running, transcripts } = fixture();
   const drafts = durableDrafts();

@@ -15,7 +15,10 @@ import {
   type Workspace,
 } from "@/lib/desktop/bridge";
 import { reply_images } from "@/kits/agent-chat/reply-images";
-import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
+import type {
+  NativeChatController,
+  NativeChatEditorSurfaces,
+} from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
 import type { SubagentPlacement } from "./subagent-placement";
 import {
@@ -41,6 +44,10 @@ export type AgentPaneProps = {
   showMainChat?: boolean;
   /** The workspace Processes panel uses the chat's live process controls. */
   showBackgroundProcesses?: boolean;
+  /** Connects an optional host-owned input source to this pane's chat. */
+  bindCapturedInput?: (controller: NativeChatController) => () => void;
+  /** An input source is currently using the chat even without its view. */
+  needsCapturedInput?: boolean;
   /** Artifact presentation supplied by the host. */
   surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
@@ -64,6 +71,8 @@ export function AgentPane({
   nativeOnly,
   showMainChat,
   showBackgroundProcesses,
+  bindCapturedInput,
+  needsCapturedInput,
   surfaceHost,
   onProjectOnly,
   sideChatPlacement,
@@ -130,6 +139,8 @@ export function AgentPane({
             allowChatWindow={allowChatWindow}
             showMainChat={showMainChat}
             showBackgroundProcesses={showBackgroundProcesses}
+            bindCapturedInput={bindCapturedInput}
+            needsCapturedInput={needsCapturedInput}
             onProjectOnly={onProjectOnly}
             onProcessesChange={onProcessesChange}
           />

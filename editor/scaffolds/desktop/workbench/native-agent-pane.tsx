@@ -136,6 +136,8 @@ type NativeChatPresentation = {
   subagentPlacement?: SubagentPlacement;
   showMainChat?: boolean;
   showBackgroundProcesses?: boolean;
+  needsCapturedInput?: boolean;
+  bindCapturedInput?: (controller: NativeChatController) => () => void;
   allowChatWindow?: boolean;
   draftScope?: string;
   onInitialSessionOpened?: () => void;
@@ -175,6 +177,8 @@ export function NativeAgentPaneGate({
   allowChatWindow,
   showMainChat = true,
   showBackgroundProcesses = false,
+  needsCapturedInput = false,
+  bindCapturedInput,
   onProjectOnly,
   onProcessesChange,
   subagentPlacement,
@@ -203,7 +207,10 @@ export function NativeAgentPaneGate({
     readNoEditorSurfaces
   );
   const hostNeedsChat =
-    showMainChat || hasOpenEditorSurfaces || showBackgroundProcesses;
+    showMainChat ||
+    needsCapturedInput ||
+    hasOpenEditorSurfaces ||
+    showBackgroundProcesses;
   const [demand] = useState(() => new ChatControllerDemand(hostNeedsChat));
   useLayoutEffect(
     () => demand.setHostDemand(hostNeedsChat),
@@ -380,6 +387,7 @@ export function NativeAgentPaneGate({
       allowChatWindow={allowChatWindow}
       showMainChat={showMainChat}
       attachmentDemand={demand}
+      bindCapturedInput={bindCapturedInput}
       onProcessesChange={onProcessesChange}
       subagentPlacement={subagentPlacement}
     />
@@ -437,6 +445,7 @@ export function NativeAgentPane({
   allowChatWindow,
   showMainChat = true,
   attachmentDemand,
+  bindCapturedInput,
   onProcessesChange,
   subagentPlacement,
 }: {
@@ -492,6 +501,11 @@ export function NativeAgentPane({
     workspaceId,
     libraryRequestSource,
   ]);
+  const personalization = useDesktopBridge()?.personalization;
+  useEffect(
+    () => controller.connectPersonalization(personalization),
+    [controller, personalization]
+  );
   useLayoutEffect(() => {
     const destination = controller.composerDraft();
     if (destination && firstMessage?.waiting())
@@ -602,6 +616,10 @@ export function NativeAgentPane({
     connectionRequired,
     starting,
   ]);
+  useEffect(() => {
+    if (starting || connectionRequired) return;
+    return bindCapturedInput?.(controller);
+  }, [bindCapturedInput, controller, starting, connectionRequired]);
   useEffect(() => {
     if (!subagentPlacement || starting || connectionRequired) return;
     return SubagentPlacement.connect(
@@ -871,11 +889,6 @@ function NativeChatPane({
   const panelPresented = useContext(PanelIsPresented);
   const desktop = useDesktopBridge();
   const preferences = predictionPreferences ?? desktop?.composerPredictions;
-  const personalization = desktop?.personalization;
-  useEffect(
-    () => controller.connectPersonalization(personalization),
-    [controller, personalization]
-  );
   const prediction = controller.composerPrediction;
   useEffect(() => prediction.connect(preferences), [prediction, preferences]);
   useLayoutEffect(() => {
