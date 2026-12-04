@@ -2267,14 +2267,26 @@ describe("Native chat composer focus", () => {
 
   it("previews a swipe to open and commits only when the scroll ends", async () => {
     const f = await setup();
-    f.container.style.width = "360px";
+    f.container.style.width = "640px";
     const surface = page.getByTestId("workspace-native-chat").element();
     const dialog = page.getByRole("dialog", { name: "Chat list" });
     const preview = () =>
       surface.querySelector<HTMLElement>("[data-swipe-preview]");
-    const width = surface.scrollWidth - surface.clientWidth;
-    expect(width).toBeCloseTo(surface.clientWidth * 0.8, 0);
+    const spacer = surface.querySelector<HTMLElement>(
+      `:scope > .${layout.chatListSwipeSpacer}`
+    )!;
+    const width = spacer.offsetWidth;
+    expect(width).toBeGreaterThan(0);
+
+    // Unrelated overflow can extend the scroll range without changing the layout column.
+    const overflow = document.createElement("div");
+    overflow.style.cssText =
+      "position:absolute;inset-inline-start:100%;inline-size:36rem;block-size:1px;pointer-events:none";
+    surface.append(overflow);
+    expect(surface.scrollWidth - surface.clientWidth).toBeGreaterThan(width);
+
     await userEvent.click(f.composer);
+    expect(surface.scrollLeft).toBe(width);
     const left = f.composer.getBoundingClientRect().left;
 
     const wheel = (deltaX: number, deltaY = 0, ctrlKey = false) =>
@@ -2297,16 +2309,22 @@ describe("Native chat composer focus", () => {
     expect(preview()).toBeNull();
     end();
 
-    wheel(-20);
-    move(20);
+    const shortOfHalfway = Math.ceil(width / 2) - 1;
+    wheel(-shortOfHalfway);
+    move(shortOfHalfway);
     expect(preview()?.inert).toBe(true);
+    const contentWidth = preview()!
+      .querySelector(`.${layout.chatListPanel}`)!
+      .getBoundingClientRect().width;
+    const halfway = Math.ceil(contentWidth / 2);
+    expect(width).toBeCloseTo(contentWidth, 0);
     expect(
       Number(
         getComputedStyle(surface).getPropertyValue(
           "--chat-list-opening-progress"
         )
       )
-    ).toBeCloseTo(20 / width);
+    ).toBeCloseTo(shortOfHalfway / width);
     expect(f.composer).toBe(document.activeElement);
     end();
     await vi.waitFor(() => expect(preview()).toBeNull());
@@ -2323,11 +2341,22 @@ describe("Native chat composer focus", () => {
         )
       )
     ).toBeCloseTo(90 / width);
-    move(140);
+    move(0);
+    end();
+    await vi.waitFor(() => expect(preview()).toBeNull());
+
+    // A single scroll sample starts at zero velocity. Release at the midpoint
+    // of the rendered content column in both directions.
+    wheel(-halfway);
+    move(halfway);
     end();
     await expect.element(dialog).toBeVisible();
     expect(f.composer).toBe(document.activeElement);
-    dialog.element().scrollLeft = 100;
+    const scrollArea = page.getByRole("listbox", { name: "Chats" }).element();
+    expect(scrollArea.getBoundingClientRect().width).toBeGreaterThan(
+      contentWidth
+    );
+    dialog.element().scrollLeft = halfway;
     await expect.element(dialog).not.toBeInTheDocument();
     expect(f.composer).toBe(document.activeElement);
   });
@@ -2379,6 +2408,62 @@ describe("Native chat composer focus", () => {
     );
   });
 
+  it("catches an opening chat list with a second wheel gesture", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const surface = page.getByTestId("workspace-native-chat").element();
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const preview = () => surface.querySelector("[data-swipe-preview]");
+    const width = surface.scrollWidth - surface.clientWidth;
+    const distance = Math.round(width * 0.6);
+    const displayed = () =>
+      Number(
+        getComputedStyle(surface).getPropertyValue(
+          "--chat-list-opening-progress"
+        )
+      ) * width;
+    const wheel = (deltaX: number) =>
+      f.composer.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, deltaX })
+      );
+    const move = (offset: number) => {
+      surface.scrollLeft = offset;
+      surface.dispatchEvent(new Event("scroll"));
+    };
+    const end = () => surface.dispatchEvent(new Event("scrollend"));
+
+    await userEvent.click(f.composer);
+    flushSync(() => {
+      wheel(-distance);
+      move(width - distance);
+      end();
+    });
+    const opening = surface
+      .getAnimations()
+      .find((animation) => animation instanceof CSSTransition)!;
+    opening.pause();
+    opening.currentTime = 60;
+    const beforeCatch = displayed();
+    expect(beforeCatch).toBeGreaterThan(distance);
+    expect(beforeCatch).toBeLessThan(width);
+
+    wheel(8);
+    expect(opening.playState).toBe("idle");
+    expect(surface.scrollLeft).toBeCloseTo(width - beforeCatch, 0);
+    expect(displayed()).toBeCloseTo(beforeCatch);
+    surface.dispatchEvent(new Event("scroll"));
+    end();
+    expect(surface.dataset.swipeOpeningSettling).toBeUndefined();
+
+    move(surface.scrollLeft + 8);
+    expect(displayed()).toBeCloseTo(beforeCatch - 8, 0);
+    end();
+    await vi.waitFor(() => expect(preview()).toBeNull());
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(surface.scrollLeft).toBe(width);
+    expect(document.activeElement).toBe(f.composer);
+  });
+
   it("moves the chat list through partial positions during a Chromium scroll gesture", async () => {
     await setup();
     const surface = page.getByTestId("workspace-native-chat").element();
@@ -2414,7 +2499,9 @@ describe("Native chat composer focus", () => {
       await (cdp() as CDPSession).send("Input.synthesizeScrollGesture", {
         x: (frame?.left ?? 0) + box.left + box.width / 2,
         y: (frame?.top ?? 0) + box.top + box.height / 2,
-        xDistance: 150,
+        xDistance: Math.round(
+          (surface.scrollWidth - surface.clientWidth) * 0.6
+        ),
         speed: 300,
         gestureSourceType: "mouse",
         preventFling: true,
@@ -2465,7 +2552,7 @@ describe("Native chat composer focus", () => {
       .element();
     const focus = vi.fn<() => void>();
     trigger.addEventListener("focus", focus);
-    overlay.scrollLeft = 100;
+    overlay.scrollLeft = Math.round(width * 0.6);
     await expect.element(dialog).not.toBeInTheDocument();
     await new Promise(requestAnimationFrame);
     expect(focus).not.toHaveBeenCalled();
@@ -2491,14 +2578,15 @@ describe("Native chat composer focus", () => {
         { once: true }
       );
     });
-    dialog.scrollLeft = 100;
-    const transition = await closing;
     const width = dialog.scrollWidth - dialog.clientWidth;
+    const distance = Math.round(width * 0.6);
+    dialog.scrollLeft = distance;
+    const transition = await closing;
     const displayed =
       Number(
         getComputedStyle(dialog).getPropertyValue("--chat-list-swipe-progress")
       ) * width;
-    expect(displayed).toBeGreaterThan(100);
+    expect(displayed).toBeGreaterThan(distance);
     dialog.dispatchEvent(
       new WheelEvent("wheel", { deltaX: -80, bubbles: true })
     );
@@ -2544,7 +2632,7 @@ describe("Native chat composer focus", () => {
     await act(async () =>
       userEvent.dragAndDrop(gutter, dialog, {
         sourcePosition,
-        targetPosition: { x: 220, y: 100 },
+        targetPosition: { x: 130, y: 100 },
       })
     );
     await expect.element(dialog).not.toBeInTheDocument();

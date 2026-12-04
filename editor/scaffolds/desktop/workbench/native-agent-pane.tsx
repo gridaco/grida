@@ -1113,6 +1113,7 @@ function NativeChatPane({
       className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
       onTransfer={transferAttachment}
     >
+      <div aria-hidden className={layout.chatListSwipeSpacer} />
       <AgentPermissionConfirmation
         review={
           state.permissionModeReview && {

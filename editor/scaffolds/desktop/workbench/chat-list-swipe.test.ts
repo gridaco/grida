@@ -2,6 +2,28 @@ import { describe, expect, it } from "vitest";
 import { ChatListSwipe } from "./chat-list-swipe";
 
 describe("ChatListSwipe", () => {
+  it.each([60, 320])(
+    "settles at halfway after a hold on a %i px drawer",
+    (width) => {
+      const settle = (distance: number) => {
+        const swipe = new ChatListSwipe("ltr");
+        swipe.scrollTo(1, width, 0);
+        swipe.scrollTo(distance, width, 20);
+        swipe.endScroll(200);
+        return swipe.state;
+      };
+
+      expect(settle(width / 2 - 1)).toMatchObject({
+        phase: "settling",
+        target: "restore",
+      });
+      expect(settle(width / 2)).toMatchObject({
+        phase: "settling",
+        target: "commit",
+      });
+    }
+  );
+
   it("can hold fully offscreen and reverse during the same scroll", () => {
     const swipe = new ChatListSwipe("ltr");
     swipe.scrollTo(200, 200, 10);
@@ -58,7 +80,7 @@ describe("ChatListSwipe", () => {
     "settles a nearly closed drawer to $target after a $pull px reverse swipe",
     ({ pull, target }) => {
       const swipe = new ChatListSwipe("ltr");
-      swipe.scrollTo(100, 320, 0);
+      swipe.scrollTo(180, 320, 0);
       swipe.endScroll(10);
       swipe.interruptCommit(0.95, 320, 40);
       swipe.scrollTo(304 - pull, 320, 80);
@@ -69,7 +91,7 @@ describe("ChatListSwipe", () => {
 
   it.each([
     { last: 64, target: "restore" },
-    { last: 92, target: "commit" },
+    { last: 130, target: "commit" },
   ])(
     "settles to $target when pointer samples share a timestamp",
     ({ last, target }) => {
@@ -118,7 +140,7 @@ describe("ChatListSwipe", () => {
     swipe.movePointer(2, 160, 20, 120);
     swipe.movePointer(2, 150, 80, 130);
     expect(swipe.state.progress).toBe(0.25);
-    swipe.endPointer(2, 108, 90, 220);
+    swipe.endPointer(2, 98, 90, 220);
     expect(swipe.state).toMatchObject({ phase: "settling", target: "commit" });
     expect(swipe.consumePointerClick()).toBe(true);
     expect(swipe.consumePointerClick()).toBe(false);
@@ -187,8 +209,8 @@ describe("ChatListSwipe", () => {
     }
     expect(released(40, 20).target).toBe("commit");
     expect(released(40, 200).target).toBe("restore");
-    const flick = released(90, 20);
-    const hold = released(90, 200);
+    const flick = released(110, 20);
+    const hold = released(110, 200);
     expect(flick.target).toBe(hold.target);
     expect(flick.from).toBe(hold.from);
     expect(flick.duration).toBe(hold.duration);

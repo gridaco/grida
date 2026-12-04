@@ -371,9 +371,13 @@ export function NativeChatHeader({
       const surface = header?.closest<HTMLDivElement>(
         "[data-chat-list-swipe-surface]"
       );
-      if (!surface || disabled) return;
+      const spacer = surface?.querySelector<HTMLElement>(
+        `:scope > .${layout.chatListSwipeSpacer}`
+      );
+      if (!surface || !spacer || disabled) return;
       return bindChatListOpening(
         surface,
+        spacer,
         () => !pickerOpen.current && !header?.closest("[inert]"),
         () => {
           pickerPreview.current = true;
