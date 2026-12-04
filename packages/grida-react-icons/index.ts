@@ -3,6 +3,7 @@
 // named exports. Logos are the exception and live under the explicit
 // "@grida/react-icons/logos" subpath, never here.
 export { default as PlayFilledIcon } from "./src/play-filled";
+export { default as PlayFilledRoundedIcon } from "./src/play-filled-rounded";
 export { default as PauseFilledRoundedIcon } from "./src/pause-filled-rounded";
 export { default as FeNoiseIcon } from "./src/fe-noise";
 export { default as FeBackdropBlurIcon } from "./src/fe-backdrop-blur";
