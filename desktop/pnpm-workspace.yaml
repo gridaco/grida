@@ -44,10 +44,13 @@ overrides:
   "@grida/auth": "link:../packages/grida-auth"
   "@grida/home": "link:../packages/grida-home"
 
-# Exactly the first-party FX artifacts reviewed for the Desktop carrier.
+# Exactly the first-party FX and N4 artifacts reviewed for Desktop.
 minimumReleaseAgeExclude:
   - "@grida/fx-darwin-arm64@0.13.0"
   - "@grida/fx-darwin-x64@0.13.0"
   - "@grida/fx-linux-arm64-gnu@0.13.0"
   - "@grida/fx-linux-x64-gnu@0.13.0"
   - "@grida/fx@0.13.0"
+  - "@nothing-sdk/n4-darwin-arm64@0.1.0-alpha.3"
+  - "@nothing-sdk/n4-editor@0.1.0-alpha.3"
+  - "@nothing-sdk/n4@0.1.0-alpha.3"

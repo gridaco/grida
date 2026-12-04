@@ -34,10 +34,12 @@ import type {
 import { agent_notifications } from "./agent-notifications-policy";
 import { IPC_CHANNELS } from "../bridge/contract";
 import { isNativeChatWindowUrl } from "../bridge/native-chat-window";
+import { isVideoWorkspaceUrl } from "../bridge/video-comment";
 import { open_workspace_window, workspaceWindowPath } from "../window";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
 import { ipc_sender } from "./ipc-sender";
 import type { NativeChatWindowTarget } from "./native-chat-ipc";
+import { VideoChatHost } from "./video-chat-host";
 import type {
   NativeChatCompletionPreview,
   NativeChatLifecycle,
@@ -83,11 +85,16 @@ function workspaceFor(raw: string): string | undefined {
 
 function ordinaryWorkspace(window: BrowserWindow): boolean {
   const url = URL.parse(window.webContents.getURL());
-  return !!url && !isNativeChatWindowUrl(url);
+  return !!url && !isNativeChatWindowUrl(url) && !isVideoWorkspaceUrl(url);
 }
 
 function hasVisibleChat(window: BrowserWindow): boolean {
-  return !windowState(window).poppedOut;
+  const url = URL.parse(window.webContents.getURL());
+  return (
+    !!url &&
+    !windowState(window).poppedOut &&
+    (!isVideoWorkspaceUrl(url) || VideoChatHost.isChatVisible(window))
+  );
 }
 
 function presentsChatWindow(
@@ -275,7 +282,10 @@ export async function openNativeChatWindow(
   const sameScope = (raw: string) => {
     const url = URL.parse(raw);
     return (
-      !!url && workspaceFor(raw) === workspaceId && !isNativeChatWindowUrl(url)
+      !!url &&
+      workspaceFor(raw) === workspaceId &&
+      !isNativeChatWindowUrl(url) &&
+      isVideoWorkspaceUrl(url) === isVideoWorkspaceUrl(originUrl)
     );
   };
   const source = new AbortController();

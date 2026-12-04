@@ -26,6 +26,7 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "../bridge/contract";
+import { isVideoProjectsPage } from "../bridge/video-comment";
 import {
   isDesktopVoiceReady,
   type DesktopVoiceSettings,
@@ -96,6 +97,7 @@ import type { NativeArchives } from "./native-archives";
 import type { NativeChatSelections } from "./native-chat-selections";
 import type { VoiceService } from "./voice";
 import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
+import type { VideoEditorHost } from "./video-editor-host";
 
 type RegisterIpcHandlersOptions = {
   start_account_sign_in?: () => Promise<void>;
@@ -109,6 +111,7 @@ type RegisterIpcHandlersOptions = {
   on_native_chat?: (chat: NativeChatIpc) => void;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
+  video_projects?: Pick<VideoEditorHost, "listProjects" | "selectProject">;
   open_tools: () => void;
   voice?: Pick<
     VoiceService,
@@ -1984,6 +1987,33 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(IPC_CHANNELS.WINDOW_OPEN_TOOLS, (_event, ...args: unknown[]) => {
     if (args.length !== 0) throw new Error("tools window request denied");
     options.open_tools();
+  });
+
+  guarded(IPC_CHANNELS.VIDEO_PROJECTS, (event, ...args: unknown[]) => {
+    const projects = options.video_projects;
+    const parent = admittedWindow(event.sender);
+    if (!projects || !parent)
+      throw new Error("Video projects are unavailable.");
+    const [action, id] = args;
+    return windowRequest(
+      event,
+      "Video projects are unavailable outside the Videos tab.",
+      async (_signal, check) => {
+        if (action === "list" && args.length === 1)
+          return projects.listProjects(parent);
+        if ((action === "create" || action === "open") && args.length === 1)
+          return projects.selectProject(parent, action, check);
+        if (
+          action === "open-recent" &&
+          args.length === 2 &&
+          typeof id === "string" &&
+          /^[a-f0-9]{64}$/.test(id)
+        )
+          return projects.selectProject(parent, { recentId: id }, check);
+        throw new Error("Invalid video project request.");
+      },
+      (_window, href) => isVideoProjectsPage(new URL(href))
+    );
   });
 
   guarded(

@@ -647,6 +647,21 @@ it("routes a completion to the detached window showing its chat", async () => {
   expect(detached.take()).toEqual({ sessionId: event.sessionId });
 });
 
+it("restores an ordinary Workbench chat when the same workspace is open in Videos", () => {
+  const nav = navigation();
+  const video = workspaceWindow();
+  video.state.url = `grida-app://desktop/desktop/workspace?video=1&id=${workspaceId}`;
+  const workspace = workspaceWindow();
+  host.windows.mockReturnValue([video.window, workspace.window]);
+
+  expect(focusNativeChat(workspaceId, { sessionId: "restored" }, nav)).toBe(
+    true
+  );
+  expect(video.window.focus).not.toHaveBeenCalled();
+  expect(workspace.window.focus).toHaveBeenCalledOnce();
+  expect(workspace.take()).toEqual({ sessionId: "restored" });
+});
+
 it.each(["docked", "popped out"])(
   "notifies for a hidden side tab and focuses its owner with the main chat %s",
   async (chat) => {

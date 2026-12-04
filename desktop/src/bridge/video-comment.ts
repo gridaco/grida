@@ -1,0 +1,55 @@
+import type { Workspace } from "@grida/desktop-bridge";
+
+export const VIDEO_PROJECT_READY = "grida:n4:project-ready";
+export const VIDEO_EDITOR_FOCUS = "grida:n4:editor-focus";
+export const VIDEO_HOST_REQUEST = "grida:n4:host-request";
+export const VIDEO_HOST_STATE = "grida:n4:host-state";
+export const VIDEO_WORKSPACE_PARAM = "video";
+export const VIDEO_PROJECT_PARAM = "project";
+export const VIDEO_PROJECTS_PATH = "/desktop/welcome?preset=video";
+
+export function isDesktopHomePath(pathname: string): boolean {
+  return pathname === "/desktop/welcome" || pathname === "/desktop";
+}
+
+export function isVideoProjectsPage(url: URL): boolean {
+  return (
+    isDesktopHomePath(url.pathname) &&
+    url.searchParams.get("preset") === "video"
+  );
+}
+
+export function isVideoWorkspaceUrl(url: URL): boolean {
+  return (
+    url.pathname === "/desktop/workspace" &&
+    url.searchParams.get(VIDEO_WORKSPACE_PARAM) === "1"
+  );
+}
+
+export type VideoHostState = Readonly<{
+  workspace?: Workspace;
+  projectId?: string;
+  projectTitle?: string;
+  chatScope?: string;
+  chatOpen: boolean;
+  error?: string;
+}>;
+
+export type VideoRecentProject = Readonly<{
+  id: string;
+  name: string;
+  path: string;
+}>;
+
+export type VideoProjectsBridge = Readonly<{
+  listProjects(): Promise<readonly VideoRecentProject[]>;
+  createProject(): Promise<string | undefined>;
+  openProject(): Promise<string | undefined>;
+  openRecentProject(id: string): Promise<string | undefined>;
+}>;
+
+export type VideoHostBridge = Readonly<{
+  read(): Promise<VideoHostState>;
+  subscribe(listener: (state: VideoHostState) => void): () => void;
+  projectReady(projectId: string, title: string): Promise<void>;
+}>;

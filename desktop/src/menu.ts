@@ -24,6 +24,7 @@ import type { NativeWorkspaceCatalog } from "./main/native-workspace-catalog";
 import { focusWindowByUrl } from "./main/window-focus";
 import { openAboutWindow } from "./main/about-window";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "./bridge/contract";
+import { isVideoWorkspaceUrl } from "./bridge/video-comment";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
 
 export type DesktopWindowAdmission = {
@@ -419,7 +420,8 @@ function is_workspace_window(window: BrowserWindow): boolean {
       window.webContents.session === bundledRendererSession() &&
       ipc_sender.isSameOrigin(url.href, BUNDLED_RENDERER_BASE_URL) &&
       url.pathname === "/desktop/workspace" &&
-      !isNativeChatWindowUrl(url)
+      !isNativeChatWindowUrl(url) &&
+      !isVideoWorkspaceUrl(url)
     );
   } catch {
     return false;

@@ -6,6 +6,10 @@ import { Toaster } from "@app/ui/components/sonner";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import type { DesktopBridge } from "@grida/desktop-bridge";
+import type {
+  VideoHostBridge,
+  VideoProjectsBridge,
+} from "../src/bridge/video-comment";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
 import "./app.css";
 
@@ -85,7 +89,15 @@ function SignIn({ start }: { start?: () => Promise<void> }) {
   );
 }
 
-function App({ bridge }: { bridge: DesktopBridge | undefined }) {
+function App({
+  bridge,
+  videoHost,
+  videoProjects,
+}: {
+  bridge: DesktopBridge | undefined;
+  videoHost?: VideoHostBridge;
+  videoProjects?: VideoProjectsBridge;
+}) {
   const pathname = usePathname();
   if (bridge) {
     switch (pathname) {
@@ -93,12 +105,14 @@ function App({ bridge }: { bridge: DesktopBridge | undefined }) {
         return <SignIn start={bridge.account?.start_sign_in} />;
       case "/desktop":
       case "/desktop/welcome":
+        return <Workbench route={pathname} videoProjects={videoProjects} />;
       case "/desktop/onboarding":
       case "/desktop/file":
       case "/desktop/settings":
       case "/desktop/tools":
-      case "/desktop/workspace":
         return <Workbench route={pathname} />;
+      case "/desktop/workspace":
+        return <Workbench route={pathname} videoHost={videoHost} />;
     }
   }
 
@@ -113,7 +127,11 @@ function App({ bridge }: { bridge: DesktopBridge | undefined }) {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Desktop renderer root is missing");
-const bridge = (window as Window & { grida?: DesktopBridge }).grida;
+const desktop = window as Window & {
+  grida?: DesktopBridge;
+  gridaVideoHost?: VideoHostBridge;
+  gridaVideoProjects?: VideoProjectsBridge;
+};
 createRoot(root).render(
   <ThemeProvider disableTransitionOnChange={false}>
     <TooltipProvider>
@@ -126,7 +144,11 @@ createRoot(root).render(
           </DesktopPage>
         }
       >
-        <App bridge={bridge} />
+        <App
+          bridge={desktop.grida}
+          videoHost={desktop.gridaVideoHost}
+          videoProjects={desktop.gridaVideoProjects}
+        />
       </Suspense>
       <Toaster />
     </TooltipProvider>

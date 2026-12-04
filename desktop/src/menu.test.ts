@@ -407,6 +407,11 @@ it.each([
     true,
     false,
   ],
+  [
+    "grida-app://desktop/desktop/workspace?video=1&id=eac20941e6a410aa",
+    true,
+    false,
+  ],
 ] as const)(
   "routes native Close by configured editor origin and actual application Session: %s/%s",
   async (url, applicationSession, workbench) => {

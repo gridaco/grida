@@ -96,6 +96,9 @@ import { DesktopLinuxUpdates } from "./main/desktop-linux-updates";
 import { DesktopUpdateFeed } from "./main/desktop-update-feed";
 import { DesktopUpdates } from "./main/desktop-updates";
 import { DesktopProfile } from "./main/desktop-profile";
+import { VideoEditorHost } from "./main/video-editor-host";
+import { N4_EDITOR_ARGUMENT } from "./bridge/contract";
+import { resolveFilmHost } from "../film-extension.mjs";
 
 // GRIDA-SEC-004 — single-instance enforcement is acquired in the `ready`
 // handler, NOT here at module top. It must run AFTER `open-file` has fired:
@@ -1102,6 +1105,16 @@ app.on("ready", async () => {
   const authenticatedEntryReady = new Promise<void>((resolve) => {
     markAuthenticatedEntryReady = resolve;
   });
+  const filmHost = await resolveFilmHost(profile);
+  const n4Editor = filmHost
+    ? new VideoEditorHost(
+        filmHost,
+        profile.userData,
+        (window) =>
+          window === entryWindow?.window && windowAdmission.admits(window),
+        nativeDesktopAgent && { list: servicesSidecarClient.listWorkspaces }
+      )
+    : undefined;
   let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({
     app,
@@ -1114,6 +1127,7 @@ app.on("ready", async () => {
       closeAccount: () => hostedAccount.closeAccount(),
     },
     preferences: desktopPreferences,
+    additional_arguments: n4Editor ? [`--${N4_EDITOR_ARGUMENT}=1`] : undefined,
     startup_main_path:
       startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"
@@ -1141,7 +1155,10 @@ app.on("ready", async () => {
       ]);
     },
     on_role_change: (role) => {
-      if (role !== "main") browserHost?.closeAll();
+      if (role !== "main") {
+        browserHost?.closeAll();
+        n4Editor?.close();
+      }
       refresh_recent_menu();
       if (role === "main") {
         dispatchPendingLaunchIntents();
@@ -1200,6 +1217,7 @@ app.on("ready", async () => {
     resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
+    video_projects: n4Editor,
     open_tools: () => {
       if (toolsWindow && windowAdmission.admits(toolsWindow)) {
         if (toolsWindow.isMinimized()) toolsWindow.restore();

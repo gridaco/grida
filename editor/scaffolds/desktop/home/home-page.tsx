@@ -105,19 +105,33 @@ const WELCOME_LIBRARY_SOURCE = { kind: "browse" } as const;
  * welcome window. Explicit Home navigation, File → New Window, auth callback,
  * and macOS re-activation all use plain `/desktop/welcome` and stay here.
  */
-export default function DesktopHomePage() {
+export default function DesktopHomePage({
+  videoPage,
+}: {
+  videoPage?: ReactNode;
+}) {
   return (
     <Suspense fallback={<StartupRestoreScreen />}>
-      <DesktopWelcomeRoute />
+      <DesktopWelcomeRoute videoPage={videoPage} />
     </Suspense>
   );
 }
 
-function DesktopWelcomeRoute() {
+function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
   const router = useRouter();
   const params = useSearchParams();
   const shouldRestore = params.get("startup") === "restore-last-workspace";
   const onboardingWorkspaceId = params.get("onboardingWorkspace");
+  const videoAvailable = Boolean(videoPage);
+  const preset = ApplicationPreset.fromParam(
+    params.get("preset"),
+    videoAvailable
+  );
+  const showingVideos = preset === "video";
+  const [visitedWelcome, setVisitedWelcome] = useState(!showingVideos);
+  useEffect(() => {
+    if (!shouldRestore && !showingVideos) setVisitedWelcome(true);
+  }, [shouldRestore, showingVideos]);
 
   useEffect(() => {
     if (!shouldRestore) return;
@@ -151,22 +165,41 @@ function DesktopWelcomeRoute() {
 
   function selectPreset(next: ApplicationPresetId) {
     const url = new URL(window.location.href);
-    if (ApplicationPreset.fromParam(url.searchParams.get("preset")) === next) {
-      return;
-    }
+    if (preset === next) return;
     if (next === ApplicationPreset.DEFAULT) url.searchParams.delete("preset");
     else url.searchParams.set("preset", next);
     window.history.pushState(null, "", url);
   }
 
-  return shouldRestore ? (
-    <StartupRestoreScreen />
-  ) : (
-    <WelcomeSurface
-      initialWorkspaceId={onboardingWorkspaceId}
-      preset={ApplicationPreset.fromParam(params.get("preset"))}
-      onPresetChange={selectPreset}
-    />
+  if (shouldRestore) return <StartupRestoreScreen />;
+
+  return (
+    <>
+      {/* Keep the live draft and workspace selection when visiting Videos. */}
+      {(!showingVideos || visitedWelcome) && (
+        <WelcomeSurface
+          initialWorkspaceId={onboardingWorkspaceId}
+          preset={preset}
+          onPresetChange={selectPreset}
+          videoAvailable={videoAvailable}
+          hidden={showingVideos}
+        />
+      )}
+      {showingVideos && (
+        <div className="flex h-svh w-full flex-col bg-background">
+          <WindowContentMarker surface="home" />
+          <TitleBar />
+          <div className="flex min-h-0 flex-1">
+            <PresetRail
+              value={preset}
+              onChange={selectPreset}
+              videoAvailable={videoAvailable}
+            />
+            {videoPage}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -236,10 +269,14 @@ function WelcomeSurface({
   initialWorkspaceId,
   preset,
   onPresetChange,
+  videoAvailable,
+  hidden,
 }: {
   initialWorkspaceId: string | null;
   preset: ApplicationPresetId;
   onPresetChange: (preset: ApplicationPresetId) => void;
+  videoAvailable: boolean;
+  hidden: boolean;
 }) {
   const router = useRouter();
   const bridge = useDesktopBridge();
@@ -461,6 +498,7 @@ function WelcomeSurface({
   // ⌃R toggles the recent-projects palette (Ctrl, NOT Cmd — Cmd+R reloads the
   // window in Electron). preventDefault so no reload accelerator fires.
   useEffect(() => {
+    if (hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.metaKey && (e.key === "r" || e.key === "R")) {
         e.preventDefault();
@@ -470,7 +508,7 @@ function WelcomeSurface({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [hidden]);
 
   // Track the composer's natural (in-flow) height so the spacer can reserve it
   // when the composer detaches to float — otherwise the flow collapses and the
@@ -822,23 +860,31 @@ function WelcomeSurface({
     <ComposerDropArea
       onTransfer={transferAttachment}
       data-testid="desktop-welcome"
+      inert={hidden}
       // The desktop shell locks <body> to h-svh/overflow-hidden, so the home
       // owns its layout: one scroll pane with the composer hero on top and the
       // reference gallery below. Once the hero scrolls out of view the composer
       // detaches into a floating bottom bar (see `docked`) so you can keep
       // writing while browsing.
-      className="flex h-svh w-full flex-col bg-background"
+      className={cn(
+        "h-svh w-full flex-col bg-background",
+        hidden ? "hidden" : "flex"
+      )}
     >
       <WindowContentMarker surface="home" />
       <AgentPermissionConfirmation
-        review={staged.permissionReview}
+        review={hidden ? null : staged.permissionReview}
         onAnswer={composer.answerPermissionReview}
       />
       {/* Bare drag region — Settings moved to the rail footer below. */}
       <TitleBar />
 
       <div className="flex min-h-0 flex-1">
-        <PresetRail value={preset} onChange={onPresetChange} />
+        <PresetRail
+          value={preset}
+          onChange={onPresetChange}
+          videoAvailable={videoAvailable}
+        />
 
         {/* One page-scroll container — composer hero then gallery scroll
             together (no nested scroll); the gallery virtualizes against this. */}
@@ -1310,7 +1356,7 @@ function WelcomeSurface({
       </div>
 
       <RecentProjectsCommand
-        open={commandOpen}
+        open={commandOpen && !hidden}
         onOpenChange={setCommandOpen}
         workspaces={workspaces}
         canvasIds={canvasIds}

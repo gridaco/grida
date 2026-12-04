@@ -1,0 +1,18 @@
+# Desktop Film extension
+
+The [manifest](extension.json) declares the Film workflow skill, N4 packages,
+supported targets, and staged worker path. Desktop pins the SDK and runtime
+selector in its package manifest. Forge stages and verifies the native runtime
+outside `app.asar` before the installer is signed.
+[Desktop package pins](../../desktop/package.json) · [Film package adapter](../../desktop/scripts/bundled-film.mjs)
+
+On a supported build, open **Videos** on Desktop Home to create or open an N4
+project in the current window. Desktop owns project selection, Recents, and
+Chat. The N4 SDK owns the editor session, preview, and timeline.
+[Film host](../../desktop/src/main/video-editor-host.ts) · [Film workflow skill](skills/desktop-film/SKILL.md)
+
+Source launches use the pinned npm packages by default and can select a local
+`gridaco/nothing` checkout. The Film skill is declared for repository use.
+Film comments go to the selected Chat session with its existing workspace
+capabilities.
+[Local development](../../docs/contributing/desktop-video.md) · [Release verification](../../docs/contributing/desktop-release.md#verify-film-packaging)

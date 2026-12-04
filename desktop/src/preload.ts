@@ -14,12 +14,25 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { exposeViewer } from "@nothing-sdk/n4-editor/electron-preload";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
 import { NativeChatInvoke } from "./bridge/native-chat-invoke";
 import { catalogWorkspaceId } from "./bridge/chat-catalog-route";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
+import {
+  VIDEO_EDITOR_FOCUS,
+  VIDEO_HOST_REQUEST,
+  VIDEO_HOST_STATE,
+  VIDEO_PROJECT_READY,
+  VIDEO_PROJECT_PARAM,
+  isVideoProjectsPage,
+  isVideoWorkspaceUrl,
+  type VideoHostBridge,
+  type VideoProjectsBridge,
+  type VideoHostState,
+} from "./bridge/video-comment";
 import {
   DesktopBrowser,
   NativeEditorSelection,
@@ -34,6 +47,7 @@ import {
 import {
   DESKTOP_BRIDGE_PROTOCOL,
   IPC_CHANNELS,
+  N4_EDITOR_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
   NATIVE_DOCUMENT_CHAT_ARGUMENT,
   NATIVE_WORKSPACE_CHAT_ARGUMENT,
@@ -70,6 +84,7 @@ const nativeDocumentId = getCliArg(NATIVE_DOCUMENT_ARGUMENT);
 const nativeDocumentChatId = getCliArg(NATIVE_DOCUMENT_CHAT_ARGUMENT);
 const nativeWorkspaceChatOnly =
   getCliArg(NATIVE_WORKSPACE_CHAT_ARGUMENT) === "1";
+const n4EditorAvailable = getCliArg(N4_EDITOR_ARGUMENT) === "1";
 
 const nativeChatInvoke = (channel: string, ...args: unknown[]) =>
   NativeChatInvoke.invoke(
@@ -984,6 +999,7 @@ const bridge: DesktopBridge = {
         if (
           workspaceRoute() &&
           current.searchParams.get("id") === initial.searchParams.get("id") &&
+          isVideoWorkspaceUrl(initial) === isVideoWorkspaceUrl(current) &&
           isNativeChatWindowUrl(initial) === isNativeChatWindowUrl(current)
         )
           listener(state);
@@ -1889,6 +1905,68 @@ if (
 ) {
   installDesktopNavigationGuard();
   contextBridge.exposeInMainWorld("grida", bridge);
+  if (n4EditorAvailable) {
+    const request = async (action: string, ...args: string[]) => {
+      if (!isVideoProjectsPage(new URL(location.href)))
+        throw new Error("Open video projects from the Videos tab.");
+      return ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PROJECTS, action, ...args);
+    };
+    contextBridge.exposeInMainWorld("gridaVideoProjects", {
+      listProjects: () => request("list"),
+      createProject: () => request("create"),
+      openProject: () => request("open"),
+      openRecentProject: (id) => request("open-recent", id),
+    } satisfies VideoProjectsBridge);
+  }
+  const videoUrl = new URL(location.href);
+  if (
+    n4EditorAvailable &&
+    isVideoWorkspaceUrl(videoUrl) &&
+    videoUrl.searchParams.has(VIDEO_PROJECT_PARAM)
+  ) {
+    let viewerExposed = false;
+    const reportEditorFocus = (target: EventTarget | null) => {
+      if (!viewerExposed || location.href !== videoUrl.href) return;
+      const focused =
+        target instanceof HTMLElement &&
+        !!target.closest("[data-video-editor]") &&
+        !target.isContentEditable &&
+        !target.closest("input, textarea, select, [role='textbox']");
+      ipcRenderer.send(VIDEO_EDITOR_FOCUS, focused);
+    };
+    document.addEventListener("focusin", (event) =>
+      reportEditorFocus(event.target)
+    );
+    document.addEventListener("focusout", (event) =>
+      reportEditorFocus(event.relatedTarget)
+    );
+    contextBridge.exposeInMainWorld("gridaVideoHost", {
+      read: async () => {
+        if (location.href !== videoUrl.href)
+          throw new Error("Video project changed.");
+        const state: VideoHostState =
+          await ipcRenderer.invoke(VIDEO_HOST_REQUEST);
+        if (location.href !== videoUrl.href)
+          throw new Error("Video project changed.");
+        if (!viewerExposed) {
+          exposeViewer();
+          viewerExposed = true;
+        }
+        return state;
+      },
+      subscribe: (listener) => {
+        const receive = (_event: unknown, state: VideoHostState) => {
+          if (viewerExposed && location.href === videoUrl.href) listener(state);
+        };
+        ipcRenderer.on(VIDEO_HOST_STATE, receive);
+        return () => {
+          ipcRenderer.off(VIDEO_HOST_STATE, receive);
+        };
+      },
+      projectReady: (projectId, title) =>
+        ipcRenderer.invoke(VIDEO_PROJECT_READY, projectId, title),
+    } satisfies VideoHostBridge);
+  }
 }
 
 // Preserve the positional arguments understood by previously released hosts.

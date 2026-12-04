@@ -1,0 +1,13 @@
+{
+  "id": "desktop-film",
+  "description": "Open and edit films in Grida Desktop.",
+  "skills": ["desktop-film"],
+  "package": "@nothing-sdk/n4",
+  "sdkPackage": "@nothing-sdk/n4-editor",
+  "resourceDirectory": "n4",
+  "hostExecutable": "native/n4-host",
+  "checkoutHostExecutable": "target/debug/n4-host",
+  "platformPackages": {
+    "darwin-arm64": "@nothing-sdk/n4-darwin-arm64"
+  }
+}

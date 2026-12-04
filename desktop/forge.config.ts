@@ -14,6 +14,8 @@ import * as dotenv from "dotenv";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { filmExtension } from "./film-extension.mjs";
+import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 // cli flags
@@ -50,6 +52,15 @@ const entitlementsPath = path.join(
 const osxSign = signingIdentity
   ? {
       identity: signingIdentity,
+      // These are license and source archives, outside the executable closure.
+      ignore: (file: string) =>
+        file.includes(
+          path.join(
+            "Resources",
+            filmExtension.resourceDirectory,
+            "third-party"
+          ) + path.sep
+        ),
       optionsForFile: () => ({
         hardenedRuntime: true,
         entitlements: entitlementsPath,
@@ -253,6 +264,7 @@ const config: ForgeConfig = {
         ],
         { stdio: "inherit" }
       );
+      stageBundledFilm(path.dirname(appPath), platform, arch);
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the

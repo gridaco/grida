@@ -1,0 +1,226 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { FilmIcon } from "lucide-react";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@app/ui/components/resizable";
+import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+import type { Workspace } from "@/lib/desktop/bridge";
+import {
+  DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
+  TitleBar,
+} from "@/scaffolds/desktop/chrome/title-bar";
+import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
+import { useNativeChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
+import { PanelIsPresented } from "@/scaffolds/desktop/workbench/workbench-panel-content";
+import {
+  SideChatInlinePlacement,
+  SideChatInlineRegion,
+} from "@/scaffolds/desktop/workbench/side-chat-inline-placement";
+import {
+  VIDEO_PROJECTS_PATH,
+  type VideoHostBridge,
+} from "../src/bridge/video-comment";
+import { VideoEditorSurface } from "./video-editor/video-editor";
+import "./video-editor/style.css";
+import { VideoWorkspaceController } from "./video-workspace-controller";
+
+export default function VideoWorkspace({
+  bridge,
+}: {
+  bridge: VideoHostBridge;
+}) {
+  const [host] = useState(() => new VideoWorkspaceController(bridge));
+  const state = useSyncExternalStore(host.subscribe, host.read, host.read);
+  const { poppedOut } = useNativeChatWindowState();
+  const framed = Boolean(state.projectTitle) && !poppedOut;
+  const canComment =
+    state.chatOpen && state.workspace && state.chatScope && !state.error;
+  const navigation = (
+    <TitleBar className="border-b-0" reserveRightWindowControls={false} />
+  );
+  useEffect(() => host.mount(), [host]);
+
+  return (
+    <main
+      className="flex h-svh min-h-0 flex-col overflow-hidden bg-background"
+      aria-label="Videos"
+    >
+      {state.loaded && !state.projectId ? (
+        <>
+          {navigation}
+          <div className="p-6 text-sm">
+            <p role="alert">{state.error}</p>
+            <a
+              href={VIDEO_PROJECTS_PATH}
+              className="mt-2 inline-block underline"
+            >
+              Back to Videos
+            </a>
+          </div>
+        </>
+      ) : (
+        <div className="min-h-0 flex-1">
+          <ResizablePanelGroup
+            orientation="horizontal"
+            resizeTargetMinimumSize={{ fine: 10, coarse: 10 }}
+          >
+            {(state.chatOpen || poppedOut) && (
+              <>
+                <ResizablePanel
+                  id="video-chat"
+                  defaultSize="30%"
+                  minSize="320px"
+                  hidden={poppedOut}
+                  inert={poppedOut}
+                  className="flex min-h-0 flex-col"
+                >
+                  {!poppedOut && navigation}
+                  <aside
+                    aria-label="Video chat"
+                    data-testid="video-chat"
+                    className="flex min-h-0 min-w-0 flex-1 flex-col"
+                  >
+                    {state.error && (
+                      <p
+                        role="alert"
+                        className="px-4 py-2 text-xs text-destructive"
+                      >
+                        {state.error}
+                      </p>
+                    )}
+                    {state.workspace && state.chatScope ? (
+                      <PanelIsPresented.Provider value={!poppedOut}>
+                        <VideoChat
+                          key={state.workspace.id}
+                          host={host}
+                          workspace={state.workspace}
+                          persistenceScope={state.chatScope}
+                          showMainChat={!poppedOut}
+                          needsCapturedInput={state.needsCommentChat}
+                        />
+                      </PanelIsPresented.Provider>
+                    ) : (
+                      !state.error && (
+                        <p
+                          role="status"
+                          className="px-4 py-2 text-xs text-muted-foreground"
+                        >
+                          Opening chat…
+                        </p>
+                      )
+                    )}
+                  </aside>
+                </ResizablePanel>
+                <ResizableHandle
+                  aria-label="Resize chat and video"
+                  hidden={poppedOut}
+                  disabled={poppedOut}
+                  className="desktop-no-drag w-2.5 shrink-0 cursor-col-resize bg-transparent after:pointer-events-none after:w-px after:bg-linear-to-b after:from-transparent after:via-muted-foreground/55 after:to-transparent after:opacity-0 after:transition-opacity hover:after:opacity-100 focus-visible:after:opacity-100 data-[separator=active]:after:opacity-100"
+                  onPointerDown={(event) => {
+                    if (event.isPrimary && event.button === 0) {
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    }
+                  }}
+                />
+              </>
+            )}
+            <ResizablePanel
+              key="video-editor"
+              id="video-editor"
+              minSize="360px"
+              className="flex min-h-0 min-w-0 flex-col"
+            >
+              <header
+                className="desktop-drag-area desktop-title-bar-height relative flex shrink-0 items-center"
+                style={{ paddingRight: DESKTOP_WINDOW_CONTROLS_RIGHT_INSET }}
+              >
+                {(!state.chatOpen || poppedOut) && navigation}
+                {state.projectTitle && (
+                  <div
+                    role="tablist"
+                    aria-label="Open editors"
+                    className="flex min-w-0 items-center pl-1.5"
+                  >
+                    <div
+                      id="video-project-tab"
+                      role="tab"
+                      tabIndex={0}
+                      aria-selected="true"
+                      aria-controls="video-project-panel"
+                      className="desktop-no-drag flex h-7 min-w-0 max-w-64 select-none items-center gap-1.5 rounded-md bg-muted px-2 text-xs font-medium text-foreground shadow-xs focus-visible:outline-ring"
+                      title={state.projectTitle}
+                    >
+                      <FilmIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="truncate">{state.projectTitle}</span>
+                    </div>
+                  </div>
+                )}
+              </header>
+              <div
+                id="video-project-panel"
+                role="tabpanel"
+                aria-labelledby={
+                  state.projectTitle ? "video-project-tab" : undefined
+                }
+                className={`min-h-0 min-w-0 flex-1 overflow-hidden ${framed ? "mr-3 mb-3 ml-1.5 rounded-lg border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]" : ""}`}
+              >
+                {state.projectId ? (
+                  <VideoEditorSurface
+                    key={state.projectId}
+                    projectId={state.projectId}
+                    bridge={bridge}
+                    submitComment={canComment ? host.submitComment : undefined}
+                  />
+                ) : null}
+              </div>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </div>
+      )}
+    </main>
+  );
+}
+
+function VideoChat({
+  host,
+  workspace,
+  persistenceScope,
+  showMainChat,
+  needsCapturedInput,
+}: {
+  host: VideoWorkspaceController;
+  workspace: Workspace;
+  persistenceScope: string;
+  showMainChat: boolean;
+  needsCapturedInput: boolean;
+}) {
+  const [sideChat] = useState(() => new SideChatInlinePlacement());
+  const bindCapturedInput = useCallback(
+    (chat: NativeChatController) => host.bindChat(workspace.id, chat),
+    [host, workspace.id]
+  );
+  return (
+    <>
+      <AgentPane
+        className="min-h-0 flex-1"
+        workspace={workspace}
+        initialSession={null}
+        allowChatWindow
+        persistenceScope={persistenceScope}
+        showMainChat={showMainChat}
+        needsCapturedInput={needsCapturedInput}
+        sideChatPlacement={sideChat}
+        bindCapturedInput={bindCapturedInput}
+      />
+      <SideChatInlineRegion
+        placement={sideChat}
+        className="h-[40%] shrink-0 border-t"
+      />
+    </>
+  );
+}

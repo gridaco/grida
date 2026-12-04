@@ -38,6 +38,7 @@ export type {
 export const NATIVE_DOCUMENT_ARGUMENT = "grida-native-document";
 export const NATIVE_DOCUMENT_CHAT_ARGUMENT = "grida-native-document-chat";
 export const NATIVE_WORKSPACE_CHAT_ARGUMENT = "grida-native-workspace-chat";
+export const N4_EDITOR_ARGUMENT = "grida-n4-editor";
 
 export const IPC_CHANNELS = {
   BROWSER_ATTACH: "grida:browser:attach",
@@ -87,6 +88,7 @@ export const IPC_CHANNELS = {
   WINDOW_CLOSE: "grida:window:close",
   WINDOW_OPEN_SETTINGS: "grida:window:open-settings",
   WINDOW_OPEN_TOOLS: "grida:window:open-tools",
+  VIDEO_PROJECTS: "grida:n4:projects",
   VOICE_SETTINGS_GET: "grida:voice:settings-get",
   VOICE_SETTINGS_UPDATE: "grida:voice:settings-update",
   VOICE_SETTINGS_CHANGED: "grida:voice:settings-changed",

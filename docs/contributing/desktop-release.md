@@ -44,7 +44,9 @@ Linux uses DEB and RPM packages.
    **Review deployments → Approve and deploy**.
 
 5. **Review and publish the draft.** The workflow assembles a GitHub draft
-   release. Check the notes and built artifacts, then publish it.
+   release. Check the notes and built artifacts, then publish it. If the
+   candidate introduces or changes Film, run the [Film checks](#verify-film-packaging)
+   on the draft installer before publishing.
 
 6. **Verify the public release.** Check both macOS architectures (ZIP and
    DMG), Windows x64 (EXE and NUPKG), and both Linux architectures (DEB and
@@ -142,6 +144,25 @@ To fix an installed renderer regression, ship a Desktop update with the
 fix and keep published installers available.
 
 ---
+
+## Verify Film packaging
+
+When first shipping Film or changing its runtime or supported targets, verify
+the published N4 editor SDK, runtime selector, and each platform package at the
+exact versions used by Desktop. The Film extension declaration lists the
+supported targets, currently Apple Silicon macOS. Update the Desktop pins,
+lockfile, and exact-version `minimumReleaseAgeExclude` entries together when
+adopting an N4 release.
+[Film extension declaration](https://github.com/gridaco/grida/blob/main/extensions/desktop-film/extension.json)
+
+For a local candidate, run `pnpm make --arch=arm64` from `desktop/`. Forge
+verifies the staged Film runtime and its native dependencies outside `app.asar`.
+Install the signed and notarized candidate on a Mac without a `gridaco/nothing`
+checkout or Homebrew. Open **Videos**, create a project, and play a film with audio.
+Make an edit and verify it after reopening the film from Recents. Check that
+**Videos** is unavailable on targets outside the declaration. Packaged builds
+use the published artifacts. `GRIDA_N4_CHECKOUT` is available for source launches.
+[Local video development](./desktop-video.md)
 
 ## What lives where
 

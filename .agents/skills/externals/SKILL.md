@@ -20,6 +20,19 @@ the bundled Desktop FX skill at `extensions/desktop-fx/skills/desktop-fx/SKILL.m
 Carry over workflow changes that affect Desktop and use its `grida-fx` command
 spelling.
 
+**N4 (Desktop Film)** ships through Grida Desktop. The `gridaco/nothing`
+repository publishes the N4 editor SDK `@nothing-sdk/n4-editor`, the runtime selector `@nothing-sdk/n4`,
+and the native packages for the targets in the
+[Film extension declaration](../../../extensions/desktop-film/extension.json).
+
+Before adopting a release, confirm that the exact SDK, selector, and declared
+platform artifacts are published and that the selector pins the intended native
+versions. Update the exact Desktop pins, lockfile, and
+`minimumReleaseAgeExclude` entries together. Verify the staged runtime in the
+packaged app. `GRIDA_N4_CHECKOUT` selects a local SDK and worker for source
+launches. Packaged builds use the npm pins.
+[Desktop manifest](../../../desktop/package.json) · [Lockfile](../../../desktop/pnpm-lock.yaml) · [pnpm settings](../../../desktop/pnpm-workspace.yaml) · [Film release verification](../../../docs/contributing/desktop-release.md#verify-film-packaging)
+
 **Grida Models** publishes the public model facts. When updating the bundled
 seed, change the exact `@grida/ai-models` pin, the root lockfile, and generated
 projections together. [Models source](https://github.com/gridaco/models) ·
