@@ -88,9 +88,11 @@ export default function BundledWorkbench({
     <ReplyImageSourceProvider sources={imageSources}>
       <Suspense
         fallback={
-          <div className="flex h-svh items-center justify-center text-xs text-muted-foreground">
-            Loading…
-          </div>
+          isVideo ? null : (
+            <div className="flex h-svh items-center justify-center text-xs text-muted-foreground">
+              Loading…
+            </div>
+          )
         }
       >
         <div className="h-svh overflow-hidden bg-background">

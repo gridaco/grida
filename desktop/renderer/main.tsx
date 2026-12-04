@@ -6,9 +6,10 @@ import { Toaster } from "@app/ui/components/sonner";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import type { DesktopBridge } from "@grida/desktop-bridge";
-import type {
-  VideoHostBridge,
-  VideoProjectsBridge,
+import {
+  isVideoWorkspaceUrl,
+  type VideoHostBridge,
+  type VideoProjectsBridge,
 } from "../src/bridge/video-comment";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
 import "./app.css";
@@ -137,11 +138,13 @@ createRoot(root).render(
     <TooltipProvider>
       <Suspense
         fallback={
-          <DesktopPage>
-            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-              Loading…
-            </div>
-          </DesktopPage>
+          isVideoWorkspaceUrl(new URL(location.href)) ? null : (
+            <DesktopPage>
+              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                Loading…
+              </div>
+            </DesktopPage>
+          )
         }
       >
         <App

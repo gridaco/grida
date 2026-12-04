@@ -41,6 +41,11 @@
     @apply min-h-0 overflow-hidden bg-background;
   }
 
+  .editor-shell:not([data-presented]) .editor-frame {
+    /* The viewer measures this layout before drawing its first frame. */
+    visibility: hidden;
+  }
+
   .media-pane {
     height: 100%;
     background: var(--sidebar);
@@ -227,6 +232,7 @@
     @apply text-muted-foreground;
     position: absolute;
     z-index: 1;
+    visibility: visible;
     top: 44px;
     left: 12px;
     max-width: calc(100% - 24px);

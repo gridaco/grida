@@ -90,6 +90,8 @@ export function mountVideoEditor(
       lifetime.abort();
       void closeSession(closeViewer).catch(() => {});
     }
+    delete shell.dataset.presented;
+    delete shell.dataset.ready;
     if (layout) {
       const root = layout;
       layout = undefined;
@@ -139,6 +141,7 @@ export function mountVideoEditor(
       readyReported = true;
       setStatus("");
       playback.disabled = false;
+      shell.dataset.presented = "true";
       void bridge
         .projectReady(projectId, title)
         .then(() => {

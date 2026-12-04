@@ -82,9 +82,7 @@ export function VideoEditorLayout({
                   className="status editor-status"
                   data-role="editor-status"
                   role="status"
-                >
-                  Opening video project…
-                </p>
+                />
               </div>
               <div
                 className="absolute top-2 right-2 z-10"
