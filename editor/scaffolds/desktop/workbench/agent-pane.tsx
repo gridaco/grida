@@ -27,6 +27,7 @@ import {
 } from "./native-agent-pane";
 import { NativeExternalAgentPanel } from "./native-external-agent-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 
 export type AgentPaneProps = {
   workspace: Workspace;
@@ -38,6 +39,7 @@ export type AgentPaneProps = {
   allowChatWindow?: boolean;
   /** Keeps this presentation's selection and composer drafts independent. */
   persistenceScope?: string;
+  windowDraft?: NativeChatWindowDraft & { applied: boolean };
   /** Shows the native chat without the external-agent panel. */
   nativeOnly?: boolean;
   /** Whether to mount the primary chat presentation owned by this pane. */
@@ -68,6 +70,7 @@ export function AgentPane({
   firstMessage,
   allowChatWindow,
   persistenceScope,
+  windowDraft,
   nativeOnly,
   showMainChat,
   showBackgroundProcesses,
@@ -126,7 +129,14 @@ export function AgentPane({
             key={workspaceId}
             bridge={chat}
             selectionKey={persistenceKey}
-            draftScope={persistenceKey}
+            draftScope={
+              windowDraft
+                ? windowDraft.scope
+                  ? `${workspaceId}/${windowDraft.scope}`
+                  : workspaceId
+                : persistenceKey
+            }
+            windowDraft={windowDraft}
             workspaceId={workspaceId}
             workingDirectory={workspaceRoot}
             initialSession={initialSession}

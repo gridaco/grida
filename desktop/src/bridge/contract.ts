@@ -202,6 +202,7 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_LOAD: "grida:native-chat:load",
   NATIVE_CHAT_OPEN_WINDOW: "grida:native-chat:open-window",
   NATIVE_CHAT_WINDOW_STATE: "grida:native-chat:window-state",
+  NATIVE_CHAT_DRAFT_WINDOW_STATUS: "grida:native-chat:draft-window-status",
   NATIVE_CHAT_WINDOW_STATE_CHANGED: "grida:native-chat:window-state-changed",
   NATIVE_CHAT_RETURN_TO_MAIN_WINDOW: "grida:native-chat:return-to-main-window",
   NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",

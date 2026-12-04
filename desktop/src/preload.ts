@@ -985,6 +985,17 @@ const bridge: DesktopBridge = {
       workspaceRoute()
         ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, ...args)
         : Promise.reject(new Error("native_chat_scope_changed")),
+    openDraftWindow: (draftId, checkpoint) =>
+      workspaceRoute()
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, {
+            draftId,
+            checkpoint,
+          })
+        : Promise.reject(new Error("native_chat_scope_changed")),
+    draftWindowStatus: (status) =>
+      isNativeChatWindowUrl(new URL(location.href))
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS, status)
+        : Promise.reject(new Error("native_chat_scope_changed")),
     getWindowState: () =>
       workspaceRoute()
         ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE)

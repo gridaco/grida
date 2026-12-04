@@ -5163,6 +5163,47 @@ describe("saved selection IPC", () => {
     } as unknown as NativeChatSelections;
   }
 
+  it("opens a draft only from the frame presenting that draft", async () => {
+    const id = randomUUID();
+    const draft = {
+      draftId: id,
+      checkpoint: { document: randomUUID(), attachment: null },
+    };
+    const selections = owner(
+      vi.fn<NativeChatSelections["read"]>(async () => ({
+        ...state(),
+        target: { draftId: id },
+      }))
+    );
+    const { first, second, ipc } = setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      selections
+    );
+    const open = vi.fn<
+      (
+        workspace: string,
+        target: NativeChatWindowTarget,
+        current: () => boolean
+      ) => boolean
+    >((_workspace, _target, current) => current());
+    await ipc.selection(first.event, { draftId: id });
+    await expect(
+      ipc.openWindow(first.event, open, { ...draft, draftId: randomUUID() })
+    ).rejects.toThrow("native_chat_window_unavailable");
+    await expect(ipc.openWindow(second.event, open, draft)).rejects.toThrow(
+      "native_chat_window_unavailable"
+    );
+    await ipc.openWindow(first.event, open, draft);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      WORKSPACE,
+      { ...draft, profileId: profile },
+      expect.any(Function)
+    );
+  });
+
   it.each([true, false])(
     "opens the saved selection without switching the workspace's live connection (target running: %s)",
     async (running) => {
@@ -5206,7 +5247,8 @@ describe("saved selection IPC", () => {
       );
       expect(select).not.toHaveBeenCalled();
       expect(load.mock.calls).toEqual(running ? [[saved.sessionId]] : []);
-      expect(open.mock.calls[0]?.[1].session).toBe(
+      const opened = open.mock.calls[0]?.[1];
+      expect(opened && "session" in opened ? opened.session : undefined).toBe(
         running ? target : undefined
       );
       ipc.setPresented(first.event, saved.attachmentId, true);

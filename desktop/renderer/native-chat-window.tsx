@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Workspace } from "@/lib/desktop/bridge";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
 import { ReturnChatToMainWindowButton } from "@/scaffolds/desktop/workbench/native-chat-controls";
@@ -14,17 +15,23 @@ export default function NativeChatWindow({
   workspace,
   initialSession,
   initialProfileId,
+  windowDraft,
 }: {
   workspace: Workspace;
   initialSession: string | null;
   initialProfileId?: string;
+  windowDraft?: NativeChatWindowDraft;
 }) {
   const [sideChats] = useState(() => new SideChatInlinePlacement());
   const [startup] = useState(() => {
     const launch = window.location.href;
-    return sessionStorage.getItem(appliedLaunchKey) === launch
-      ? { launch, session: null }
-      : { launch, session: initialSession, profile: initialProfileId };
+    const applied = sessionStorage.getItem(appliedLaunchKey) === launch;
+    return {
+      launch,
+      session: applied ? null : initialSession,
+      profile: applied ? undefined : initialProfileId,
+      draft: windowDraft && { ...windowDraft, applied },
+    };
   });
   const markLaunchApplied = useCallback(() => {
     // Keep the address stable because Main binds the attachment to it.
@@ -57,7 +64,8 @@ export default function NativeChatWindow({
         initialSession={startup.session}
         initialProfileId={startup.profile}
         onInitialSessionOpened={markLaunchApplied}
-        persistenceScope="chat-window"
+        persistenceScope={startup.draft ? "draft-chat-window" : "chat-window"}
+        windowDraft={startup.draft}
         nativeOnly
         sideChatPlacement={sideChats}
       />

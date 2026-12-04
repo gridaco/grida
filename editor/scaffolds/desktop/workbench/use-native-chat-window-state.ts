@@ -2,15 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { useDesktopBridge } from "@/lib/desktop/bridge";
+import type { NativeChatWindowState } from "@grida/desktop-bridge";
 
-const docked = { poppedOut: false, canReturn: false };
+const docked: NativeChatWindowState = { poppedOut: false, canReturn: false };
 
-export function useNativeChatWindowState() {
+export function useNativeChatWindowState(enabled = true) {
   const chat = useDesktopBridge()?.nativeChat;
   const [state, setState] = useState(docked);
 
   useEffect(() => {
-    if (!chat?.getWindowState || !chat.onWindowStateChange) return;
+    if (!enabled || !chat?.getWindowState || !chat.onWindowStateChange) return;
     let active = true;
     let receivedUpdate = false;
     const unsubscribe = chat.onWindowStateChange((next) => {
@@ -27,7 +28,7 @@ export function useNativeChatWindowState() {
       active = false;
       unsubscribe();
     };
-  }, [chat]);
+  }, [chat, enabled]);
 
   return state;
 }

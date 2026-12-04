@@ -22,6 +22,7 @@ import {
   NativeChatSkills,
   type NativeChatSkillReference,
   parseNativeChatMessageContext,
+  type NativeChatDraftCheckpoint,
   type NativeChatEffort,
   type NativeChatMessageContext,
   type NativeChatOperatingRegime,
@@ -878,6 +879,65 @@ export class ComposerDrafts {
       document,
       this.memoryOnlyDocuments ? undefined : { requirePersistence: true }
     );
+  }
+
+  /** Persist the current composer before a different renderer opens this key. */
+  async checkpointWindow(
+    key: string,
+    document: unknown | null
+  ): Promise<NativeChatDraftCheckpoint> {
+    if (this.isRecoveringRotation(key) || (await this.readPending(key)))
+      throw new Error(
+        "Finish or resolve the pending send before moving this chat."
+      );
+    const attachment = await this.pendingWrite(key, async () => {
+      const existing = await this.attachmentSlot(key);
+      const revision = existing.revision ?? crypto.randomUUID();
+      const slot = { ...existing, revision };
+      const value = slot.value;
+      if (
+        value?.kind === "reference" ||
+        value?.kind === "missing" ||
+        (value?.kind === "batch" &&
+          AttachmentBatch.persisted(value.entries).some(
+            ({ input }) => !input || input.kind === "keep"
+          ))
+      )
+        throw new Error(
+          "This draft has an attachment that can’t move between windows."
+        );
+      await this.persistAttachment(key, slot);
+      return value ? revision : null;
+    });
+    this.writeModes(key, this.readModes(key), { requirePersistence: true });
+    this.writeMessageContext(key, this.readMessageContext(key), {
+      requirePersistence: true,
+    });
+    return {
+      document: this.write(key, document, { requirePersistence: true }) ?? null,
+      attachment,
+    };
+  }
+
+  async matchesWindowCheckpoint(
+    key: string,
+    checkpoint: NativeChatDraftCheckpoint
+  ) {
+    const slot = await this.attachmentSlot(key);
+    return (
+      (this.documentRevision(key) ?? null) === checkpoint.document &&
+      (this.documentSlot(key)?.revision ?? null) === checkpoint.document &&
+      (slot.value ? (slot.revision ?? null) : null) === checkpoint.attachment
+    );
+  }
+
+  /** Drop this renderer's cached view after another renderer edited the draft. */
+  forgetWindowDraft(key: string) {
+    this.memory.delete(key);
+    this.attachments.delete(key);
+    this.modes.delete(key);
+    this.contexts.delete(key);
+    this.pending.delete(key);
   }
 
   /** Keep the current document, or forget the draft when it is empty. */

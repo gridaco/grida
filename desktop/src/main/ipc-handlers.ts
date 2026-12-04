@@ -85,6 +85,7 @@ import { NativeExternalRunIpc } from "./native-external-run-ipc";
 import type { NativeExternalRuns } from "./native-external-runs";
 import {
   confirmNativeChatWindowPresentation,
+  nativeChatDraftWindowStatus,
   readNativeChatWindowState,
   returnNativeChatToMainWindow,
   takeNativeNotificationFocus,
@@ -974,6 +975,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     (event, ...args: unknown[]) => {
       if (args.length) throw new Error("native_chat_window_request_invalid");
       return readNativeChatWindowState(event);
+    }
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS,
+    (event, ...args: unknown[]) => {
+      if (args.length !== 1)
+        throw new Error("native_chat_window_request_invalid");
+      return nativeChatDraftWindowStatus(event, args[0]);
     }
   );
   guarded(

@@ -28,6 +28,7 @@ import type {
   NativeChatCompactionAdmission,
   NativeChatControlReceipt,
   NativeChatEffort,
+  NativeChatDraftCheckpoint,
   NativeChatGoalObservation,
   NativeChatGoalReceipt,
   NativeChatImageArtifact,
@@ -116,10 +117,13 @@ const WELCOME_PERMISSION_UNVERIFIED = new Set([
   "control_worker_interrupted",
 ]);
 
-export type NativeChatWindowTarget = Readonly<{
-  session: NativeChatSession;
-  profileId?: string;
-}>;
+export type NativeChatWindowTarget =
+  | Readonly<{ session: NativeChatSession; profileId?: string }>
+  | Readonly<{
+      draftId: string;
+      checkpoint: NativeChatDraftCheckpoint;
+      profileId?: string;
+    }>;
 
 export type NativeWelcomeWorkspace = Readonly<{
   workspaceId: string;
@@ -2117,13 +2121,53 @@ export class NativeChatIpc {
     ...args: unknown[]
   ): Promise<void> {
     const [id] = args;
-    if (args.length !== 1 || !token(id))
+    if (args.length !== 1)
       throw new Error("native_chat_window_request_invalid");
     if (
       !open ||
       ipc_sender.pathname(event.senderFrame?.url) !== "/desktop/workspace"
     )
       throw new Error("native_chat_window_unavailable");
+    const draft = record(id);
+    const checkpoint = record(draft?.checkpoint);
+    if (
+      draft &&
+      token(draft.draftId) &&
+      checkpoint &&
+      (checkpoint.document === null || token(checkpoint.document)) &&
+      (checkpoint.attachment === null || token(checkpoint.attachment))
+    ) {
+      const { workspaceId, check } = this.selectionScope(event);
+      const draftId = draft.draftId;
+      const profileId = this.selectedSettings(event)?.selection?.profileId;
+      const current = () => {
+        try {
+          check();
+          const target = this.selectedSettings(event)?.target;
+          return !!target && "draftId" in target && target.draftId === draftId;
+        } catch {
+          return false;
+        }
+      };
+      if (
+        !current() ||
+        !(await open(
+          workspaceId,
+          {
+            draftId,
+            ...(profileId && { profileId }),
+            checkpoint: {
+              document: checkpoint.document,
+              attachment: checkpoint.attachment,
+            },
+          },
+          current
+        ))
+      )
+        throw new Error("native_chat_window_unavailable");
+      return;
+    }
+    if (!token(id)) throw new Error("native_chat_window_request_invalid");
     const { owner, attachment } = this.requireAttachment(event, id);
     if (attachment.sideOf) throw new Error("native_chat_window_unavailable");
 

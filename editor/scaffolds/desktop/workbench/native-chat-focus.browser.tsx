@@ -17,6 +17,7 @@ import type {
   NativeChatTurnCapabilities,
   NativeChatTurnRecord,
   NativeChatUpdate,
+  NativeChatWindowState,
 } from "@grida/desktop-bridge";
 import {
   NativeAgentPane,
@@ -341,6 +342,128 @@ it.each([
     await expect.element(openButton).not.toBeInTheDocument();
   }
 );
+
+it("offers draft pop-out only in chat options and keeps the draft on failure", async () => {
+  const openDraftWindow = vi.fn<
+    NonNullable<DesktopNativeChat["openDraftWindow"]>
+  >(async () => {
+    throw new Error("native_chat_window_unavailable");
+  });
+  const { composer, bridge } = await setup(
+    { openDraftWindow },
+    {
+      allowChatWindow: true,
+      workspace: {
+        id: crypto.randomUUID(),
+        name: "Workspace",
+        root: "/fixture",
+        opened_at: 0,
+        pinned: false,
+      },
+    }
+  );
+  await selectChat(null);
+  await act(async () => userEvent.fill(composer, "Draft before pop-out"));
+  await expect
+    .element(page.getByRole("button", { name: "Pop out chat" }))
+    .not.toBeInTheDocument();
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Pop out chat" }).click()
+  );
+  await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
+  expect(openDraftWindow.mock.calls[0]?.[1]).toEqual({
+    document: expect.any(String),
+    attachment: null,
+  });
+  expect(bridge.createFromDraft).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByText("Couldn't pop out this chat."))
+    .toBeVisible();
+  expect(composer.textContent).toBe("Draft before pop-out");
+});
+
+it("returns edits from a new chat’s popup to the workspace composer", async () => {
+  const listeners = new Set<(state: NativeChatWindowState) => void>();
+  const openDraftWindow = vi
+    .fn<NonNullable<DesktopNativeChat["openDraftWindow"]>>()
+    .mockResolvedValue(undefined);
+  const draftWindowStatus = vi
+    .fn<NonNullable<DesktopNativeChat["draftWindowStatus"]>>()
+    .mockResolvedValue(undefined);
+  const workspace = {
+    id: crypto.randomUUID(),
+    name: "Workspace",
+    root: "/fixture",
+    opened_at: 0,
+    pinned: false,
+  };
+  const { composer, render, container } = await setup(
+    {
+      openDraftWindow,
+      draftWindowStatus,
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    { allowChatWindow: true, workspace }
+  );
+  await selectChat(null);
+  await act(async () => userEvent.fill(composer, "Before pop-out"));
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Pop out chat" }).click()
+  );
+  await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
+  const [id, checkpoint] = openDraftWindow.mock.calls[0];
+
+  await render(null, false);
+  const popup = document.createElement("section");
+  document.body.append(popup);
+  const popupRoot = createRoot(popup);
+  roots.push(popupRoot);
+  await act(async () =>
+    popupRoot.render(
+      <AgentPane
+        workspace={workspace}
+        initialSession={null}
+        persistenceScope="draft-chat-window"
+        windowDraft={{ id, checkpoint, applied: false }}
+        sideChatPlacement={{ present() {}, withdraw() {} }}
+      />
+    )
+  );
+  await expect.poll(() => draftWindowStatus.mock.calls).toEqual([["ready"]]);
+  const popupComposer = popup.querySelector<HTMLElement>(
+    '[contenteditable="true"]'
+  )!;
+  await expect.poll(() => popupComposer.textContent).toBe("Before pop-out");
+  await act(async () => userEvent.fill(popupComposer, "Edited in pop-out"));
+  await act(async () => {
+    for (const listener of listeners)
+      listener({ poppedOut: false, canReturn: true, draftClosing: true });
+  });
+  await expect
+    .poll(() => draftWindowStatus.mock.calls)
+    .toEqual([["ready"], ["returned"]]);
+  act(() => popupRoot.unmount());
+  await render(null, true);
+  await act(async () => {
+    for (const listener of listeners)
+      listener({
+        poppedOut: false,
+        canReturn: false,
+        draftReturned: { id: crypto.randomUUID(), draftId: id },
+      });
+  });
+  await expect
+    .poll(
+      () => container.querySelector('[contenteditable="true"]')?.textContent
+    )
+    .toBe("Edited in pop-out");
+});
 
 it("keeps another chat's options open when the previous chat window opens", async () => {
   const pending = Promise.withResolvers<void>();

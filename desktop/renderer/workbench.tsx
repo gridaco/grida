@@ -31,9 +31,9 @@ function WorkspaceRoute() {
   const params = useSearchParams();
   if (params.get(NATIVE_CHAT_WINDOW_PARAM) === "1") {
     const session = params.get("session");
-    const profile = session
-      ? new URLSearchParams(location.hash.slice(1)).get("chat-profile")
-      : null;
+    const launch = new URLSearchParams(location.hash.slice(1));
+    const profile = launch.get("chat-profile");
+    const draftId = launch.get("draft");
     return (
       <WorkspacePage
         workspaceId={params.get("id")}
@@ -42,6 +42,18 @@ function WorkspaceRoute() {
             workspace={workspace}
             initialSession={session}
             initialProfileId={profile ?? undefined}
+            windowDraft={
+              draftId
+                ? {
+                    id: draftId,
+                    checkpoint: {
+                      document: launch.get("draft-document"),
+                      attachment: launch.get("draft-attachment"),
+                    },
+                    scope: launch.get("draft-scope") ?? undefined,
+                  }
+                : undefined
+            }
           />
         )}
       />

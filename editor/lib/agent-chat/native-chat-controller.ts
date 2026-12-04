@@ -62,6 +62,7 @@ import type {
   NativeChatTurnRecord,
   NativeChatTurnSummary,
   NativeChatUpdate,
+  NativeChatWindowDraft,
   NativeEditorSurfaceSnapshot,
   NativeEditorSelection,
   NativeSubagentClient,
@@ -874,6 +875,115 @@ export class NativeChatController {
     return this.scope?.attachment?.attachmentId;
   }
 
+  get windowDraftId(): string | undefined {
+    return this.scope?.draftRestored &&
+      !this.scope.pendingRestoreFailed &&
+      this.scope.selection?.target.draftId
+      ? this.scope.selection.target.draftId
+      : undefined;
+  }
+
+  /** Wait for this window's controller to restore the checkpointed draft. */
+  watchWindowDraft(
+    draft: NativeChatWindowDraft,
+    result: (restored: boolean) => void
+  ) {
+    let active = true;
+    const check = () => {
+      const scope = this.scope;
+      const binding = this.composerDraft();
+      if (!scope?.draftRestored) return;
+      stop();
+      if (this.windowDraftId !== draft.id || !binding) {
+        result(false);
+        return;
+      }
+      void binding.store
+        .matchesWindowCheckpoint(binding.key, draft.checkpoint)
+        .then((matches) => {
+          if (active) result(matches && this.owns(scope));
+        })
+        .catch(() => {
+          if (active) result(false);
+        });
+    };
+    const stop = this.subscribe(check);
+    check();
+    return () => {
+      active = false;
+      stop();
+    };
+  }
+
+  async checkpointWindowDraft(readDocument: () => unknown | null) {
+    const scope = this.scope;
+    const draft = this.composerDraft();
+    if (
+      !scope?.draftRestored ||
+      scope.pendingRestoreFailed ||
+      !draft ||
+      scope.opening ||
+      scope.promotingDraft ||
+      this.view.profileBusy ||
+      this.view.acting ||
+      this.view.attachmentReading ||
+      this.view.submitting ||
+      this.view.queueDraft ||
+      this.view.revisionDraft
+    )
+      throw new Error(
+        "Finish the current draft operation before moving this chat."
+      );
+    const revision = await draft.store.checkpointWindow(
+      draft.key,
+      readDocument()
+    );
+    if (!this.owns(scope) || draft.key !== this.composerDraft()?.key)
+      throw new Error("The selected chat changed while it was being moved.");
+    return revision;
+  }
+
+  /** Restore the selection that the popup committed before closing. */
+  resumeWindowDraft(originDraftId: string): void {
+    const { selected, draftId, sessions, promotedWindowDraft } = this.restore();
+    const drafts = this.drafts;
+    const target = selected ?? (draftId ? `draft/${draftId}` : "new");
+    drafts?.store.forgetWindowDraft(`${drafts.workspace}:${target}`);
+    this.recents = sessions;
+    this.restoredDraftId = draftId;
+    if (selected && promotedWindowDraft === originDraftId)
+      this.editorSurfaces?.promoteWorkbench?.(originDraftId, selected);
+    void this.bind(selected, { reattach: true, preferredDraftId: draftId });
+  }
+
+  /** Commit only the selected chat, keeping the origin's other recent chats. */
+  saveWindowDraftReturn(selectionKey: string, originDraftId: string): void {
+    const key = `grida.nativeChat.${selectionKey}`;
+    const { selected } = this.view;
+    if (!this.memory || (!selected && !this.windowDraftId))
+      throw new Error("Couldn't restore this chat in the main window.");
+    const previous = NativeChatController.readMemory(this.memory, key);
+    this.memory.setItem(
+      key,
+      JSON.stringify({
+        selected,
+        draftId: this.windowDraftId,
+        promotedWindowDraft:
+          this.scope?.promotedDraftFrom ===
+          `${selectionKey}:draft/${originDraftId}`
+            ? originDraftId
+            : undefined,
+        sessions: selected
+          ? [
+              selected,
+              ...previous.sessions.filter((id) => id !== selected),
+            ].slice(0, RECENTS_LIMIT)
+          : previous.sessions,
+        profileId: previous.profileId,
+      })
+    );
+  }
+
   get supportsPermissionModeRead(): boolean {
     return (
       !this.fixed &&
@@ -907,7 +1017,11 @@ export class NativeChatController {
   keepDrafts(
     store: ComposerDrafts,
     workspace: string,
-    opening?: { sessionId: string | null; home?: NativeChatInitialComposer }
+    opening?: {
+      sessionId: string | null;
+      draftId?: string;
+      home?: NativeChatInitialComposer;
+    }
   ): void {
     this.drafts = { store, workspace };
     if (opening && this.remembersSelection) {
@@ -918,7 +1032,9 @@ export class NativeChatController {
         ? `draft/${opening.home.requestId}`
         : "new";
       const target =
-        opening.sessionId ?? (opening.home ? newChat : (remembered ?? "new"));
+        opening.sessionId ??
+        (opening.draftId ? `draft/${opening.draftId}` : undefined) ??
+        (opening.home ? newChat : (remembered ?? "new"));
       const key = `${workspace}:${target}`;
       this.startupComposer = { key, original: store.read(key) };
     }
@@ -1391,14 +1507,15 @@ export class NativeChatController {
   connect(
     initial: string | null,
     profileId?: string | null,
-    recovered?: NativeChatProfileSelection
+    recovered?: NativeChatProfileSelection,
+    initialDraftId?: string
   ): void {
     if (this.fixed) {
       this.binding ??= this.bind(null).then(() => undefined);
       return;
     }
     const saved = this.beginConnection();
-    const target = initial ?? saved.selected;
+    const target = initialDraftId ? null : (initial ?? saved.selected);
     const workbench = {
       remembered:
         initial === null &&
@@ -1406,7 +1523,7 @@ export class NativeChatController {
         !!this.editorSurfaces?.activateWorkbench,
     };
     if (this.remembersSelection) {
-      this.restoredDraftId = saved.draftId;
+      this.restoredDraftId = initialDraftId ?? saved.draftId;
       void this.listChats();
       const opening = this.bind(target, workbench);
       if (recovered)
@@ -2776,11 +2893,13 @@ export class NativeChatController {
       initialWorkbenchPath,
       remembered,
       skipWorkbenchGuard = false,
+      preferredDraftId,
     }: {
       reattach?: boolean;
       prepared?: { profileId: string | null };
       manualApproval?: true;
       skipWorkbenchGuard?: boolean;
+      preferredDraftId?: string;
     } & WorkbenchStart = {}
   ): Promise<Scope | undefined> {
     const previous = this.scope;
@@ -2788,6 +2907,8 @@ export class NativeChatController {
     const sameView =
       previous &&
       (reattach || sessionId !== null) &&
+      (!preferredDraftId ||
+        previous.selection?.target.draftId === preferredDraftId) &&
       (previous.attachment?.sessionId ?? previous.requested) === sessionId;
     if (
       !reattach &&
@@ -2801,7 +2922,11 @@ export class NativeChatController {
         ? { kind: "chat", id: sessionId }
         : sameView && previous.workbench
           ? previous.workbench.target
-          : { kind: "draft", id: this.restoredDraftId ?? crypto.randomUUID() };
+          : {
+              kind: "draft",
+              id:
+                preferredDraftId ?? this.restoredDraftId ?? crypto.randomUUID(),
+            };
     if (previous?.workbench && !sameView && !skipWorkbenchGuard) {
       const allowed = this.permitWorkbenchChange(current, target);
       if (
@@ -11013,6 +11138,7 @@ export class NativeChatController {
     profileId: string | null;
     remembered: boolean;
     draftId?: string;
+    promotedWindowDraft?: string;
   } {
     try {
       const value = JSON.parse(key ? (memory?.getItem(key) ?? "null") : "null");
@@ -11031,6 +11157,9 @@ export class NativeChatController {
             ) && {
               draftId: value.draftId,
             }),
+          ...(typeof value.promotedWindowDraft === "string" && {
+            promotedWindowDraft: value.promotedWindowDraft,
+          }),
           sessions,
           selected: sessions.includes(value.selected) ? value.selected : null,
           profileId:

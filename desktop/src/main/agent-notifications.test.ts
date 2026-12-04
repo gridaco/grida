@@ -13,6 +13,7 @@ import { NativeAgentProcess } from "./native-agent-process";
 import {
   confirmNativeChatWindowPresentation,
   focusNativeChat,
+  nativeChatDraftWindowStatus,
   notifyNativeChat,
   openNativeChatWindow,
   readNativeChatWindowState,
@@ -99,6 +100,13 @@ function workspaceWindow() {
   });
   const events = new EventEmitter();
   const close = vi.fn<() => void>(() => {
+    let prevented = false;
+    events.emit("close", {
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    if (prevented) return;
     state.destroyed = true;
     events.emit("closed");
   });
@@ -304,6 +312,83 @@ const originDetached = { ...standalone, poppedOut: true };
 const popupPaired = { ...standalone, canReturn: true };
 const firstChat = { session: { id: "first-chat" }, profileId: "b".repeat(64) };
 const secondChat = { session: { id: "second-chat" } };
+
+it("keeps both ends of a draft handoff until the paired popup confirms them", async () => {
+  const workspace = workspaceWindow();
+  const popup = detachedWindow();
+  const nav = navigation();
+  host.windows.mockReturnValue([workspace.window, popup.window]);
+  const draft = {
+    draftId: "draft-id",
+    checkpoint: { document: "revision", attachment: null },
+  };
+  const open = openNativeChatWindow(
+    workspaceId,
+    draft,
+    nav,
+    workspace.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  confirmNativeChatWindowPresentation(popup.invoke());
+  expect(() =>
+    nativeChatDraftWindowStatus(popup.invoke(workspace.frame), "ready")
+  ).toThrow("native_chat_window_unavailable");
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  nativeChatDraftWindowStatus(popup.invoke(), "ready");
+  await expect(open).resolves.toBe(true);
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(false);
+  expect(popup.window.destroy).not.toHaveBeenCalled();
+
+  const other = workspaceWindow();
+  host.open.mockReturnValueOnce(other.window);
+  expect(
+    focusNativeChat(workspaceId, { sessionId: firstChat.session.id }, nav)
+  ).toBe(true);
+  expect(nav.register).toHaveBeenLastCalledWith(other.window);
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
+
+  popup.window.close();
+  expect(popup.state.destroyed).toBe(false);
+  expect(readNativeChatWindowState(popup.invoke())).toEqual({
+    ...popupPaired,
+    draftClosing: true,
+  });
+  nativeChatDraftWindowStatus(popup.invoke(), "refused");
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
+  returnNativeChatToMainWindow(popup.invoke());
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  nativeChatDraftWindowStatus(popup.invoke(), "returned");
+  await vi.waitFor(() => expect(popup.state.destroyed).toBe(true));
+  expect(workspace.window.focus).toHaveBeenCalledOnce();
+  expect(readNativeChatWindowState(workspace.invoke())).toMatchObject({
+    ...standalone,
+    draftReturned: { draftId: draft.draftId },
+  });
+});
+
+it("keeps the source docked when the popup cannot restore the draft", async () => {
+  const workspace = workspaceWindow();
+  const popup = detachedWindow();
+  host.windows.mockReturnValue([workspace.window, popup.window]);
+  const open = openNativeChatWindow(
+    workspaceId,
+    {
+      draftId: "unavailable-draft",
+      checkpoint: { document: "revision", attachment: null },
+    },
+    navigation(),
+    workspace.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  nativeChatDraftWindowStatus(popup.invoke(), "refused");
+  await expect(open).resolves.toBe(false);
+  expect(popup.window.show).not.toHaveBeenCalled();
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+});
 
 it("collapses the source only after the popup presents the requested chat and restores it on Return", async () => {
   const workspace = workspaceWindow();

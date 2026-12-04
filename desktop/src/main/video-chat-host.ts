@@ -26,6 +26,11 @@ export class VideoChatHost {
     return !!host?.state.chatOpen && !!host.frame();
   }
 
+  static chatScope(window: BrowserWindow): string | undefined {
+    const host = this.hosts.get(window);
+    if (host?.frame()) return host.state.chatScope;
+  }
+
   private state: VideoHostState = { chatOpen: false };
 
   constructor(

@@ -8,6 +8,7 @@ import {
   type Rectangle,
 } from "electron";
 import { randomUUID } from "node:crypto";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import path from "node:path";
 import {
   NATIVE_DOCUMENT_ARGUMENT,
@@ -595,6 +596,7 @@ type WorkspaceWindowTarget = {
   /** Saved native model connection that owns the requested session. */
   profile_id?: string;
   chat_window?: boolean;
+  chat_draft?: NativeChatWindowDraft;
 };
 
 export function workspaceWindowPath({
@@ -602,6 +604,7 @@ export function workspaceWindowPath({
   session_id: sessionId,
   profile_id: profileId,
   chat_window: chatWindow,
+  chat_draft: chatDraft,
 }: WorkspaceWindowTarget): string {
   const query = new URLSearchParams();
   if (chatWindow) {
@@ -610,11 +613,18 @@ export function workspaceWindowPath({
   }
   query.set("id", workspaceId);
   if (sessionId) query.set("session", sessionId);
-  const profile =
-    sessionId && profileId
-      ? `#chat-profile=${encodeURIComponent(profileId)}`
-      : "";
-  return `/desktop/workspace?${query}${profile}`;
+  const hash = new URLSearchParams();
+  if ((sessionId || chatDraft) && profileId)
+    hash.set("chat-profile", profileId);
+  if (chatWindow && chatDraft) {
+    hash.set("draft", chatDraft.id);
+    if (chatDraft.checkpoint.document)
+      hash.set("draft-document", chatDraft.checkpoint.document);
+    if (chatDraft.checkpoint.attachment)
+      hash.set("draft-attachment", chatDraft.checkpoint.attachment);
+    if (chatDraft.scope) hash.set("draft-scope", chatDraft.scope);
+  }
+  return `/desktop/workspace?${query}${hash.size ? `#${hash}` : ""}`;
 }
 
 export function open_workspace_window({
