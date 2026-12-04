@@ -10,6 +10,7 @@ import { mountVideoComments } from "./comments.mjs";
 import { mountVideoMediaPane } from "./media-pane";
 import { mountPreviewZoom } from "./preview-zoom";
 import { mountTimelineTime } from "./timeline-time.mjs";
+import { bindVideoPlaybackShortcut } from "./playback-shortcut.mjs";
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -120,6 +121,17 @@ export function mountVideoEditor(
     let readyReported = false;
     let editingText = false;
     let title;
+
+    const togglePlayback = () => {
+      if (closed) return;
+      if (session.state.playing) session.pause();
+      else void session.play().catch(report);
+    };
+    bindVideoPlaybackShortcut(window, {
+      canToggle: () => readyReported && !editingText && !closed,
+      toggle: togglePlayback,
+      signal,
+    });
 
     // The N4 SDK listens for removal shortcuts at window scope. Keep those
     // shortcuts in the film when another part of this renderer has focus.
@@ -258,11 +270,6 @@ export function mountVideoEditor(
       };
       showPlayback(session.state);
       unsubscribeState = session.subscribeState(showPlayback);
-      const togglePlayback = () => {
-        if (closed) return;
-        if (session.state.playing) session.pause();
-        else void session.play().catch(report);
-      };
       playback.onclick = togglePlayback;
       shell.addEventListener(
         "keydown",
@@ -318,17 +325,6 @@ export function mountVideoEditor(
           ) {
             event.preventDefault();
             if (!event.repeat) marker.click();
-          } else if (
-            !command &&
-            !event.shiftKey &&
-            event.code === "Space" &&
-            !(
-              target instanceof Element &&
-              target.closest("button, a[href], summary, [role='button']")
-            )
-          ) {
-            event.preventDefault();
-            if (!event.repeat) togglePlayback();
           }
         },
         { signal }
