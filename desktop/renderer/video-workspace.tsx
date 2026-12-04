@@ -12,6 +12,7 @@ import {
   TitleBar,
 } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
+import { inlineSubagentPlacement } from "@/scaffolds/desktop/workbench/native-agent-activity";
 import { useNativeChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
 import { PanelIsPresented } from "@/scaffolds/desktop/workbench/workbench-panel-content";
 import {
@@ -215,6 +216,7 @@ function VideoChat({
         showMainChat={showMainChat}
         needsCapturedInput={needsCapturedInput}
         sideChatPlacement={sideChat}
+        subagentPlacement={inlineSubagentPlacement}
         bindCapturedInput={bindCapturedInput}
       />
       <SideChatInlineRegion

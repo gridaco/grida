@@ -16,6 +16,7 @@ covered_by:
   - editor/lib/agent-chat/native-subagent-controller.test.ts
   - editor/scaffolds/desktop/workbench/native-agent-activity.test.tsx
   - editor/scaffolds/desktop/workbench/native-agent-activity.browser.tsx
+  - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
   - editor/scaffolds/desktop/workbench/subagent-placement.test.ts
   - editor/scaffolds/desktop/workbench/subagent-tab-placement.test.tsx
   - editor/scaffolds/desktop/workbench/subagent-tab-placement.browser.tsx
@@ -31,8 +32,9 @@ sections. In a workspace, transcript indicators and named lifecycle events
 open or reveal one main content tab. The parent chat and composer stay visible
 and usable, with the draft intact. Closing the tab only hides the viewer;
 requesting it again reopens it. Passive updates do not steal focus from another
-tab, and changing parent chats withdraws the previous chat's viewer. Standalone
-file windows retain a chat-local fallback.
+tab, and changing parent chats withdraws the previous chat's viewer. Film,
+popped-out Chat, and standalone file windows show the viewer inside the parent
+chat.
 
 Stable child identities connect list rows, parent lifecycle events and child
 conversations. Completed work stays accessible with no active child. Reading
@@ -84,8 +86,10 @@ remain visible rather than being presented as complete conversations.
    stop other work.
 6. Switch parent chats or close the viewer during a delayed read. Confirm the
    old tab is withdrawn and no late child text or status appears under the
-   newly selected parent. In a standalone file window, confirm the same
-   indicator still opens its chat-local read-only viewer.
+   newly selected parent. In Film, popped-out Chat, and standalone file
+   windows, open a child from the transcript after closing the chat list.
+   Confirm the viewer fills the Chat pane. Press Escape and confirm focus and
+   the draft return.
 7. Use a deterministic parent conversation that starts two children between
    commentary and tool calls and records their finishes in the opposite order.
    Confirm the named rows appear at those points, and that a tool summary does

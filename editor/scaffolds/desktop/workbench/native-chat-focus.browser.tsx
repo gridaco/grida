@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,8 @@ import {
   NativeSideChatPane,
 } from "./native-agent-pane";
 import { AgentPane } from "./agent-pane";
+import { inlineSubagentPlacement } from "./native-agent-activity";
+import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 import { PanelTabContent } from "./workbench-panel-content";
 import {
   NativeChatController,
@@ -78,6 +80,7 @@ async function setup(
     bindCapturedInput,
     surfaceHost,
     personalization,
+    subagentPlacement,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
@@ -90,6 +93,9 @@ async function setup(
     personalization?: Parameters<
       NativeChatController["connectPersonalization"]
     >[0];
+    subagentPlacement?: ComponentProps<
+      typeof NativeAgentPane
+    >["subagentPlacement"];
   } = {}
 ) {
   (
@@ -259,6 +265,7 @@ async function setup(
               workingDirectory={workingDirectory}
               allowChatWindow={allowChatWindow}
               sideChatPlacement={{ present() {}, withdraw() {} }}
+              subagentPlacement={subagentPlacement}
             />
           )}
           <Toaster />
@@ -299,6 +306,91 @@ async function click(name: string) {
     page.getByRole("button", { name, exact: true }).click()
   );
 }
+
+it.each([true, false])(
+  "shows the subagent viewer only when requested by the host (inline placement: %s)",
+  async (inline) => {
+    const fixture = await NativeActivityFixtures.create();
+    try {
+      const turnId = "parent-turn";
+      const { composer, container } = await setup(
+        {
+          ...fixture.client,
+          observe: async (sessionId) => ({
+            ...fixture.parent,
+            snapshot: { ...fixture.parent.snapshot, sessionId },
+          }),
+          transcriptPage: async () => ({
+            view: 0,
+            older: null,
+            messages: [
+              {
+                messageId: "parent-input",
+                role: "user",
+                turnId,
+                text: "First saved request",
+              },
+            ],
+            turns: [
+              {
+                turnId,
+                status: "succeeded",
+                startedAtMs: 1000,
+                settledAtMs: 2000,
+              },
+            ],
+          }),
+        },
+        { subagentPlacement: inline ? inlineSubagentPlacement : undefined }
+      );
+      container.style.width = "430px";
+      const surface = page.getByTestId("workspace-native-chat").element();
+      const transcript = surface.querySelector(
+        `.${layout.chatListSwipeViewport}`
+      )!;
+      await expect.poll(() => surface.scrollLeft).toBeGreaterThan(0);
+      await act(async () => userEvent.fill(composer, "Unsent draft"));
+      await act(async () =>
+        page.getByRole("button", { name: /Worked for/ }).click()
+      );
+      const panel = page.getByRole("region", {
+        name: "Subagents",
+        exact: true,
+      });
+      const event = page.getByRole("button", {
+        name: "Reviewer finished",
+        exact: true,
+      });
+
+      if (!inline) {
+        await expect
+          .element(page.getByText("Reviewer finished", { exact: true }))
+          .toBeVisible();
+        await expect.element(event).not.toBeInTheDocument();
+        await expect.element(panel).not.toBeInTheDocument();
+        return;
+      }
+
+      const scrollLeft = surface.scrollLeft;
+      await act(async () => event.click());
+      await expect.element(panel).toBeVisible();
+      const viewport = transcript.getBoundingClientRect();
+      const overlay = panel.element().getBoundingClientRect();
+      expect(surface.scrollLeft).toBe(scrollLeft);
+      expect(overlay.left).toBeCloseTo(viewport.left);
+      expect(overlay.right).toBeCloseTo(viewport.right);
+      await expect
+        .element(panel.getByText("The second approach preserves the contract."))
+        .toBeVisible();
+      await act(async () => userEvent.keyboard("{Escape}"));
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(event).toHaveFocus();
+      expect(composer.textContent).toBe("Unsent draft");
+    } finally {
+      fixture.dispose();
+    }
+  }
+);
 
 it.each([
   { workbench: "workspace", initialPersistenceScope: undefined },

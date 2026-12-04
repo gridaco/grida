@@ -3,6 +3,7 @@ import type { Workspace } from "@/lib/desktop/bridge";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
+import { inlineSubagentPlacement } from "@/scaffolds/desktop/workbench/native-agent-activity";
 import { ReturnChatToMainWindowButton } from "@/scaffolds/desktop/workbench/native-chat-controls";
 import {
   SideChatInlinePlacement,
@@ -68,6 +69,7 @@ export default function NativeChatWindow({
         windowDraft={startup.draft}
         nativeOnly
         sideChatPlacement={sideChats}
+        subagentPlacement={inlineSubagentPlacement}
       />
       <SideChatInlineRegion
         placement={sideChats}

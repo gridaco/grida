@@ -20,10 +20,10 @@ import type {
   NativeChatEditorSurfaces,
 } from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
-import type { SubagentPlacement } from "./subagent-placement";
 import {
   NativeAgentPaneGate,
   type NativeFirstMessage,
+  type NativeSubagentPlacement,
 } from "./native-agent-pane";
 import { NativeExternalAgentPanel } from "./native-external-agent-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
@@ -55,7 +55,7 @@ export type AgentPaneProps = {
   onProjectOnly?: () => void;
   /** Where the chat's side chat is shown in this workbench. */
   sideChatPlacement: SideChatPlacement;
-  subagentPlacement?: SubagentPlacement;
+  subagentPlacement?: NativeSubagentPlacement;
   onProcessesChange?: (
     processes: NativeBackgroundProcessController | null
   ) => void;

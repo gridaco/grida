@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -90,7 +91,6 @@ import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import { NativeMessageRevision } from "./native-message-revision";
-import { NativeSubagentActivityPanel } from "./native-agent-activity";
 import { SubagentPlacement } from "./subagent-placement";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 
@@ -136,8 +136,13 @@ export type NativeFirstMessage = Readonly<{
   take: () => NativeChatFirstInput | null;
 }>;
 
+/** A host can place the viewer elsewhere or supply an overlay inside Chat. */
+export type NativeSubagentPlacement =
+  | SubagentPlacement
+  | { overlay: ComponentType<{ subagents: NativeChatView["subagents"] }> };
+
 type NativeChatPresentation = {
-  subagentPlacement?: SubagentPlacement;
+  subagentPlacement?: NativeSubagentPlacement;
   showMainChat?: boolean;
   showBackgroundProcesses?: boolean;
   needsCapturedInput?: boolean;
@@ -722,7 +727,13 @@ export function NativeAgentPane({
     return bindCapturedInput?.(controller);
   }, [bindCapturedInput, controller, starting, connectionRequired]);
   useEffect(() => {
-    if (!subagentPlacement || starting || connectionRequired) return;
+    if (
+      !subagentPlacement ||
+      "overlay" in subagentPlacement ||
+      starting ||
+      connectionRequired
+    )
+      return;
     return SubagentPlacement.connect(
       controller,
       subagentPlacement,
@@ -752,7 +763,7 @@ export function NativeAgentPane({
       firstMessage={initialSession ? undefined : firstMessage}
       draftRef={draft}
       windowHandoff={draftOpening || draftClosing}
-      subagentsInTabs={!!subagentPlacement}
+      subagentPlacement={subagentPlacement}
       header={(state) => (
         <NativeChatHeader
           controller={controller}
@@ -853,7 +864,7 @@ function NativeChatPane({
   header,
   autofocus = true,
   testId = "workspace-native-chat",
-  subagentsInTabs = false,
+  subagentPlacement,
   windowHandoff,
 }: {
   controller: NativeChatController;
@@ -872,7 +883,7 @@ function NativeChatPane({
   header: (state: NativeChatView) => ReactNode;
   autofocus?: boolean;
   testId?: string;
-  subagentsInTabs?: boolean;
+  subagentPlacement?: NativeSubagentPlacement;
   windowHandoff?: boolean;
 }) {
   const openWeb = useContext(BrowserOpen);
@@ -998,7 +1009,11 @@ function NativeChatPane({
   const [questionTranscript, setQuestionTranscript] =
     useState<HTMLDivElement | null>(null);
   const [libraryScope, setLibraryScope] = useState<number | null>(null);
-  const activityOpen = !subagentsInTabs && !!subagentActivity?.open;
+  const SubagentOverlay =
+    subagentPlacement && "overlay" in subagentPlacement
+      ? subagentPlacement.overlay
+      : undefined;
+  const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
   const desktop = useDesktopBridge();
   const preferences = predictionPreferences ?? desktop?.composerPredictions;
@@ -1232,30 +1247,12 @@ function NativeChatPane({
     void controller.pickTransferredAttachment(state.scope, resources);
   };
 
-  return (
-    <ComposerDropArea
-      inert={windowHandoff}
-      data-testid={testId}
-      data-chat-list-swipe-surface=""
-      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
-      onTransfer={transferAttachment}
-    >
-      <div aria-hidden className={layout.chatListSwipeSpacer} />
-      <AgentPermissionConfirmation
-        review={
-          state.permissionModeReview && {
-            workspaceName: state.permissionModeReview.workspaceName,
-            workspaceId: projectFolderId,
-          }
-        }
-        onAnswer={(confirmed) =>
-          controller.answerPermissionModeReview(confirmed)
-        }
-      />
+  const chatContent = (
+    <>
       <div
         ref={conversationPane}
         inert={activityOpen}
-        className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+        className="relative flex min-h-0 flex-1 flex-col"
       >
         <div className="min-w-0 shrink-0">{header(state)}</div>
         {(state.profileError ||
@@ -1366,8 +1363,11 @@ function NativeChatPane({
                     subagentEvents={subagentActivity?.events.filter(
                       (event) => event.parentTurnId === block.turnId
                     )}
-                    onOpenSubagent={(childId, inputId) =>
-                      void state.subagents?.openChild(childId, inputId)
+                    onOpenSubagent={
+                      subagentPlacement
+                        ? (childId, inputId) =>
+                            void state.subagents?.openChild(childId, inputId)
+                        : undefined
                     }
                   />
                 ) : block.kind === "compaction" ? (
@@ -1414,7 +1414,8 @@ function NativeChatPane({
                     {renderOutgoingStatus(item)}
                   </OutgoingMessage>
                 ))}
-              {subagentActivity?.activityAvailable &&
+              {subagentPlacement &&
+                subagentActivity?.activityAvailable &&
                 !subagentActivity.eventsComplete && (
                   <Button
                     type="button"
@@ -2203,9 +2204,36 @@ function NativeChatPane({
             )}
         </div>
       </div>
-      {!subagentsInTabs && (
-        <NativeSubagentActivityPanel subagents={state.subagents} />
-      )}
+      {SubagentOverlay && <SubagentOverlay subagents={state.subagents} />}
+    </>
+  );
+
+  return (
+    <ComposerDropArea
+      inert={windowHandoff}
+      data-testid={testId}
+      data-chat-list-swipe-surface=""
+      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
+      onTransfer={transferAttachment}
+    >
+      <div aria-hidden className={layout.chatListSwipeSpacer} />
+      <AgentPermissionConfirmation
+        review={
+          state.permissionModeReview && {
+            workspaceName: state.permissionModeReview.workspaceName,
+            workspaceId: projectFolderId,
+          }
+        }
+        onAnswer={(confirmed) =>
+          controller.answerPermissionModeReview(confirmed)
+        }
+      />
+      {/* Keep the overlay pinned with the conversation during chat-list scrolling. */}
+      <div
+        className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+      >
+        {chatContent}
+      </div>
     </ComposerDropArea>
   );
 }
