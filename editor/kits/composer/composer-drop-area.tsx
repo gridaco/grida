@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
   type HTMLAttributes,
+  type ReactNode,
 } from "react";
 import { cn } from "@app/ui/lib/utils";
 import { ComposerDropZone } from "./composer-drop-zone";
@@ -23,10 +24,12 @@ export function ComposerDropArea({
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLDivElement> & {
+}: Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
   /** Receives the same envelope the composer editor forwards for a drop. */
   onTransfer: (event: ComposerTransfer.Event) => void;
   label?: string;
+  /** A render function can place the overlay inside a positioned descendant. */
+  children?: ReactNode | ((overlay: ReactNode) => ReactNode);
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const onTransferRef = useRef(onTransfer);
@@ -44,10 +47,17 @@ export function ComposerDropArea({
     zone.getSnapshot,
     zone.getSnapshot
   );
+  const overlay = active ? <ComposerDropOverlay label={label} /> : null;
   return (
     <div ref={surface} className={cn("relative", className)} {...props}>
-      {children}
-      {active && <ComposerDropOverlay label={label} />}
+      {typeof children === "function" ? (
+        children(overlay)
+      ) : (
+        <>
+          {children}
+          {overlay}
+        </>
+      )}
     </div>
   );
 }

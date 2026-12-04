@@ -2218,24 +2218,28 @@ function NativeChatPane({
       className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
       onTransfer={transferAttachment}
     >
-      <div aria-hidden className={layout.chatListSwipeSpacer} />
-      <AgentPermissionConfirmation
-        review={
-          state.permissionModeReview && {
-            workspaceName: state.permissionModeReview.workspaceName,
-            workspaceId: projectFolderId,
-          }
-        }
-        onAnswer={(confirmed) =>
-          controller.answerPermissionModeReview(confirmed)
-        }
-      />
-      {/* Keep the overlay pinned with the conversation during chat-list scrolling. */}
-      <div
-        className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
-      >
-        {chatContent}
-      </div>
+      {(dropOverlay) => (
+        <>
+          <div aria-hidden className={layout.chatListSwipeSpacer} />
+          <AgentPermissionConfirmation
+            review={
+              state.permissionModeReview && {
+                workspaceName: state.permissionModeReview.workspaceName,
+                workspaceId: projectFolderId,
+              }
+            }
+            onAnswer={(confirmed) =>
+              controller.answerPermissionModeReview(confirmed)
+            }
+          />
+          <div
+            className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+          >
+            {chatContent}
+            {dropOverlay}
+          </div>
+        </>
+      )}
     </ComposerDropArea>
   );
 }
