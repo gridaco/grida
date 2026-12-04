@@ -48,6 +48,7 @@ import {
   DESKTOP_BRIDGE_PROTOCOL,
   IPC_CHANNELS,
   N4_EDITOR_ARGUMENT,
+  N4_EDITOR_CHAT_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
   NATIVE_DOCUMENT_CHAT_ARGUMENT,
   NATIVE_WORKSPACE_CHAT_ARGUMENT,
@@ -1956,6 +1957,7 @@ if (
       reportEditorFocus(event.relatedTarget)
     );
     contextBridge.exposeInMainWorld("gridaVideoHost", {
+      chatAvailable: getCliArg(N4_EDITOR_CHAT_ARGUMENT) === "1",
       read: async () => {
         if (location.href !== videoUrl.href)
           throw new Error("Video project changed.");

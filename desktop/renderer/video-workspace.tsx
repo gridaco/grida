@@ -23,6 +23,11 @@ import {
   VIDEO_PROJECTS_PATH,
   type VideoHostBridge,
 } from "../src/bridge/video-comment";
+import {
+  videoChatPanelSize,
+  videoEditorFrameClassName,
+  VideoEditorSkeleton,
+} from "./video-editor/editor-skeleton";
 import { VideoEditorSurface } from "./video-editor/video-editor";
 import "./video-editor/style.css";
 import { VideoWorkspaceController } from "./video-workspace-controller";
@@ -35,7 +40,8 @@ export default function VideoWorkspace({
   const [host] = useState(() => new VideoWorkspaceController(bridge));
   const state = useSyncExternalStore(host.subscribe, host.read, host.read);
   const { poppedOut } = useNativeChatWindowState();
-  const framed = Boolean(state.projectTitle) && !poppedOut;
+  const showChat = state.loaded ? state.chatOpen : bridge.chatAvailable;
+  const framed = !poppedOut;
   const canComment =
     state.chatOpen && state.workspace && state.chatScope && !state.error;
   const navigation = (
@@ -67,12 +73,11 @@ export default function VideoWorkspace({
             orientation="horizontal"
             resizeTargetMinimumSize={{ fine: 10, coarse: 10 }}
           >
-            {(state.chatOpen || poppedOut) && (
+            {(showChat || poppedOut) && (
               <>
                 <ResizablePanel
                   id="video-chat"
-                  defaultSize="30%"
-                  minSize="320px"
+                  {...videoChatPanelSize}
                   hidden={poppedOut}
                   inert={poppedOut}
                   className="flex min-h-0 flex-col"
@@ -137,7 +142,7 @@ export default function VideoWorkspace({
                 className="desktop-drag-area desktop-title-bar-height relative flex shrink-0 items-center"
                 style={{ paddingRight: DESKTOP_WINDOW_CONTROLS_RIGHT_INSET }}
               >
-                {(!state.chatOpen || poppedOut) && navigation}
+                {(!showChat || poppedOut) && navigation}
                 {state.projectTitle && (
                   <div
                     role="tablist"
@@ -168,7 +173,7 @@ export default function VideoWorkspace({
                 aria-labelledby={
                   state.projectTitle ? "video-project-tab" : undefined
                 }
-                className={`min-h-0 min-w-0 flex-1 overflow-hidden ${framed ? "mr-3 mb-3 ml-1.5 rounded-lg border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]" : ""}`}
+                className={`min-h-0 min-w-0 flex-1 overflow-hidden ${framed ? videoEditorFrameClassName : ""}`}
               >
                 {state.projectId ? (
                   <VideoEditorSurface
@@ -177,7 +182,9 @@ export default function VideoWorkspace({
                     bridge={bridge}
                     submitComment={canComment ? host.submitComment : undefined}
                   />
-                ) : null}
+                ) : (
+                  <VideoEditorSkeleton />
+                )}
               </div>
             </ResizablePanel>
           </ResizablePanelGroup>

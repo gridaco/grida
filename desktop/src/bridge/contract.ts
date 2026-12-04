@@ -39,6 +39,7 @@ export const NATIVE_DOCUMENT_ARGUMENT = "grida-native-document";
 export const NATIVE_DOCUMENT_CHAT_ARGUMENT = "grida-native-document-chat";
 export const NATIVE_WORKSPACE_CHAT_ARGUMENT = "grida-native-workspace-chat";
 export const N4_EDITOR_ARGUMENT = "grida-n4-editor";
+export const N4_EDITOR_CHAT_ARGUMENT = "grida-n4-editor-chat";
 
 export const IPC_CHANNELS = {
   BROWSER_ATTACH: "grida:browser:attach",

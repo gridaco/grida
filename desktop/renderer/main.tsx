@@ -12,6 +12,7 @@ import {
   type VideoProjectsBridge,
 } from "../src/bridge/video-comment";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
+import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
 import "./app.css";
 
 const Workbench = lazy(() => import("./workbench"));
@@ -138,7 +139,11 @@ createRoot(root).render(
     <TooltipProvider>
       <Suspense
         fallback={
-          isVideoWorkspaceUrl(new URL(location.href)) ? null : (
+          isVideoWorkspaceUrl(new URL(location.href)) ? (
+            <VideoWorkspaceLoading
+              showChat={desktop.gridaVideoHost?.chatAvailable}
+            />
+          ) : (
             <DesktopPage>
               <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
                 Loading…

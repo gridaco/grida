@@ -99,7 +99,7 @@ import { DesktopUpdateFeed } from "./main/desktop-update-feed";
 import { DesktopUpdates } from "./main/desktop-updates";
 import { DesktopProfile } from "./main/desktop-profile";
 import { VideoEditorHost } from "./main/video-editor-host";
-import { N4_EDITOR_ARGUMENT } from "./bridge/contract";
+import { N4_EDITOR_ARGUMENT, N4_EDITOR_CHAT_ARGUMENT } from "./bridge/contract";
 import { resolveFilmHost } from "../film-extension.mjs";
 
 // GRIDA-SEC-004 — single-instance enforcement is acquired in the `ready`
@@ -1209,6 +1209,7 @@ app.on("ready", async () => {
     markAuthenticatedEntryReady = resolve;
   });
   const filmHost = await resolveFilmHost(profile);
+  const filmChatAvailable = !!nativeDesktopAgent;
   const n4Editor = filmHost
     ? new VideoEditorHost(
         filmHost,
@@ -1216,7 +1217,7 @@ app.on("ready", async () => {
         (window) =>
           window === entryWindow?.window && windowAdmission.admits(window),
         servicesSidecarClient.workspaces,
-        !!nativeDesktopAgent
+        filmChatAvailable
       )
     : undefined;
   let rendererMigration: Promise<void> | undefined;
@@ -1231,7 +1232,12 @@ app.on("ready", async () => {
       closeAccount: () => hostedAccount.closeAccount(),
     },
     preferences: desktopPreferences,
-    additional_arguments: n4Editor ? [`--${N4_EDITOR_ARGUMENT}=1`] : undefined,
+    additional_arguments: n4Editor
+      ? [
+          `--${N4_EDITOR_ARGUMENT}=1`,
+          `--${N4_EDITOR_CHAT_ARGUMENT}=${filmChatAvailable ? 1 : 0}`,
+        ]
+      : undefined,
     startup_main_path:
       startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"

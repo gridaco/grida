@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
 import type { VideoHostBridge } from "../../src/bridge/video-comment";
+import { VideoEditorSkeleton } from "./editor-skeleton";
 import { mountVideoEditor } from "./renderer.mjs";
 
 export function VideoEditorSurface({
@@ -34,6 +35,9 @@ export function VideoEditorSurface({
       ref={shell}
       tabIndex={-1}
     >
+      <div className="editor-loading absolute inset-0">
+        <VideoEditorSkeleton />
+      </div>
       <div className="editor-frame" data-role="editor-layout" />
       <div data-role="marker-icon" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true">

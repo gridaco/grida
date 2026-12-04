@@ -67,6 +67,8 @@ export type VideoProjectsBridge = Readonly<{
 }>;
 
 export type VideoHostBridge = Readonly<{
+  /** Initial layout hint. The authorized project state comes from read(). */
+  chatAvailable: boolean;
   read(): Promise<VideoHostState>;
   subscribe(listener: (state: VideoHostState) => void): () => void;
   projectReady(projectId: string, title: string): Promise<void>;

@@ -10,6 +10,7 @@ import {
   type VideoHostBridge,
   type VideoProjectsBridge,
 } from "../src/bridge/video-comment";
+import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
 import { VideoProjects } from "./video-projects";
 
 const imageSources = DesktopImagePolicy.sources([
@@ -100,7 +101,9 @@ export default function BundledWorkbench({
     <ReplyImageSourceProvider sources={imageSources}>
       <Suspense
         fallback={
-          isVideo ? null : (
+          isVideo ? (
+            <VideoWorkspaceLoading showChat={videoHost?.chatAvailable} />
+          ) : (
             <div className="flex h-svh items-center justify-center text-xs text-muted-foreground">
               Loading…
             </div>

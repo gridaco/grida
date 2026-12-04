@@ -29,6 +29,7 @@
   }
 
   .editor-shell {
+    position: relative;
     font:
       14px system-ui,
       sans-serif;
@@ -54,6 +55,11 @@
   .editor-shell:not([data-presented]) .editor-frame {
     /* The viewer measures this layout before drawing its first frame. */
     visibility: hidden;
+  }
+
+  .editor-shell:is([data-presented], :has(.editor-status[data-error]))
+    .editor-loading {
+    display: none;
   }
 
   .media-pane {
