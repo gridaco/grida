@@ -20,17 +20,25 @@ import {
 } from "@app/ui/components/resizable";
 
 import { useId, useState, type ComponentProps } from "react";
+import {
+  VideoMediaContextMenu,
+  type PrepareMediaComment,
+} from "./media-context-menu";
 
 type TimelineTimeUnit = "milliseconds" | "frames";
 
 export function VideoEditorLayout({
   mediaWidth,
+  projectRoot,
+  prepareMediaComment,
   mediaPanelRef,
   timelineHeight,
   timelineHeader,
   onTimelineUnitChange,
 }: {
   mediaWidth?: number;
+  projectRoot?: string;
+  prepareMediaComment?: PrepareMediaComment;
   mediaPanelRef: ComponentProps<typeof ResizablePanel>["panelRef"];
   timelineHeight: number;
   timelineHeader?: HTMLElement;
@@ -53,10 +61,9 @@ export function VideoEditorLayout({
                 maxSize="55%"
                 groupResizeBehavior="preserve-pixel-size"
               >
-                <aside
-                  className="media-pane"
-                  data-role="media"
-                  aria-label="Media"
+                <VideoMediaContextMenu
+                  projectRoot={projectRoot}
+                  prepareComment={prepareMediaComment}
                 />
               </ResizablePanel>
               <ResizableHandle

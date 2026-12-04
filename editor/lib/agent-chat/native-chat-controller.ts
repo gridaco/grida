@@ -6094,12 +6094,10 @@ export class NativeChatController {
     >
   ): NativeChatMessageContext | undefined {
     const guidance = this.firstRequestGuidance;
-    const { text, attachment, attachments, messageContext } = input;
+    const { text, messageContext } = input;
     if (
       !guidance ||
-      (!text.trim() &&
-        (!(attachment || attachments?.length) ||
-          !this.permitsEmptyInput(input))) ||
+      (!text.trim() && !this.permitsEmptyInput(input)) ||
       this.fixed ||
       this.view.steering ||
       scope.acceptedUserInput

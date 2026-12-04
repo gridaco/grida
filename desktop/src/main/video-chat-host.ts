@@ -76,7 +76,11 @@ export class VideoChatHost {
     project: Required<
       Pick<
         VideoHostState,
-        "projectId" | "projectTitle" | "chatScope" | "chatProjectEntry"
+        | "projectId"
+        | "projectTitle"
+        | "projectRoot"
+        | "chatScope"
+        | "chatProjectEntry"
       >
     >,
     scope: VideoChatScope,

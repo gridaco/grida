@@ -231,7 +231,10 @@ it.each([
     const first = await host.selectProject(window, "open", () => {});
     if (first.kind !== "opened") throw new Error(first.kind);
     const opened = await activate(first.destination);
-    expect(opened.state).toMatchObject({ error: expect.any(String) });
+    expect(opened.state).toMatchObject({
+      error: expect.any(String),
+      projectRoot: film,
+    });
     await opened.ready();
 
     reopen.mockImplementationOnce(async (root, recovery) => {
@@ -308,7 +311,9 @@ it("reopens a standalone scene after a save replaces the file atomically", async
   native.picker.mockResolvedValueOnce({ canceled: false, filePaths: [scene] });
   const result = await host.selectProject(window, "open", () => {});
   if (result.kind !== "opened") throw new Error(result.kind);
-  await (await activate(result.destination)).ready();
+  const opened = await activate(result.destination);
+  expect(opened.state).toMatchObject({ projectRoot: profile });
+  await opened.ready();
   const temporary = path.join(profile, ".staged.nothing");
   await fs.writeFile(temporary, "saved");
   await fs.rename(temporary, scene);

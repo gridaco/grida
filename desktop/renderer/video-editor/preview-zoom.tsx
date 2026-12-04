@@ -39,7 +39,6 @@ function PreviewZoomControl({
           className="h-7 gap-1.5 bg-background/90 px-2 font-mono text-xs tabular-nums dark:bg-background/90"
           aria-label={`Preview zoom, ${percent}`}
           aria-keyshortcuts="Shift+1 Shift+0 Shift+Z"
-          title="Preview zoom"
         >
           {percent}
           <svg

@@ -35,6 +35,7 @@ import {
 import { VideoEditorSurface } from "./video-editor/video-editor";
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import "./video-editor/style.css";
+import { VideoCommentNotice } from "./video-comment-notice";
 import { VideoWorkspaceController } from "./video-workspace-controller";
 
 export default function VideoWorkspace({
@@ -166,7 +167,6 @@ export default function VideoWorkspace({
                       aria-selected="true"
                       aria-controls="video-project-panel"
                       className="desktop-no-drag flex h-7 min-w-0 max-w-64 select-none items-center gap-1.5 rounded-md bg-muted px-2 text-xs font-medium text-foreground shadow-xs focus-visible:outline-ring"
-                      title={state.projectTitle}
                     >
                       <FilmIcon
                         aria-hidden="true"
@@ -177,6 +177,7 @@ export default function VideoWorkspace({
                   </div>
                 )}
               </header>
+              <VideoCommentNotice submission={host.commentSubmission} />
               <div
                 id="video-project-panel"
                 role="tabpanel"
@@ -189,8 +190,11 @@ export default function VideoWorkspace({
                   <VideoEditorSurface
                     key={state.projectId}
                     projectId={state.projectId}
+                    projectRoot={state.projectRoot}
                     bridge={bridge}
-                    submitComment={canComment ? host.submitComment : undefined}
+                    submitComment={
+                      canComment ? host.trySubmitComment : undefined
+                    }
                   />
                 ) : (
                   <VideoEditorSkeleton />

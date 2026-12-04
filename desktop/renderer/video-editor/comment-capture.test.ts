@@ -57,7 +57,7 @@ it("keeps the authored comment region and crops the fitted raster", async () => 
     preview,
     inspect: { isCurrent: () => true },
     timeline: undefined,
-    media: undefined,
+    mediaItem: undefined,
     project: "Film",
     surface: "preview",
     start: [350, 200],
@@ -113,7 +113,7 @@ it("sends a clip's authored target and the selected timeline frame", async () =>
       }),
     },
     timeline: { describeTarget: () => target },
-    media: undefined,
+    mediaItem: undefined,
     project: "Film",
     surface: "timeline",
     start: [10, 10],
@@ -133,11 +133,9 @@ it("sends a skimmed media source frame with a separate visible label", async () 
   const capture = await captureVideoComment({
     inspect: { isCurrent: () => true, document: () => snapshot },
     timeline: undefined,
-    media: {
-      itemAt: () => ({
-        item: { name: "Forest", source: "media/forest.mp4", kind: "video" },
-        sourceFrame: 11,
-      }),
+    mediaItem: {
+      item: { name: "Forest", source: "media/forest.mp4", kind: "video" },
+      sourceFrame: 11,
     },
     project: "Film",
     surface: "media",
@@ -185,7 +183,7 @@ it("keeps the preview point and complete targets that fit the Chat context", asy
       hitPreview: async () => ({ hits: [large] }),
     },
     timeline: { describeTarget: (target: typeof large) => target },
-    media: undefined,
+    mediaItem: undefined,
     project: "Film",
     surface: "preview",
     start: [10, 20],
@@ -213,11 +211,9 @@ it("refuses a media comment when its source cannot fit in Chat context", async (
     captureVideoComment({
       inspect: { isCurrent: () => true, document: () => snapshot },
       timeline: undefined,
-      media: {
-        itemAt: () => ({
-          item: { name: "Forest", source: "森".repeat(4096), kind: "video" },
-          sourceFrame: 11,
-        }),
+      mediaItem: {
+        item: { name: "Forest", source: "森".repeat(4096), kind: "video" },
+        sourceFrame: 11,
       },
       project: "Film",
       surface: "media",

@@ -30,6 +30,8 @@
 
   .editor-shell {
     position: relative;
+    /* Blank editor surfaces leave shortcut focus on the shell. */
+    outline: none;
     font:
       14px system-ui,
       sans-serif;
@@ -287,56 +289,7 @@
 
   .comment-composer {
     position: absolute;
-    width: min(320px, calc(100vw - 16px));
     pointer-events: auto;
-  }
-
-  .comment-field {
-    @apply flex flex-col gap-1 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-md focus-within:border-ring;
-  }
-
-  .comment-field textarea {
-    @apply min-h-8 max-h-28 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm/5 outline-none placeholder:text-muted-foreground;
-    field-sizing: content;
-  }
-
-  .comment-field button {
-    @apply grid size-8 shrink-0 cursor-pointer place-items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50;
-  }
-
-  .comment-field [type="button"] {
-    @apply text-muted-foreground hover:bg-accent hover:text-accent-foreground;
-  }
-
-  .comment-field [type="submit"] {
-    @apply bg-primary text-primary-foreground hover:bg-primary/90;
-  }
-
-  .comment-field button svg,
-  .comment-mark svg {
-    @apply size-4;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .comment-composer .status {
-    @apply mt-1.5 rounded-lg border border-border bg-popover px-3 py-1.5 shadow-md;
-  }
-
-  .comment-mark {
-    position: absolute;
-    display: grid;
-    width: 26px;
-    height: 26px;
-    place-items: center;
-    transform: translateY(-100%);
-    border-radius: 50% 50% 50% 3px;
-    background: var(--comment-accent);
-    color: white;
-    box-shadow: var(--shadow-md);
   }
 
   .comment-region {

@@ -790,6 +790,39 @@ describe("first request guidance", () => {
       controller.disconnect();
     }
   });
+
+  it("adds guidance to a first context-only captured comment", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitMessage = submit;
+    const comment = {
+      requestId: "captured-input",
+      text: "",
+      messageContext: {
+        modelText: "Captured at 00:02",
+        displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+      },
+    };
+    try {
+      await controller.select(null);
+      await controller.submitCapturedInput(comment, controller.read().scope);
+      expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: comment.requestId,
+        text: "",
+        operatingRegime: "act",
+        messageContext: {
+          modelText: `${guidance}\n\n${comment.messageContext.modelText}`,
+          displayParts: comment.messageContext.displayParts,
+        },
+      });
+    } finally {
+      controller.disconnect();
+    }
+  });
 });
 
 it("moves a submitted attachment out of the composer before native acceptance", async () => {

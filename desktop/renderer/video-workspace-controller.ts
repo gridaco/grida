@@ -2,7 +2,8 @@ import type {
   VideoHostBridge,
   VideoHostState,
 } from "../src/bridge/video-comment";
-import { VideoCommentChat, type VideoComment } from "./video-comment-chat";
+import { VideoCommentChat } from "./video-comment-chat";
+import { VideoCommentSubmission } from "./video-comment-submission";
 import { VideoCommentWindow } from "./video-comment-window";
 
 type VideoWorkspaceState = VideoHostState & Readonly<{ loaded: boolean }>;
@@ -15,15 +16,24 @@ export class VideoWorkspaceController {
   };
   readonly commentChat = new VideoCommentChat();
   private readonly listeners = new Set<() => void>();
-  private pendingComment?: AbortController;
   /** Null means inline Chat. Undefined means the window route is unconfirmed. */
   private commentWindow: string | null | undefined;
-  private attempt?: {
-    requestId: string;
-    projectId?: string;
-    workspaceId: string;
-    window: string | null;
-  };
+  private popupTarget?: string;
+  private unwatchPopupTarget?: () => void;
+  readonly commentSubmission = new VideoCommentSubmission(
+    () => this.commentDestination(),
+    (comment, id, destination, signal) =>
+      destination.window === null
+        ? this.commentChat.submit(comment, id, signal, destination.target)
+        : VideoCommentWindow.submit(
+            destination.window,
+            comment,
+            id,
+            signal,
+            destination.target
+          )
+  );
+  readonly trySubmitComment = this.commentSubmission.trySubmit;
 
   constructor(
     private readonly bridge: Pick<VideoHostBridge, "read" | "subscribe">
@@ -44,16 +54,19 @@ export class VideoWorkspaceController {
     const update = (state: VideoHostState) => {
       if (!active) return;
       received = true;
-      if (
-        state.error ||
-        !state.chatOpen ||
+      const projectChanged =
         this.state.projectId !== state.projectId ||
-        this.state.workspace?.id !== state.workspace?.id
-      )
-        this.pendingComment?.abort(new Error("The video project changed."));
+        this.state.workspace?.id !== state.workspace?.id;
+      if (projectChanged) this.commentSubmission.reset();
       this.publish({ ...state, loaded: true });
+      if (state.error || !state.chatOpen)
+        this.commentSubmission.interrupt("Chat is unavailable.");
+      this.commentSubmission.refreshDestination();
     };
     const unsubscribe = this.bridge.subscribe(update);
+    const unsubscribeTarget = this.commentChat.subscribeTarget(
+      this.commentSubmission.refreshDestination
+    );
     void this.bridge.read().then(
       (state) => {
         if (!received) update(state);
@@ -70,67 +83,41 @@ export class VideoWorkspaceController {
     return () => {
       active = false;
       unsubscribe();
-      this.pendingComment?.abort(new Error("The video project closed."));
+      unsubscribeTarget();
+      this.setCommentWindow(true);
+      this.commentSubmission.reset();
     };
   };
 
   setCommentWindow(poppedOut: boolean, channel?: string) {
     const next = poppedOut === false ? null : channel;
     if (this.commentWindow === next) return;
+    this.unwatchPopupTarget?.();
+    this.unwatchPopupTarget = undefined;
+    this.popupTarget = undefined;
     this.commentWindow = next;
-    this.pendingComment?.abort(new Error("The chat window changed."));
+    this.commentSubmission.interrupt("The chat window changed.");
+    if (next) {
+      this.unwatchPopupTarget = VideoCommentWindow.watchTarget(
+        next,
+        (target) => {
+          this.popupTarget = target;
+          this.commentSubmission.refreshDestination();
+        }
+      );
+    }
+    this.commentSubmission.refreshDestination();
   }
 
-  readonly submitComment = async (comment: VideoComment, requestId: string) => {
-    if (this.state.error) throw new Error(this.state.error);
-    const workspaceId = this.state.workspace?.id;
-    if (
-      !this.state.chatOpen ||
-      !workspaceId ||
-      this.commentWindow === undefined
-    )
-      throw new Error("Chat is not ready for this video comment.");
-    if (this.pendingComment)
-      throw new Error("A video comment is already sending.");
-
-    const attempt = {
-      requestId,
-      projectId: this.state.projectId,
-      workspaceId,
-      window: this.commentWindow,
-    };
-    const previous = this.attempt;
-    if (previous?.requestId === requestId) {
-      if (
-        previous.workspaceId !== attempt.workspaceId ||
-        previous.projectId !== attempt.projectId
-      )
-        throw new Error(
-          "The video project changed. Edit the comment to send it again."
-        );
-      if (previous.window !== attempt.window)
-        throw new Error(
-          "The chat window changed. Edit the comment to send it again."
-        );
-    }
-    this.attempt = attempt;
-
-    const pending = new AbortController();
-    this.pendingComment = pending;
-    try {
-      if (attempt.window === null)
-        await this.commentChat.submit(comment, requestId, pending.signal);
-      else
-        await VideoCommentWindow.submit(
-          attempt.window,
-          comment,
-          requestId,
-          pending.signal
-        );
-    } finally {
-      this.pendingComment = undefined;
-    }
-  };
+  private commentDestination() {
+    const { projectId, workspace, chatOpen, error } = this.state;
+    const window = this.commentWindow;
+    if (!projectId || !workspace || !chatOpen || error || window === undefined)
+      return;
+    const target =
+      window === null ? this.commentChat.readTarget() : this.popupTarget;
+    if (target) return { projectId, workspaceId: workspace.id, window, target };
+  }
 
   private publish(state: VideoWorkspaceState) {
     this.state = state;

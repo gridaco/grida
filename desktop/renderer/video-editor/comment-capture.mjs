@@ -152,7 +152,7 @@ function commentLabel({
 export async function captureVideoComment({
   inspect,
   timeline,
-  media,
+  mediaItem,
   project,
   surface,
   start,
@@ -215,7 +215,7 @@ export async function captureVideoComment({
       detail = { timelineFrame: hit.frame };
     } else return;
   } else if (surface === "media") {
-    const at = media?.itemAt(start);
+    const at = mediaItem;
     snapshot = inspect.document();
     if (!at || !snapshot) return;
     const { source, name: itemName, kind } = at.item;

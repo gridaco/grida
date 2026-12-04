@@ -12,7 +12,7 @@ export function mountVideoComments({
   timeline,
   media,
   editingText,
-  openComment,
+  submitComment,
   report,
 }) {
   const query = (role) => shell.querySelector(`[data-role="${role}"]`);
@@ -22,7 +22,6 @@ export function mountVideoComments({
   const form = query("comment-composer");
   const input = query("comment-text");
   const label = query("comment-target");
-  const cancel = query("comment-cancel");
   const submit = query("comment-open-chat");
   const status = query("comment-error");
   const panes = [
@@ -36,10 +35,8 @@ export function mountVideoComments({
   let active = false;
   let gesture;
   let draft;
-  let submission;
   let attempt = 0;
   let capturing = false;
-  let opening = false;
   let commentKeyHeld = false;
   let returnFocus;
 
@@ -60,11 +57,6 @@ export function mountVideoComments({
     releaseGesture();
   }
 
-  function updateActions() {
-    submit.disabled = opening || !input.value.trim();
-    input.readOnly = cancel.disabled = opening;
-  }
-
   function rememberFocus() {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && !form.contains(focused))
@@ -75,11 +67,10 @@ export function mountVideoComments({
     attempt++;
     capturing = false;
     draft = undefined;
-    submission = undefined;
     overlay.showDraft();
     input.value = "";
     status.textContent = "";
-    updateActions();
+    submit.disabled = true;
     if (restoreFocus) returnFocus?.focus({ preventScroll: true });
     returnFocus = undefined;
   }
@@ -111,20 +102,41 @@ export function mountVideoComments({
     return Math.hypot(to[0] - from[0], to[1] - from[1]) >= 4;
   }
 
+  function capture(surface, start, end, preview, mediaItem) {
+    return captureVideoComment({
+      inspect,
+      timeline,
+      mediaItem,
+      project: session.document.snapshot.name,
+      surface,
+      start,
+      end,
+      preview,
+    });
+  }
+
+  function submitDraft(captured, text) {
+    if (signal.aborted || !inspect.isCurrent(captured.snapshot))
+      return "The project changed. Choose the comment target again.";
+    return submitComment({
+      text,
+      context: captured.context,
+      label: captured.label,
+      image: captured.image,
+    });
+  }
+
   async function select(surface, start, end, preview) {
     const id = ++attempt;
     capturing = true;
     try {
-      const captured = await captureVideoComment({
-        inspect,
-        timeline,
-        media,
-        project: session.document.snapshot.name,
+      const captured = await capture(
         surface,
         start,
         end,
         preview,
-      });
+        surface === "media" ? media?.itemAt(start) : undefined
+      );
       if (signal.aborted || id !== attempt) return;
       if (!captured) {
         overlay.showDraft(draft);
@@ -133,7 +145,7 @@ export function mountVideoComments({
       draft = captured;
       label.textContent = captured.label;
       status.textContent = "";
-      updateActions();
+      submit.disabled = false;
       overlay.showDraft(draft);
       input.focus({ preventScroll: true });
     } catch (error) {
@@ -155,12 +167,10 @@ export function mountVideoComments({
   tools.hidden = false;
   selectTool.addEventListener("click", () => setActive(false), { signal });
   commentTool.addEventListener("click", () => setActive(!active), { signal });
-  cancel.addEventListener("click", () => closeDraft(), { signal });
   shell.addEventListener(
     "contextmenu",
     (event) => {
-      if (event.defaultPrevented || opening || capturing || editingText())
-        return;
+      if (event.defaultPrevented || capturing || editingText()) return;
       const target = surfaceAt(event.target);
       if (!target) return;
       const [surface] = target;
@@ -168,7 +178,7 @@ export function mountVideoComments({
       const preview = surface === "preview" ? previewAt(at) : undefined;
       if (surface === "preview" && !preview) return;
       if (surface === "timeline" && !inspect.timelineAt(at)) return;
-      if (surface === "media" && !media?.itemAt(at)) return;
+      if (surface === "media") return;
       event.preventDefault();
       rememberFocus();
       void select(surface, at, undefined, preview);
@@ -179,7 +189,6 @@ export function mountVideoComments({
   document.addEventListener(
     "pointerdown",
     (event) => {
-      if (opening) return;
       if (!form.hidden && !form.contains(event.target) && !input.value.trim())
         closeDraft(false);
       if (
@@ -275,7 +284,6 @@ export function mountVideoComments({
         event.preventDefault();
         return;
       }
-      if (opening) return;
       const target = event.target;
       const typesText =
         target instanceof HTMLElement &&
@@ -320,56 +328,37 @@ export function mountVideoComments({
     },
     { signal }
   );
-  input.addEventListener("input", updateActions, { signal });
-  input.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-      event.preventDefault();
-      if (!event.repeat && !submit.disabled) form.requestSubmit(submit);
-    },
-    { signal }
-  );
   form.addEventListener(
     "submit",
-    async (event) => {
+    (event) => {
       event.preventDefault();
-      const text = input.value.trim();
-      if (!text || !draft || opening) return;
-      if (!inspect.isCurrent(draft.snapshot)) {
-        status.textContent =
-          "The project changed. Choose the comment target again.";
-        return;
-      }
-      opening = true;
-      updateActions();
-      status.textContent = "";
-      try {
-        if (submission?.draft !== draft || submission.text !== text)
-          submission = { draft, text, requestId: crypto.randomUUID() };
-        await openComment(
-          {
-            text,
-            context: draft.context,
-            label: draft.label,
-            image: draft.image,
-          },
-          submission.requestId
-        );
-        closeDraft();
-      } catch (error) {
-        status.textContent =
-          error instanceof Error ? error.message : String(error);
-      } finally {
-        opening = false;
-        updateActions();
-      }
+      if (!draft) return;
+      const error = submitDraft(draft, input.value.trim());
+      if (error === undefined) closeDraft();
+      else status.textContent = error;
     },
     { signal }
   );
-  return () => {
-    abort.abort();
-    setActive(false);
-    closeDraft(false);
+  return {
+    async prepareMediaComment(tile, at) {
+      const captured = await capture(
+        "media",
+        at,
+        undefined,
+        undefined,
+        media?.itemFor(tile)
+      );
+      if (!captured)
+        throw new Error("The media target is no longer available.");
+      return {
+        label: captured.label,
+        send: (text) => submitDraft(captured, text),
+      };
+    },
+    dispose() {
+      abort.abort();
+      setActive(false);
+      closeDraft(false);
+    },
   };
 }

@@ -273,7 +273,6 @@ export function mountVideoMediaPane(
     );
     button.type = "button";
     button.setAttribute("role", "option");
-    button.title = item.source;
     button.dataset.role = "video-media-item";
     button.dataset.source = item.source;
     button.dataset.kind = item.kind;
@@ -543,16 +542,21 @@ export function mountVideoMediaPane(
   const unsubscribe = source.onChange(() => refresh(true));
   refresh();
 
+  function itemFor(target: Element | null) {
+    if (drag || signal.aborted) return;
+    const button = target?.closest("button");
+    if (!button) return;
+    const tile = tiles.get(button);
+    if (!tile) return;
+    // Capture the skim frame that has actually reached the tile.
+    const sourceFrame = skim?.tile === tile ? shownFrame : undefined;
+    return { item: tile.item, sourceFrame };
+  }
+
   return {
+    itemFor,
     itemAt([x, y]: [number, number]) {
-      if (drag || signal.aborted) return;
-      const target = document.elementFromPoint(x, y)?.closest("button");
-      if (!(target instanceof HTMLButtonElement)) return;
-      const tile = tiles.get(target);
-      if (!tile) return;
-      // Capture the skim frame that has actually reached the tile.
-      const sourceFrame = skim?.tile === tile ? shownFrame : undefined;
-      return { item: tile.item, sourceFrame };
+      return itemFor(document.elementFromPoint(x, y));
     },
     dispose() {
       if (signal.aborted) return;

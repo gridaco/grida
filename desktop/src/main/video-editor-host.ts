@@ -370,6 +370,9 @@ export class VideoEditorHost {
           {
             projectId: grant.id,
             projectTitle: path.basename(grant.target.path),
+            projectRoot: grant.target.directory
+              ? grant.target.path
+              : path.dirname(grant.target.path),
             chatScope: `video/${recentId(grant.target.path)}`,
             chatProjectEntry: grant.target.directory
               ? PROJECT_TIMELINE

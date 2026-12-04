@@ -95,9 +95,14 @@ the editor.
 1. Select **Comment** in the Film toolbar. Click the preview to mark a
    point, drag across it to select a region, or click a timeline clip,
    timeline frame, or Media item. Skim a Media item to pick a source frame.
-2. Write your comment and select **Send to Chat**. The target chip in the
-   comment box also appears beside the sent message. A preview comment can
-   include a still of the frame or selected region.
+2. Add text if you like, then select **Send to Chat**. The comment box closes
+   while Grida sends the capture. The target chip appears beside the sent
+   message. A preview comment can include a still of the frame or selected
+   region.
+
+If Grida can’t confirm the send, look for the notice above the editor while
+the project is open. Use **Retry** when the original chat is available, or
+**Dismiss** to clear the notice.
 
 The comment goes to the conversation you have open in Film’s Chat pane or
 its pop-out. [Open a chat in its own window](./history.md#open-a-chat-in-its-own-window)

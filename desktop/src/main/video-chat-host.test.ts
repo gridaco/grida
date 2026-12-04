@@ -9,6 +9,7 @@ const project = "/fixture/film";
 const projectState = {
   projectId: "project-one",
   projectTitle: "Film",
+  projectRoot: "/projects/Film",
   chatScope: "video/film",
   chatProjectEntry: "composition.timeline",
 };

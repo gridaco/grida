@@ -20,6 +20,7 @@ export function mountVideoEditor(
   shell,
   bridge,
   projectId,
+  projectRoot,
   viewer,
   submitComment
 ) {
@@ -39,15 +40,18 @@ export function mountVideoEditor(
   };
   let timelineTime;
   const onTimelineUnitChange = (unit) => timelineTime?.setUnit(unit);
+  let comments;
   const renderLayout = (mediaWidth, timelineHeader) =>
     flushSync(() =>
       layout.render(
         createElement(VideoEditorLayout, {
           mediaWidth,
+          projectRoot,
           mediaPanelRef,
           timelineHeight,
           timelineHeader,
           onTimelineUnitChange,
+          prepareMediaComment: comments?.prepareMediaComment,
         })
       )
     );
@@ -56,7 +60,6 @@ export function mountVideoEditor(
   let unsubscribeDocument;
   let unsubscribeState;
   let previewZoom;
-  let disposeComments;
   let mediaResize;
   let media;
   let closed = false;
@@ -75,8 +78,8 @@ export function mountVideoEditor(
     timelineTime = undefined;
     previewZoom?.dispose();
     previewZoom = undefined;
-    disposeComments?.();
-    disposeComments = undefined;
+    comments?.dispose();
+    comments = undefined;
     mediaResize?.disconnect();
     mediaResize = undefined;
     media?.dispose();
@@ -220,7 +223,6 @@ export function mountVideoEditor(
         () => previewFrame,
         (frame) => session.seek(frame)
       );
-      if (header) renderLayout(media ? mediaWidth : undefined, header);
       previewZoom = mountPreviewZoom(
         element("preview-zoom"),
         preview.zoom,
@@ -249,17 +251,19 @@ export function mountVideoEditor(
       }
 
       if (preview.inspect && submitComment) {
-        disposeComments = mountVideoComments({
+        comments = mountVideoComments({
           shell,
           session,
           inspect: preview.inspect,
           timeline,
           media,
           editingText: () => editingText,
-          openComment: submitComment,
+          submitComment,
           report,
         });
       }
+      if (header || comments)
+        renderLayout(media ? mediaWidth : undefined, header);
 
       const showPlayback = ({ playing }) => {
         const label = playing ? "Pause" : "Play";

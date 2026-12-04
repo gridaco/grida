@@ -1,5 +1,6 @@
 import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import { FilmChatContext } from "../../editor/lib/desktop/film-chat-context";
+import { VideoCommentDeliveryError } from "./video-comment-delivery";
 
 export type VideoComment = Readonly<{
   text: string;
@@ -12,24 +13,26 @@ type VideoChatInput = Pick<
   NativeChatController,
   "capturedInputScope" | "submitCapturedInput" | "subscribe"
 > & {
-  read(): Pick<ReturnType<NativeChatController["read"]>, "selected" | "scope">;
+  read(): Pick<ReturnType<NativeChatController["read"]>, "scope" | "selected">;
 };
 type ChatBinding = { chat: VideoChatInput };
-type ChatTarget = { binding: ChatBinding; scope: number };
+type ChatTarget = { binding: ChatBinding; scope: number; token: string };
 
 const CHAT_READY_TIMEOUT_MS = 15_000;
-const CHAT_CHANGED =
-  "The chat changed. Edit the comment to send it to this chat.";
+const CHAT_CHANGED = "The original chat is no longer selected.";
 const CHAT_RETURNING = "Wait for Chat to finish returning before sending.";
 
 /** Sends a capture to the chat presented by this renderer, independently of its composer. */
 export class VideoCommentChat {
   private binding?: ChatBinding;
+  private target?: ChatTarget;
+  private readonly targetListeners = new Set<() => void>();
   private checkReady?: () => void;
   private pending = false;
   private returning = false;
-  private attempt?: ChatTarget & {
+  private attempt?: {
     requestId: string;
+    destination: string;
     sessionId: string | null;
     accepted: boolean;
   };
@@ -37,81 +40,118 @@ export class VideoCommentChat {
   readonly bind = (chat: VideoChatInput) => {
     const binding = { chat };
     this.binding = binding;
-    const unsubscribe = chat.subscribe(() => this.checkReady?.());
-    this.checkReady?.();
+    const unsubscribe = chat.subscribe(() => {
+      if (this.binding === binding) this.syncTarget();
+    });
+    this.syncTarget();
     return () => {
       unsubscribe();
       if (this.binding === binding) {
         this.binding = undefined;
-        this.checkReady?.();
+        this.syncTarget();
       }
     };
   };
 
+  readonly readTarget = () => (this.returning ? undefined : this.target?.token);
+
+  readonly subscribeTarget = (listener: () => void) => {
+    this.targetListeners.add(listener);
+    return () => {
+      this.targetListeners.delete(listener);
+    };
+  };
+
   setReturning(returning: boolean) {
+    const previous = this.readTarget();
     this.returning = returning;
-    this.checkReady?.();
+    this.syncTarget(previous);
   }
 
-  async submit(comment: VideoComment, requestId: string, signal: AbortSignal) {
-    if (this.pending) throw new Error("A video comment is already sending.");
-    const previous =
-      this.attempt?.requestId === requestId ? this.attempt : undefined;
-    if (previous?.accepted) return;
+  async submit(
+    comment: VideoComment,
+    requestId: string,
+    signal: AbortSignal,
+    destination: string
+  ) {
+    signal.throwIfAborted();
     if (this.returning) throw new Error(CHAT_RETURNING);
-
+    const target = this.target;
+    if (!target || target.token !== destination) throw new Error(CHAT_CHANGED);
+    if (this.pending) throw new Error("A video comment is already sending.");
+    const attempt =
+      this.attempt?.requestId === requestId
+        ? this.attempt
+        : {
+            requestId,
+            destination,
+            sessionId: target.binding.chat.read().selected,
+            accepted: false,
+          };
+    if (attempt.destination !== destination) throw new Error(CHAT_CHANGED);
+    if (attempt.accepted) return;
     const messageContext = FilmChatContext.comment(comment);
     if (!messageContext) throw new Error("Video comment context is invalid.");
 
+    this.attempt = attempt;
     this.pending = true;
     try {
-      const { binding, scope } = await this.waitForChat(signal);
+      await this.waitForChat(target, signal);
       signal.throwIfAborted();
       if (this.returning) throw new Error(CHAT_RETURNING);
-      if (this.binding !== binding)
-        throw new Error("Chat is not ready for this video comment.");
-      const { chat } = binding;
-      const sessionId = chat.read().selected;
-      if (
-        previous &&
-        (previous.binding === binding
-          ? previous.scope !== scope
-          : previous.sessionId === null || previous.sessionId !== sessionId)
-      )
-        throw new Error(CHAT_CHANGED);
+      if (this.target !== target) throw new Error(CHAT_CHANGED);
 
-      const attempt = {
-        requestId,
-        binding,
-        scope,
-        sessionId,
-        accepted: false,
-      };
-      this.attempt = attempt;
       try {
-        await chat.submitCapturedInput(
+        await target.binding.chat.submitCapturedInput(
           {
             requestId,
             text: comment.text,
             messageContext,
             image: comment.image,
           },
-          scope
+          target.scope
         );
         attempt.accepted = true;
-      } finally {
-        // The first send can promote the scoped draft to a saved chat.
-        if (chat.capturedInputScope === scope)
-          attempt.sessionId = chat.read().selected ?? attempt.sessionId;
+      } catch (error) {
+        // Native Chat may have dispatched the input before losing its receipt.
+        throw new VideoCommentDeliveryError(
+          error instanceof Error ? error.message : "Couldn't confirm the send.",
+          true
+        );
       }
     } finally {
       this.pending = false;
     }
   }
 
-  private waitForChat(signal: AbortSignal) {
-    return new Promise<ChatTarget>((resolve, reject) => {
-      let target: ChatTarget | undefined;
+  private syncTarget(previous = this.readTarget()) {
+    const binding = this.binding;
+    const view = binding?.chat.read();
+    const attempt = this.attempt;
+    if (!binding || !view?.scope) {
+      this.target = undefined;
+    } else if (
+      this.target?.binding === binding &&
+      this.target.scope === view.scope
+    ) {
+      // A new chat can acquire its saved identity without changing its scope.
+      if (attempt?.destination === this.target.token)
+        attempt.sessionId ??= view.selected;
+    } else {
+      const token =
+        attempt && view.selected !== null && view.selected === attempt.sessionId
+          ? attempt.destination
+          : crypto.randomUUID();
+      this.target = { binding, scope: view.scope, token };
+    }
+
+    if (previous !== this.readTarget())
+      for (const listener of this.targetListeners) listener();
+    this.checkReady?.();
+  }
+
+  private waitForChat(target: ChatTarget, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(
         () => fail(new Error("Chat is not ready for this video comment.")),
         CHAT_READY_TIMEOUT_MS
@@ -129,22 +169,10 @@ export class VideoCommentChat {
       const check = () => {
         if (signal.aborted) return cancel();
         if (this.returning) return fail(new Error(CHAT_RETURNING));
-        const binding = this.binding;
-        const viewScope = binding?.chat.read().scope;
-        if (
-          target &&
-          (target.binding !== binding || target.scope !== viewScope)
-        )
-          return fail(
-            new Error(
-              "The chat changed while loading. Try sending the comment again."
-            )
-          );
-        if (binding && viewScope) target ??= { binding, scope: viewScope };
-        const scope = binding?.chat.capturedInputScope;
-        if (!binding || scope == null) return;
+        if (this.target !== target) return fail(new Error(CHAT_CHANGED));
+        if (target.binding.chat.capturedInputScope !== target.scope) return;
         cleanup();
-        resolve({ binding, scope });
+        resolve();
       };
       this.checkReady = check;
       signal.addEventListener("abort", cancel, { once: true });

@@ -325,6 +325,7 @@ it("pairs a Film pop-out to its admitted project and shares the comment channel 
   const project = {
     projectId: "film-one",
     projectTitle: "Film",
+    projectRoot: "/film",
     chatScope: "video/film-one",
     chatProjectEntry: entry,
   };

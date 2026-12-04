@@ -31,6 +31,7 @@ export type VideoHostState = Readonly<{
   workspace?: Workspace;
   projectId?: string;
   projectTitle?: string;
+  projectRoot?: string;
   chatScope?: string;
   chatProjectEntry?: string;
   chatOpen: boolean;
