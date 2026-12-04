@@ -111,7 +111,10 @@ type RegisterIpcHandlersOptions = {
   on_native_chat?: (chat: NativeChatIpc) => void;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
-  video_projects?: Pick<VideoEditorHost, "listProjects" | "selectProject">;
+  video_projects?: Pick<
+    VideoEditorHost,
+    "admits" | "listProjects" | "selectProject" | "covers"
+  >;
   open_tools: () => void;
   voice?: Pick<
     VoiceService,
@@ -1618,7 +1621,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     event: IpcMainInvokeEvent,
     unavailable: string,
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
-    owner?: (window: BrowserWindow, frameUrl: string) => boolean
+    owner?: (window: BrowserWindow, frameUrl: string) => boolean,
+    onNavigation?: () => T
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
@@ -1644,6 +1648,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       const result = await run(controller.signal, check);
       check();
       return result;
+    } catch (error) {
+      if (controller.signal.aborted && onNavigation) return onNavigation();
+      throw error;
     } finally {
       unwatch();
     }
@@ -1994,25 +2001,47 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     const parent = admittedWindow(event.sender);
     if (!projects || !parent)
       throw new Error("Video projects are unavailable.");
-    const [action, id] = args;
+    const [action, id, frame] = args;
     return windowRequest(
       event,
       "Video projects are unavailable outside the Videos tab.",
-      async (_signal, check) => {
+      async (signal, check) => {
         if (action === "list" && args.length === 1)
           return projects.listProjects(parent);
         if ((action === "create" || action === "open") && args.length === 1)
           return projects.selectProject(parent, action, check);
-        if (
-          action === "open-recent" &&
-          args.length === 2 &&
-          typeof id === "string" &&
-          /^[a-f0-9]{64}$/.test(id)
-        )
-          return projects.selectProject(parent, { recentId: id }, check);
+        if (typeof id === "string" && /^[a-f0-9]{64}$/.test(id)) {
+          if (args.length === 2) {
+            if (action === "open-recent")
+              return projects.selectProject(parent, { recentId: id }, check);
+            if (action === "load-cover")
+              return projects.covers.load(event.sender, id, signal, check);
+            if (action === "cancel-cover-frame")
+              return projects.covers.cancel(event.sender, id);
+          }
+          if (
+            action === "cover-frame" &&
+            args.length === 3 &&
+            typeof frame === "number" &&
+            Number.isSafeInteger(frame) &&
+            frame >= 0 &&
+            frame <= 0xffffffff
+          )
+            return projects.covers.frame(
+              event.sender,
+              id,
+              frame,
+              signal,
+              check
+            );
+        }
         throw new Error("Invalid video project request.");
       },
-      (_window, href) => isVideoProjectsPage(new URL(href))
+      (window, href) =>
+        projects.admits(window) && isVideoProjectsPage(new URL(href)),
+      action === "load-cover" || action === "cover-frame"
+        ? () => null
+        : undefined
     );
   });
 

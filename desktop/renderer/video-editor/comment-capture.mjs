@@ -15,7 +15,7 @@ export function commentRegion(start, end, bounds) {
     return new DOMRect(left, top, right - left, bottom - top);
 }
 
-function pictureRegion(snapshot, start, end) {
+function pictureRegion(snapshot, size, start, end) {
   const box = commentRegion(start, end, snapshot.bounds);
   if (!box) return;
   const from = [box.left, box.top];
@@ -24,16 +24,26 @@ function pictureRegion(snapshot, start, end) {
   const [x2, y2] = snapshot.toPicture(to).map(Math.ceil);
   const x = Math.max(0, x1);
   const y = Math.max(0, y1);
-  const width = Math.min(snapshot.picture.width, x2) - x;
-  const height = Math.min(snapshot.picture.height, y2) - y;
+  const width = Math.min(size[0], x2) - x;
+  const height = Math.min(size[1], y2) - y;
   if (width > 0 && height > 0)
     return {
-      pixels: [x, y, width, height],
+      region: [x, y, width, height],
       end: snapshot.toPicture([
         end[0] < start[0] ? box.left : box.right,
         end[1] < start[1] ? box.top : box.bottom,
       ]),
     };
+}
+
+function rasterRegion(picture, size, [x, y, width, height]) {
+  const scaleX = picture.width / size[0];
+  const scaleY = picture.height / size[1];
+  const left = Math.floor(x * scaleX);
+  const top = Math.floor(y * scaleY);
+  const right = Math.min(picture.width, Math.ceil((x + width) * scaleX));
+  const bottom = Math.min(picture.height, Math.ceil((y + height) * scaleY));
+  return [left, top, right - left, bottom - top];
 }
 
 async function captureImage(picture, region) {
@@ -110,14 +120,16 @@ export async function captureVideoComment({
     )
       return;
     const { picture, selections } = snapshot;
-    const size = [picture.width, picture.height];
+    const size = snapshot.pictureSize ?? [picture.width, picture.height];
     const point = snapshot.toPicture(start);
+    let crop;
     if (end) {
-      const capturedRegion = pictureRegion(snapshot, start, end);
+      const capturedRegion = pictureRegion(snapshot, size, start, end);
       if (!capturedRegion) return;
-      const { pixels: region, end: regionEnd } = capturedRegion;
+      const { region, end: regionEnd } = capturedRegion;
       detail = { pictureSize: size, region };
       anchor = { at: start, pictureSize: size, point, region, end: regionEnd };
+      crop = rasterRegion(picture, size, region);
       label = `Region at frame ${snapshot.frame}`;
     } else {
       const result = await inspect.hitPreview(snapshot, point);
@@ -134,7 +146,7 @@ export async function captureVideoComment({
       anchor = { at: start, pictureSize: size, point };
       label = targets[0]?.name ?? `Preview frame ${snapshot.frame}`;
     }
-    image = await captureImage(picture, detail.region).catch(() => undefined);
+    image = await captureImage(picture, crop).catch(() => undefined);
   } else if (surface === "timeline") {
     const at = inspect.timelineAt(start);
     if (!at) return;

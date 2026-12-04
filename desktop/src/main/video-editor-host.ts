@@ -23,6 +23,7 @@ import {
   videoWorkspaceUrl,
   type VideoWorkspaceCatalog,
 } from "./video-chat-host";
+import { VideoProjectCovers } from "./video-project-covers";
 
 type ChatScope = Awaited<ReturnType<VideoChatHost["prepareWorkspace"]>>;
 type VideoGrant = { id: string; path: string; scope: ChatScope };
@@ -70,32 +71,46 @@ function recentId(project: string): string {
 export class VideoEditorHost {
   private entry?: EntryBinding;
   private readonly recents: RecentStore;
+  readonly covers: VideoProjectCovers;
   private selecting = false;
 
   constructor(
     private readonly host: string,
     userData: string,
-    private readonly admits: (window: BrowserWindow) => boolean,
+    readonly admits: (window: BrowserWindow) => boolean,
     private readonly catalog?: VideoWorkspaceCatalog
   ) {
     this.recents = new RecentStore(path.join(userData, "n4-editor"), {
       privateFile: true,
     });
+    this.covers = new VideoProjectCovers(this.host, (id) =>
+      this.recentPath(id)
+    );
   }
 
   close(): void {
     this.entry?.revoke();
+    this.covers.close();
+  }
+
+  private async recentPath(id: string): Promise<string | undefined> {
+    return (await this.recents.list()).find(({ path }) => recentId(path) === id)
+      ?.path;
   }
 
   async listProjects(
     window: BrowserWindow
   ): Promise<readonly VideoRecentProject[]> {
     if (!this.admits(window)) throw new Error("Video editor is unavailable.");
-    return (await this.recents.list()).map(({ path: project }) => ({
-      id: recentId(project),
-      name: path.basename(project),
-      path: project,
-    }));
+    const entries = await this.recents.list();
+    return Promise.all(
+      entries.map(async ({ path: project }) => ({
+        id: recentId(project),
+        name: path.basename(project),
+        path: project,
+        hasCover: await this.covers.hasCover(project),
+      }))
+    );
   }
 
   async selectProject(
@@ -109,13 +124,11 @@ export class VideoEditorHost {
     this.selecting = true;
     try {
       if (typeof selection === "object") {
-        const entry = (await this.recents.list()).find(
-          ({ path: project }) => recentId(project) === selection.recentId
-        );
+        const project = await this.recentPath(selection.recentId);
         check();
-        if (!entry)
+        if (!project)
           throw new Error("This video project is no longer in Recents.");
-        return await this.prepareProject(parent, entry.path, check);
+        return await this.prepareProject(parent, project, check);
       }
 
       const create = selection === "create";

@@ -9,6 +9,7 @@ import desktopPackage from "./package.json" with { type: "json" };
 export { filmExtension };
 
 const editorExports = [
+  "client",
   "electron-main",
   "electron-preload",
   "viewer",

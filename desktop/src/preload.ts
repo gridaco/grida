@@ -1906,7 +1906,7 @@ if (
   installDesktopNavigationGuard();
   contextBridge.exposeInMainWorld("grida", bridge);
   if (n4EditorAvailable) {
-    const request = async (action: string, ...args: string[]) => {
+    const request = async (action: string, ...args: (string | number)[]) => {
       if (!isVideoProjectsPage(new URL(location.href)))
         throw new Error("Open video projects from the Videos tab.");
       return ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PROJECTS, action, ...args);
@@ -1916,6 +1916,9 @@ if (
       createProject: () => request("create"),
       openProject: () => request("open"),
       openRecentProject: (id) => request("open-recent", id),
+      loadCover: (id) => request("load-cover", id),
+      coverFrame: (id, frame) => request("cover-frame", id, frame),
+      cancelCoverFrame: (id) => request("cancel-cover-frame", id),
     } satisfies VideoProjectsBridge);
   }
   const videoUrl = new URL(location.href);

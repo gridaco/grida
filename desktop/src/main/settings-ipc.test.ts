@@ -5,7 +5,9 @@ import type { DesktopPersonalization } from "./desktop-personalization";
 import type { NativeAgentHooks } from "./native-agent-hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "../bridge/contract";
+import { VIDEO_PROJECTS_PATH } from "../bridge/video-comment";
 import type { DesktopIpcRole } from "./ipc-admission";
+import { VideoProjectCovers } from "./video-project-covers";
 
 const fixture = vi.hoisted(() => ({
   handlers: new Map<
@@ -186,7 +188,8 @@ it("revokes an endpoint Save request after navigation or role loss during native
 function setup(
   hooks?: NativeAgentHooks,
   preferences?: DesktopPersonalization,
-  voice?: Parameters<typeof registerIpcHandlers>[0]["voice"]
+  voice?: Parameters<typeof registerIpcHandlers>[0]["voice"],
+  videoProjects?: Parameters<typeof registerIpcHandlers>[0]["video_projects"]
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
@@ -203,6 +206,7 @@ function setup(
     global_hooks: hooks,
     personalization: preferences,
     voice,
+    video_projects: videoProjects,
   });
   const mainFrame = {
     url: "grida-app://desktop/desktop/workspace?id=project",
@@ -236,6 +240,58 @@ function setup(
     },
   };
 }
+
+it("admits recent video covers only from the canonical entry window", async () => {
+  const recentId = "a".repeat(64);
+  const covers = new VideoProjectCovers(
+    "/fixture/n4-host",
+    async () => "/fixture/recent-video"
+  );
+  const load = vi.spyOn(covers, "load").mockResolvedValue(null);
+  const frame = vi.spyOn(covers, "frame").mockResolvedValue(null);
+  const cancel = vi.spyOn(covers, "cancel");
+  const f = setup(undefined, undefined, undefined, {
+    admits: (window) => window === fixture.window,
+    listProjects: async () => [],
+    selectProject: async () => undefined,
+    covers,
+  });
+  f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
+  const secondaryFrame = { url: f.mainFrame.url };
+  const secondary = Object.assign(new EventEmitter(), {
+    mainFrame: secondaryFrame,
+    isDestroyed: () => false,
+  });
+  fixture.windows.push({ webContents: secondary });
+  const invoke = fixture.handlers.get(IPC_CHANNELS.VIDEO_PROJECTS)!;
+  const secondaryEvent = {
+    sender: secondary,
+    senderFrame: secondaryFrame,
+  } as unknown as IpcMainInvokeEvent;
+
+  for (const args of [
+    ["load-cover", recentId],
+    ["cover-frame", recentId, 1],
+    ["cancel-cover-frame", recentId],
+  ]) {
+    await expect(invoke(secondaryEvent, ...args)).rejects.toThrow(
+      "Video projects are unavailable"
+    );
+  }
+  expect(load).not.toHaveBeenCalled();
+  expect(frame).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "load-cover", recentId)
+  ).resolves.toBeNull();
+  expect(load).toHaveBeenCalledExactlyOnceWith(
+    f.event.sender,
+    recentId,
+    expect.any(AbortSignal),
+    expect.any(Function)
+  );
+});
 
 it("keeps Voice writes in Settings and aborts the composer upload when paused", async () => {
   const state = {

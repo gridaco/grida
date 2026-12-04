@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FilmIcon, FolderOpenIcon, PlusIcon } from "lucide-react";
 import { Button } from "@app/ui/components/button";
 import type {
   VideoProjectsBridge,
   VideoRecentProject,
 } from "../src/bridge/video-comment";
+import { mountVideoProjectCovers } from "./video-project-covers";
 
 const cardGrid =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-4";
@@ -14,6 +15,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
   const [listError, setListError] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [opening, setOpening] = useState(false);
+  const cards = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     let revision = 0;
@@ -22,7 +24,16 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
       void bridge.listProjects().then(
         (projects) => {
           if (requested !== revision) return;
-          setRecent(projects);
+          setRecent((previous) =>
+            previous?.length === projects.length &&
+            previous.every(
+              ({ id, hasCover }, index) =>
+                id === projects[index].id &&
+                hasCover === projects[index].hasCover
+            )
+              ? previous
+              : projects
+          );
           setListError(false);
         },
         () => {
@@ -37,6 +48,10 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
       window.removeEventListener("focus", refresh);
     };
   }, [bridge]);
+
+  useEffect(() => {
+    if (cards.current) return mountVideoProjectCovers(cards.current, bridge);
+  }, [bridge, recent]);
 
   async function choose(action: () => Promise<string | undefined>) {
     const source = location.href;
@@ -103,12 +118,13 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
             </p>
           )}
           {recent?.length ? (
-            <ul className={cardGrid}>
+            <ul ref={cards} className={cardGrid}>
               {recent.map((project) => (
                 <li key={project.id} className="min-w-0">
                   <ProjectCard
                     label={project.name}
                     path={project.path}
+                    coverId={project.hasCover ? project.id : undefined}
                     disabled={opening}
                     onClick={() =>
                       void choose(() => bridge.openRecentProject(project.id))
@@ -137,12 +153,14 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
 function ProjectCard({
   label,
   path,
+  coverId,
   disabled,
   onClick,
   children,
 }: {
   label: string;
   path?: string;
+  coverId?: string;
   disabled: boolean;
   onClick: () => void;
   children: ReactNode;
@@ -157,9 +175,24 @@ function ProjectCard({
     >
       <span
         data-new={path ? undefined : ""}
-        className="grid aspect-video place-items-center rounded-lg border bg-muted/50 text-muted-foreground transition-colors group-hover:bg-muted group-hover:text-foreground data-new:border-dashed"
+        data-cover={coverId ? "" : undefined}
+        className="relative grid aspect-video place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground transition-colors group-hover:bg-muted group-hover:text-foreground data-cover:bg-muted data-new:border-dashed"
       >
-        {children}
+        {coverId ? (
+          <>
+            <span data-video-cover-fallback hidden>
+              {children}
+            </span>
+            <canvas
+              aria-hidden="true"
+              data-video-cover={coverId}
+              className="pointer-events-none absolute inset-0 size-full bg-muted object-contain"
+              hidden
+            />
+          </>
+        ) : (
+          children
+        )}
       </span>
       <span className="min-w-0">
         <span className="block truncate text-sm font-medium">{label}</span>

@@ -1079,7 +1079,12 @@ pixels through this reader, with no additional filesystem or model grant.
   binds the viewer bridge to the selected film and admitted frame. The
   [Film Chat host](desktop/src/main/video-chat-host.ts) publishes an existing
   registered workspace to that frame and leaves chat authorization with the
-  Desktop chat bridge.
+  Desktop chat bridge. The [Film cover host](desktop/src/main/video-project-covers.ts)
+  resolves recent IDs in Main and verifies that the retained entry still resolves
+  to its stored path and the cover resolves beside it. It uses the selected N4
+  executable for bounded cover frames and releases the scene worker when Videos
+  navigates or closes. The Videos IPC handler checks the exact entry window and
+  rechecks the originating main frame after async work.
 - [Native agent process owner](desktop/src/main/native-agent-process.ts) and
   [its fixtures](desktop/src/main/native-agent-process.test.ts) start the fixed
   resource executable without a shell. They select the child environment,

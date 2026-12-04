@@ -11,6 +11,11 @@ project in the current window. Desktop owns project selection, Recents, and
 Chat. The N4 SDK owns the editor session, preview, and timeline.
 [Film host](../../desktop/src/main/video-editor-host.ts) · [Film workflow skill](skills/desktop-film/SKILL.md)
 
+With a runtime that supports scene sampling, Recents displays an authored
+`thumbnail.nothing` when present beside the project entry point. Grida shows a
+poster at rest and animates on hover according to the system motion preference.
+Projects without a usable cover show the Film icon.
+
 Source launches use the pinned npm packages by default and can select a local
 `gridaco/nothing` checkout. The Film skill is declared for repository use.
 Film comments go to the selected Chat session with its existing workspace

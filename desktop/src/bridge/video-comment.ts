@@ -39,6 +39,19 @@ export type VideoRecentProject = Readonly<{
   id: string;
   name: string;
   path: string;
+  hasCover: boolean;
+}>;
+
+export type VideoCoverPicture = Readonly<{
+  width: number;
+  height: number;
+  rgba: Uint8Array<ArrayBuffer>;
+}>;
+
+export type VideoCoverPoster = Readonly<{
+  frameRate: readonly [number, number];
+  frameCount: number;
+  picture: VideoCoverPicture;
 }>;
 
 export type VideoProjectsBridge = Readonly<{
@@ -46,6 +59,9 @@ export type VideoProjectsBridge = Readonly<{
   createProject(): Promise<string | undefined>;
   openProject(): Promise<string | undefined>;
   openRecentProject(id: string): Promise<string | undefined>;
+  loadCover(id: string): Promise<VideoCoverPoster | null>;
+  coverFrame(id: string, frame: number): Promise<VideoCoverPicture | null>;
+  cancelCoverFrame(id: string): Promise<void>;
 }>;
 
 export type VideoHostBridge = Readonly<{
