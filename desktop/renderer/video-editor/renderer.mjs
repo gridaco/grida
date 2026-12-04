@@ -22,7 +22,8 @@ export function mountVideoEditor(
   projectId,
   projectRoot,
   viewer,
-  submitComment
+  submitComment,
+  onCommentDraftChange
 ) {
   const element = (role) => shell.querySelector(`[data-role="${role}"]`);
   const lifetime = new AbortController();
@@ -259,6 +260,7 @@ export function mountVideoEditor(
           media,
           editingText: () => editingText,
           submitComment,
+          onDraftChange: onCommentDraftChange,
           report,
         });
       }

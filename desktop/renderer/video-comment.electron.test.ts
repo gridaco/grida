@@ -37,7 +37,10 @@ it.runIf(process.env.GRIDA_DESKTOP_TEST_ELECTRON === "1")(
         plugins: [react(), tailwindcss()],
         // Vitest runs with NODE_ENV=test. Bundle the production JSX runtime.
         oxc: { jsx: { development: false } },
-        define: { "process.env.NODE_ENV": JSON.stringify("production") },
+        define: {
+          "process.env.NODE_ENV": JSON.stringify("production"),
+          "process.env": "{}",
+        },
         resolve: {
           dedupe: ["react", "react-dom"],
           alias: {

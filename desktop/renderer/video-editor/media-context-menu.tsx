@@ -185,6 +185,7 @@ export function VideoMediaContextMenu({
             <MediaCommentForm
               inputRef={input}
               capture={menu.capture}
+              open={menu.open}
               onClose={() => setOpen(false, menu.id)}
             />
           )}
@@ -227,10 +228,12 @@ export function VideoMediaContextMenu({
 function MediaCommentForm({
   inputRef,
   capture,
+  open,
   onClose,
 }: {
   inputRef: Ref<HTMLTextAreaElement>;
   capture: CommentCapture;
+  open: boolean;
   onClose(): void;
 }) {
   const [text, setText] = useState("");
@@ -242,7 +245,7 @@ function MediaCommentForm({
       label={capture.draft?.label ?? "Media"}
       text={text}
       error={error || capture.error}
-      sendDisabled={!capture.draft}
+      sendDisabled={!open || !capture.draft}
       onTextChange={setText}
       onSubmit={(event) => {
         event.preventDefault();

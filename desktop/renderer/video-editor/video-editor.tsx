@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
@@ -18,6 +18,10 @@ export function VideoEditorSurface({
   submitComment?: VideoWorkspaceController["trySubmitComment"];
 }) {
   const shell = useRef<HTMLElement>(null);
+  const [comment, setComment] = useState<{
+    label: string;
+    signal: AbortSignal;
+  }>();
   useEffect(() => {
     if (!shell.current) return;
     const viewer = (window as Window & { n4Viewer?: unknown }).n4Viewer;
@@ -27,7 +31,8 @@ export function VideoEditorSurface({
       projectId,
       projectRoot,
       viewer,
-      submitComment
+      submitComment,
+      setComment
     );
   }, [bridge, projectId, projectRoot, submitComment]);
 
@@ -70,6 +75,9 @@ export function VideoEditorSurface({
         <VideoCommentPin className="absolute" hidden />
         <VideoCommentComposer
           className="comment-composer motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150"
+          label={comment?.label}
+          draftSignal={comment?.signal}
+          sendDisabled={!comment}
           hidden
         />
       </div>

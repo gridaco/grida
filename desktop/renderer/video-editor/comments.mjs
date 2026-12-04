@@ -13,6 +13,7 @@ export function mountVideoComments({
   media,
   editingText,
   submitComment,
+  onDraftChange,
   report,
 }) {
   const query = (role) => shell.querySelector(`[data-role="${role}"]`);
@@ -21,8 +22,6 @@ export function mountVideoComments({
   const commentTool = query("comment-tool");
   const form = query("comment-composer");
   const input = query("comment-text");
-  const label = query("comment-target");
-  const submit = query("comment-open-chat");
   const status = query("comment-error");
   const panes = [
     ["preview", query("viewport")],
@@ -35,6 +34,7 @@ export function mountVideoComments({
   let active = false;
   let gesture;
   let draft;
+  let draftLifetime;
   let attempt = 0;
   let capturing = false;
   let commentKeyHeld = false;
@@ -67,10 +67,12 @@ export function mountVideoComments({
     attempt++;
     capturing = false;
     draft = undefined;
+    draftLifetime?.abort();
+    draftLifetime = undefined;
+    onDraftChange(undefined);
     overlay.showDraft();
     input.value = "";
     status.textContent = "";
-    submit.disabled = true;
     if (restoreFocus) returnFocus?.focus({ preventScroll: true });
     returnFocus = undefined;
   }
@@ -143,9 +145,10 @@ export function mountVideoComments({
         return;
       }
       draft = captured;
-      label.textContent = captured.label;
+      draftLifetime?.abort();
+      draftLifetime = new AbortController();
+      onDraftChange({ label: captured.label, signal: draftLifetime.signal });
       status.textContent = "";
-      submit.disabled = false;
       overlay.showDraft(draft);
       input.focus({ preventScroll: true });
     } catch (error) {
