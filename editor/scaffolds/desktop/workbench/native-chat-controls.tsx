@@ -1,10 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
+import { Command as CommandPrimitive } from "cmdk";
 import { motion, useReducedMotion } from "motion/react";
-import { defaultFilter } from "cmdk";
 import { startOfToday, subDays } from "date-fns";
-import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
+import {
+  Dialog as DialogPrimitive,
+  DropdownMenu as DropdownMenuPrimitive,
+} from "radix-ui";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
 import type {
@@ -32,6 +42,7 @@ import {
   PanelLeftOpenIcon,
   PencilIcon,
   PlusIcon,
+  SearchIcon,
   SparklesIcon,
   SettingsIcon,
   Trash2Icon,
@@ -60,6 +71,7 @@ import {
 } from "@app/ui/components/popover";
 import {
   Command,
+  CommandDialog,
   CommandInput,
   CommandList,
   CommandEmpty,
@@ -72,6 +84,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
+import { Dialog, DialogTitle, DialogTrigger } from "@app/ui/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -89,8 +102,23 @@ import {
   type NativeChatController,
   type NativeChatView,
 } from "@/lib/agent-chat/native-chat-controller";
+import { bindChatListDismissal } from "./chat-list-dismissal";
+import { bindChatListOpening } from "./chat-list-opening";
 import layout from "./native-chat-layout.module.css";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
+
+function ChatListButton({ className, ...props }: ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md whitespace-nowrap outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        className
+      )}
+      {...props}
+    />
+  );
+}
 
 export function ReturnChatToMainWindowButton() {
   const returnToMainWindow = useDesktopBridge()?.nativeChat?.returnToMainWindow;
@@ -141,14 +169,23 @@ export function NativeChatHeader({
   onChatSelected?: () => void;
   onOpenWindow?: (attachmentId: string) => Promise<void>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [presentation, setPresentation] = useState<
+    "closed" | "preview" | "open" | "swipe"
+  >("closed");
+  const open = presentation === "open" || presentation === "swipe";
+  const previewing = presentation === "preview";
   const [optionsMenu, setOptionsMenu] = useState<{ scope: number } | null>(
     null
   );
   const [openingWindow, setOpeningWindow] = useState(false);
   const pickerOpen = useRef(false);
-  const [chatQuery, setChatQuery] = useState("");
+  const pickerPreview = useRef(false);
+  const pickerDidOpen = useRef(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const chatListPanel = useRef<HTMLDivElement>(null);
+  const chatListGutter = useRef<HTMLDivElement>(null);
   const selecting = useRef(false);
+  const listRename = useRef<string | null>(null);
   const renaming = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const title = state.selected
@@ -176,6 +213,78 @@ export function NativeChatHeader({
       release();
     };
   }, [controller, disabled]);
+  const closeChatList = useCallback(() => {
+    pickerOpen.current = false;
+    pickerPreview.current = false;
+    setSearchOpen(false);
+    setPresentation("closed");
+  }, []);
+  const openChatList = useCallback(
+    (presentation: "open" | "swipe") => {
+      pickerOpen.current = true;
+      pickerPreview.current = false;
+      pickerDidOpen.current = true;
+      setPresentation(presentation);
+      selecting.current = false;
+      listRename.current = null;
+      void controller.listChats(null, false);
+    },
+    [controller]
+  );
+
+  const bindOpening = useCallback(
+    (header: HTMLElement | null) => {
+      const surface = header?.closest<HTMLDivElement>(
+        "[data-chat-list-swipe-surface]"
+      );
+      if (!surface || disabled) return;
+      return bindChatListOpening(
+        surface,
+        () => !pickerOpen.current,
+        () => {
+          pickerPreview.current = true;
+          setPresentation("preview");
+        },
+        (opened) => {
+          if (!pickerPreview.current) return;
+          if (opened) openChatList("swipe");
+          else closeChatList();
+        }
+      );
+    },
+    [closeChatList, disabled, openChatList]
+  );
+
+  useLayoutEffect(() => {
+    if (presentation === "swipe")
+      chatListPanel.current
+        ?.querySelector<HTMLElement>("[cmdk-root]")
+        ?.focus({ preventScroll: true });
+  }, [presentation]);
+  const bindChatList = useCallback(
+    (backdrop: HTMLButtonElement | null) => {
+      // Own the gesture for the lifetime of this DOM node. Radix can recompose
+      // its Content ref during the same open dialog and interrupt a live swipe.
+      const dialog = backdrop?.closest<HTMLDivElement>('[role="dialog"]');
+      const panel = chatListPanel.current;
+      const gutter = chatListGutter.current;
+      if (dialog && panel && backdrop && gutter)
+        return bindChatListDismissal(
+          dialog,
+          panel,
+          backdrop,
+          gutter,
+          closeChatList
+        );
+    },
+    [closeChatList]
+  );
+
+  function selectChatFromList(sessionId: string | null) {
+    selecting.current = true;
+    void controller.select(sessionId);
+    closeChatList();
+  }
 
   async function openChatWindow() {
     const { scope, selected, loading } = controller.read();
@@ -237,24 +346,33 @@ export function NativeChatHeader({
       });
     }
   }
+
+  async function renameFromList(sessionId: string) {
+    if (controller.read().selected !== sessionId)
+      await controller.select(sessionId);
+    const { scope, selected, catalogEntry } = controller.read();
+    if (selected === sessionId && catalogEntry?.sessionId !== sessionId)
+      await controller.readChatDetails();
+    const current = controller.read();
+    if (current.scope !== scope) return;
+    if (current.catalogEntry?.sessionId === sessionId) controller.beginRename();
+    else onChatSelected?.();
+  }
   return (
     <header
+      ref={bindOpening}
       data-testid="native-chat-header"
       className={`flex h-10 shrink-0 items-center gap-2 text-xs font-medium ${layout.contentInset}`}
     >
-      <Popover
+      <Dialog
+        modal={false}
         open={open}
         onOpenChange={(next) => {
-          pickerOpen.current = next;
-          setOpen(next);
-          if (next) {
-            selecting.current = false;
-            setChatQuery("");
-            void controller.listChats(null, false);
-          }
+          if (next) openChatList("open");
+          else closeChatList();
         }}
       >
-        <PopoverTrigger asChild>
+        <DialogTrigger asChild>
           <Button
             type="button"
             variant="ghost"
@@ -265,11 +383,34 @@ export function NativeChatHeader({
           >
             <ListIcon className="size-3.5" />
           </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          align="start"
-          className="w-72 p-0"
+        </DialogTrigger>
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          aria-hidden={previewing || undefined}
+          inert={!open}
+          forceMount={previewing ? true : undefined}
+          data-swipe-preview={previewing ? "" : undefined}
+          data-swipe-opened={presentation === "swipe" ? "" : undefined}
+          className={layout.chatList}
+          onOpenAutoFocus={(event) => {
+            if (pickerPreview.current) event.preventDefault();
+          }}
           onCloseAutoFocus={(event) => {
+            if (!pickerDidOpen.current) {
+              event.preventDefault();
+              return;
+            }
+            pickerDidOpen.current = false;
+            const rename = listRename.current;
+            listRename.current = null;
+            if (rename) {
+              event.preventDefault();
+              void renameFromList(rename).catch(() => {
+                toast.error("Couldn't open this chat to rename it.");
+                onChatSelected?.();
+              });
+              return;
+            }
             // Selecting a chat hands focus to its composer; dismissing the
             // list still returns focus to its trigger.
             if (selecting.current) {
@@ -279,123 +420,264 @@ export function NativeChatHeader({
             selecting.current = false;
           }}
         >
-          <Command
-            label="Search chats"
-            defaultValue={
-              !state.profileBusy &&
-              state.selected &&
-              state.sessions.includes(state.selected)
-                ? state.selected
-                : undefined
-            }
-            filter={(id, query) =>
-              defaultFilter(`${controller.chatTitle(id)} ${id}`, query)
-            }
-          >
-            <CommandInput
-              placeholder="Search chats…"
-              value={chatQuery}
-              onValueChange={setChatQuery}
-            />
-            <CommandList className="max-h-72">
-              <CommandEmpty>
-                {state.catalogLoading ? "Loading chats…" : "No chats found."}
-              </CommandEmpty>
-              {(chatQuery
-                ? [["", state.sessions] as const]
-                : chatsByDate(state.sessions, controller)
-              ).map(([heading, ids]) => (
-                <CommandGroup
-                  key={heading}
-                  value={heading || "search-results"}
-                  heading={heading || undefined}
+          <div className={`@container ${layout.chatListViewport}`}>
+            <DialogTitle className="sr-only">Chat list</DialogTitle>
+            <div aria-hidden className={layout.chatListBackdrop}>
+              <span />
+              <span />
+              <span />
+            </div>
+            <div
+              ref={chatListPanel}
+              className={`relative z-10 flex h-full flex-col font-normal text-foreground ${layout.chatListPanel}`}
+            >
+              <CommandPrimitive
+                tabIndex={0}
+                className="flex min-h-0 flex-1 flex-col rounded-md outline-none"
+                label="Chats"
+                shouldFilter={false}
+                disablePointerSelection
+                defaultValue={
+                  !state.profileBusy &&
+                  state.selected &&
+                  state.sessions.includes(state.selected)
+                    ? state.selected
+                    : undefined
+                }
+              >
+                <ChatListButton
+                  className="mx-3 mt-3 h-8 justify-start px-2.5 text-sm"
+                  disabled={disabled || state.profileBusy}
+                  onKeyDown={(event) => event.stopPropagation()}
+                  onClick={() => selectChatFromList(null)}
                 >
-                  {ids.map((id) => {
-                    const readState = controller.chatReadState(id);
-                    const row = (
-                      <CommandItem
-                        key={id}
-                        value={id}
-                        disabled={state.profileBusy}
-                        aria-current={
-                          state.selected === id ? "true" : undefined
-                        }
-                        className="aria-[current=true]:bg-accent"
-                        onSelect={() => {
-                          selecting.current = true;
-                          void controller.select(id);
-                          pickerOpen.current = false;
-                          setOpen(false);
-                        }}
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {controller.chatTitle(id)}
-                        </span>
-                        {readState?.unread && (
-                          <span
-                            role="img"
-                            aria-label="Unread"
-                            className="size-2 shrink-0 rounded-full bg-primary"
-                          />
-                        )}
-                        <ChatActivityIndicators {...chatActivity(state, id)} />
-                      </CommandItem>
-                    );
-                    return readState ? (
-                      <ContextMenu key={id}>
-                        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
-                        <ContextMenuContent>
-                          <ContextMenuItem
-                            onSelect={() => void controller.markChatUnread(id)}
-                          >
-                            <EyeOffIcon aria-hidden />
-                            Mark as unread
-                          </ContextMenuItem>
-                        </ContextMenuContent>
-                      </ContextMenu>
-                    ) : (
-                      row
-                    );
-                  })}
-                </CommandGroup>
-              ))}
-            </CommandList>
-          </Command>
-          {state.catalogError && (
-            <p role="alert" className="px-3 py-2 text-xs text-destructive">
-              {state.catalogError}
-            </p>
-          )}
-          {(state.catalogCursor ||
-            state.catalogError ||
-            state.nextCatalogCursor) && (
-            <div className="flex flex-wrap items-center gap-1 border-t p-1">
-              {(state.catalogCursor || state.catalogError) && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={state.catalogLoading}
-                  onClick={() => void controller.listChats()}
+                  <PlusIcon
+                    aria-hidden
+                    className="size-4 text-muted-foreground"
+                  />
+                  New chat
+                </ChatListButton>
+                <div
+                  aria-hidden
+                  data-slot="separator"
+                  className="my-1 h-px shrink-0 bg-linear-to-r from-foreground/12 to-transparent rtl:bg-linear-to-l"
+                />
+                <CommandPrimitive.List
+                  label="Chats"
+                  className="min-h-0 flex-1 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none [inline-size:100cqi] [scrollbar-width:none] [&>[cmdk-list-sizer]]:relative [&>[cmdk-list-sizer]]:min-h-full"
                 >
-                  Newest chats
-                </Button>
+                  <div className="[inline-size:var(--chat-list-panel-width)] px-2">
+                    <CommandEmpty>
+                      {state.catalogLoading
+                        ? "Loading chats…"
+                        : "No chats found."}
+                    </CommandEmpty>
+                    {chatsByDate(state.sessions, controller).map(
+                      ([heading, ids]) => (
+                        <CommandPrimitive.Group
+                          key={heading}
+                          value={heading}
+                          heading={heading}
+                          className="overflow-hidden p-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground"
+                        >
+                          {ids.map((id) => {
+                            const chatTitle = controller.chatTitle(id);
+                            const readState = controller.chatReadState(id);
+                            const activeRow = state.selected === id;
+                            const canRename = activeRow
+                              ? !!entry
+                              : controller.canOrganizeChats;
+                            const row = (
+                              <CommandPrimitive.Item
+                                value={id}
+                                disabled={state.profileBusy}
+                                aria-current={activeRow ? "true" : undefined}
+                                className={cn(
+                                  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
+                                  activeRow
+                                    ? "bg-foreground/8"
+                                    : "group-hover/chat-row:bg-foreground/5 data-[selected=true]:bg-foreground/5"
+                                )}
+                                onSelect={() => selectChatFromList(id)}
+                              >
+                                <span
+                                  className={`min-w-0 flex-1 ${layout.chatListTitle}`}
+                                >
+                                  <span>{chatTitle}</span>
+                                </span>
+                                {readState?.unread && (
+                                  <span
+                                    role="img"
+                                    aria-label="Unread"
+                                    className="size-2 shrink-0 rounded-full bg-primary"
+                                  />
+                                )}
+                                <ChatActivityIndicators
+                                  {...chatActivity(state, id)}
+                                  appearance="tinted"
+                                />
+                              </CommandPrimitive.Item>
+                            );
+                            return (
+                              <div
+                                key={id}
+                                className={`group/chat-row ${layout.chatListRow}`}
+                              >
+                                {readState ? (
+                                  <ContextMenu>
+                                    <ContextMenuTrigger asChild>
+                                      {row}
+                                    </ContextMenuTrigger>
+                                    <ContextMenuContent>
+                                      <ContextMenuItem
+                                        onSelect={() =>
+                                          void controller.markChatUnread(id)
+                                        }
+                                      >
+                                        <EyeOffIcon aria-hidden />
+                                        Mark as unread
+                                      </ContextMenuItem>
+                                    </ContextMenuContent>
+                                  </ContextMenu>
+                                ) : (
+                                  row
+                                )}
+                                <DropdownMenu modal={false}>
+                                  <DropdownMenuTrigger asChild>
+                                    <ChatListButton
+                                      aria-label={`Options for ${chatTitle}`}
+                                      disabled={state.profileBusy}
+                                      className={`absolute top-1/2 size-6 -translate-y-1/2 ${layout.chatListRowMenu}`}
+                                      onKeyDown={(event) =>
+                                        event.stopPropagation()
+                                      }
+                                    >
+                                      <EllipsisVerticalIcon className="size-3.5" />
+                                    </ChatListButton>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent
+                                    side="right"
+                                    align="start"
+                                    className="w-52"
+                                    onKeyDown={(event) =>
+                                      event.stopPropagation()
+                                    }
+                                  >
+                                    <ChatMenuItems
+                                      controller={controller}
+                                      state={state}
+                                      sessionId={id}
+                                      listed
+                                      workingDirectory={workingDirectory}
+                                      onRename={
+                                        canRename
+                                          ? () => {
+                                              listRename.current = id;
+                                              closeChatList();
+                                            }
+                                          : undefined
+                                      }
+                                      onArchive={archiveChat}
+                                      onDelete={deleteChat}
+                                    />
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              </div>
+                            );
+                          })}
+                        </CommandPrimitive.Group>
+                      )
+                    )}
+                  </div>
+                  <div
+                    ref={chatListGutter}
+                    aria-hidden
+                    className="absolute inset-y-0 end-0 start-(--chat-list-panel-width) [touch-action:pan-y_pinch-zoom]"
+                  />
+                </CommandPrimitive.List>
+              </CommandPrimitive>
+              {state.catalogError && (
+                <p role="alert" className="px-5 py-2 text-xs text-destructive">
+                  {state.catalogError}
+                </p>
               )}
-              {state.nextCatalogCursor && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={state.catalogLoading}
-                  onClick={() =>
-                    void controller.listChats(state.nextCatalogCursor)
+              <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 pt-1 pb-3">
+                <CommandDialog
+                  open={searchOpen}
+                  onOpenChange={setSearchOpen}
+                  title="Search chats"
+                  description="Find and open a saved chat"
+                  onCloseAutoFocus={(event) => {
+                    if (!pickerOpen.current) event.preventDefault();
+                  }}
+                  trigger={
+                    <ChatListButton
+                      aria-label="Search chats"
+                      className="size-6"
+                    >
+                      <SearchIcon aria-hidden className="size-3" />
+                    </ChatListButton>
                   }
                 >
-                  Older chats
-                </Button>
-              )}
+                  <CommandInput placeholder="Search chats…" className="pe-10" />
+                  <CommandList label="Chat search results">
+                    <CommandEmpty>
+                      {state.catalogLoading
+                        ? "Loading chats…"
+                        : "No chats found."}
+                    </CommandEmpty>
+                    {state.sessions.map((id) => {
+                      const title = controller.chatTitle(id);
+                      return (
+                        <CommandItem
+                          key={id}
+                          value={id}
+                          keywords={[title]}
+                          disabled={state.profileBusy}
+                          onSelect={() => selectChatFromList(id)}
+                        >
+                          <span className="min-w-0 flex-1 truncate">
+                            {title}
+                          </span>
+                          <ChatActivityIndicators
+                            {...chatActivity(state, id)}
+                          />
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandList>
+                </CommandDialog>
+                {(state.catalogCursor || state.catalogError) && (
+                  <ChatListButton
+                    className="h-6 px-2 text-xs"
+                    disabled={state.catalogLoading}
+                    onClick={() => void controller.listChats()}
+                  >
+                    Newest chats
+                  </ChatListButton>
+                )}
+                {state.nextCatalogCursor && (
+                  <ChatListButton
+                    className="h-6 px-2 text-xs"
+                    disabled={state.catalogLoading}
+                    onClick={() =>
+                      void controller.listChats(state.nextCatalogCursor)
+                    }
+                  >
+                    Older chats
+                  </ChatListButton>
+                )}
+              </div>
             </div>
-          )}
-        </PopoverContent>
-      </Popover>
+            <button
+              ref={bindChatList}
+              type="button"
+              aria-label="Close chat list"
+              className="absolute inset-0 cursor-default [touch-action:pan-y_pinch-zoom] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            />
+          </div>
+        </DialogPrimitive.Content>
+      </Dialog>
       {state.catalogDraft ? (
         <ChatTitleInput
           inputRef={titleInput}
@@ -422,17 +704,6 @@ export function NativeChatHeader({
         </span>
       )}
       <ChatActivityIndicators {...chatActivity(state)} running={false} />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        disabled={disabled || state.profileBusy}
-        aria-label="New chat"
-        title="New chat"
-        onClick={() => void controller.select(null)}
-      >
-        <PlusIcon className="size-4" />
-      </Button>
       {canOpenWindow && (
         <Button
           type="button"
@@ -479,131 +750,169 @@ export function NativeChatHeader({
               renaming.current = false;
             }}
           >
-            {canOpenWindow && (
-              <>
-                <DropdownMenuItem
-                  disabled={openingWindow}
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    void openChatWindow();
-                  }}
-                >
-                  <ExternalLinkIcon aria-hidden />
-                  {openingWindow ? "Popping out chat…" : "Pop out chat"}
-                </DropdownMenuItem>
-                {(entry || state.catalogEntryError) && (
-                  <DropdownMenuSeparator />
-                )}
-              </>
-            )}
-            {entry && (
-              <>
-                <DropdownMenuItem
-                  disabled={state.catalogChanging}
-                  onSelect={() => {
-                    renaming.current = true;
-                    controller.beginRename();
-                  }}
-                >
-                  <PencilIcon aria-hidden />
-                  Rename
-                </DropdownMenuItem>
-                {state.selected && controller.chatReadState(state.selected) && (
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void controller.markChatUnread(state.selected!)
+            <ChatMenuItems
+              controller={controller}
+              state={state}
+              sessionId={state.selected}
+              workingDirectory={workingDirectory}
+              openingWindow={openingWindow}
+              onPopOut={
+                canOpenWindow
+                  ? (event) => {
+                      event.preventDefault();
+                      void openChatWindow();
                     }
-                  >
-                    <EyeOffIcon aria-hidden />
-                    Mark as unread
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                {controller.commandChoices.includes("fork") && (
-                  <>
-                    <DropdownMenuItem
-                      disabled={state.acting || !!state.commandRunning}
-                      onSelect={() =>
-                        void controller
-                          .runComposerCommand("fork")
-                          .catch(() => {})
-                      }
-                    >
-                      <GitForkIcon aria-hidden />
-                      Fork chat
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                  </>
-                )}
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <CopyIcon aria-hidden />
-                    Copy
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuPortal>
-                    <DropdownMenuSubContent
-                      sideOffset={8}
-                      className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
-                    >
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          void copyChatValue(entry.sessionId, "Chat ID copied")
-                        }
-                      >
-                        <HashIcon aria-hidden />
-                        Copy chat ID
-                      </DropdownMenuItem>
-                      {workingDirectory && (
-                        <DropdownMenuItem
-                          onSelect={() =>
-                            void copyChatValue(
-                              workingDirectory,
-                              "Working directory copied"
-                            )
-                          }
-                        >
-                          <FolderIcon aria-hidden />
-                          Copy working directory
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuPortal>
-                </DropdownMenuSub>
-                {(!entry.archived || entry.deletionAvailable) && (
-                  <DropdownMenuSeparator />
-                )}
-                {!entry.archived && (
-                  <DropdownMenuItem
-                    disabled={state.catalogChanging}
-                    onSelect={() => void archiveChat()}
-                  >
-                    <ArchiveIcon aria-hidden />
-                    Archive
-                  </DropdownMenuItem>
-                )}
-                {entry.deletionAvailable && (
-                  <DropdownMenuItem
-                    disabled={!controller.canDeleteSavedChat}
-                    onSelect={() => void deleteChat()}
-                  >
-                    <Trash2Icon aria-hidden />
-                    Permanently delete
-                  </DropdownMenuItem>
-                )}
-              </>
-            )}
-            {entry && state.catalogEntryError && <DropdownMenuSeparator />}
-            {state.catalogEntryError && (
-              <DropdownMenuItem
-                onSelect={() => void controller.readChatDetails()}
-              >
-                Retry chat details
-              </DropdownMenuItem>
-            )}
+                  : undefined
+              }
+              onRename={
+                entry
+                  ? () => {
+                      renaming.current = true;
+                      controller.beginRename();
+                    }
+                  : undefined
+              }
+              onArchive={archiveChat}
+              onDelete={deleteChat}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       )}
     </header>
+  );
+}
+
+function ChatMenuItems({
+  controller,
+  state,
+  sessionId,
+  listed = false,
+  workingDirectory,
+  openingWindow = false,
+  onPopOut,
+  onRename,
+  onArchive,
+  onDelete,
+}: {
+  controller: NativeChatController;
+  state: NativeChatView;
+  sessionId: string | null;
+  listed?: boolean;
+  workingDirectory?: string;
+  openingWindow?: boolean;
+  onPopOut?: (event: Event) => void;
+  onRename?: () => void;
+  onArchive: () => void;
+  onDelete: () => void;
+}) {
+  const active = state.selected === sessionId;
+  const entry = active ? state.catalogEntry : null;
+  const copyId = entry?.sessionId ?? (listed ? sessionId : null);
+  const canMarkUnread = copyId && controller.chatReadState(copyId);
+  const canFork = entry && controller.commandChoices.includes("fork");
+  const canArchive = entry && !entry.archived;
+  const canDelete = entry?.deletionAvailable;
+  const canRetry = active && state.catalogEntryError;
+
+  return (
+    <>
+      {onPopOut && (
+        <>
+          <DropdownMenuItem disabled={openingWindow} onSelect={onPopOut}>
+            <ExternalLinkIcon aria-hidden />
+            {openingWindow ? "Popping out chat…" : "Pop out chat"}
+          </DropdownMenuItem>
+          {(copyId || canRetry) && <DropdownMenuSeparator />}
+        </>
+      )}
+      {onRename && (
+        <DropdownMenuItem disabled={state.catalogChanging} onSelect={onRename}>
+          <PencilIcon aria-hidden />
+          Rename
+        </DropdownMenuItem>
+      )}
+      {copyId && canMarkUnread && (
+        <DropdownMenuItem
+          onSelect={() => void controller.markChatUnread(copyId)}
+        >
+          <EyeOffIcon aria-hidden />
+          Mark as unread
+        </DropdownMenuItem>
+      )}
+      {(onRename || canMarkUnread) && <DropdownMenuSeparator />}
+      {canFork && (
+        <>
+          <DropdownMenuItem
+            disabled={state.acting || !!state.commandRunning}
+            onSelect={() =>
+              void controller.runComposerCommand("fork").catch(() => {})
+            }
+          >
+            <GitForkIcon aria-hidden />
+            Fork chat
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
+      {copyId && (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <CopyIcon aria-hidden />
+            Copy
+          </DropdownMenuSubTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuSubContent
+              sideOffset={8}
+              className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
+            >
+              <DropdownMenuItem
+                onSelect={() => void copyChatValue(copyId, "Chat ID copied")}
+              >
+                <HashIcon aria-hidden />
+                Copy chat ID
+              </DropdownMenuItem>
+              {workingDirectory && (
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void copyChatValue(
+                      workingDirectory,
+                      "Working directory copied"
+                    )
+                  }
+                >
+                  <FolderIcon aria-hidden />
+                  Copy working directory
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuSubContent>
+          </DropdownMenuPortal>
+        </DropdownMenuSub>
+      )}
+      {(canArchive || canDelete) && <DropdownMenuSeparator />}
+      {canArchive && (
+        <DropdownMenuItem disabled={state.catalogChanging} onSelect={onArchive}>
+          <ArchiveIcon aria-hidden />
+          Archive
+        </DropdownMenuItem>
+      )}
+      {canDelete && (
+        <DropdownMenuItem
+          disabled={!controller.canDeleteSavedChat}
+          onSelect={onDelete}
+        >
+          <Trash2Icon aria-hidden />
+          Permanently delete
+        </DropdownMenuItem>
+      )}
+      {canRetry && (
+        <>
+          {copyId && <DropdownMenuSeparator />}
+          <DropdownMenuItem onSelect={() => void controller.readChatDetails()}>
+            Retry chat details
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
   );
 }
 

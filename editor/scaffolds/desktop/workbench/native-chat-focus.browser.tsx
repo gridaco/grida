@@ -1,7 +1,9 @@
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
+import type { CDPSession } from "@playwright/test";
 import { toast } from "sonner";
 import { Toaster } from "@app/ui/components/sonner";
 import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
@@ -317,7 +319,7 @@ it("opens the Workspace chat from the header while keeping its draft", async () 
   expect(openWindow.mock.calls).toEqual([[first], [first]]);
   expect(composer.textContent).toBe("Unsent draft");
 
-  await click("New chat");
+  await selectChat(null);
   await expect.element(openButton).not.toBeInTheDocument();
 });
 
@@ -335,10 +337,7 @@ it("keeps another chat's options open when the previous chat window opens", asyn
   await act(async () => userEvent.keyboard("{Escape}"));
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
 
-  await click("Open chat list");
-  await act(async () =>
-    page.getByRole("option", { name: /Second chat/ }).click()
-  );
+  await selectChat("Second chat");
   await expect.element(page.getByText("Second saved request")).toBeVisible();
   await click("Chat options");
 
@@ -872,7 +871,7 @@ it.each([
       .element(page.getByText(/Gateway is unavailable/))
       .toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: "New chat" }))
+      .element(page.getByRole("button", { name: "Open chat list" }))
       .toBeDisabled();
     const composer = f.container.querySelector<HTMLElement>(
       '[contenteditable="true"]'
@@ -900,6 +899,7 @@ it.each([
     await expect.poll(() => submit.mock.calls.length).toBe(1);
     expect(take).toHaveBeenCalledTimes(fromHome ? 1 : 0);
     expect(submit.mock.calls[0]?.[2]).toBe("Make a poster");
+    await click("Open chat list");
     await expect
       .element(page.getByRole("button", { name: "New chat" }))
       .toBeEnabled();
@@ -1798,13 +1798,14 @@ describe("Composer control loading", () => {
   });
 });
 
-async function selectChat(title: string) {
+async function selectChat(title: string | null) {
   await click("Open chat list");
-  await act(async () => page.getByRole("option", { name: title }).click());
-  // Wait for the closing popover's focus restoration, not just the selection.
+  if (title === null) await click("New chat");
+  else await act(async () => page.getByRole("option", { name: title }).click());
+  // Wait for the dialog to finish closing before checking composer focus.
   await expect
-    .poll(() => document.querySelector('[placeholder="Search chats…"]'))
-    .toBeNull();
+    .element(page.getByRole("dialog", { name: "Chat list" }))
+    .not.toBeInTheDocument();
 }
 
 async function expectComposerFocus(composer: HTMLElement, text: string) {
@@ -1889,10 +1890,18 @@ describe("Native chat composer focus", () => {
     const f = await setup();
     await expectComposerFocus(f.composer, "");
     await act(async () => userEvent.fill(f.composer, "First unsent draft"));
-    await click("New chat");
+    await click("Open chat list");
+    await act(async () => userEvent.keyboard("{Tab}"));
+    await expect
+      .element(page.getByRole("button", { name: "New chat" }))
+      .toHaveFocus();
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect
+      .element(page.getByRole("dialog", { name: "Chat list" }))
+      .not.toBeInTheDocument();
     await expectComposerFocus(f.composer, "");
     await act(async () => userEvent.fill(f.composer, "New unsent draft"));
-    await click("New chat");
+    await selectChat(null);
     await expectComposerFocus(f.composer, "");
     await selectChat("Second chat");
     await expectComposerFocus(f.composer, "");
@@ -1909,7 +1918,7 @@ describe("Native chat composer focus", () => {
     expect(f.bridge.submit).not.toHaveBeenCalled();
   });
 
-  it("opens the chat list on the current chat and keeps focus in search", async () => {
+  it("searches from a command dialog without shifting the chat list", async () => {
     const f = await setup();
     f.activityTimes.set(f.first, Date.now());
     f.activityTimes.set(f.second, 0);
@@ -1918,35 +1927,565 @@ describe("Native chat composer focus", () => {
     const catalog = await f.list(null);
     f.list.mockImplementationOnce(() => pending.promise);
     await click("Open chat list");
-    const search = page.getByPlaceholder("Search chats…");
-    const first = page.getByRole("option", { name: "First chat" });
-    const second = page.getByRole("option", { name: "Second chat" });
+
+    const sidebar = page.getByRole("dialog", { name: "Chat list" });
+    const sidebarNode = sidebar.element();
+    const list = sidebar.getByRole("listbox", { name: "Chats" }).element();
+    const second = sidebar
+      .getByRole("option", { name: "Second chat" })
+      .element();
+    const searchButton = sidebar.getByRole("button", { name: "Search chats" });
+    await Promise.all(
+      sidebarNode.getAnimations().map((animation) => animation.finished)
+    );
+    const bounds = list.getBoundingClientRect().toJSON();
+    const scrollTop = list.scrollTop;
+    const divider = sidebarNode.querySelector('[data-slot="separator"]')!;
+    expect(divider.getBoundingClientRect().left).toBeCloseTo(
+      sidebarNode.getBoundingClientRect().left
+    );
+    expect(second.getAttribute("aria-selected")).toBe("true");
+
+    await click("Search chats");
+    const palette = page.getByRole("dialog", { name: "Search chats" });
+    const search = palette.getByPlaceholder("Search chats…");
     await expect.element(search).toHaveFocus();
-    await expect
-      .element(page.getByText("Today", { exact: true }))
-      .toBeVisible();
-    await expect
-      .element(page.getByText("Earlier", { exact: true }))
-      .toBeVisible();
-    await expect.element(first).toHaveAttribute("aria-selected", "false");
-    await expect.element(second).toHaveAttribute("aria-selected", "true");
+    expect(sidebarNode.contains(palette.element())).toBe(false);
+    expect(list.getBoundingClientRect().toJSON()).toEqual(bounds);
     await act(async () => search.fill("First"));
     await act(async () => pending.resolve(catalog));
     await expect.element(search).toHaveFocus();
-    await expect.element(first).toHaveAttribute("aria-selected", "true");
     await expect
-      .element(page.getByText("Today", { exact: true }))
+      .element(palette.getByRole("option", { name: "First chat" }))
+      .toBeVisible();
+    await expect
+      .element(palette.getByRole("option", { name: "Second chat" }))
       .not.toBeInTheDocument();
-    await act(async () => search.fill(""));
-    await expect.element(second).toBeVisible();
+    expect(list.contains(second)).toBe(true);
+    expect(list.getBoundingClientRect().toJSON()).toEqual(bounds);
+    expect(list.scrollTop).toBe(scrollTop);
+
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect.element(palette).not.toBeInTheDocument();
+    await expect.element(searchButton).toHaveFocus();
+    expect(list.getBoundingClientRect().toJSON()).toEqual(bounds);
     await expect
-      .element(page.getByText("Earlier", { exact: true }))
+      .element(sidebar.getByText("Earlier", { exact: true }))
+      .toBeVisible();
+
+    await click("Search chats");
+    await act(async () => search.fill("First"));
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.element(palette).not.toBeInTheDocument();
+    await expect.element(sidebar).not.toBeInTheDocument();
+    await expect.element(page.getByText("First saved request")).toBeVisible();
+    await expectComposerFocus(f.composer, "");
+  });
+
+  it("uses the pane edge to dismiss the chat list over the header", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const trigger = page.getByRole("button", { name: "Open chat list" });
+    const options = page
+      .getByRole("button", { name: "Chat options" })
+      .element();
+    const underlying = options.getBoundingClientRect();
+    const pane = f.container.getBoundingClientRect();
+    await click("Open chat list");
+
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const cover = dialog.element().getBoundingClientRect();
+    expect(cover.top).toBe(pane.top);
+    expect(cover.width).toBe(pane.width);
+    expect(cover.height).toBe(pane.height);
+    const hit = document.elementFromPoint(
+      underlying.x + underlying.width / 2,
+      underlying.y + underlying.height / 2
+    );
+    expect(hit).toBe(
+      page.getByRole("button", { name: "Close chat list" }).element()
+    );
+    await act(async () => (hit as HTMLElement).click());
+    await expect.element(trigger).toHaveFocus();
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("gives the right edge to the vertical scroll container and still dismisses on click", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    for (let index = 0; index < 40; index++) {
+      const id = `saved-chat-${index}`;
+      f.entries.set(id, {
+        sessionId: id,
+        revision: 0,
+        title: `Saved chat ${index}`,
+        archived: false,
+      });
+    }
+    await click("Open chat list");
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const overlay = dialog.element();
+    const list = dialog.getByRole("listbox", { name: "Chats" }).element();
+    await Promise.all(
+      overlay.getAnimations().map((animation) => animation.finished)
+    );
+    await expect
+      .poll(() => list.scrollHeight)
+      .toBeGreaterThan(list.clientHeight);
+
+    const bounds = list.getBoundingClientRect();
+    expect(bounds.right).toBeCloseTo(overlay.getBoundingClientRect().right);
+    const x = bounds.right - 8;
+    const y = bounds.top + 20;
+    const hit = document.elementFromPoint(x, y)!;
+    const scrollTarget = hit.closest('[role="listbox"]')!;
+    expect(scrollTarget).toBe(list);
+    scrollTarget.scrollBy(0, 100);
+    expect(list.scrollTop).toBeGreaterThan(0);
+    await act(async () =>
+      (document.elementFromPoint(x, y) as HTMLElement).click()
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("highlights the keyboard-selected chat without outlining the list", async () => {
+    await setup();
+    await click("Open chat list");
+    const list = page.getByRole("listbox", { name: "Chats" });
+    await act(async () => {
+      (list.element() as HTMLElement).focus();
+      await userEvent.keyboard("{ArrowDown}");
+    });
+    await expect.element(list).toHaveFocus();
+    expect(getComputedStyle(list.element()).outlineStyle).toBe("none");
+    await expect
+      .element(list.getByRole("option", { name: "Second chat" }))
+      .toHaveAttribute("aria-selected", "true");
+  });
+
+  it("clears the pointer tint when leaving a chat row", async () => {
+    await setup();
+    await click("Open chat list");
+    const current = page.getByRole("option", { name: "First chat" });
+    const other = page.getByRole("option", { name: "Second chat" });
+    const fill = () => getComputedStyle(other.element()).backgroundColor;
+    const idleFill = fill();
+    const currentFill = getComputedStyle(current.element()).backgroundColor;
+
+    await userEvent.hover(other);
+    expect(fill()).not.toBe(idleFill);
+    await expect.element(other).toHaveAttribute("aria-selected", "false");
+    await userEvent.hover(page.getByRole("button", { name: "Search chats" }));
+    expect(fill()).toBe(idleFill);
+    expect(getComputedStyle(current.element()).backgroundColor).toBe(
+      currentFill
+    );
+  });
+
+  it("offers chat actions on a hovered row and applies them to that chat", async () => {
+    const markRead = vi
+      .fn<NonNullable<DesktopNativeChat["setReadState"]>>()
+      .mockResolvedValue();
+    const openWindow = vi.fn<NonNullable<DesktopNativeChat["openWindow"]>>();
+    const f = await setup(
+      { setReadState: markRead, openWindow },
+      { allowChatWindow: true }
+    );
+    f.entries.set(f.second, {
+      ...f.entries.get(f.second)!,
+      readState: { unread: false, revision: 1, replyId: null },
+    });
+    await click("Open chat list");
+    const list = page.getByRole("dialog", { name: "Chat list" });
+    const first = page.getByRole("option", { name: "First chat" });
+    const second = page.getByRole("option", { name: "Second chat" });
+    const firstOptions = page.getByRole("button", {
+      name: "Options for First chat",
+    });
+    const secondOptions = page.getByRole("button", {
+      name: "Options for Second chat",
+    });
+    expect(getComputedStyle(secondOptions.element()).opacity).toBe("0");
+    await userEvent.hover(first);
+    await expect
+      .poll(() => getComputedStyle(firstOptions.element()).opacity)
+      .toBe("1");
+    await click("Options for First chat");
+    await expect
+      .element(page.getByRole("menu", { name: "Options for First chat" }))
+      .toHaveAttribute("data-side", "right");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Pop out chat" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Archive" }))
       .toBeVisible();
     await act(async () => userEvent.keyboard("{Escape}"));
+
+    await userEvent.hover(second);
     await expect
-      .poll(() => document.activeElement?.getAttribute("aria-label"))
-      .toBe("Open chat list");
-    expect(f.composer.textContent).toBe("");
+      .poll(() => getComputedStyle(secondOptions.element()).opacity)
+      .toBe("1");
+    await click("Options for Second chat");
+    await act(async () =>
+      page.getByRole("menuitem", { name: "Mark as unread" }).click()
+    );
+    expect(markRead).toHaveBeenCalledExactlyOnceWith(f.second, {
+      kind: "markUnread",
+    });
+    await expect.element(list).toBeVisible();
+    await expect.element(first).toHaveAttribute("aria-current", "true");
+
+    await act(async () => {
+      (secondOptions.element() as HTMLButtonElement).focus();
+      await userEvent.keyboard("{Enter}");
+    });
+    await act(async () =>
+      page.getByRole("menuitem", { name: "Rename" }).click()
+    );
+    const input = page.getByRole("textbox", { name: "Chat title" });
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("Second chat");
+    await expect.element(list).not.toBeInTheDocument();
+  });
+
+  it("eases chat titles at both ends and scrolls at the same speed between them", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const title = "Draw something on a blank canvas and add color to the edges";
+    const longerTitle = `${title} before adding the finishing touches`;
+    f.entries.set(f.first, { ...f.entries.get(f.first)!, title: longerTitle });
+    f.entries.set(f.second, { ...f.entries.get(f.second)!, title });
+    await click("Open chat list");
+
+    const row = page.getByRole("option", { name: title, exact: true });
+    const text = row.getByText(title, { exact: true });
+    await expect.element(text).toBeVisible();
+    const label = text.element();
+    const clip = label.parentElement!;
+    expect(label.scrollWidth).toBeGreaterThan(clip.clientWidth);
+    expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
+    expect(getComputedStyle(label).maskImage).toBe("none");
+
+    await userEvent.hover(row);
+    const animation = label.getAnimations()[0]!;
+    animation.pause();
+    const { delay = 0 } = animation.effect!.getTiming();
+    const offsetAt = (time: number) => {
+      animation.currentTime = time;
+      return (
+        clip.getBoundingClientRect().left - label.getBoundingClientRect().left
+      );
+    };
+    expect(offsetAt(delay + 100)).toBeLessThan(4);
+    expect(offsetAt(delay + 200)).toBeCloseTo(8);
+    const sampleTime = delay + 500;
+    const offset = offsetAt(sampleTime);
+    expect(getComputedStyle(label).maskImage).toContain("linear-gradient");
+    expect(offset - offsetAt(delay + 400)).toBeCloseTo(8);
+    expect(label.getBoundingClientRect().right).toBeGreaterThan(
+      clip.getBoundingClientRect().right
+    );
+    const travel =
+      label.getBoundingClientRect().width - clip.getBoundingClientRect().width;
+    const endTime = delay + (travel + 8) / 0.08;
+    const nearEnd = offsetAt(endTime);
+    expect(offsetAt(endTime + 100) - nearEnd).toBeGreaterThan(0);
+    expect(offsetAt(endTime + 100) - nearEnd).toBeLessThan(8);
+    expect(offsetAt(endTime + 500)).toBeCloseTo(travel, 0);
+    expect(label.getBoundingClientRect().right).toBeCloseTo(
+      clip.getBoundingClientRect().right
+    );
+    expect(label.getBoundingClientRect().left).toBeLessThan(
+      clip.getBoundingClientRect().left
+    );
+
+    const longerRow = page.getByRole("option", {
+      name: longerTitle,
+      exact: true,
+    });
+    await userEvent.hover(longerRow);
+    const longerLabel = longerRow
+      .getByText(longerTitle, { exact: true })
+      .element();
+    expect(longerLabel.scrollWidth).toBeGreaterThan(label.scrollWidth);
+    const longerAnimation = longerLabel.getAnimations()[0]!;
+    longerAnimation.pause();
+    longerAnimation.currentTime = sampleTime;
+    expect(
+      longerLabel.parentElement!.getBoundingClientRect().left -
+        longerLabel.getBoundingClientRect().left
+    ).toBeCloseTo(offset);
+
+    await userEvent.hover(page.getByRole("button", { name: "Search chats" }));
+    expect(getComputedStyle(longerLabel).maskImage).toBe("none");
+    expect(longerLabel.getBoundingClientRect().left).toBeCloseTo(
+      longerLabel.parentElement!.getBoundingClientRect().left
+    );
+  });
+
+  it("brings the chat list into focus on open and keeps the backdrop visible longer on dismissal", async () => {
+    await setup();
+    await click("Open chat list");
+    const dialog = page.getByRole("dialog", { name: "Chat list" }).element();
+    const foreground = dialog.querySelector("[cmdk-root]")!.parentElement!;
+    const backdrop = dialog.querySelector(
+      '[aria-hidden="true"] > span:last-child'
+    )!;
+    const [enter] = dialog.getAnimations();
+    enter.pause();
+    enter.currentTime = 0;
+    expect(getComputedStyle(foreground).filter).toBe("blur(12px)");
+    enter.currentTime = 90;
+    const radius = Number.parseFloat(
+      getComputedStyle(foreground).filter.slice(5)
+    );
+    expect(radius).toBeGreaterThan(0);
+    expect(radius).toBeLessThan(12);
+    enter.finish();
+    expect(getComputedStyle(foreground).filter).toBe("blur(0px)");
+    expect(getComputedStyle(backdrop).backdropFilter).toBe("blur(36px)");
+
+    dialog.style.setProperty("--chat-list-swipe-progress", "0.5");
+    expect(Number(getComputedStyle(foreground).opacity)).toBeCloseTo(0.5);
+    expect(Number(getComputedStyle(backdrop).opacity)).toBeCloseTo(0.75);
+
+    dialog.style.setProperty("--chat-list-swipe-progress", "1");
+    expect(getComputedStyle(backdrop).opacity).toBe("0");
+  });
+
+  it("previews a swipe to open and commits only when the scroll ends", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const surface = page.getByTestId("workspace-native-chat").element();
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const preview = () =>
+      surface.querySelector<HTMLElement>("[data-swipe-preview]");
+    const width = surface.scrollWidth - surface.clientWidth;
+    expect(width).toBeCloseTo(surface.clientWidth * 0.8, 0);
+    await userEvent.click(f.composer);
+    const left = f.composer.getBoundingClientRect().left;
+
+    const wheel = (deltaX: number, deltaY = 0, ctrlKey = false) =>
+      f.composer.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, deltaX, deltaY, ctrlKey })
+      );
+    const move = (distance: number) => {
+      flushSync(() => {
+        surface.scrollLeft = width - distance;
+        surface.dispatchEvent(new Event("scroll"));
+      });
+      expect(f.composer.getBoundingClientRect().left).toBeCloseTo(left, 0);
+    };
+    const end = () => surface.dispatchEvent(new Event("scrollend"));
+
+    // Vertical scroll and pinch input cannot arm the drawer.
+    wheel(-5, 20);
+    wheel(-100, 0, true);
+    move(20);
+    expect(preview()).toBeNull();
+    end();
+
+    wheel(-20);
+    move(20);
+    expect(preview()?.inert).toBe(true);
+    expect(
+      Number(
+        getComputedStyle(surface).getPropertyValue(
+          "--chat-list-opening-progress"
+        )
+      )
+    ).toBeCloseTo(20 / width);
+    expect(f.composer).toBe(document.activeElement);
+    end();
+    await vi.waitFor(() => expect(preview()).toBeNull());
+    expect(f.composer).toBe(document.activeElement);
+
+    wheel(-120);
+    move(width);
+    expect(preview()?.inert).toBe(true);
+    move(90);
+    expect(
+      Number(
+        getComputedStyle(surface).getPropertyValue(
+          "--chat-list-opening-progress"
+        )
+      )
+    ).toBeCloseTo(90 / width);
+    move(140);
+    end();
+    await expect.element(dialog).toBeVisible();
+    expect(dialog.element()).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  });
+
+  it("starts a fresh swipe after the list button takes over a swipe preview", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const surface = page.getByTestId("workspace-native-chat").element();
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const trigger = page.getByRole("button", { name: "Open chat list" });
+    const width = surface.scrollWidth - surface.clientWidth;
+    const swipe = (distance: number) =>
+      flushSync(() => {
+        surface.dispatchEvent(new WheelEvent("wheel", { deltaX: -distance }));
+        surface.scrollLeft = width - distance;
+        surface.dispatchEvent(new Event("scroll"));
+      });
+
+    swipe(Math.round(width * 0.6));
+    expect(surface.querySelector("[data-swipe-preview]")).not.toBeNull();
+    await act(async () => {
+      flushSync(() => (trigger.element() as HTMLButtonElement).click());
+      surface.dispatchEvent(new Event("scrollend"));
+    });
+    await expect.element(dialog).toBeVisible();
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    swipe(10);
+    expect(
+      Number(
+        getComputedStyle(surface).getPropertyValue(
+          "--chat-list-opening-progress"
+        )
+      )
+    ).toBeCloseTo(10 / width);
+    surface.dispatchEvent(new Event("scrollend"));
+    await vi.waitFor(() =>
+      expect(surface.querySelector("[data-swipe-preview]")).toBeNull()
+    );
+  });
+
+  it("opens chat history from a horizontal wheel over the transcript", async () => {
+    await setup();
+    const message = page
+      .getByText("First saved request", { exact: true })
+      .element();
+    const box = message.getBoundingClientRect();
+    const frame = window.frameElement?.getBoundingClientRect();
+    await (cdp() as CDPSession).send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: (frame?.left ?? 0) + box.left + box.width / 2,
+      y: (frame?.top ?? 0) + box.top + box.height / 2,
+      deltaX: -120,
+      deltaY: 0,
+    });
+    await expect
+      .element(page.getByRole("dialog", { name: "Chat list" }))
+      .toBeVisible();
+  });
+
+  it("tracks the horizontal scroll offset and commits dismissal on scrollend", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    await click("Open chat list");
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const overlay = dialog.element();
+    const list = page.getByRole("listbox", { name: "Chats" }).element();
+    await Promise.all(overlay.getAnimations().map((a) => a.finished));
+    const origin = list.getBoundingClientRect().left;
+    const width = overlay.scrollWidth - overlay.clientWidth;
+    expect(width).toBeCloseTo(overlay.clientWidth * 0.8, 0);
+    const move = (x: number) => {
+      overlay.scrollLeft = x;
+      overlay.dispatchEvent(new Event("scroll"));
+      expect(list.getBoundingClientRect().left).toBeCloseTo(origin - x, 0);
+    };
+    move(width);
+    move(20);
+    // Let Chromium deliver scrollend and finish restoring after the reversal.
+    await vi.waitFor(() => {
+      expect(overlay.scrollLeft).toBe(0);
+      expect(overlay.hasAttribute("data-swipe-settling")).toBe(false);
+      expect(list.getBoundingClientRect().left).toBeCloseTo(origin, 0);
+    });
+    // A fresh scroll past the threshold dismisses and returns keyboard focus.
+    overlay.scrollLeft = 100;
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Open chat list" }))
+      .toHaveFocus();
+  });
+
+  it("catches a closing chat list with a second wheel gesture", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    await click("Open chat list");
+    const dialog = page.getByRole("dialog", { name: "Chat list" }).element();
+    await Promise.all(dialog.getAnimations().map((a) => a.finished));
+    const closing = new Promise<CSSTransition>((resolve) => {
+      dialog.addEventListener(
+        "transitionrun",
+        () => {
+          const transition = dialog
+            .getAnimations()
+            .find((a) => a instanceof CSSTransition)!;
+          transition.pause();
+          transition.currentTime = 60;
+          resolve(transition);
+        },
+        { once: true }
+      );
+    });
+    dialog.scrollLeft = 100;
+    const transition = await closing;
+    const width = dialog.scrollWidth - dialog.clientWidth;
+    const displayed =
+      Number(
+        getComputedStyle(dialog).getPropertyValue("--chat-list-swipe-progress")
+      ) * width;
+    expect(displayed).toBeGreaterThan(100);
+    dialog.dispatchEvent(
+      new WheelEvent("wheel", { deltaX: -80, bubbles: true })
+    );
+    expect(dialog.scrollLeft).toBeCloseTo(displayed, 0);
+    // Chromium can deliver a scrollend for the programmatic rebase first.
+    dialog.dispatchEvent(new Event("scroll"));
+    dialog.dispatchEvent(new Event("scrollend"));
+    expect(dialog.dataset.swipeSettling).toBeUndefined();
+    // Apply the scroll offset that the reverse gesture reaches on release.
+    dialog.scrollLeft = 0;
+    await vi.waitFor(() => {
+      expect(transition.playState).toBe("idle");
+      expect(dialog.scrollLeft).toBe(0);
+      expect(dialog.dataset.swipeSettling).toBeUndefined();
+      expect(dialog.dataset.state).toBe("open");
+    });
+  });
+
+  it("dismisses with a drag from the empty edge and leaves vertical drags alone", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    await click("Open chat list");
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const overlay = dialog.element();
+    await Promise.all(
+      overlay.getAnimations().map((animation) => animation.finished)
+    );
+    const list = dialog.getByRole("listbox", { name: "Chats" });
+    const bounds = list.element().getBoundingClientRect();
+    const gutter = page.elementLocator(
+      document.elementFromPoint(bounds.right - 8, bounds.top + 60)!
+    );
+    const sourcePosition = { x: 35, y: 60 };
+
+    await act(async () =>
+      userEvent.dragAndDrop(gutter, dialog, {
+        sourcePosition,
+        targetPosition: { x: 340, y: 200 },
+      })
+    );
+    expect(overlay.getAttribute("data-state")).toBe("open");
+
+    await act(async () =>
+      userEvent.dragAndDrop(gutter, dialog, {
+        sourcePosition,
+        targetPosition: { x: 220, y: 100 },
+      })
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });
 

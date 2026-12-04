@@ -1,3 +1,309 @@
+@property --chat-list-visibility {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+@property --chat-list-swipe-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --chat-list-opening-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --chat-list-title-offset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.chatList,
+.chatListSwipeSurface {
+  --chat-list-panel-width: min(80%, 20rem);
+}
+
+.chatList {
+  --chat-list-fade-direction: to right;
+  --chat-list-slide-offset: -0.75rem;
+  --chat-list-swipe-direction: -1;
+  --chat-list-layer-opacity: clamp(
+    0,
+    var(--chat-list-visibility) * (1 - var(--chat-list-swipe-progress)),
+    1
+  );
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+
+.chatList,
+.chatListSwipeSurface[data-swipe-enabled] {
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+/* The horizontal scroll range is exactly one panel wide in either direction. */
+.chatList::after,
+.chatListSwipeSurface[data-swipe-enabled]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 100%;
+  inset-block-start: 0;
+  inline-size: var(--chat-list-panel-width);
+  block-size: 1px;
+  pointer-events: none;
+}
+
+.chatListViewport,
+.chatListSwipeSurface[data-swipe-enabled] > .chatListSwipeViewport {
+  position: sticky;
+  inset-inline-start: 0;
+  inline-size: 100%;
+}
+
+.chatListViewport {
+  block-size: 100%;
+  overflow: clip;
+}
+
+.chatList[data-swipe-preview] {
+  --chat-list-swipe-progress: calc(1 - var(--chat-list-opening-progress));
+  pointer-events: none;
+}
+
+.chatList:dir(rtl) {
+  --chat-list-fade-direction: to left;
+  --chat-list-slide-offset: 0.75rem;
+  --chat-list-swipe-direction: 1;
+}
+
+.chatListBackdrop,
+.chatListBackdrop > span,
+.chatListBackdrop::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Keep the backdrop visible longer as the foreground fades out. */
+.chatListBackdrop > span,
+.chatListBackdrop::after {
+  opacity: calc(
+    var(--chat-list-layer-opacity) * (2 - var(--chat-list-layer-opacity))
+  );
+}
+
+.chatListBackdrop > span:nth-child(1) {
+  background: color-mix(in oklab, var(--background) 5%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.chatListBackdrop > span:nth-child(2) {
+  background: color-mix(in oklab, var(--background) 16%, transparent);
+  backdrop-filter: blur(18px);
+  mask-image: linear-gradient(
+    var(--chat-list-fade-direction),
+    black 0 44%,
+    transparent 95%
+  );
+}
+
+.chatListBackdrop > span:nth-child(3) {
+  background: color-mix(in oklab, var(--background) 42%, transparent);
+  backdrop-filter: blur(36px);
+  mask-image: linear-gradient(
+    var(--chat-list-fade-direction),
+    black 0 30%,
+    transparent 74%
+  );
+}
+
+.chatListBackdrop::after {
+  content: "";
+  background: linear-gradient(var(--background) 0 2.5rem, transparent 4.5rem);
+}
+
+.chatListPanel {
+  inline-size: var(--chat-list-panel-width);
+  opacity: var(--chat-list-layer-opacity);
+  translate: calc(
+    (1 - var(--chat-list-visibility)) * var(--chat-list-slide-offset) +
+      clamp(0, var(--chat-list-swipe-progress), 1) *
+      var(--chat-list-swipe-direction) * 100%
+  );
+}
+
+.chatListRow {
+  position: relative;
+}
+
+/* cmdk removes the option when filtering. Its sibling menu follows it. */
+.chatListRow:not(:has([cmdk-item])) {
+  display: none;
+}
+
+.chatListRowMenu {
+  inset-inline-end: 0.25rem;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chatListRow:hover .chatListRowMenu,
+.chatListRowMenu:is(:focus-visible, [data-state="open"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chatListRow:is(
+    :hover,
+    :has(.chatListRowMenu:is(:focus-visible, [data-state="open"]))
+  )
+  [cmdk-item] {
+  padding-inline-end: 2rem;
+}
+
+.chatListTitle {
+  --chat-list-title-direction: -1;
+  --chat-list-title-fade-direction: to right;
+  container-type: inline-size;
+  overflow: hidden;
+}
+
+.chatListTitle:dir(rtl) {
+  --chat-list-title-direction: 1;
+  --chat-list-title-fade-direction: to left;
+}
+
+.chatListTitle > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .chatListRow:hover .chatListTitle > span {
+    --chat-list-title-travel: max(0px, 100% - 100cqi);
+    --chat-list-title-remaining: calc(
+      var(--chat-list-title-travel) - var(--chat-list-title-offset)
+    );
+    /* Slow down in three steps as the title approaches its own endpoint. */
+    --chat-list-title-start: max(
+      0px,
+      min(
+        var(--chat-list-title-travel),
+        var(--chat-list-title-offset),
+        calc(
+          var(--chat-list-title-offset) + var(--chat-list-title-remaining) *
+            0.25 - 3px
+        ),
+        calc(
+          var(--chat-list-title-offset) + var(--chat-list-title-remaining) *
+            0.5 - 4px
+        ),
+        calc(
+          var(--chat-list-title-offset) + var(--chat-list-title-remaining) *
+            0.75 - 3px
+        )
+      )
+    );
+    --chat-list-title-end: calc(var(--chat-list-title-start) + 100cqi);
+    inline-size: max-content;
+    min-inline-size: 100%;
+    translate: calc(
+      var(--chat-list-title-start) * var(--chat-list-title-direction)
+    );
+    /* Keep the fades aligned with the clip and reveal the text at either end. */
+    mask-image: linear-gradient(
+      var(--chat-list-title-fade-direction),
+      transparent var(--chat-list-title-start),
+      black
+        calc(
+          var(--chat-list-title-start) + min(8px, var(--chat-list-title-start))
+        ),
+      black
+        calc(
+          var(--chat-list-title-end) -
+            min(8px, max(0px, 100% - var(--chat-list-title-end)))
+        ),
+      transparent var(--chat-list-title-end)
+    );
+    /* Cruise at 80 px/s after the initial acceleration. */
+    animation: chat-list-title-scroll 100s linear 220ms forwards;
+  }
+}
+
+@keyframes chat-list-title-scroll {
+  from {
+    --chat-list-title-offset: 0px;
+    animation-timing-function: cubic-bezier(0.33, 0, 0.67, 0.34);
+  }
+
+  0.2% {
+    --chat-list-title-offset: 8px;
+  }
+
+  to {
+    --chat-list-title-offset: 7992px;
+  }
+}
+
+/* The dialog stays mounted through the exit animation. Its opacity stays at
+   one so each blur layer can still sample the conversation underneath. */
+@media (prefers-reduced-motion: no-preference) {
+  .chatListPanel {
+    filter: blur(calc((1 - var(--chat-list-layer-opacity)) * 12px));
+  }
+
+  .chatList[data-swipe-settling] {
+    transition: --chat-list-swipe-progress var(--chat-list-settle-duration)
+      var(--chat-list-settle-curve);
+  }
+
+  .chatListSwipeSurface[data-swipe-opening-settling] {
+    transition: --chat-list-opening-progress var(--chat-list-settle-duration)
+      var(--chat-list-settle-curve);
+  }
+
+  .chatList[data-state="open"] {
+    animation: chat-list-enter 180ms ease-out both;
+  }
+
+  .chatList[data-state="closed"] {
+    animation: chat-list-exit 160ms ease-in both;
+  }
+
+  .chatList[data-swipe-settling="dismiss"][data-state="closed"],
+  .chatList[data-swipe-preview],
+  .chatList[data-swipe-opened][data-state="open"] {
+    animation: none;
+  }
+}
+
+@keyframes chat-list-enter {
+  from {
+    --chat-list-visibility: 0;
+  }
+  to {
+    --chat-list-visibility: 1;
+  }
+}
+
+@keyframes chat-list-exit {
+  from {
+    --chat-list-visibility: 1;
+  }
+  to {
+    --chat-list-visibility: 0;
+  }
+}
+
 .contentInset {
   --chat-centering-inset: calc((100% - 48rem) / 2);
   padding-inline-start: max(1rem, var(--chat-centering-inset));

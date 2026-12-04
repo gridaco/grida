@@ -53,18 +53,22 @@ type PendingFocus = Readonly<{
 const pendingFocus = new WeakMap<WebContents, PendingFocus>();
 const chatWindows = new Map<string, BrowserWindow>();
 const openingChatWindows = new Map<string, Promise<boolean>>();
-const preparingChatWindows = new WeakSet<BrowserWindow>();
+const preparingChatWindows = new WeakMap<BrowserWindow, () => void>();
+const CHAT_WINDOW_PRESENTATION_TIMEOUT_MS = 15_000;
 
 type ChatWindowHandoff = {
   origin: BrowserWindow;
   popup: BrowserWindow;
-  presented: boolean;
   current: () => boolean;
   release: () => void;
-  confirmPresentation: () => void;
 };
 const byOrigin = new WeakMap<BrowserWindow, ChatWindowHandoff>();
 const byPopup = new WeakMap<BrowserWindow, ChatWindowHandoff>();
+
+export function hasNativeChatWindowHandoff(window: BrowserWindow): boolean {
+  const { poppedOut, canReturn } = windowState(window);
+  return poppedOut || canReturn || preparingChatWindows.has(window);
+}
 
 function workspaceFor(raw: string): string | undefined {
   const url = URL.parse(raw);
@@ -211,7 +215,7 @@ function requestWindow(event: IpcMainInvokeEvent) {
 function windowState(window: BrowserWindow): NativeChatWindowState {
   const handoff = byOrigin.get(window);
   return {
-    poppedOut: handoff?.presented === true && handoff.current(),
+    poppedOut: handoff?.current() === true,
     canReturn: byPopup.get(window)?.current() === true,
   };
 }
@@ -237,7 +241,7 @@ export function readNativeChatWindowState(event: IpcMainInvokeEvent) {
 
 export function confirmNativeChatWindowPresentation(event: IpcMainInvokeEvent) {
   const popup = requestWindow(event);
-  if (popup) byPopup.get(popup)?.confirmPresentation();
+  if (popup) preparingChatWindows.get(popup)?.();
 }
 
 export function returnNativeChatToMainWindow(event: IpcMainInvokeEvent): void {
@@ -274,9 +278,9 @@ export async function openNativeChatWindow(
       !!url && workspaceFor(raw) === workspaceId && !isNativeChatWindowUrl(url)
     );
   };
-  let openingSourceIsCurrent = true;
+  const source = new AbortController();
   const current = () =>
-    openingSourceIsCurrent &&
+    !source.signal.aborted &&
     navigation.can_open() &&
     !origin.isDestroyed() &&
     navigation.admits(origin) &&
@@ -285,7 +289,7 @@ export async function openNativeChatWindow(
   if (!current()) return false;
   const stopWatchingOpening = ipc_sender.watchNavigation(
     sender,
-    () => (openingSourceIsCurrent = false),
+    () => source.abort(),
     sameScope
   );
 
@@ -317,25 +321,47 @@ export async function openNativeChatWindow(
             ...target,
           });
       if (!reused) {
-        // Prepare a replacement without navigating the live Chat window.
-        preparingChatWindows.add(popup);
+        const contents = popup.webContents;
+        const ready = Promise.withResolvers<boolean>();
+        const cancel = () => ready.resolve(false);
+        const valid = () =>
+          current() &&
+          attachmentCurrent() &&
+          !popup.isDestroyed() &&
+          navigation.admits(popup) &&
+          presentsChatWindow(popup, workspaceId);
+        const confirm = () => {
+          if (!valid()) return cancel();
+          if (
+            !navigation.chatPresentation ||
+            navigation.chatPresentation(contents, intent.session) === true
+          )
+            ready.resolve(true);
+        };
+        // Keep the old window alive until the new renderer presents the chat.
+        preparingChatWindows.set(popup, confirm);
+        const timeout = setTimeout(cancel, CHAT_WINDOW_PRESENTATION_TIMEOUT_MS);
+        source.signal.addEventListener("abort", cancel, { once: true });
+        popup.once("closed", cancel);
+        contents.once("render-process-gone", cancel);
         try {
           if (!navigation.register(popup)) return false;
-          await popup.loadURL(
-            `${BUNDLED_RENDERER_BASE_URL}${workspaceWindowPath(target)}`
-          );
-          if (
-            !current() ||
-            !attachmentCurrent() ||
-            popup.isDestroyed() ||
-            !navigation.admits(popup) ||
-            !presentsChatWindow(popup, workspaceId)
-          )
-            return false;
+          void popup
+            .loadURL(
+              `${BUNDLED_RENDERER_BASE_URL}${workspaceWindowPath(target)}`
+            )
+            .then(confirm)
+            .catch(cancel);
+          if (!(await ready.promise) || !valid()) return false;
           chatWindows.set(workspaceId, popup);
         } catch {
           return false;
         } finally {
+          clearTimeout(timeout);
+          source.signal.removeEventListener("abort", cancel);
+          popup.off("closed", cancel);
+          if (!contents.isDestroyed())
+            contents.off("render-process-gone", cancel);
           preparingChatWindows.delete(popup);
           if (chatWindows.get(workspaceId) !== popup && !popup.isDestroyed())
             popup.destroy();
@@ -364,7 +390,7 @@ export async function openNativeChatWindow(
           contents.off("did-start-navigation", popupNavigating);
           if (byOrigin.get(origin) === handoff) byOrigin.delete(origin);
           if (byPopup.get(popup) === handoff) byPopup.delete(popup);
-          if (handoff.presented && current()) publishWindowState(origin);
+          if (current()) publishWindowState(origin);
           if (!popup.isDestroyed() && navigation.admits(popup))
             publishWindowState(popup);
         };
@@ -394,31 +420,12 @@ export async function openNativeChatWindow(
           popup,
           current,
           release,
-          presented: false,
-          confirmPresentation: () => {
-            if (
-              handoff.presented ||
-              !current() ||
-              !attachmentCurrent() ||
-              popup.isDestroyed() ||
-              !navigation.admits(popup) ||
-              !presentsChatWindow(popup, workspaceId)
-            )
-              return;
-            if (
-              navigation.chatPresentation &&
-              navigation.chatPresentation(contents, intent.session) !== true
-            )
-              return;
-            handoff.presented = true;
-            publishWindowState(origin);
-          },
         };
         byOrigin.set(origin, handoff);
         byPopup.set(popup, handoff);
         contents.once("render-process-gone", release);
         contents.on("did-start-navigation", popupNavigating);
-        handoff.confirmPresentation();
+        publishWindowState(origin);
       }
       publishWindowState(popup);
       app.focus({ steal: true });

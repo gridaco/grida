@@ -1109,7 +1109,8 @@ function NativeChatPane({
   return (
     <ComposerDropArea
       data-testid={testId}
-      className="relative flex min-h-0 flex-1 flex-col"
+      data-chat-list-swipe-surface=""
+      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
       onTransfer={transferAttachment}
     >
       <AgentPermissionConfirmation
@@ -1126,7 +1127,7 @@ function NativeChatPane({
       <div
         ref={conversationPane}
         inert={activityOpen}
-        className="flex min-h-0 flex-1 flex-col"
+        className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
       >
         <div className="min-w-0 shrink-0">{header(state)}</div>
         {(state.profileError ||

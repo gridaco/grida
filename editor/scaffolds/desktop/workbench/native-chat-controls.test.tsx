@@ -41,6 +41,24 @@ const slider = vi.hoisted(() => ({
 const popover = vi.hoisted(() => ({
   change: undefined as ((open: boolean) => void) | undefined,
 }));
+const dialog = vi.hoisted(() => ({
+  change: undefined as ((open: boolean) => void) | undefined,
+}));
+
+vi.mock("radix-ui", async (importOriginal) => {
+  const radix = await importOriginal<typeof import("radix-ui")>();
+  return {
+    ...radix,
+    Dialog: {
+      ...radix.Dialog,
+      Root: (props: ComponentProps<typeof radix.Dialog.Root>) => {
+        if (props.modal === false) dialog.change = props.onOpenChange;
+        return <radix.Dialog.Root {...props} />;
+      },
+      Content: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    },
+  };
+});
 
 vi.mock("@app/ui/components/popover", () => {
   const Container = ({ children }: { children?: ReactNode }) => <>{children}</>;
@@ -77,6 +95,7 @@ beforeEach(() => {
   commands.clear();
   slider.change = undefined;
   popover.change = undefined;
+  dialog.change = undefined;
 });
 
 it("refreshes the active chat picker so chats restored in Settings appear", () => {
@@ -85,7 +104,7 @@ it("refreshes the active chat picker so chats restored in Settings appear", () =
   const html = renderToStaticMarkup(
     <NativeChatHeader controller={controller} state={controller.read()} />
   );
-  popover.change!(true);
+  dialog.change!(true);
   expect(refresh).toHaveBeenCalledExactlyOnceWith(null, false);
   expect(html).not.toContain("Archived chats");
   expect(html).not.toContain("Lifecycle checks");
@@ -171,7 +190,8 @@ describe("chat options availability", () => {
         />
       );
       expect(html).not.toContain('aria-label="Chat options"');
-      expect(html).toContain('aria-label="New chat"');
+      expect(html).not.toContain('aria-label="New chat"');
+      expect(html).toContain("New chat</button>");
       expect(html).toContain('aria-label="Open chat list"');
     }
   );

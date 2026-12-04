@@ -754,6 +754,7 @@ function setup(
   const first = windowAt();
   const second = windowAt();
   const scopes = new Map<WebContents, ActiveNativeChat>();
+  const routes = new Map<string, ActiveNativeChat>();
   const listeners = new Map<
     string,
     Set<(update: NativeChatStreamUpdate) => void>
@@ -964,13 +965,15 @@ function setup(
     second,
     chat,
     scopes,
+    routes,
     listeners,
     advance: () => {
       position += 1;
     },
     ipc: new NativeChatIpc(
       ORIGIN,
-      (sender) => scopes.get(sender) ?? null,
+      (sender, _workspace, profileId) =>
+        (profileId && routes.get(profileId)) || scopes.get(sender) || null,
       undefined,
       confirmDeletion,
       selectArtifactDestination,
@@ -5160,42 +5163,63 @@ describe("saved selection IPC", () => {
     } as unknown as NativeChatSelections;
   }
 
-  it("derives a chat window's connection from the saved attachment selection", async () => {
-    const selections = owner(
-      vi.fn<NativeChatSelections["read"]>(async (_, sessionId) =>
-        state(sessionId!)
-      )
-    );
-    const { first, chat, scopes, ipc } = setup(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      selections
-    );
-    const active = "b".repeat(64);
-    scopes.set(first.sender, {
-      workspaceId: WORKSPACE,
-      chat,
-      profileId: active,
-    });
-    const saved = await ipc.load(first.event, "saved-chat");
-    const open = vi.fn<
-      (workspaceId: string, target: NativeChatWindowTarget) => boolean
-    >(() => true);
-    await ipc.openWindow(first.event, open, saved.attachmentId);
-    expect(open).toHaveBeenCalledExactlyOnceWith(
-      WORKSPACE,
-      { session: { id: saved.sessionId }, profileId: profile },
-      expect.any(Function)
-    );
-    expect(selections.read).toHaveBeenCalledExactlyOnceWith(
-      WORKSPACE,
-      saved.sessionId,
-      undefined,
-      expect.any(Function)
-    );
-  });
+  it.each([true, false])(
+    "loads the chat window's saved selection on its target connection (already running: %s)",
+    async (running) => {
+      const selections = owner(
+        vi.fn<NativeChatSelections["read"]>(async (_, sessionId) =>
+          state(sessionId!)
+        )
+      );
+      const select = vi.fn<NativeChatProfileOwner["select"]>();
+      const { first, chat, scopes, routes, ipc } = setup(
+        undefined,
+        undefined,
+        undefined,
+        { list: vi.fn<NativeChatProfileOwner["list"]>(), select },
+        selections
+      );
+      const active = "b".repeat(64);
+      scopes.set(first.sender, {
+        workspaceId: WORKSPACE,
+        chat,
+        profileId: active,
+      });
+      const saved = await ipc.load(first.event, "saved-chat");
+      const target = { id: saved.sessionId };
+      const load = vi
+        .fn<ActiveNativeChat["chat"]["load"]>()
+        .mockResolvedValue(target);
+      const targetRoute = {
+        workspaceId: WORKSPACE,
+        chat: { ...chat, load },
+        profileId: profile,
+      };
+      if (running) routes.set(profile, targetRoute);
+      select.mockImplementation(async (_, __, check) => {
+        check();
+        routes.set(profile, targetRoute);
+      });
+      const open = vi.fn<
+        (workspaceId: string, target: NativeChatWindowTarget) => boolean
+      >(() => true);
+      await ipc.openWindow(first.event, open, saved.attachmentId);
+      expect(select).toHaveBeenCalledTimes(running ? 0 : 1);
+      expect(load).toHaveBeenCalledExactlyOnceWith(saved.sessionId);
+      expect(open.mock.calls[0]?.[1].session).toBe(target);
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        WORKSPACE,
+        { session: { id: saved.sessionId }, profileId: profile },
+        expect.any(Function)
+      );
+      expect(selections.read).toHaveBeenCalledExactlyOnceWith(
+        WORKSPACE,
+        saved.sessionId,
+        undefined,
+        expect.any(Function)
+      );
+    }
+  );
 
   it("withdraws a chat window launch when the originating frame navigates during selection lookup", async () => {
     const read = vi.fn<NativeChatSelections["read"]>();

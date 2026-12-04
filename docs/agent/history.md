@@ -21,10 +21,11 @@ explicitly; Grida does not borrow a different chat's current composer choice.
 ## Reopen or organize a chat
 
 Open the chat list at the top left of the chat pane. It shows every chat in
-this workspace, whichever model it used; type to search, or choose **Older
-chats** to see more. Choose **New chat** (+) in the pane's header to open a
-blank draft; the chat is created when you send its first message. Each chat
-keeps its own draft when you switch, even while a send is being confirmed.
+this workspace, whichever model it used. Select **Search chats** to open the
+search palette, or choose **Older chats** to browse more. Choose **New chat**
+at the top of the list to open a blank draft. The chat is created when you
+send its first message. Each chat keeps its own draft when you switch, even
+while a send is being confirmed.
 Desktop also restores each chat's open tabs and their order. Unsaved document
 edits stay in the workspace window when you switch chats. Browser tabs reopen
 at their saved addresses, and a site can ask you to stay before leaving.
@@ -104,6 +105,9 @@ after you confirm.
 
 ## Open a chat in its own window
 
+Pop-out and Return are available in recent native Desktop builds. Update
+Desktop if these controls are missing.
+
 Open a saved chat and select **Pop out chat** in its header or in **Chat
 options**. The chat opens in a separate window. Once that window connects to
 the chat, the main workspace content fills the space freed by the sidebar.
@@ -111,7 +115,8 @@ the chat, the main workspace content fills the space freed by the sidebar.
 Select **Return to main window** in the chat window to bring the sidebar back
 and focus the original window. Closing the chat window also restores the
 sidebar with its selected chat and draft. Each window keeps its own unsent
-draft. Temporary side chats that are open in the workbench stay there.
+draft. Temporary side chats that are open in the workbench stay there. To
+open a workspace file mentioned in a reply, use the link in the docked chat.
 
 ## Reopen chats after an update
 

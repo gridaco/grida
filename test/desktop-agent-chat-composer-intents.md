@@ -36,8 +36,17 @@ of disappearing.
 ## Steps
 
 1. Open a native workspace chat and select a configured model. Wait for the
-   connection to finish starting. Check that the header contains the chat list,
-   title, new-chat button, and options menu, with the model in the composer.
+   connection to finish starting. Check that the header contains the chat list
+   button, title, and options menu, with the model in the composer. Open the
+   chat list and check for **New chat** above the divider and saved chats.
+   Dismiss it, then swipe right over the chat pane on a Mac trackpad. The
+   list follows the swipe. Reverse before lifting to return it to the edge,
+   then swipe farther and lift to open it. Swipe left until it is offscreen.
+   Hold there, then reverse with fingers still down. The list follows immediately.
+   Swipe again and lift while the list is still partly visible. As it slides closed, start
+   a second swipe in the opposite direction. The list follows from its visible
+   position. When only a sliver is visible, pull it back a few pixels at a
+   comfortable speed and release. The list slides the rest of the way open.
    Click empty space beside the composer toolbar. The caret appears in the
    draft. Clicking a toolbar button still operates its own control.
 2. Type `Keep this draft /plan` and press Enter on the slash-menu item. The

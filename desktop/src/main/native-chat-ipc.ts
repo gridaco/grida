@@ -2143,19 +2143,69 @@ export class NativeChatIpc {
       check
     );
     check();
-    const profileId = saved?.selection
-      ? saved.selection.profileId
-      : owner.active.profileId !== undefined
+    const sourceProfileId =
+      owner.active.profileId !== undefined
         ? owner.active.profileId
         : this.profile(owner.sender, owner.frame, workspaceId)?.id;
+    const profileId = saved?.selection
+      ? saved.selection.profileId
+      : sourceProfileId;
+    const resolveRoute = () => {
+      const active = this.resolve(
+        owner.sender,
+        workspaceId,
+        profileId ?? undefined
+      );
+      if (
+        active?.workspaceId === workspaceId &&
+        (active.chat.acceptsInputRoutes ||
+          (active.profileId ?? null) === (profileId ?? null))
+      )
+        return active;
+    };
+    let targetRoute = owner.active;
+    if ((profileId ?? null) !== (sourceProfileId ?? null)) {
+      let resolved = resolveRoute();
+      if (!resolved) {
+        const profiles = this.profilesOwner;
+        if (!profiles) throw new Error("native_chat_window_unavailable");
+        await this.workspaceOpenings.run(workspaceId, async () => {
+          check();
+          if (resolveRoute()) return;
+          await profiles.select(
+            workspaceId,
+            profileId ? { kind: "saved", id: profileId } : { kind: "default" },
+            check
+          );
+        });
+        check();
+        resolved = resolveRoute();
+      }
+      if (!resolved) throw new Error("native_chat_window_unavailable");
+      targetRoute = resolved;
+    }
+    const target =
+      targetRoute.chat === chat
+        ? session
+        : await targetRoute.chat.load(session.id);
+    const targetCurrent = () =>
+      (targetRoute === owner.active ||
+        sameActive(targetRoute, resolveRoute() ?? null)) &&
+      !this.deleting.has(target) &&
+      targetRoute.chat.ownsSession?.(target) !== false;
+    check();
+    if (!targetCurrent()) throw new Error("native_chat_window_unavailable");
     if (
       !(await open(
         workspaceId,
-        { session, ...(profileId && { profileId }) },
+        { session: target, ...(profileId && { profileId }) },
         () => {
           try {
             check();
-            return !wasPresented || attachment.presented === true;
+            return (
+              targetCurrent() &&
+              (!wasPresented || attachment.presented === true)
+            );
           } catch {
             return false;
           }
