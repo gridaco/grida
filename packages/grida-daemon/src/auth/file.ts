@@ -10,16 +10,17 @@
  * Windows retains the previous native writer queue; shared BYOK is unsupported.
  */
 
-import fs from "node:fs/promises";
-import { constants, type Stats } from "node:fs";
+import { default as fs } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { CredentialLock } from "@grida/auth/node";
 import type { ProviderCredentialStore } from "@grida/auth/providers";
-import path from "node:path";
+import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { atomicWrite } from "../storage/atomic-write";
+import { openReadonly } from "../storage/open-readonly";
 
 export type OAuthEntry = {
   type: "oauth";
@@ -215,10 +216,7 @@ export class AuthStore {
       const stat = await fs.lstat(this.file_path);
       this.checkFile(stat);
       await this.checkAcl(this.file_path);
-      handle = await fs.open(
-        this.file_path,
-        constants.O_RDONLY | constants.O_NOFOLLOW
-      );
+      handle = await openReadonly(this.file_path);
       const opened = await handle.stat();
       this.checkFile(opened);
       if (
@@ -305,7 +303,7 @@ export class AuthStore {
 
   private async syncDirectory(): Promise<void> {
     if (this.platform === "win32") return;
-    const handle = await fs.open(this.userDataPath, constants.O_RDONLY);
+    const handle = await openReadonly(this.userDataPath, { nofollow: false });
     try {
       await handle.sync();
     } finally {

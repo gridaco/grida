@@ -173,10 +173,11 @@ class Loopback {
       // Claim once, but do not expose a terminal callback while its HTTP reply
       // is still buffered. In particular, denial immediately closes the native
       // ceremony and would otherwise abort the browser's callback navigation.
+      let completing = false;
       const complete = () => {
+        if (completing) return;
+        completing = true;
         clearTimeout(this.timer);
-        response.removeListener("finish", complete);
-        response.removeListener("close", complete);
         if (!this.settled) {
           this.settled = true;
           this.resolve(callback);
@@ -219,7 +220,6 @@ class Loopback {
         {
           host: "127.0.0.1",
           port: Number(new URL(this.redirectUri).port),
-          exclusive: true,
         },
         () => {
           this.server.removeListener("error", onError);

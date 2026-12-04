@@ -96,16 +96,17 @@ export async function body<S extends Schema>(
 ): Promise<{ ok: true; data: Inferred<S> } | { ok: false; res: Response }> {
   let raw: Record<string, unknown> = {};
   try {
-    const parsed = await c.req.json();
+    const parsed = JSON.parse(await c.req.raw.text());
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       raw = parsed as Record<string, unknown>;
     }
   } catch {
     // raw stays {}
   }
+  const validators: Schema = schema;
   const data: Record<string, unknown> = {};
-  for (const key of Object.keys(schema)) {
-    const result = schema[key](raw[key]);
+  for (const key of Object.keys(validators)) {
+    const result = validators[key](raw[key]);
     if (!result.ok) {
       return {
         ok: false,

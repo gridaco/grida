@@ -6,16 +6,13 @@
  * text/binary policy, and atomic writes inside those roots.
  */
 
-import fs from "node:fs/promises";
-import {
-  constants as fsConstants,
-  type Dirent,
-  type ReadStream as NodeReadStream,
-} from "node:fs";
-import path from "node:path";
+import { default as fs } from "node:fs/promises";
+import type { Dirent, ReadStream as NodeReadStream } from "node:fs";
+import * as path from "node:path";
 import { SvgDocumentRead } from "../files/svg-document";
 import type { WorkspaceReadSvgDocumentResult } from "../protocol/resources";
 import { atomicWrite } from "../storage/atomic-write";
+import { openReadonly } from "../storage/open-readonly";
 
 // ─────────────────────────── workspace fs ───────────────────────────
 /**
@@ -43,6 +40,46 @@ import { atomicWrite } from "../storage/atomic-write";
  * relative path that's safe to read is also safe to spawn into.
  */
 
+type WorkspaceFsScope = { id: string; root: string };
+
+type WorkspaceFsErrorCode =
+  | "workspace-not-found"
+  | "path-not-relative"
+  | "path-contains-null"
+  | "path-escapes-workspace"
+  | "not-a-directory"
+  | "not-a-file"
+  | "not-an-svg-document"
+  | "file-too-large"
+  | "file-not-utf8"
+  | "modified-since";
+
+type WorkspaceFsErrorDetail = {
+  code: WorkspaceFsErrorCode;
+  workspace_id?: string;
+  rel_path?: string;
+  size?: number;
+  mtime?: number;
+};
+
+class WorkspaceFsException extends Error {
+  readonly detail: WorkspaceFsErrorDetail;
+
+  constructor(detail: WorkspaceFsErrorDetail) {
+    super(detail.code);
+    this.name = "WorkspaceFsException";
+    this.detail = detail;
+  }
+}
+
+type WorkspaceFsEntry = {
+  /** basename of the entry. */
+  name: string;
+  /** Relative path from workspace root, posix-style separators. */
+  rel_path: string;
+  kind: "file" | "directory" | "symlink" | "other";
+};
+
 export namespace workspaceFs {
   /** Default cap for text reads and whole-file bytes without a separate budget. */
   export const MAX_FILE_BYTES = 1_048_576; // 1 MiB
@@ -57,33 +94,9 @@ export namespace workspaceFs {
    * instead of each defining it separately (the bug this generalization fixes:
    * scratch was reachable by the shell but invisible to read_file/view_image).
    */
-  export type Scope = { id: string; root: string };
-
-  export type ErrorCode =
-    | "workspace-not-found"
-    | "path-not-relative"
-    | "path-contains-null"
-    | "path-escapes-workspace"
-    | "not-a-directory"
-    | "not-a-file"
-    | "not-an-svg-document"
-    | "file-too-large"
-    | "file-not-utf8"
-    | "modified-since";
-
-  export type ErrorDetail = {
-    code: ErrorCode;
-    workspace_id?: string;
-    rel_path?: string;
-    size?: number;
-    /**
-     * Current on-disk mtime, set on `modified-since` so the client can
-     * reconcile (reload / overwrite-with-this-as-the-new-baseline)
-     * without a second round trip. Omitted when the expected file is
-     * gone on disk (deleted out from under the caller).
-     */
-    mtime?: number;
-  };
+  export type Scope = WorkspaceFsScope;
+  export type ErrorCode = WorkspaceFsErrorCode;
+  export type ErrorDetail = WorkspaceFsErrorDetail;
 
   /**
    * Thrown by {@link readDir}, {@link readFile}, {@link writeFile}, etc.
@@ -96,20 +109,10 @@ export namespace workspaceFs {
    * (escape attempts, oversized files, non-text content), not for raw
    * OS errors.
    */
-  export class Exception extends Error {
-    constructor(public readonly detail: ErrorDetail) {
-      super(detail.code);
-      this.name = "WorkspaceFsException";
-    }
-  }
+  export const Exception = WorkspaceFsException;
+  export type Exception = WorkspaceFsException;
 
-  export type Entry = {
-    /** basename of the entry. */
-    name: string;
-    /** Relative path from workspace root, posix-style separators. */
-    rel_path: string;
-    kind: "file" | "directory" | "symlink" | "other";
-  };
+  export type Entry = WorkspaceFsEntry;
 
   /**
    * Lists immediate children of `relPath` inside `workspace`. Empty
@@ -163,7 +166,10 @@ export namespace workspaceFs {
     entries.sort((a, b) => {
       if (a.kind === "directory" && b.kind !== "directory") return -1;
       if (b.kind === "directory" && a.kind !== "directory") return 1;
-      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      const left = a.name.toLowerCase();
+      const right = b.name.toLowerCase();
+      if (left === right) return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+      return left < right ? -1 : 1;
     });
     return entries;
   }
@@ -425,10 +431,7 @@ export namespace workspaceFs {
     // O_NOFOLLOW (0 where unsupported, e.g. Windows) → a final-component symlink
     // swapped in after `resolveInside` fails the open with ELOOP instead of
     // following out of the workspace.
-    const handle = await fs.open(
-      abs,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
-    );
+    const handle = await openReadonly(abs);
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) {

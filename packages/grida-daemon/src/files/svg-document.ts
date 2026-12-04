@@ -1,7 +1,6 @@
 // GRIDA-SEC-004 — fixed source-byte allowance for already admitted SVG documents.
-import { constants } from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
+import * as path from "node:path";
+import { openReadonly } from "../storage/open-readonly";
 
 /** Source-byte admission for SVG documents, including embedded images. */
 export namespace SvgDocumentRead {
@@ -35,10 +34,7 @@ export namespace SvgDocumentRead {
   export async function read(
     filename: string
   ): Promise<{ bytes: Buffer; mtime: number }> {
-    const handle = await fs.open(
-      filename,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK
-    );
+    const handle = await openReadonly(filename, { nonblocking: true });
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new NotFile("The SVG document is not a file.");

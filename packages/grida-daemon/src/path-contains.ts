@@ -1,4 +1,4 @@
-import path from "node:path";
+import * as path from "node:path";
 
 /**
  * `path.sep`-terminated prefix containment: is `candidate` `root` itself or a

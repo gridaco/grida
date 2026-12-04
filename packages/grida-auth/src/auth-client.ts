@@ -1,5 +1,13 @@
 /** GRIDA-SEC-010 — native OAuth lifecycle and host-owned credential custody. */
 // GRIDA-SEC-006 / GRIDA-GG: token — one-shot scoped grant to a trusted memory sink.
+/** Authentication operation failure. */
+class AuthClientFailure extends Error {
+  constructor(readonly code: AuthClient.FailureCode) {
+    super(`Grida authentication failed (${code})`);
+    this.name = "AuthFailure";
+  }
+}
+
 export class AuthClient {
   readonly config: Readonly<AuthClient.Config>;
   private generation = 0;
@@ -962,12 +970,8 @@ export namespace AuthClient {
     | "session_binding_mismatch"
     | "session_changed"
     | "session_busy";
-  export class Failure extends Error {
-    constructor(readonly code: FailureCode) {
-      super(`Grida authentication failed (${code})`);
-      this.name = "AuthFailure";
-    }
-  }
+  export const Failure = AuthClientFailure;
+  export type Failure = AuthClientFailure;
 }
 
 function positiveInteger(value: unknown): value is number {

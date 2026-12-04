@@ -57,10 +57,12 @@
   },
   "scripts": {
     "build": "tsdown",
+    "build:native": "scriptc build src/native-probe.ts --out dist/native-probe",
     "dev": "tsdown --watch",
     "prepack": "tsdown",
     "test": "vitest run",
     "test:browser": "vitest run --config vitest.browser.config.ts",
+    "test:native": "pnpm build:native && ./dist/native-probe --one-shot",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
   },
@@ -72,6 +74,7 @@
   "devDependencies": {
     "@vitest/browser-playwright": "4.0.18",
     "playwright": "^1.58.2",
+    "scriptc": "0.4.17",
     "tsdown": "^0.22.1",
     "typescript": "^6",
     "vitest": "^4"

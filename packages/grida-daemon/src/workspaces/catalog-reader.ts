@@ -1,9 +1,9 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — read-only scope lookup for a Main-owned catalog.
-import crypto from "node:crypto";
-import { constants } from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { default as crypto } from "node:crypto";
+import { default as fs } from "node:fs/promises";
+import * as path from "node:path";
 import { ProtectedRoots } from "../protected-roots";
+import { openReadonly } from "../storage/open-readonly";
 import type { Workspace } from "../workspaces";
 import {
   directoryIdentity,
@@ -40,7 +40,7 @@ export class WorkspaceCatalogReader {
     if (!bound || this.denials.overlaps(bound.workspace.root)) return null;
     const { root } = bound.workspace;
     try {
-      const stat = await fs.lstat(root, { bigint: true });
+      const stat = await fs.lstat(root);
       return stat.isDirectory() &&
         sameDirectoryIdentity(bound.identity, directoryIdentity(stat)) &&
         (await fs.realpath(root)) === root
@@ -66,15 +66,15 @@ export class WorkspaceCatalogReader {
         (await fs.realpath(this.directory)) !== this.directory
       )
         throw invalid();
-      const file = await fs
-        .open(
-          path.join(this.directory, "workspaces.json"),
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-        )
-        .catch((error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return null;
-          throw error;
-        });
+      const file = await openReadonly(
+        path.join(this.directory, "workspaces.json"),
+        {
+          nonblocking: true,
+        }
+      ).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
       if (!file) return [];
       try {
         const stat = await file.stat();

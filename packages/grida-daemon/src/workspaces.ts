@@ -26,9 +26,9 @@
  * path is the file-name in this surface. Hiding it would break
  * "Recent Workspaces" UX.
  */
-import crypto from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { default as crypto } from "node:crypto";
+import { default as fs } from "node:fs/promises";
+import * as path from "node:path";
 import { atomicWrite } from "./storage/atomic-write";
 import { ProtectedRoots } from "./protected-roots";
 import { containsPath } from "./path-contains";
@@ -149,7 +149,7 @@ export class WorkspaceRegistry {
   ): Promise<Workspace> {
     const real = await fs.realpath(rootPath);
     this.assertAllowed(real);
-    const stat = await fs.lstat(real, { bigint: true });
+    const stat = await fs.lstat(real);
     if (!stat.isDirectory()) {
       throw new Error(`workspace path is not a directory: ${rootPath}`);
     }
@@ -313,7 +313,7 @@ export class WorkspaceRegistry {
           await this.ensureLoaded();
           const previous = this.entries.find((e) => e.root === realRoot);
           if (previous) {
-            const stat = await fs.lstat(realRoot, { bigint: true });
+            const stat = await fs.lstat(realRoot);
             if (
               !stat.isDirectory() ||
               !previous.directory_identity ||

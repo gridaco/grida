@@ -26,18 +26,23 @@ import type {
 } from "./protocol/resources";
 
 function base64(value: string): string {
-  const g = globalThis as unknown as {
-    btoa?: (input: string) => string;
-    Buffer?: {
-      from(
-        input: string,
-        encoding: string
-      ): { toString: (encoding: string) => string };
-    };
-  };
-  if (typeof g.btoa === "function") return g.btoa(value);
-  if (g.Buffer) return g.Buffer.from(value, "utf8").toString("base64");
-  throw new Error("[grida] no base64 encoder available");
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = new TextEncoder().encode(value);
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 3) {
+    const first = bytes[index];
+    const second = bytes[index + 1];
+    const third = bytes[index + 2];
+    out += alphabet[first >> 2];
+    out += alphabet[((first & 3) << 4) | ((second ?? 0) >> 4)];
+    out +=
+      second === undefined
+        ? "="
+        : alphabet[((second & 15) << 2) | ((third ?? 0) >> 6)];
+    out += third === undefined ? "=" : alphabet[third & 63];
+  }
+  return out;
 }
 
 export namespace DaemonTransport {
