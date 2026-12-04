@@ -1,3 +1,5 @@
+import { bindPlaybackFocusRing } from "./playback-focus-ring.mjs";
+
 const textInputTypes = new Set([
   "text",
   "search",
@@ -9,7 +11,7 @@ const textInputTypes = new Set([
 ]);
 
 const keyboardSurfaces =
-  "select, [role='combobox'][aria-expanded='true'], [role='menu'], [role='listbox'], " +
+  "select, [role='combobox'][aria-expanded='true'], [role='menu'], [role='listbox'][data-state='open'], " +
   "[role='dialog'], [role='alertdialog'], dialog[open], [data-slot='popover-content'][data-state='open']";
 
 function usesSpace(view, event) {
@@ -30,6 +32,9 @@ function usesSpace(view, event) {
 }
 
 export function bindVideoPlaybackShortcut(view, { canToggle, toggle, signal }) {
+  const focusRing = bindPlaybackFocusRing(view, signal, (event) =>
+    usesSpace(view, event)
+  );
   let spaceHeld = false;
   const consume = (event) => {
     event.preventDefault();
@@ -40,7 +45,10 @@ export function bindVideoPlaybackShortcut(view, { canToggle, toggle, signal }) {
   view.addEventListener(
     "keydown",
     (event) => {
-      if (event.code !== "Space") return;
+      if (event.code !== "Space") {
+        focusRing.clear();
+        return;
+      }
       if (spaceHeld) {
         consume(event);
         return;
@@ -55,11 +63,14 @@ export function bindVideoPlaybackShortcut(view, { canToggle, toggle, signal }) {
         event.shiftKey ||
         !canToggle() ||
         usesSpace(view, event)
-      )
+      ) {
+        focusRing.clear();
         return;
+      }
 
       spaceHeld = true;
       consume(event);
+      focusRing.hide();
       toggle();
     },
     options

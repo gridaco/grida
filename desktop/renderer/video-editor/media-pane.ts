@@ -150,7 +150,6 @@ export function mountVideoMediaPane(
   function select(tile: Tile) {
     selected = tile.item.source;
     showSelection();
-    tile.button.focus({ preventScroll: true });
   }
 
   function showTime(tile: Tile, picture?: Picture) {
@@ -270,7 +269,7 @@ export function mountVideoMediaPane(
     const { signal } = tileLifetime;
     const button = element(
       "button",
-      "min-w-0 cursor-grab touch-none rounded-md p-0.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing aria-selected:bg-muted aria-selected:ring-1 aria-selected:ring-primary"
+      "min-w-0 cursor-grab touch-none select-none rounded-md p-0.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing aria-selected:bg-muted"
     );
     button.type = "button";
     button.setAttribute("role", "option");
@@ -328,7 +327,6 @@ export function mountVideoMediaPane(
       "pointerdown",
       (event) => {
         if (event.button !== 0 || !event.isPrimary || drag) return;
-        event.preventDefault();
         clearSkim();
         button.setPointerCapture(event.pointerId);
         drag = {
@@ -516,8 +514,10 @@ export function mountVideoMediaPane(
       if (destination === undefined) return;
       event.preventDefault();
       event.stopPropagation();
-      select(options[destination]);
-      options[destination].button.scrollIntoView({ block: "nearest" });
+      const tile = options[destination];
+      select(tile);
+      tile.button.focus({ preventScroll: true });
+      tile.button.scrollIntoView({ block: "nearest" });
     },
     { signal }
   );

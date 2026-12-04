@@ -1,5 +1,15 @@
 @reference "../app.css";
 
+/* The clicked control can sit in Chat, outside the editor scope. */
+@media (forced-colors: none) {
+  :root [data-hide-playback-focus-ring]:focus {
+    outline-color: transparent;
+    --tw-ring-color: transparent;
+    --tw-ring-offset-color: transparent;
+    --tw-inset-ring-color: transparent;
+  }
+}
+
 @scope (#video-editor) {
   :scope {
     --app-accent: var(--primary);
