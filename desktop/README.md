@@ -537,9 +537,12 @@ just desktop
 ```
 
 `just desktop` starts local services as needed and compiles the renderer.
-Restart the command to pick up renderer changes. The Next.js dev server
-supplies sign-in, Account, and hosted APIs. Turbo reuses cached dependency
-builds when their sources have not changed.
+Use `just desktop hot` to rebuild the Desktop renderer on save and reload
+eligible Desktop windows after a successful build. A reload resets view state
+such as the active menu or focused control. Windows reporting unsaved file edits
+or holding an active Chat pop-out or browser tab reload when the window is ready.
+The Next.js dev server supplies sign-in, Account, and hosted APIs. Turbo
+reuses cached dependency builds when their sources have not changed.
 
 Import renderer artwork, cursors, and icons from source so Vite emits them
 with the code that uses them. Package verification checks the Vite manifest

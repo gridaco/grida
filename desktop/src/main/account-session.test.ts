@@ -108,6 +108,7 @@ describe("DesktopAccountSession.status", () => {
           redirect: "manual",
           referrerPolicy: "no-referrer",
           headers: { accept: "application/json" },
+          signal: expect.any(AbortSignal),
         }),
       },
     ]);

@@ -8,11 +8,35 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 editor_url="http://localhost:3000"
+editor_account_url="$editor_url/desktop/auth/me"
+editor_start_timeout=300
 log_dir="${TMPDIR:-/tmp}/grida-desktop-local"
 mkdir -p "$log_dir"
 
 step() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+case "${1:-}" in
+  '') renderer_hot=0 ;;
+  hot) renderer_hot=1 ;;
+  *) fail 'Usage: just desktop [hot]' ;;
+esac
+
+editor_account_ready() {
+  curl --disable --silent --noproxy '*' --max-time "${1:-3}" \
+    --header 'Accept: application/json' --write-out '\n%{http_code}' \
+    "$editor_account_url" |
+    node -e '
+      const response = require("node:fs").readFileSync(0, "utf8");
+      const separator = response.lastIndexOf("\n");
+      if (separator < 0 || response.slice(separator + 1) !== "200") process.exit(1);
+      try {
+        const { user } = JSON.parse(response.slice(0, separator));
+        if (user === null || (typeof user?.id === "string" && user.id.length > 0)) process.exit(0);
+      } catch {}
+      process.exit(1);
+    '
+}
 
 [ -f editor/.env.local ] ||
   fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
@@ -48,30 +72,37 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if curl -fsS -o /dev/null --max-time 2 "$editor_url/desktop/auth/me" 2>/dev/null ||
-   curl -fsS -o /dev/null --max-time 2 "$editor_url" 2>/dev/null; then
+if editor_account_ready; then
   step "Editor dev server is already running at $editor_url"
 else
-  lsof -nP -iTCP:3000 -sTCP:LISTEN >/dev/null 2>&1 &&
-    fail "Port 3000 is in use by something other than the editor. Free it and retry."
-  step "Starting the editor dev server (log: $log_dir/editor.log)"
-  # Put pnpm and the Next server in their own group so cleanup reaches both.
-  set -m
-  pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
-  editor_pid=$!
-  set +m
-  for _ in $(seq 1 180); do
-    kill -0 "$editor_pid" 2>/dev/null ||
+  if lsof -nP -iTCP:3000 -sTCP:LISTEN >/dev/null 2>&1; then
+    step "Waiting for the existing editor dev server at $editor_url"
+  else
+    step "Starting the editor dev server (log: $log_dir/editor.log)"
+    # Put pnpm and the Next server in their own group so cleanup reaches both.
+    set -m
+    pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
+    editor_pid=$!
+    set +m
+  fi
+
+  deadline=$((SECONDS + editor_start_timeout))
+  while :; do
+    if [ -n "$editor_pid" ] && ! kill -0 "$editor_pid" 2>/dev/null; then
       fail "The editor dev server exited. See $log_dir/editor.log"
-    curl -fsS -o /dev/null --max-time 2 "$editor_url" 2>/dev/null && break
+    fi
+    remaining=$((deadline - SECONDS))
+    if [ "$remaining" -le 0 ]; then
+      if [ -n "$editor_pid" ]; then
+        fail "The editor account endpoint did not become ready within ${editor_start_timeout}s. See $log_dir/editor.log"
+      fi
+      fail "The listener at $editor_url did not serve a ready Desktop account endpoint within ${editor_start_timeout}s. Check the running editor and its Supabase setup."
+    fi
+    if editor_account_ready "$((remaining < 3 ? remaining : 3))"; then break; fi
     sleep 1
   done
-  curl -fsS -o /dev/null --max-time 2 "$editor_url" 2>/dev/null ||
-    fail "The editor dev server did not start. See $log_dir/editor.log"
-  step "Warming the Desktop account endpoint"
-  curl -fsS -o /dev/null --max-time 300 "$editor_url/desktop/auth/me" 2>/dev/null || true
 fi
 
 step "Building the Desktop renderer and native agent, then starting Grida Desktop"
 # Keep stdin open for Forge's restart shortcut.
-pnpm --dir desktop dev
+GRIDA_DESKTOP_RENDERER_HOT="$renderer_hot" pnpm --dir desktop dev
