@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import type { FileRegistrationIdentity } from "@grida/daemon";
 import { ProtectedRoots, SvgDocumentRead } from "@grida/daemon/server";
 import type { FileReadResult, FileWriteResult } from "../bridge/contract";
 import { NativeDocumentIdentities } from "./native-document-identities";
@@ -49,7 +50,7 @@ class DocumentError extends Error {}
 
 export class NativeDocumentFiles {
   private readonly byId = new Map<string, Entry>();
-  private readonly byPath = new Map<string, Entry>();
+  private readonly byPath = new Map<string, Set<Entry>>();
   private readonly denials: ProtectedRoots;
   private readonly identities?: NativeDocumentIdentities;
   private active = 0;
@@ -75,21 +76,28 @@ export class NativeDocumentFiles {
   }
 
   /** Only Main's OS and native picker entrypoints select paths. */
-  async register(selection: string): Promise<string> {
+  async register(
+    selection: string,
+    expected?: FileRegistrationIdentity
+  ): Promise<string> {
     const canonical = await fs.realpath(path.resolve(selection)).catch(() => {
       throw unavailable();
     });
-    const existing = this.byPath.get(canonical);
-    if (existing) {
-      if (existing.retired) throw busy();
-      return existing.id;
-    }
     const grant = await this.capture(canonical);
-    const concurrent = this.byPath.get(canonical);
-    if (concurrent) {
-      if (concurrent.retired) throw busy();
-      return concurrent.id;
+    if (
+      (expected && !sameGrant(expected, grant)) ||
+      !sameGrant(grant, await this.capture(canonical))
+    )
+      throw changed();
+    const entries = this.byPath.get(canonical) ?? new Set<Entry>();
+    for (const entry of entries) {
+      if (!sameGrant(entry.grant, grant)) continue;
+      if (entry.retired) throw busy();
+      return entry.id;
     }
+    // A native save can install its replacement before the worker confirms
+    // the new identity. Keep that write under its current window's ownership.
+    if (this.writing(canonical)) throw busy();
     const entry: Entry = {
       id: randomUUID(),
       grant,
@@ -98,7 +106,8 @@ export class NativeDocumentFiles {
       retired: false,
     };
     this.byId.set(entry.id, entry);
-    this.byPath.set(canonical, entry);
+    entries.add(entry);
+    this.byPath.set(canonical, entries);
     return entry.id;
   }
 
@@ -172,6 +181,7 @@ export class NativeDocumentFiles {
       );
       owner.signal.throwIfAborted();
       owner.check();
+      if (entry.retired) throw unavailable();
       entry.mtime = mtime;
       const { grant } = entry;
       return {
@@ -198,7 +208,7 @@ export class NativeDocumentFiles {
     if (typeof content !== "string")
       throw new DocumentError("The document text is invalid.");
     const entry = this.selected(id, owner);
-    if (entry.writing || entry.reads > 0) throw busy();
+    if (this.writing(entry.grant.path) || entry.reads > 0) throw busy();
     const { grant, mtime } = entry;
     if (mtime === undefined)
       throw new DocumentError("Read the document before saving it.");
@@ -351,7 +361,16 @@ export class NativeDocumentFiles {
     )
       return;
     this.byId.delete(entry.id);
-    this.byPath.delete(entry.grant.path);
+    const { path } = entry.grant;
+    const entries = this.byPath.get(path);
+    if (entries?.delete(entry) && entries.size === 0) this.byPath.delete(path);
+  }
+
+  private writing(path: string): boolean {
+    for (const entry of this.byPath.get(path) ?? []) {
+      if (entry.writing) return true;
+    }
+    return false;
   }
 
   private async capture(filename: string): Promise<DocumentFileGrant> {
@@ -389,7 +408,10 @@ function identity(stat: { dev: bigint; ino: bigint; birthtimeNs: bigint }) {
   };
 }
 
-function sameGrant(left: DocumentFileGrant, right: DocumentFileGrant): boolean {
+function sameGrant(
+  left: FileRegistrationIdentity,
+  right: FileRegistrationIdentity
+): boolean {
   const same = (
     a: DocumentFileGrant["identity"],
     b: DocumentFileGrant["identity"]

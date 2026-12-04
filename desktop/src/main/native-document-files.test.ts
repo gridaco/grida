@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { directoryIdentity } from "@grida/daemon/server";
 import { expect, it, vi } from "vitest";
 import {
   NativeDocumentFiles,
@@ -104,6 +105,169 @@ it("shares one worker read between overlapping reads of a selection", async () =
     expect(workers.openDocument).toHaveBeenCalledTimes(1);
   } finally {
     gate.releaseAll();
+    await fixture.close();
+  }
+});
+
+it("opens an explicitly reselected replacement without rebinding the old window", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs, owner, workers } = fixture;
+  try {
+    const id = await docs.register(selected);
+    await docs.read(id, owner);
+    await replaceFile(selected, Buffer.from("<svg>replacement</svg>"));
+    const [replacement, concurrent] = await Promise.all([
+      docs.register(selected),
+      docs.register(selected),
+    ]);
+    expect(replacement).not.toBe(id);
+    expect(concurrent).toBe(replacement);
+    await expect(docs.write(id, "<svg>unsaved</svg>", owner)).rejects.toThrow(
+      "The document changed on disk"
+    );
+    expect(workers.saveDocument).not.toHaveBeenCalled();
+    docs.release(id);
+    expect(await docs.register(selected)).toBe(replacement);
+    expect(await fs.readFile(selected, "utf8")).toBe("<svg>replacement</svg>");
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("refuses an overlapping stale selection without disturbing the replacement grant", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs, owner } = fixture;
+  try {
+    const stale = await registrationIdentity(selected);
+    await replaceFile(selected, Buffer.from("<svg>replacement</svg>"));
+    const current = await registrationIdentity(selected);
+    const [replacement, refused] = await Promise.allSettled([
+      docs.register(selected, current),
+      docs.register(selected, stale),
+    ]);
+    if (replacement.status !== "fulfilled") throw replacement.reason;
+    expect(refused).toMatchObject({
+      status: "rejected",
+      reason: { message: expect.stringContaining("changed on disk") },
+    });
+    expect(await docs.register(selected, current)).toBe(replacement.value);
+    expect((await docs.read(replacement.value, owner)).filename).toBe(
+      "drawing.svg"
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("refocuses an original live selection after a replacement and keeps each grant's lifetime", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs } = fixture;
+  try {
+    const original = await docs.register(
+      selected,
+      await registrationIdentity(selected)
+    );
+    const aside = selected + ".original";
+    await fs.rename(selected, aside);
+    await fs.writeFile(selected, "<svg>replacement</svg>");
+    const replacement = await docs.register(
+      selected,
+      await registrationIdentity(selected)
+    );
+    expect(replacement).not.toBe(original);
+    await fs.unlink(selected);
+    await fs.rename(aside, selected);
+    const current = await registrationIdentity(selected);
+    expect(await docs.register(selected, current)).toBe(original);
+    docs.release(replacement);
+    expect(await docs.register(selected, current)).toBe(original);
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("keeps a path's active write exclusive across retained document grants", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs, owner, workers } = fixture;
+  const started = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  workers.saveDocument.mockImplementationOnce(async (grant, content) => {
+    started.resolve();
+    await proceed.promise;
+    return { mtime: 124, identity: await replaceFile(grant.path, content) };
+  });
+  let pending: ReturnType<typeof docs.write> | undefined;
+  try {
+    const first = await docs.register(selected);
+    await docs.read(first, owner);
+    const aside = selected + ".original";
+    await fs.rename(selected, aside);
+    await fs.writeFile(selected, "<svg>replacement</svg>");
+    const second = await docs.register(selected);
+    await docs.read(second, owner);
+    await fs.unlink(selected);
+    await fs.rename(aside, selected);
+    pending = docs.write(first, "<svg>save first</svg>", owner);
+    await started.promise;
+    await expect(
+      docs.write(second, "<svg>save second</svg>", owner)
+    ).rejects.toThrow("A document operation is still in progress");
+    proceed.resolve();
+    await pending;
+    expect(await fs.readFile(selected, "utf8")).toBe("<svg>save first</svg>");
+  } finally {
+    proceed.resolve();
+    await pending?.catch(() => {});
+    await fixture.close();
+  }
+});
+
+it("discards a replaced file's in-flight read without releasing the new selection", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs, owner, workers } = fixture;
+  const gate = holdOpens(workers);
+  try {
+    const id = await docs.register(selected);
+    const result = docs.read(id, owner).catch((error: unknown) => error);
+    await gate.opened(1);
+    await replaceFile(selected, Buffer.from("<svg>replacement</svg>"));
+    const replacement = await docs.register(selected);
+    docs.release(id);
+    gate.releaseAll();
+    expect(await result).toMatchObject({
+      message: expect.stringContaining("The document changed on disk"),
+    });
+    expect(await docs.register(selected)).toBe(replacement);
+  } finally {
+    gate.releaseAll();
+    await fixture.close();
+  }
+});
+
+it("deduplicates a save's own replacement after the write is confirmed", async () => {
+  const fixture = await documentFixture();
+  const { selected, docs, owner, workers } = fixture;
+  const published = Promise.withResolvers<void>();
+  const confirm = Promise.withResolvers<void>();
+  workers.saveDocument.mockImplementationOnce(async (grant, content) => {
+    const identity = await replaceFile(grant.path, content);
+    published.resolve();
+    await confirm.promise;
+    return { mtime: 124, identity };
+  });
+  try {
+    const id = await docs.register(selected);
+    await docs.read(id, owner);
+    const pending = docs.write(id, "<svg>saved</svg>", owner);
+    await published.promise;
+    await expect(docs.register(selected)).rejects.toThrow(
+      "A document operation is still in progress"
+    );
+    confirm.resolve();
+    await pending;
+    expect(await docs.register(selected)).toBe(id);
+  } finally {
+    confirm.resolve();
     await fixture.close();
   }
 });
@@ -452,6 +616,15 @@ async function replaceFile(selected: string, content: Buffer) {
     device: String(metadata.dev),
     inode: String(metadata.ino),
     birthTimeNs: String(metadata.birthtimeNs),
+  };
+}
+
+async function registrationIdentity(filename: string) {
+  return {
+    identity: directoryIdentity(await fs.lstat(filename, { bigint: true })),
+    parentIdentity: directoryIdentity(
+      await fs.lstat(path.dirname(filename), { bigint: true })
+    ),
   };
 }
 

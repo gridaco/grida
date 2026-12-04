@@ -1,11 +1,12 @@
 // GRIDA-SEC-004 — Main distinguishes an explicit project open from a raw renderer path.
-import fs from "node:fs/promises";
 import type { Workspace } from "@grida/daemon";
-import {
-  directoryIdentity,
-  type RecentStore,
-  type WorkspaceDirectoryIdentity,
+import type {
+  RecentStore,
+  WorkspaceDirectoryIdentity,
 } from "@grida/daemon/server";
+import { RecentTarget } from "./recent-target";
+
+type Observation = Awaited<ReturnType<RecentStore["observe"]>>[number];
 
 type Catalog = {
   list(): Promise<Workspace[]>;
@@ -15,20 +16,10 @@ type Catalog = {
   ): Promise<Workspace>;
   reopen(
     root: string,
-    recoveryIdentity?: WorkspaceDirectoryIdentity
+    recoveryIdentity?: WorkspaceDirectoryIdentity,
+    expectedIdentity?: WorkspaceDirectoryIdentity
   ): Promise<Workspace>;
 };
-
-async function readDirectoryIdentity(root: string) {
-  const stat = await fs.lstat(root, { bigint: true });
-  if (!stat.isDirectory() || (await fs.realpath(root)) !== root)
-    throw new Error("workspace_directory_changed");
-  return directoryIdentity(stat);
-}
-
-function identityKey(identity: WorkspaceDirectoryIdentity): string {
-  return [identity.device, identity.inode, identity.birthTimeNs].join("/");
-}
 
 export class WorkspaceLifecycle {
   constructor(private readonly catalog: Catalog) {}
@@ -37,49 +28,39 @@ export class WorkspaceLifecycle {
     return this.catalog.list();
   }
 
-  // A picker or OS open supplies the directory. A project index may retain
-  // its identity so future opens can detect a replacement at the same path.
-  async openSelected(root: string, recents?: RecentStore): Promise<Workspace> {
-    if (!recents) return this.catalog.openSelected(root);
-    const identity = await readDirectoryIdentity(root);
-    const workspace = await this.catalog.openSelected(root, identity);
-    return this.remember(root, identity, workspace, recents);
+  openSelected(
+    root: string,
+    identity?: WorkspaceDirectoryIdentity
+  ): Promise<Workspace> {
+    return this.catalog.openSelected(root, identity);
   }
 
   reopen(root: string): Promise<Workspace> {
     return this.catalog.reopen(root);
   }
 
-  // Only an explicit open of a Main-owned recent directory can import a
-  // path-only record. A previously bound record requires current membership.
-  async openRecent(root: string, recents: RecentStore): Promise<Workspace> {
-    const recent = (await recents.list()).find((entry) => entry.path === root);
-    if (!recent) throw new Error("workspace_not_recent");
-    const identity = await readDirectoryIdentity(root);
+  // A recent from a folder selection can retry registration until it binds a
+  // workspace. Older path-only folders predate the selection receipt.
+  reopenRecent(target: RecentTarget.Target, observed: Observation) {
+    if (!target.directory || observed.path !== target.path)
+      throw new Error("workspace_not_recent");
+    const identity = RecentTarget.identityKey(target.identity);
     if (
-      recent.workspace_identity !== undefined &&
-      recent.workspace_identity !== identityKey(identity)
+      (observed.workspace_identity !== undefined &&
+        observed.workspace_identity !== identity) ||
+      (observed.target_identity &&
+        RecentTarget.identityKey(observed.target_identity) !== identity)
     )
       throw new Error("workspace_directory_changed");
-    const workspace = await this.catalog.reopen(
-      root,
-      recent.workspace_identity === undefined ? identity : undefined
+    const legacy =
+      observed.workspace_selection === undefined && !observed.target_identity;
+    const canRecover =
+      observed.workspace_identity === undefined &&
+      (observed.workspace_selection === "folder" || legacy);
+    return this.catalog.reopen(
+      target.path,
+      canRecover ? target.identity : undefined,
+      target.identity
     );
-    return this.remember(root, identity, workspace, recents);
-  }
-
-  private async remember(
-    root: string,
-    identity: WorkspaceDirectoryIdentity,
-    workspace: Workspace,
-    recents: RecentStore
-  ) {
-    if (
-      workspace.root !== root ||
-      identityKey(await readDirectoryIdentity(root)) !== identityKey(identity)
-    )
-      throw new Error("workspace_directory_changed");
-    await recents.touch(root, identityKey(identity));
-    return workspace;
   }
 }

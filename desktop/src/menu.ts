@@ -26,6 +26,9 @@ import { openAboutWindow } from "./main/about-window";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "./bridge/contract";
 import { isVideoWorkspaceUrl } from "./bridge/video-comment";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
+import { localOpenFailureMessage } from "./bridge/local-open";
+import { open_handoff } from "./main/open-handoff";
+import { RecentTarget } from "./main/recent-target";
 
 export type DesktopWindowAdmission = {
   can_open: () => boolean;
@@ -150,10 +153,23 @@ async function open_picker_and_register(
   try {
     isDirectory = statSync(picked).isDirectory();
   } catch (err) {
+    // The selection may disappear between the picker and this classification.
+    // Let the document owner resolve and reconcile a remembered file.
+    if (
+      onOpenFile &&
+      (open_handoff.isSupportedFile(picked) ||
+        open_handoff.isCanvasBundle(picked))
+    ) {
+      onOpenFile(picked);
+      return;
+    }
     console.error("[grida] open: stat failed:", err);
     dialog.showErrorBox(
       "Couldn't open",
-      err instanceof Error ? err.message : String(err)
+      localOpenFailureMessage(
+        { kind: "unavailable", name: RecentTarget.name(picked) },
+        "folder"
+      )
     );
     return;
   }
@@ -174,7 +190,10 @@ async function open_picker_and_register(
     console.error("[grida] open workspace failed:", err);
     dialog.showErrorBox(
       "Couldn't open folder",
-      err instanceof Error ? err.message : String(err)
+      localOpenFailureMessage(
+        { kind: "unavailable", name: RecentTarget.name(picked) },
+        "folder"
+      )
     );
     return;
   }

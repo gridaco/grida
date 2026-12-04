@@ -180,7 +180,8 @@ export class NativeWorkspaceCatalog {
 
   reopen(
     root: string,
-    recoveryIdentity?: WorkspaceDirectoryIdentity
+    recoveryIdentity?: WorkspaceDirectoryIdentity,
+    expectedIdentity?: WorkspaceDirectoryIdentity
   ): Promise<Workspace> {
     return this.run(async () => {
       const entry = await this.registry.findByRoot(root);
@@ -189,7 +190,7 @@ export class NativeWorkspaceCatalog {
         if (recoveryIdentity) return this.openRoot(root, recoveryIdentity);
         throw unavailable();
       }
-      const bound = await this.reader.resolve(entry.id);
+      const bound = await this.reader.resolve(entry.id, expectedIdentity);
       if (!bound) throw unavailable();
       return this.openRoot(bound.workspace.root, bound.identity);
     });

@@ -1,4 +1,5 @@
 import type { Workspace } from "@grida/desktop-bridge";
+import type { LocalOpenOutcome } from "./local-open";
 
 export const VIDEO_PROJECT_READY = "grida:n4:project-ready";
 export const VIDEO_EDITOR_FOCUS = "grida:n4:editor-focus";
@@ -56,9 +57,10 @@ export type VideoCoverPoster = Readonly<{
 
 export type VideoProjectsBridge = Readonly<{
   listProjects(): Promise<readonly VideoRecentProject[]>;
-  createProject(): Promise<string | undefined>;
-  openProject(): Promise<string | undefined>;
-  openRecentProject(id: string): Promise<string | undefined>;
+  createProject(): Promise<LocalOpenOutcome<string>>;
+  openProject(): Promise<LocalOpenOutcome<string>>;
+  openRecentProject(id: string): Promise<LocalOpenOutcome<string>>;
+  removeRecentProject(id: string): Promise<{ removed: boolean }>;
   loadCover(id: string): Promise<VideoCoverPoster | null>;
   coverFrame(id: string, frame: number): Promise<VideoCoverPicture | null>;
   cancelCoverFrame(id: string): Promise<void>;

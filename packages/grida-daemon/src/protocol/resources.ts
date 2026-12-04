@@ -6,6 +6,17 @@
  * the server; these are the wire/read-model shapes.
  */
 
+type FileIdentity = Readonly<{
+  device: string;
+  inode: string;
+  birthTimeNs: string;
+}>;
+
+export type FileRegistrationIdentity = Readonly<{
+  identity: FileIdentity;
+  parentIdentity: FileIdentity;
+}>;
+
 export type FileRegisterResult = { doc_id: string };
 
 export type FileReadResult = {

@@ -1,7 +1,9 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -14,11 +16,13 @@ import {
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { showVideoProjectError } from "@/scaffolds/desktop/video-project-feedback";
 import type {
   VideoProjectsBridge,
   VideoRecentProject,
 } from "../src/bridge/video-comment";
 import { mountVideoProjectCovers } from "./video-project-covers";
+import { VideoProjectsController } from "./video-projects-controller";
 
 const cardGrid =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4";
@@ -66,62 +70,38 @@ function navigateProjectCards(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
-  const [recent, setRecent] = useState<readonly VideoRecentProject[]>();
-  const [listError, setListError] = useState(false);
-  const [launchError, setLaunchError] = useState("");
-  const [opening, setOpening] = useState(false);
+  const controller = useMemo(
+    () =>
+      new VideoProjectsController(bridge, {
+        // A full document load lets the scoped video preload mount the viewer.
+        navigate: (destination) => location.assign(destination),
+        error: showVideoProjectError,
+      }),
+    [bridge]
+  );
+  const { recent, listError, busy } = useSyncExternalStore(
+    controller.subscribe,
+    controller.read
+  );
   const [menuProjectId, setMenuProjectId] = useState<string>();
   const cards = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
-    let revision = 0;
-    const refresh = () => {
-      const requested = ++revision;
-      void bridge.listProjects().then(
-        (projects) => {
-          if (requested !== revision) return;
-          setRecent((previous) =>
-            previous?.length === projects.length &&
-            previous.every(
-              ({ id, hasCover }, index) =>
-                id === projects[index].id &&
-                hasCover === projects[index].hasCover
-            )
-              ? previous
-              : projects
-          );
-          setListError(false);
-        },
-        () => {
-          if (requested === revision) setListError(true);
-        }
-      );
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
+    const unmount = controller.mount();
+    window.addEventListener("focus", controller.refresh);
     return () => {
-      revision++;
-      window.removeEventListener("focus", refresh);
+      unmount();
+      window.removeEventListener("focus", controller.refresh);
     };
-  }, [bridge]);
+  }, [controller]);
 
   useEffect(() => {
     if (cards.current) return mountVideoProjectCovers(cards.current, bridge);
   }, [bridge, recent]);
 
-  async function choose(action: () => Promise<string | undefined>) {
+  function choose(selection: "create" | "picker" | VideoRecentProject) {
     const source = location.href;
-    setOpening(true);
-    setLaunchError("");
-    try {
-      const project = await action();
-      // Load the video document so its scoped preload can mount the viewer.
-      if (project && location.href === source) location.assign(project);
-    } catch (error) {
-      setLaunchError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setOpening(false);
-    }
+    void controller.choose(selection, () => location.href === source);
   }
 
   return (
@@ -142,8 +122,8 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
             type="button"
             variant="outline"
             size="sm"
-            disabled={opening}
-            onClick={() => void choose(bridge.openProject)}
+            disabled={busy}
+            onClick={() => choose("picker")}
           >
             <FolderOpenIcon aria-hidden="true" />
             Open Project…
@@ -154,18 +134,12 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
           <ProjectCard
             label="New Project"
             isNew
-            disabled={opening}
-            onActivate={() => void choose(bridge.createProject)}
+            disabled={busy}
+            onActivate={() => choose("create")}
           >
             <PlusIcon aria-hidden="true" className="size-6" />
           </ProjectCard>
         </div>
-        {launchError && (
-          <p role="alert" className="mt-3 text-sm text-destructive">
-            {launchError}
-          </p>
-        )}
-
         <section aria-labelledby="video-recents-heading" className="mt-8">
           <h2 id="video-recents-heading" className="mb-3 text-sm font-medium">
             Recents
@@ -201,12 +175,8 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
                       <ProjectCard
                         label={project.name}
                         coverId={project.hasCover ? project.id : undefined}
-                        disabled={opening}
-                        onActivate={() =>
-                          void choose(() =>
-                            bridge.openRecentProject(project.id)
-                          )
-                        }
+                        disabled={busy}
+                        onActivate={() => choose(project)}
                       >
                         <FilmIcon aria-hidden="true" className="size-6" />
                       </ProjectCard>
@@ -252,6 +222,13 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
                       }}
                     >
                       Copy path
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      className="text-xs"
+                      disabled={busy}
+                      onSelect={() => void controller.remove(project.id)}
+                    >
+                      Remove from Recents
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>

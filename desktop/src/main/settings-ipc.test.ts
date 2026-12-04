@@ -253,7 +253,8 @@ it("admits recent video covers only from the canonical entry window", async () =
   const f = setup(undefined, undefined, undefined, {
     admits: (window) => window === fixture.window,
     listProjects: async () => [],
-    selectProject: async () => undefined,
+    selectProject: async () => ({ kind: "cancelled" }),
+    removeRecentProject: async () => ({ removed: false }),
     covers,
   });
   f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
@@ -291,6 +292,54 @@ it("admits recent video covers only from the canonical entry window", async () =
     expect.any(AbortSignal),
     expect.any(Function)
   );
+});
+
+it("returns local open outcomes and drops a late Video open after navigation", async () => {
+  const recentId = "a".repeat(64);
+  const selectProject =
+    vi.fn<
+      NonNullable<
+        Parameters<typeof registerIpcHandlers>[0]["video_projects"]
+      >["selectProject"]
+    >();
+  const removeRecentProject = vi.fn<
+    (id: string, check: () => void) => Promise<{ removed: boolean }>
+  >(async () => ({ removed: true }));
+  const covers = new VideoProjectCovers(
+    "/fixture/n4-host",
+    async () => undefined
+  );
+  const f = setup(undefined, undefined, undefined, {
+    admits: (window) => window === fixture.window,
+    listProjects: async () => [],
+    selectProject,
+    removeRecentProject,
+    covers,
+  });
+  f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
+  selectProject.mockResolvedValueOnce({
+    kind: "missing",
+    name: "Film",
+    recentRemoved: true,
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "open-recent", recentId)
+  ).resolves.toEqual({ kind: "missing", name: "Film", recentRemoved: true });
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "remove-recent", recentId)
+  ).resolves.toEqual({ removed: true });
+  expect(removeRecentProject).toHaveBeenCalledWith(
+    recentId,
+    expect.any(Function)
+  );
+
+  selectProject.mockImplementationOnce(async () => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    return { kind: "opened", destination: "/unreachable" };
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "open-recent", recentId)
+  ).resolves.toEqual({ kind: "cancelled" });
 });
 
 it("keeps Voice writes in Settings and aborts the composer upload when paused", async () => {

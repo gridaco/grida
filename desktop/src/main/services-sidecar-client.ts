@@ -15,16 +15,16 @@ import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
  *      (Win/Linux).
  *   2. Main process calls `servicesSidecarClient.registerPath(path)` → agent server
  *      returns a `docId`.
- *   3. Main records the path through its selected recent-file owner.
- *   4. Main process spawns a BrowserWindow loading
+ *   3. Main process spawns a BrowserWindow loading
  *      `${EDITOR_BASE_URL}/desktop/file?docId=${docId}` (or similar).
- *   5. The renderer reads the docId from the URL and calls
+ *   4. The renderer reads the docId from the URL and calls
  *      `bridge.files.read(docId)` to load content.
+ *   5. Main records the selection after its initial read succeeds.
  *
  * Why this exists separately from the preload bridge: the main process
  * isn't a renderer — it's plain Node, no `window`, no `contextBridge`,
- * no preload closure. It needs to call the same `/files/register` and
- * `/recent/touch` endpoints, but with its own auth-and-origin
+ * no preload closure. It needs to call the `/files/register`
+ * endpoint with its own auth-and-origin
  * machinery. We deliberately pin to `127.0.0.1` and forge the
  * `Origin`/`Referer` headers to satisfy the agent server's `originGuard` —
  * the guard exists to keep browsers out, but it doesn't know that the
@@ -49,7 +49,7 @@ import { NativeWorkspaceWrites } from "./native-workspace-writes";
 import type { WorkspaceFileWorkers } from "./workspace-file-worker";
 import { EDITOR_BASE_URL } from "../env";
 import { MediaTransport } from "@grida/ai-host/media-transport";
-import type { Workspace } from "@grida/daemon";
+import type { FileRegistrationIdentity, Workspace } from "@grida/daemon";
 import type {
   EndpointProviderConfig,
   ProbedEndpointModel,
@@ -108,26 +108,21 @@ export namespace servicesSidecarClient {
   }
 
   /**
-   * Registers `path` with the agent server. Same path → same `docId` (the
-   * server's normalized-path reverse map guarantees this), so calling
-   * twice from a Finder re-open is safe and returns the existing docId
-   * — main-process code can then look up the corresponding window and
-   * focus it instead of opening a new one.
+   * Registers the exact file Main selected. Reopening the same live
+   * selection returns its existing window's document id.
    */
-  export async function registerPath(filePath: string): Promise<string> {
+  export async function registerPath(
+    filePath: string,
+    expected: FileRegistrationIdentity
+  ): Promise<string> {
     if (workspaceProtectedRoots?.overlaps(filePath))
       throw new Error("file-overlaps-protected-root");
-    const data = await client().files.register(filePath);
+    const data = await client().files.register(filePath, {
+      requireExisting: true,
+      expected,
+    });
     return data.doc_id;
   }
-
-  export const recent = {
-    list: () => client().recent.list(),
-    touch: (filePath: string) => client().recent.touch(filePath),
-    pin: (filePath: string, pinned: boolean) =>
-      client().recent.pin(filePath, pinned),
-    forget: (filePath: string) => client().recent.forget(filePath),
-  };
 
   let workspaceMembershipChanged: (() => Promise<void>) | undefined;
   export function onWorkspaceMembershipChange(listener: () => Promise<void>) {
@@ -148,10 +143,10 @@ export namespace servicesSidecarClient {
           ? catalog.openSelected(root, identity)
           : client().workspaces.open(root)
       ),
-    reopen: (root, recoveryIdentity) =>
+    reopen: (root, recoveryIdentity, expectedIdentity) =>
       workspaceOpened(
         catalog
-          ? catalog.reopen(root, recoveryIdentity)
+          ? catalog.reopen(root, recoveryIdentity, expectedIdentity)
           : client().workspaces.open(root, !recoveryIdentity)
       ),
   });

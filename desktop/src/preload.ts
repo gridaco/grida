@@ -1927,6 +1927,7 @@ if (
       createProject: () => request("create"),
       openProject: () => request("open"),
       openRecentProject: (id) => request("open-recent", id),
+      removeRecentProject: (id) => request("remove-recent", id),
       loadCover: (id) => request("load-cover", id),
       coverFrame: (id, frame) => request("cover-frame", id, frame),
       cancelCoverFrame: (id) => request("cancel-cover-frame", id),

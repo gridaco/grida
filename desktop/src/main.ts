@@ -62,6 +62,8 @@ import { NativeCommandProfiles } from "./main/native-agent-command-profile";
 import { protocol_router } from "./main/protocol-router";
 import { dirtyState } from "./main/dirty-state";
 import { open_handoff } from "./main/open-handoff";
+import { localOpenFailureMessage } from "./bridge/local-open";
+import { RecentTarget } from "./main/recent-target";
 import { startup_window } from "./main/startup-window-policy";
 import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
@@ -183,7 +185,7 @@ const workspaceReview = new NativeWorkspaceReview(
 let nativeDesktopAgent: NativeDesktopAgent | undefined;
 let nativeDocuments: NativeDocumentFiles | undefined;
 let nativeFileWorkspaces: NativeWorkspaceCatalog | undefined;
-let recentFiles = servicesSidecarClient.recent;
+let recentFiles: RecentStore;
 let nativeQuitDrain: Promise<void> | undefined;
 let nativeEditorMcp: NativeEditorMcpExport | undefined;
 let nativeExternalRuns: NativeExternalRuns | undefined;
@@ -439,6 +441,8 @@ const pendingAuthCallbacks: string[] = [];
 // same file focuses its existing window rather than duplicating its edits.
 const documentWindows = new Map<string, BrowserWindow>();
 const sidecarDocumentWindows = new Map<string, BrowserWindow>();
+const documentSelections = new WeakMap<BrowserWindow, RecentTarget.Target>();
+const documentOpenings = new Map<string, Promise<void>>();
 
 /**
  * Attaches the dirty-close prompt to a document window.
@@ -494,32 +498,98 @@ async function openDocumentWindowForPath(filePath: string) {
     console.warn("[grida] cannot open file: services sidecar not ready");
     return;
   }
-  let docId: string;
   try {
-    docId = owner
-      ? await owner.register(filePath)
-      : await servicesSidecarClient.registerPath(filePath);
+    const outcome = await RecentTarget.openPath(
+      recentFiles,
+      filePath,
+      () => {}
+    );
+    if (!entryWindow?.isMain) {
+      if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+      return;
+    }
+    if (outcome.kind !== "available") {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(outcome, "file")
+      );
+      return;
+    }
+    const selected = outcome.target;
+    if (selected.directory) {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(
+          { kind: "invalid", name: RecentTarget.name(selected.path) },
+          "file"
+        )
+      );
+      return;
+    }
+    const previous = documentOpenings.get(selected.path) ?? Promise.resolve();
+    const opening = previous.then(() =>
+      openSelectedDocument(filePath, selected, owner)
+    );
+    const settled = opening.catch(() => {});
+    documentOpenings.set(selected.path, settled);
+    try {
+      await opening;
+    } finally {
+      if (documentOpenings.get(selected.path) === settled)
+        documentOpenings.delete(selected.path);
+    }
   } catch (err) {
     // Surface, don't silently drop — a dropped open with no feedback is
     // exactly what made the "open while running" bug hard to diagnose.
     console.error("[grida] document registration failed:", err);
     dialog.showErrorBox(
       "Couldn't open file",
-      `Grida couldn't open this file.\n\n${
-        err instanceof Error ? err.message : String(err)
-      }`
+      localOpenFailureMessage(
+        { kind: "unavailable", name: RecentTarget.name(filePath) },
+        "file"
+      )
     );
     return;
   }
+}
 
-  // Dedup: same path → same docId → focus existing window.
-  const existing = documentWindows.get(docId);
-  // Registration above is asynchronous. Authentication or onboarding may
-  // have changed while it was in flight; queue rather than letting a late
-  // document window escape the entry admission gate.
+/** Acquires the exact selection and publishes its window as one queued open. */
+async function openSelectedDocument(
+  filePath: string,
+  selected: RecentTarget.Target,
+  owner: NativeDocumentFiles | undefined
+) {
   if (!entryWindow?.isMain) {
-    if (!existing || existing.isDestroyed()) owner?.release(docId);
     if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+    return;
+  }
+  if (!selected.parentIdentity)
+    throw new Error("The selected document's folder is unavailable.");
+  const expected = {
+    identity: selected.identity,
+    parentIdentity: selected.parentIdentity,
+  };
+  const docId = owner
+    ? await owner.register(selected.path, expected)
+    : await servicesSidecarClient.registerPath(selected.path, expected);
+
+  // Auth or the selected file can change while registration is in flight.
+  // Only this queued acquisition can publish or release an unowned grant.
+  const verified = await RecentTarget.verify(selected);
+  const existing = documentWindows.get(docId);
+  if (!entryWindow?.isMain || !verified) {
+    if (!existing || existing.isDestroyed()) owner?.release(docId);
+    if (!entryWindow?.isMain) {
+      if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+    } else {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(
+          { kind: "replaced", name: RecentTarget.name(selected.path) },
+          "file"
+        )
+      );
+    }
     return;
   }
   if (existing && !existing.isDestroyed()) {
@@ -540,6 +610,7 @@ async function openDocumentWindowForPath(filePath: string) {
     return;
   }
   documentWindows.set(docId, window);
+  documentSelections.set(window, selected);
   if (!owner) sidecarDocumentWindows.set(docId, window);
   const unwatch =
     owner &&
@@ -558,14 +629,23 @@ async function openDocumentWindowForPath(filePath: string) {
 
   // macOS proxy-icon in title bar. Safe to call cross-platform — Electron
   // no-ops on non-darwin.
-  window.setRepresentedFilename(filePath);
+  window.setRepresentedFilename(selected.path);
+}
 
-  // Recent — both OS (Dock right-click / jump list) and the selected
-  // persistent recent-file owner.
-  app.addRecentDocument(filePath);
-  recentFiles.touch(filePath).catch(() => {
-    console.warn("[grida] recent file could not be recorded");
-  });
+async function recordReadDocument(docId: string, sender: Electron.WebContents) {
+  const window = documentWindows.get(docId);
+  if (!window || window.webContents !== sender) return;
+  const selected = documentSelections.get(window);
+  if (!selected) return;
+  documentSelections.delete(window);
+  try {
+    if (await RecentTarget.record(recentFiles, selected))
+      app.addRecentDocument(selected.path);
+  } catch (error) {
+    if (documentWindows.get(docId) === window)
+      documentSelections.set(window, selected);
+    console.warn("[grida] Recent file could not be recorded.", error);
+  }
 }
 
 /**
@@ -581,15 +661,37 @@ async function openCanvasBundleForPath(dirPath: string) {
   }
   let workspaceId: string;
   try {
-    const workspace = await servicesSidecarClient.openWorkspace(dirPath);
+    const result = await RecentTarget.select(dirPath);
+    if (result.kind !== "available") {
+      dialog.showErrorBox(
+        "Couldn’t open canvas",
+        localOpenFailureMessage(result, "canvas")
+      );
+      return;
+    }
+    if (!result.target.directory) {
+      dialog.showErrorBox(
+        "Couldn’t open canvas",
+        localOpenFailureMessage(
+          { kind: "invalid", name: RecentTarget.name(dirPath) },
+          "canvas"
+        )
+      );
+      return;
+    }
+    const workspace = await servicesSidecarClient.workspaces.openSelected(
+      result.target.path,
+      result.target.identity
+    );
     workspaceId = workspace.id;
   } catch (err) {
     console.error("[grida] open .canvas failed:", err);
     dialog.showErrorBox(
       "Couldn't open canvas",
-      `Grida couldn't open this canvas.\n\n${
-        err instanceof Error ? err.message : String(err)
-      }`
+      localOpenFailureMessage(
+        { kind: "unavailable", name: RecentTarget.name(dirPath) },
+        "canvas"
+      )
     );
     return;
   }
@@ -782,6 +884,12 @@ app.on("ready", async () => {
     return;
   }
   const nativeProfile = profile.nativeChat === "preview";
+  // Match the instance-lock boundary. Standard profiles can adopt their
+  // prior sidecar history once without writing back to shared agent data.
+  recentFiles = new RecentStore(profile.userData, {
+    privateFile: process.platform === "win32" ? undefined : true,
+    legacyDirectory: nativeProfile ? undefined : profile.agentData,
+  });
   const rendererSession = bundledRendererSession();
   const rendererDirectory = path.join(
     app.getAppPath(),
@@ -984,9 +1092,6 @@ app.on("ready", async () => {
           path.join(profile.userData, "document-identities")
         );
       }
-      recentFiles = new RecentStore(profile.userData, {
-        privateFile: true,
-      });
       servicesSidecarClient.setWorkspaceCatalog(workspaceCatalog, {
         workers: documentWorkers,
         protectedRoots: NativeDesktopProfile.protectedRoots(app),
@@ -1254,6 +1359,7 @@ app.on("ready", async () => {
     native_external_agent: nativeExternalRuns,
     resolve_document_window: (id) => documentWindows.get(id),
     resolve_sidecar_document_window: (id) => sidecarDocumentWindows.get(id),
+    document_read: recordReadDocument,
     publish_workspace_surfaces: (event, snapshot, viewId) =>
       nativeEditorMcp?.publish(event, snapshot, viewId) ??
       Promise.resolve(false),

@@ -114,7 +114,11 @@ type RegisterIpcHandlersOptions = {
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
   video_projects?: Pick<
     VideoEditorHost,
-    "admits" | "listProjects" | "selectProject" | "covers"
+    | "admits"
+    | "listProjects"
+    | "selectProject"
+    | "removeRecentProject"
+    | "covers"
   >;
   open_tools: () => void;
   voice?: Pick<
@@ -136,6 +140,7 @@ type RegisterIpcHandlersOptions = {
   document_files?: NativeDocumentFiles;
   resolve_document_window?: (id: string) => BrowserWindow | undefined;
   resolve_sidecar_document_window?: (id: string) => BrowserWindow | undefined;
+  document_read?: (id: string, sender: Electron.WebContents) => Promise<void>;
   resolve_native_chat?: (
     window: BrowserWindow,
     workspaceId: string,
@@ -196,7 +201,6 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       if (error) throw new Error("native folder open failed");
     },
   });
-  const recentFiles = options.recent_files ?? servicesSidecarClient.recent;
   const admittedWindow = (sender: WebContents) => {
     const window = BrowserWindow.fromWebContents(sender);
     return window &&
@@ -635,13 +639,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     ) => media.audio.textToSpeech.generate(request)
   );
 
-  guarded(IPC_CHANNELS.DOCUMENT_READ, (event, id: unknown) => {
+  guarded(IPC_CHANNELS.DOCUMENT_READ, async (event, id: unknown) => {
     if (
       typeof id === "string" &&
       options.resolve_sidecar_document_window?.(id)?.webContents ===
         event.sender
     ) {
-      return windowRequest(
+      const result = await windowRequest(
         event,
         "The selected document is unavailable.",
         () => servicesSidecarClient.readSelectedDocument(id),
@@ -649,10 +653,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
           options.resolve_sidecar_document_window?.(id) === window &&
           ipc_sender.isDocument(url, id)
       );
+      void options.document_read?.(id, event.sender);
+      return result;
     }
-    return documentRequest(event, id, (files, docId, owner) =>
+    const result = await documentRequest(event, id, (files, docId, owner) =>
       files.read(docId, owner)
     );
+    if (typeof id === "string") void options.document_read?.(id, event.sender);
+    return result;
   });
   guarded(
     IPC_CHANNELS.DOCUMENT_WRITE,
@@ -2011,7 +2019,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     if (!projects || !parent)
       throw new Error("Video projects are unavailable.");
     const [action, id, frame] = args;
-    return windowRequest(
+    return windowRequest<unknown>(
       event,
       "Video projects are unavailable outside the Videos tab.",
       async (signal, check) => {
@@ -2023,6 +2031,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
           if (args.length === 2) {
             if (action === "open-recent")
               return projects.selectProject(parent, { recentId: id }, check);
+            if (action === "remove-recent")
+              return projects.removeRecentProject(id, check);
             if (action === "load-cover")
               return projects.covers.load(event.sender, id, signal, check);
             if (action === "cancel-cover-frame")
@@ -2050,7 +2060,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         projects.admits(window) && isVideoProjectsPage(new URL(href)),
       action === "load-cover" || action === "cover-frame"
         ? () => null
-        : undefined
+        : action === "create" || action === "open" || action === "open-recent"
+          ? () => ({ kind: "cancelled" })
+          : undefined
     );
   });
 
@@ -2271,20 +2283,24 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
     return value;
   }
-  guardedRecent(IPC_CHANNELS.RECENT_LIST, () => recentFiles.list());
+  function recentFiles() {
+    if (!options.recent_files) throw new Error("recent_files_unavailable");
+    return options.recent_files;
+  }
+  guardedRecent(IPC_CHANNELS.RECENT_LIST, () => recentFiles().list());
   guardedRecent(IPC_CHANNELS.RECENT_TOUCH, (filePath: unknown) =>
-    recentFiles.touch(recentPath(filePath))
+    recentFiles().touch(recentPath(filePath))
   );
   guardedRecent(
     IPC_CHANNELS.RECENT_PIN,
     (filePath: unknown, pinned: unknown) => {
       if (typeof pinned !== "boolean")
         throw new Error("recent_file_pin_invalid");
-      return recentFiles.pin(recentPath(filePath), pinned);
+      return recentFiles().pin(recentPath(filePath), pinned);
     }
   );
   guardedRecent(IPC_CHANNELS.RECENT_FORGET, (filePath: unknown) =>
-    recentFiles.forget(recentPath(filePath))
+    recentFiles().forget(recentPath(filePath))
   );
 
   // GRIDA-SEC-004 — durable media operations are path-free and admitted only

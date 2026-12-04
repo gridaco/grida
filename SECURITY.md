@@ -973,7 +973,11 @@ pixels through this reader, with no additional filesystem or model grant.
   one exact image origin to the policy. HTTP loopback origins are valid only
   for local builds. The origin grants image loads only.
   Bundled document reads and writes use the exact window and document identifier
-  registered by Main. Media and settings use fixed, route-scoped IPC operations.
+  registered by Main. Standalone opens carry the selected file and parent
+  identity from the [target check](desktop/src/main/recent-target.ts) into
+  registration by the [native file owner](desktop/src/main/native-document-files.ts)
+  or [retained file owner](packages/grida-daemon/src/files/registry.ts).
+  Media and settings use fixed, route-scoped IPC operations.
   Main keeps the sidecar credential and checks sender admission before returning
   a service result. The [hosted Workbench adapter](desktop/src/main/desktop-workbench-services.ts)
   reads fixed account, billing, and Library endpoints using the authenticated

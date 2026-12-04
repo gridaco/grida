@@ -12,6 +12,7 @@
 
 import type { DaemonHandshakeResponse } from "./protocol/handshake";
 import type {
+  FileRegistrationIdentity,
   FileReadResult,
   FileRegisterResult,
   FileWriteResult,
@@ -242,8 +243,15 @@ export namespace DaemonTransport {
     }
 
     readonly files = {
-      register: async (path: string): Promise<FileRegisterResult> =>
-        await this.postJson<FileRegisterResult>("/files/register", { path }),
+      register: async (
+        path: string,
+        options?: { requireExisting: true; expected?: FileRegistrationIdentity }
+      ): Promise<FileRegisterResult> =>
+        await this.postJson<FileRegisterResult>("/files/register", {
+          path,
+          ...(options?.requireExisting && { require_existing: true }),
+          ...(options?.expected && { expected: options.expected }),
+        }),
       read: async (docId: string): Promise<FileReadResult> =>
         await this.postJson<FileReadResult>("/files/read", { doc_id: docId }),
       write: async (docId: string, content: string): Promise<FileWriteResult> =>
