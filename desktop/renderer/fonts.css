@@ -1,0 +1,9 @@
+@import "@fontsource-variable/inter/standard.css";
+@import "@fontsource-variable/inconsolata";
+@import "@fontsource-variable/caveat";
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Inconsolata Variable", ui-monospace, monospace;
+  --font-handwritten: "Caveat Variable", cursive;
+}

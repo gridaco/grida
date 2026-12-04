@@ -51,6 +51,11 @@ app
       "/onboarding/chatgpt.webp",
       "/onboarding/workspace.webp",
     ];
+    const fontFamilies = [
+      "Inter Variable",
+      "Inconsolata Variable",
+      "Caveat Variable",
+    ];
 
     await window.loadURL(
       renderer.BUNDLED_RENDERER_BASE_URL + "/desktop/welcome"
@@ -68,10 +73,13 @@ app
           failures.push(source);
         }
       }));
-      const fonts = await document.fonts.load("16px Inter", "Grida");
+      const missingFonts = (await Promise.all(${JSON.stringify(fontFamilies)}.map(async (family) => {
+        const faces = await document.fonts.load('16px "' + family + '"', "Grida");
+        return faces.some((face) => face.family === family && face.status === "loaded") ? null : family;
+      }))).filter(Boolean);
       return {
         failures,
-        hasInter: fonts.some((font) => font.family === "Inter" && font.status === "loaded"),
+        missingFonts,
         bodyFont: getComputedStyle(document.body).fontFamily,
       };
     })()
@@ -81,8 +89,12 @@ app
       [],
       "Bundled images that failed to decode"
     );
-    assert.equal(result.hasInter, true, "Inter must load from the bundle");
-    assert.match(result.bodyFont, /^"?Inter"?[,\s]/);
+    assert.deepEqual(
+      result.missingFonts,
+      [],
+      "UI fonts must load from the bundle"
+    );
+    assert.match(result.bodyFont, /^"?Inter Variable"?[,\s]/);
     window.destroy();
     console.log("Bundled renderer assets verified");
     app.exit(0);

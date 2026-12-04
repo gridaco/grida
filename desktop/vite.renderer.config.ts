@@ -23,6 +23,7 @@ const source = (relative: string) =>
 const editor = createRequire(
   new URL("../editor/package.json", import.meta.url)
 );
+const desktop = createRequire(import.meta.url);
 
 function workbenchAssets(libraryOrigin: string | undefined): Plugin {
   return {
@@ -53,10 +54,16 @@ function workbenchAssets(libraryOrigin: string | undefined): Plugin {
         );
       }
 
+      for (const family of ["Inter", "Inconsolata", "Caveat"]) {
+        const license = desktop.resolve(
+          `@fontsource-variable/${family.toLowerCase()}/LICENSE`
+        );
+        emitAsset(`licenses/${family}-OFL.txt`, await readFile(license));
+      }
+
       const canvasPackage = editor.resolve("@grida/canvas-wasm/package.json");
       const pdf = createRequire(editor.resolve("react-pdf"));
       for (const [fileName, asset] of [
-        ["licenses/Inter-OFL.txt", source("../fixtures/fonts/Inter/OFL.txt")],
         [
           "assets/grida_canvas_wasm.wasm",
           join(dirname(canvasPackage), "dist", "grida_canvas_wasm.wasm"),

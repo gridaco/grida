@@ -7,7 +7,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { FilmIcon, FolderOpenIcon, PlusIcon } from "lucide-react";
+import { FilmIcon, FolderOpenIcon, InfoIcon, PlusIcon } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@app/ui/components/alert";
 import { Button } from "@app/ui/components/button";
 import {
   ContextMenu,
@@ -129,6 +130,14 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
             Open Project…
           </Button>
         </header>
+
+        <Alert role="note" className="mb-6 bg-muted/40">
+          <InfoIcon aria-hidden="true" />
+          <AlertTitle>Videos is in beta</AlertTitle>
+          <AlertDescription>
+            You may encounter bugs, and features may change between releases.
+          </AlertDescription>
+        </Alert>
 
         <div className={cardGrid}>
           <ProjectCard

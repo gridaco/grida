@@ -45,7 +45,6 @@ on:
       - "editor/public/brand/grida-symbol-240.svg"
       - "editor/public/brands/figma/symbol-outline.svg"
       - "editor/public/onboarding/*.webp"
-      - "fixtures/fonts/Inter/**"
       - ".github/workflows/realease-desktop-app.yml"
       - ".github/workflows/verify-desktop-package.yml"
   workflow_dispatch:

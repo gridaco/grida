@@ -38,6 +38,8 @@ export function PresetRail({
   const renderItem = (p: ApplicationPresetSpec) => {
     const Icon = p.icon;
     const active = p.id === value;
+    const isBeta = p.id === "video";
+    const label = isBeta ? `${p.label} beta` : p.label;
     const unavailable = !ApplicationPreset.isAvailable(p, videoAvailable);
     const status = p.comingSoon ? "Coming soon" : "Unavailable on this device";
     // Keep unavailable modes hoverable so the tooltip can explain their status.
@@ -48,7 +50,7 @@ export function PresetRail({
         size="icon-sm"
         data-preset={p.id}
         onClick={unavailable ? undefined : () => onChange(p.id)}
-        aria-label={unavailable ? `${p.label} (${status})` : p.label}
+        aria-label={unavailable ? `${label} (${status})` : label}
         aria-current={active ? "page" : undefined}
         aria-disabled={unavailable || undefined}
         className={cn(
@@ -116,6 +118,11 @@ export function PresetRail({
           >
             <div className="flex items-center gap-1.5">
               <div className="text-xs font-semibold">{p.label}</div>
+              {isBeta && (
+                <span className="font-handwritten text-lg leading-none font-semibold">
+                  Beta
+                </span>
+              )}
               {unavailable && (
                 <span className="rounded-full bg-current/15 px-1.5 text-[10px] leading-4 font-medium">
                   {status}
