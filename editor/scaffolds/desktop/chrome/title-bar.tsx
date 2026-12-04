@@ -24,7 +24,7 @@ import { useNavigationState } from "@/lib/desktop/bridge-react";
  * `env(titlebar-area-*)` CSS env vars, so the inset is hardcoded
  * here rather than read from CSS.
  */
-const MAC_TRAFFIC_LIGHT_INSET_PX = 78;
+export const MAC_TRAFFIC_LIGHT_INSET_PX = 78;
 
 /**
  * Width occupied by native right-edge window controls in Window Controls

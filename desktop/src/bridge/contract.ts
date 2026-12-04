@@ -201,11 +201,11 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_CREATE_FROM_DRAFT: "grida:native-chat:create-from-draft",
   NATIVE_CHAT_LOAD: "grida:native-chat:load",
   NATIVE_CHAT_OPEN_WINDOW: "grida:native-chat:open-window",
-  NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",
-  NATIVE_CHAT_CLOSE_SIDE: "grida:native-chat:close-side",
   NATIVE_CHAT_WINDOW_STATE: "grida:native-chat:window-state",
   NATIVE_CHAT_WINDOW_STATE_CHANGED: "grida:native-chat:window-state-changed",
   NATIVE_CHAT_RETURN_TO_MAIN_WINDOW: "grida:native-chat:return-to-main-window",
+  NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",
+  NATIVE_CHAT_CLOSE_SIDE: "grida:native-chat:close-side",
   NATIVE_CHAT_DETACH: "grida:native-chat:detach",
   NATIVE_CHAT_PUBLISH_EDITOR_SURFACES:
     "grida:native-chat:publish-editor-surfaces",
