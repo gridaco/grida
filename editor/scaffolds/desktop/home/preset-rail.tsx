@@ -46,6 +46,7 @@ export function PresetRail({
         type="button"
         variant="ghost"
         size="icon-sm"
+        data-preset={p.id}
         onClick={unavailable ? undefined : () => onChange(p.id)}
         aria-label={unavailable ? `${p.label} (${status})` : p.label}
         aria-current={active ? "page" : undefined}
@@ -77,6 +78,18 @@ export function PresetRail({
           side="right"
           align="start"
           sideOffset={10}
+          onPointerDownOutside={(event) => {
+            const target = event.detail.originalEvent.target;
+            // The trigger is outside the portaled card, but still part of the preview.
+            if (
+              target instanceof Element &&
+              target
+                .closest("button[data-preset]")
+                ?.getAttribute("data-preset") === p.id
+            ) {
+              event.preventDefault();
+            }
+          }}
           className="relative aspect-8/5 w-64 overflow-hidden p-0"
         >
           <picture>

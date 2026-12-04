@@ -37,6 +37,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -99,6 +100,7 @@ import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 
 const NOOP = () => {};
 const WELCOME_LIBRARY_SOURCE = { kind: "browse" } as const;
+type WelcomeDropHandler = (event: ComposerTransfer.Event) => void;
 
 /**
  * The native host adds `?startup=restore-last-workspace` only to the cold-start
@@ -129,6 +131,7 @@ function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
   );
   const showingVideos = preset === "video";
   const [visitedWelcome, setVisitedWelcome] = useState(!showingVideos);
+  const welcomeDrop = useRef<WelcomeDropHandler>(null);
   useEffect(() => {
     if (!shouldRestore && !showingVideos) setVisitedWelcome(true);
   }, [shouldRestore, showingVideos]);
@@ -174,32 +177,33 @@ function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
   if (shouldRestore) return <StartupRestoreScreen />;
 
   return (
-    <>
-      {/* Keep the live draft and workspace selection when visiting Videos. */}
-      {(!showingVideos || visitedWelcome) && (
-        <WelcomeSurface
-          initialWorkspaceId={onboardingWorkspaceId}
-          preset={preset}
-          onPresetChange={selectPreset}
+    <ComposerDropArea
+      onTransfer={
+        showingVideos ? undefined : (event) => welcomeDrop.current?.(event)
+      }
+      className="flex h-svh w-full flex-col bg-background"
+    >
+      <WindowContentMarker surface="home" />
+      <TitleBar />
+      <div className="flex min-h-0 flex-1">
+        <PresetRail
+          value={preset}
+          onChange={selectPreset}
           videoAvailable={videoAvailable}
-          hidden={showingVideos}
         />
-      )}
-      {showingVideos && (
-        <div className="flex h-svh w-full flex-col bg-background">
-          <WindowContentMarker surface="home" />
-          <TitleBar />
-          <div className="flex min-h-0 flex-1">
-            <PresetRail
-              value={preset}
-              onChange={selectPreset}
-              videoAvailable={videoAvailable}
-            />
-            {videoPage}
-          </div>
-        </div>
-      )}
-    </>
+        {/* Keep the live draft and workspace selection when visiting Videos. */}
+        {(!showingVideos || visitedWelcome) && (
+          <WelcomeSurface
+            initialWorkspaceId={onboardingWorkspaceId}
+            preset={preset}
+            onPresetChange={selectPreset}
+            dropHandler={welcomeDrop}
+            hidden={showingVideos}
+          />
+        )}
+        {showingVideos && videoPage}
+      </div>
+    </ComposerDropArea>
   );
 }
 
@@ -269,13 +273,13 @@ function WelcomeSurface({
   initialWorkspaceId,
   preset,
   onPresetChange,
-  videoAvailable,
+  dropHandler,
   hidden,
 }: {
   initialWorkspaceId: string | null;
   preset: ApplicationPresetId;
   onPresetChange: (preset: ApplicationPresetId) => void;
-  videoAvailable: boolean;
+  dropHandler: RefObject<WelcomeDropHandler | null>;
   hidden: boolean;
 }) {
   const router = useRouter();
@@ -847,18 +851,22 @@ function WelcomeSurface({
     }
   }, [refreshWorkspaces]);
 
-  // The whole Home window accepts external files/folders through the same
-  // intake as the editor. The shared drop zone consumes each gesture once.
-  const transferAttachment = (
-    event: Pick<ComposerTransfer.Event, "resources">
-  ) => {
-    if (!busy)
-      composer.transfer(event, supportsAttachmentBatches ? undefined : 1);
-  };
+  const transferAttachment = useCallback(
+    (event: Pick<ComposerTransfer.Event, "resources">) => {
+      if (!busy)
+        composer.transfer(event, supportsAttachmentBatches ? undefined : 1);
+    },
+    [busy, composer, supportsAttachmentBatches]
+  );
+  useLayoutEffect(() => {
+    dropHandler.current = transferAttachment;
+    return () => {
+      dropHandler.current = null;
+    };
+  }, [dropHandler, transferAttachment]);
 
   return (
-    <ComposerDropArea
-      onTransfer={transferAttachment}
+    <div
       data-testid="desktop-welcome"
       inert={hidden}
       // The desktop shell locks <body> to h-svh/overflow-hidden, so the home
@@ -867,25 +875,15 @@ function WelcomeSurface({
       // detaches into a floating bottom bar (see `docked`) so you can keep
       // writing while browsing.
       className={cn(
-        "h-svh w-full flex-col bg-background",
+        "min-h-0 min-w-0 flex-1 flex-col",
         hidden ? "hidden" : "flex"
       )}
     >
-      <WindowContentMarker surface="home" />
       <AgentPermissionConfirmation
         review={hidden ? null : staged.permissionReview}
         onAnswer={composer.answerPermissionReview}
       />
-      {/* Bare drag region — Settings moved to the rail footer below. */}
-      <TitleBar />
-
       <div className="flex min-h-0 flex-1">
-        <PresetRail
-          value={preset}
-          onChange={onPresetChange}
-          videoAvailable={videoAvailable}
-        />
-
         {/* One page-scroll container — composer hero then gallery scroll
             together (no nested scroll); the gallery virtualizes against this. */}
         <div
@@ -1362,6 +1360,6 @@ function WelcomeSurface({
         canvasIds={canvasIds}
         onOpenFolder={onOpen}
       />
-    </ComposerDropArea>
+    </div>
   );
 }
