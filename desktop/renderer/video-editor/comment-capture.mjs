@@ -73,7 +73,7 @@ async function captureImage(picture, region) {
   const image = await new Promise((resolve) =>
     canvas.toBlob(resolve, "image/jpeg", 0.8)
   );
-  if (image?.type === "image/jpeg" && image.size <= 300_000)
+  if (image?.type === "image/jpeg" && image.size > 0 && image.size <= 300_000)
     return new File([image], "Video frame.jpg", { type: image.type });
 }
 
@@ -88,11 +88,65 @@ function describeTargets(timeline, hit, selections) {
         target.layers.length < hit.layers.length &&
         target.layers.every((layer, index) => layer === hit.layers[index]))
   );
-  return (match ? selections : [hit]).slice(0, 8).flatMap((target) => {
+  return (match ? selections : [hit]).flatMap((target) => {
     if (target.kind !== "layer" && target.kind !== "placement") return [];
     const detail = timeline.describeTarget(target);
-    return [detail ?? target];
+    return detail ? [detail] : [];
   });
+}
+
+const textEncoder = new TextEncoder();
+
+function boundContext({ targets, ...context }) {
+  // Chat embeds this JSON as text. Leave room for its escaping, the
+  // display chip, and first-message guidance within the 16 KiB limit.
+  const bounded = { ...context, targets: [], omittedTargets: targets.length };
+  const byteLength = (value) =>
+    textEncoder.encode(JSON.stringify(JSON.stringify(value))).byteLength;
+  const limit = 12 * 1024;
+  let remaining = limit - byteLength(bounded);
+  if (remaining < 0) {
+    delete bounded.scope;
+    remaining = limit - byteLength(bounded);
+  }
+  for (const target of targets) {
+    // Subtract the surrounding string quotes and account for a list comma.
+    const bytes = byteLength(target) - 2 + (bounded.targets.length ? 1 : 0);
+    if (bytes > remaining) continue;
+    bounded.targets.push(target);
+    remaining -= bytes;
+  }
+  bounded.omittedTargets -= bounded.targets.length;
+  if (!bounded.omittedTargets) delete bounded.omittedTargets;
+  return bounded;
+}
+
+function commentLabel({
+  targets,
+  surface,
+  region,
+  point,
+  timelineFrame,
+  projectFrame,
+}) {
+  const [target] = targets;
+  const targetName = target?.name?.trim().slice(0, 160);
+  if (surface === "media") {
+    const name = targetName || "Media";
+    return target.sourceFrame === undefined
+      ? name
+      : `${name} · Source frame ${target.sourceFrame}`;
+  }
+  const fallback = region
+    ? "Picture region"
+    : point
+      ? "Picture point"
+      : "Timeline";
+  const name =
+    targets.length > 1
+      ? `${targets.length} selected items`
+      : targetName || fallback;
+  return `${name} · Frame ${timelineFrame ?? projectFrame}`;
 }
 
 export async function captureVideoComment({
@@ -108,7 +162,7 @@ export async function captureVideoComment({
   let snapshot;
   let detail;
   let image;
-  let label;
+  let targets = [];
   let anchor = { at: start };
 
   if (surface === "preview") {
@@ -130,7 +184,6 @@ export async function captureVideoComment({
       detail = { pictureSize: size, region };
       anchor = { at: start, pictureSize: size, point, region, end: regionEnd };
       crop = rasterRegion(picture, size, region);
-      label = `Region at frame ${snapshot.frame}`;
     } else {
       const result = await inspect.hitPreview(snapshot, point);
       if (!result) return;
@@ -141,10 +194,9 @@ export async function captureVideoComment({
             kind: "placement",
             occurrence: result.fallbackPlacement,
           };
-      const targets = describeTargets(timeline, hit, selections);
-      detail = { pictureSize: size, point: point.map(Math.floor), targets };
+      targets = describeTargets(timeline, hit, selections);
+      detail = { pictureSize: size, point: point.map(Math.floor) };
       anchor = { at: start, pictureSize: size, point };
-      label = targets[0]?.name ?? `Preview frame ${snapshot.frame}`;
     }
     image = await captureImage(picture, crop).catch(() => undefined);
   } else if (surface === "timeline") {
@@ -153,38 +205,51 @@ export async function captureVideoComment({
     snapshot = at.document;
     const hit = at.hit;
     if (hit.kind === "clip" || hit.kind === "edge") {
-      const targets = describeTargets(
+      targets = describeTargets(
         timeline,
         { kind: "placement", occurrence: hit.clip.placement.path },
         snapshot.selections
       );
-      detail = { timelineFrame: at.frame, targets };
-      label = targets[0]?.name ?? `Timeline frame ${at.frame}`;
+      detail = { timelineFrame: at.frame };
     } else if (hit.kind === "time") {
       detail = { timelineFrame: hit.frame };
-      label = `Timeline frame ${hit.frame}`;
     } else return;
   } else if (surface === "media") {
     const at = media?.itemAt(start);
     snapshot = inspect.document();
     if (!at || !snapshot) return;
-    const { source, name, kind } = at.item;
-    detail = { source, name, mediaKind: kind, sourceFrame: at.sourceFrame };
-    label = name;
+    const { source, name: itemName, kind } = at.item;
+    targets = [
+      {
+        kind: "media",
+        source,
+        name: itemName,
+        mediaKind: kind,
+        sourceFrame: at.sourceFrame,
+      },
+    ];
   }
 
   if (!snapshot || !inspect.isCurrent(snapshot)) return;
-  const context = JSON.stringify(
-    {
-      project,
-      surface,
-      revision: snapshot.revision,
-      scope: snapshot.scope,
-      projectFrame: snapshot.frame,
-      fps: snapshot.fps,
-      ...detail,
-    },
-    (_, value) => (typeof value === "string" ? value.slice(0, 500) : value)
-  );
-  return { snapshot, label, context, image, anchor };
+  const context = boundContext({
+    version: 1,
+    project: project?.slice(0, 500),
+    surface,
+    sessionId: snapshot.sessionId,
+    revision: snapshot.revision,
+    scope: snapshot.scope,
+    projectFrame: snapshot.frame,
+    fps: snapshot.fps,
+    targets,
+    ...detail,
+  });
+  if (surface === "media" && !context.targets.length)
+    throw new Error("This media target is too large to attach to Chat.");
+  return {
+    snapshot,
+    label: commentLabel(context),
+    context: JSON.stringify(context),
+    image,
+    anchor,
+  };
 }

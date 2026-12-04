@@ -10,6 +10,7 @@ const projectState = {
   projectId: "project-one",
   projectTitle: "Film",
   chatScope: "video/film",
+  chatProjectEntry: "composition.timeline",
 };
 const route = (workspaceId?: string) =>
   videoWorkspaceUrl(projectState.projectId, workspaceId);

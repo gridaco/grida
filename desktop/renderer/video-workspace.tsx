@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { FilmIcon } from "lucide-react";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@app/ui/components/resizable";
-import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
 import {
   DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
@@ -29,6 +33,7 @@ import {
   VideoEditorSkeleton,
 } from "./video-editor/editor-skeleton";
 import { VideoEditorSurface } from "./video-editor/video-editor";
+import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import "./video-editor/style.css";
 import { VideoWorkspaceController } from "./video-workspace-controller";
 
@@ -39,7 +44,7 @@ export default function VideoWorkspace({
 }) {
   const [host] = useState(() => new VideoWorkspaceController(bridge));
   const state = useSyncExternalStore(host.subscribe, host.read, host.read);
-  const { poppedOut } = useNativeChatWindowState();
+  const { poppedOut, capturedInputChannel, known } = useNativeChatWindowState();
   const showChat = state.loaded ? state.chatOpen : bridge.chatAvailable;
   const framed = !poppedOut;
   const canComment =
@@ -48,6 +53,9 @@ export default function VideoWorkspace({
     <TitleBar className="border-b-0" reserveRightWindowControls={false} />
   );
   useEffect(() => host.mount(), [host]);
+  useLayoutEffect(() => {
+    if (known) host.setCommentWindow(poppedOut, capturedInputChannel);
+  }, [host, poppedOut, capturedInputChannel, known]);
 
   return (
     <main
@@ -104,7 +112,9 @@ export default function VideoWorkspace({
                           workspace={state.workspace}
                           persistenceScope={state.chatScope}
                           showMainChat={!poppedOut}
-                          needsCapturedInput={state.needsCommentChat}
+                          firstRequestGuidance={FilmChatContext.firstRequestGuidance(
+                            state.chatProjectEntry
+                          )}
                         />
                       </PanelIsPresented.Provider>
                     ) : (
@@ -199,19 +209,15 @@ function VideoChat({
   workspace,
   persistenceScope,
   showMainChat,
-  needsCapturedInput,
+  firstRequestGuidance,
 }: {
   host: VideoWorkspaceController;
   workspace: Workspace;
   persistenceScope: string;
   showMainChat: boolean;
-  needsCapturedInput: boolean;
+  firstRequestGuidance?: string;
 }) {
   const [sideChat] = useState(() => new SideChatInlinePlacement());
-  const bindCapturedInput = useCallback(
-    (chat: NativeChatController) => host.bindChat(workspace.id, chat),
-    [host, workspace.id]
-  );
   return (
     <>
       <AgentPane
@@ -221,10 +227,10 @@ function VideoChat({
         allowChatWindow
         persistenceScope={persistenceScope}
         showMainChat={showMainChat}
-        needsCapturedInput={needsCapturedInput}
+        firstRequestGuidance={firstRequestGuidance}
         sideChatPlacement={sideChat}
         subagentPlacement={inlineSubagentPlacement}
-        bindCapturedInput={bindCapturedInput}
+        bindCapturedInput={showMainChat ? host.commentChat.bind : undefined}
       />
       <SideChatInlineRegion
         placement={sideChat}

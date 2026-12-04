@@ -222,8 +222,7 @@ async function setup(
   const render = (
     initialSession: string | null,
     presented = true,
-    persistenceScope?: string,
-    needsCapturedInput = false
+    persistenceScope?: string
   ) =>
     act(async () =>
       root.render(
@@ -254,7 +253,6 @@ async function setup(
               persistenceScope={persistenceScope}
               showMainChat={presented}
               bindCapturedInput={bindCapturedInput}
-              needsCapturedInput={needsCapturedInput}
               surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
@@ -626,7 +624,7 @@ it("keeps selection and drafts separate between the Workbench and Chat window", 
     .toBe("Workbench unsent draft");
 });
 
-it.each(["view only", "video input", "editor idle", "editor open"])(
+it.each(["view only", "editor idle", "editor open"])(
   "removes the docked view and keeps only needed attachments (%s)",
   async (consumer) => {
     const workspace = {
@@ -637,18 +635,12 @@ it.each(["view only", "video input", "editor idle", "editor open"])(
       pinned: false,
     };
     const detach = vi.fn<DesktopNativeChat["detach"]>(async () => {});
-    const releaseInput = vi.fn<() => void>();
-    const bindCapturedInput = vi.fn<
-      (controller: NativeChatController) => () => void
-    >(() => releaseInput);
     let open = consumer === "editor open";
     let editorChanged = () => {};
     const f = await setup(
       { detach },
       {
         workspace,
-        bindCapturedInput:
-          consumer === "video input" ? bindCapturedInput : undefined,
         surfaceHost: consumer.startsWith("editor")
           ? {
               readEditorSurfaces: () => ({
@@ -675,27 +667,16 @@ it.each(["view only", "video input", "editor idle", "editor open"])(
       '[contenteditable="true"]'
     )!;
     await act(async () => userEvent.fill(composer, "Unsent draft"));
-    await f.render(f.first, false, undefined, consumer === "video input");
+    await f.render(f.first, false);
     expect(composer.isConnected).toBe(false);
-    if (consumer === "video input") {
-      expect(bindCapturedInput).toHaveBeenCalledOnce();
-      expect(releaseInput).not.toHaveBeenCalled();
-    }
-    if (consumer === "view only" || consumer === "editor idle") {
-      await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
-    } else {
+    if (consumer === "editor open") {
       expect(detach).not.toHaveBeenCalled();
-      if (consumer === "editor open") {
-        await act(async () => {
-          open = false;
-          editorChanged();
-        });
-      } else {
-        await f.render(f.first, false);
-        expect(releaseInput).toHaveBeenCalledOnce();
-      }
-      await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
+      await act(async () => {
+        open = false;
+        editorChanged();
+      });
     }
+    await expect.poll(() => detach.mock.calls).toEqual([[f.second]]);
     await f.render(f.first);
     await expect.element(page.getByText("Second saved request")).toBeVisible();
     await expect
@@ -706,7 +687,7 @@ it.each(["view only", "video input", "editor idle", "editor open"])(
   }
 );
 
-it("keeps personalization on the controller while captured input uses it without a view", async () => {
+it("keeps personalization on the controller while an open editor needs it without a chat view", async () => {
   const workspace = {
     id: crypto.randomUUID(),
     root: "/fixture/workspace",
@@ -720,6 +701,8 @@ it("keeps personalization on the controller while captured input uses it without
     revision: 1,
   };
   let receive = (_value: DesktopPersonalizationSettings) => {};
+  let editorOpen = true;
+  let editorChanged = () => {};
   const unsubscribe = vi.fn<() => void>();
   const bind = vi.fn<(controller: NativeChatController) => () => void>(
     () => () => {}
@@ -735,6 +718,17 @@ it("keeps personalization on the controller while captured input uses it without
     {
       workspace,
       bindCapturedInput: bind,
+      surfaceHost: {
+        readEditorSurfaces: () => ({
+          active: editorOpen ? "file:scene.svg" : null,
+          open: editorOpen ? ["file:scene.svg"] : [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: (listener) => {
+          editorChanged = listener;
+          return () => {};
+        },
+      },
       personalization: {
         get: async () => preferences,
         onChange: (listener) => {
@@ -746,7 +740,7 @@ it("keeps personalization on the controller while captured input uses it without
   );
   const controller = bind.mock.calls[0]![0];
   await expect.poll(() => controller.read().webSearch).toBe(true);
-  await f.render(f.first, false, undefined, true);
+  await f.render(f.first, false);
   expect(f.composer.isConnected).toBe(false);
   expect(controller.read().webSearch).toBe(true);
   expect(unsubscribe).not.toHaveBeenCalled();
@@ -754,7 +748,10 @@ it("keeps personalization on the controller while captured input uses it without
     receive({ ...preferences, webSearch: "disabled", revision: 2 })
   );
   expect(controller.read().webSearch).toBe(false);
-  await f.render(f.first, false);
+  await act(async () => {
+    editorOpen = false;
+    editorChanged();
+  });
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 

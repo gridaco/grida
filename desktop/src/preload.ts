@@ -1011,6 +1011,8 @@ const bridge: DesktopBridge = {
         if (
           workspaceRoute() &&
           current.searchParams.get("id") === initial.searchParams.get("id") &&
+          current.searchParams.get(VIDEO_PROJECT_PARAM) ===
+            initial.searchParams.get(VIDEO_PROJECT_PARAM) &&
           isVideoWorkspaceUrl(initial) === isVideoWorkspaceUrl(current) &&
           isNativeChatWindowUrl(initial) === isNativeChatWindowUrl(current)
         )

@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import type { VideoHostState } from "../src/bridge/video-comment";
+import { VideoCommentChat } from "./video-comment-chat";
+import { VideoCommentWindow } from "./video-comment-window";
 import { VideoWorkspaceController } from "./video-workspace-controller";
 
 const workspace = {
@@ -10,9 +12,12 @@ const workspace = {
   opened_at: 0,
   pinned: false,
 };
-const note = { text: "Tighten this cut", context: "Frame 7" };
+const note = { text: "Tighten this cut", context: "Frame 7", label: "Frame 7" };
 
-async function setup(initialScope: number | null) {
+async function setup(
+  initialScope: number | null,
+  { selectedScope = initialScope, windowKnown = true } = {}
+) {
   let publish = (_state: VideoHostState) => {};
   const video = new VideoWorkspaceController({
     read: async () => ({
@@ -26,6 +31,7 @@ async function setup(initialScope: number | null) {
     },
   });
   video.mount();
+  if (windowKnown) video.setCommentWindow(false);
   await Promise.resolve();
 
   let scope = initialScope;
@@ -37,7 +43,10 @@ async function setup(initialScope: number | null) {
     get capturedInputScope() {
       return scope;
     },
-    read: () => ({ selected: scope === null ? null : `chat-${scope}` }),
+    read: () => ({
+      scope: selectedScope ?? 0,
+      selected: selectedScope === null ? null : `chat-${selectedScope}`,
+    }),
     subscribe: (notify: () => void) => {
       listener = notify;
       return () => {
@@ -49,15 +58,28 @@ async function setup(initialScope: number | null) {
   return {
     video,
     submit,
-    bind: () => video.bindChat(workspace.id, chat),
+    bind: (target = video.commentChat) => target.bind(chat),
     openAnotherVideo: () =>
       publish({ chatOpen: true, projectId: "another-project", workspace }),
     select: (next: number) => {
+      selectedScope = next;
       scope = next;
       listener();
     },
   };
 }
+
+it("waits for the window route before allowing an inline send", async () => {
+  const { video, submit, bind } = await setup(1, { windowKnown: false });
+  bind();
+  await expect(video.submitComment(note, "note-one")).rejects.toThrow(
+    "Chat is not ready"
+  );
+  expect(submit).not.toHaveBeenCalled();
+  video.setCommentWindow(false);
+  await video.submitComment(note, "note-one");
+  expect(submit).toHaveBeenCalledOnce();
+});
 
 it("leaves a comment unsent when the selected chat is unavailable", async () => {
   const { video, submit, select, bind } = await setup(null);
@@ -72,7 +94,6 @@ it("leaves a comment unsent when the selected chat is unavailable", async () => 
     ]);
     select(2);
     expect(submit).not.toHaveBeenCalled();
-    expect(video.read().needsCommentChat).toBe(false);
   } finally {
     vi.useRealTimers();
   }
@@ -92,8 +113,10 @@ it("passes the capture directly and fences retries to the original chat", async 
       requestId: "note-one",
       text: note.text,
       messageContext: {
-        modelText: "Video comment context\nFrame 7",
-        displayParts: [],
+        modelText: "N4 editor context captured with this comment\nFrame 7",
+        displayParts: [
+          { kind: "film.comment", version: 1, data: { label: note.label } },
+        ],
       },
       image,
     },
@@ -113,23 +136,19 @@ it("passes the capture directly and fences retries to the original chat", async 
   );
 });
 
-it("requests an attachment only while sending and can retry the same saved chat after reattaching", async () => {
+it("waits for its attachment and can retry the same saved chat after reattaching", async () => {
   const { video, submit, bind, select } = await setup(null);
   submit.mockRejectedValueOnce(new Error("Send failed"));
   const first = video.submitComment(note, "note-one");
-  expect(video.read().needsCommentChat).toBe(true);
   const unbind = bind();
   expect(submit).not.toHaveBeenCalled();
   select(1);
   await expect(first).rejects.toThrow("Send failed");
-  expect(video.read().needsCommentChat).toBe(false);
   unbind();
 
   const retry = video.submitComment(note, "note-one");
-  expect(video.read().needsCommentChat).toBe(true);
   bind();
   await retry;
-  expect(video.read().needsCommentChat).toBe(false);
   expect(submit).toHaveBeenCalledTimes(2);
   await video.submitComment(note, "note-one");
   expect(submit).toHaveBeenCalledTimes(2);
@@ -142,5 +161,75 @@ it("cancels a waiting comment when the window changes video projects", async () 
   bind();
   await expect(sending).rejects.toThrow("The video project changed");
   expect(submit).not.toHaveBeenCalled();
-  expect(video.read().needsCommentChat).toBe(false);
+});
+
+it("keeps a comment unsent if the visible thread changes while it is loading", async () => {
+  const { video, submit, bind, select } = await setup(null, {
+    selectedScope: 1,
+  });
+  bind();
+  const sending = video.submitComment(note, "loading-chat");
+  select(2);
+  await expect(sending).rejects.toThrow("The chat changed");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("pauses new popup comments while returning a draft and lets an accepted send settle", async () => {
+  const popup = new VideoCommentChat();
+  const { submit, bind } = await setup(1);
+  bind(popup);
+  const accepted = Promise.withResolvers<void>();
+  submit.mockReturnValueOnce(accepted.promise);
+  const { signal } = new AbortController();
+
+  const sending = popup.submit(note, "first", signal);
+  await Promise.resolve();
+  expect(submit).toHaveBeenCalledOnce();
+  popup.setReturning(true);
+  accepted.resolve();
+  await sending;
+
+  await expect(popup.submit(note, "second", signal)).rejects.toThrow(
+    "Wait for Chat to finish returning"
+  );
+  expect(submit).toHaveBeenCalledOnce();
+  popup.setReturning(false);
+  await popup.submit(note, "second", signal);
+  expect(submit).toHaveBeenCalledTimes(2);
+});
+
+it("sends to the selected pop-out chat and fences retries when the pop-out closes", async () => {
+  const { video, submit: inline, bind } = await setup(1);
+  bind();
+  const popup = new VideoCommentChat();
+  const { submit: detached, bind: bindDetached, select } = await setup(3);
+  bindDetached(popup);
+  const channel = crypto.randomUUID();
+  video.setCommentWindow(true, channel);
+  select(4);
+  detached.mockRejectedValueOnce(new Error("Send failed"));
+  const sending = video.submitComment(note, "in-popup");
+  // Simulate a pop-out which attaches after the first probe was sent.
+  const close = VideoCommentWindow.listen(channel, popup);
+  try {
+    await expect(sending).rejects.toThrow("Send failed");
+    expect(detached).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "in-popup", text: note.text }),
+      4
+    );
+    expect(inline).not.toHaveBeenCalled();
+
+    video.setCommentWindow(false);
+    await expect(video.submitComment(note, "in-popup")).rejects.toThrow(
+      "The chat window changed"
+    );
+    expect(inline).not.toHaveBeenCalled();
+    await video.submitComment(note, "back-inline");
+    expect(inline).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "back-inline" }),
+      1
+    );
+  } finally {
+    close();
+  }
 });

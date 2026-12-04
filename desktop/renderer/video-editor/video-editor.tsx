@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { EditorSelectionIndicator } from "@/kits/agent-chat/editor-selection-indicator";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
 import type { VideoHostBridge } from "../../src/bridge/video-comment";
 import { VideoEditorSkeleton } from "./editor-skeleton";
@@ -79,42 +80,46 @@ export function VideoEditorSurface({
           hidden
         >
           <div className="comment-field">
-            <label
-              htmlFor="video-comment"
-              className="sr-only"
-              data-role="comment-target"
-            >
-              Comment
-            </label>
-            <textarea
-              id="video-comment"
-              data-role="comment-text"
-              rows={1}
-              maxLength={4000}
-              placeholder="Add a comment…"
-              required
-            />
-            <button
-              type="button"
-              data-role="comment-cancel"
-              aria-label="Cancel comment"
-              title="Cancel (Esc)"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m6 6 12 12M18 6 6 18" />
-              </svg>
-            </button>
-            <button
-              type="submit"
-              data-role="comment-open-chat"
-              aria-label="Send to Chat"
-              title="Send to Chat (Enter)"
-              disabled
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 19V5m-6 6 6-6 6 6" />
-              </svg>
-            </button>
+            <div className="mx-2 mt-1 min-w-0">
+              <EditorSelectionIndicator
+                label={
+                  <span id="video-comment-target" data-role="comment-target" />
+                }
+              />
+            </div>
+            <div className="flex items-end gap-1 pl-2">
+              <textarea
+                id="video-comment"
+                data-role="comment-text"
+                aria-label="Comment"
+                aria-describedby="video-comment-target"
+                rows={1}
+                maxLength={4000}
+                placeholder="Add a comment…"
+                required
+              />
+              <button
+                type="button"
+                data-role="comment-cancel"
+                aria-label="Cancel comment"
+                title="Cancel (Esc)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 6 12 12M18 6 6 18" />
+                </svg>
+              </button>
+              <button
+                type="submit"
+                data-role="comment-open-chat"
+                aria-label="Send to Chat"
+                title="Send to Chat (Enter)"
+                disabled
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 19V5m-6 6 6-6 6 6" />
+                </svg>
+              </button>
+            </div>
           </div>
           <p className="status" data-role="comment-error" role="status" />
         </form>

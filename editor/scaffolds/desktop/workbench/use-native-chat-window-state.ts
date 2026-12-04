@@ -8,7 +8,7 @@ const docked: NativeChatWindowState = { poppedOut: false, canReturn: false };
 
 export function useNativeChatWindowState(enabled = true) {
   const chat = useDesktopBridge()?.nativeChat;
-  const [state, setState] = useState(docked);
+  const [state, setState] = useState<NativeChatWindowState>();
 
   useEffect(() => {
     if (!enabled || !chat?.getWindowState || !chat.onWindowStateChange) return;
@@ -30,5 +30,5 @@ export function useNativeChatWindowState(enabled = true) {
     };
   }, [chat, enabled]);
 
-  return state;
+  return { ...(state ?? docked), known: state !== undefined };
 }

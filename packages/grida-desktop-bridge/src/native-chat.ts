@@ -1306,6 +1306,8 @@ export type NativeChatNotificationFocus = Readonly<{
 export type NativeChatWindowState = {
   poppedOut: boolean;
   canReturn: boolean;
+  /** Private renderer channel for editor inputs during this window handoff. */
+  capturedInputChannel?: string;
   draftClosing?: true;
   draftReturned?: { id: string; draftId: string; scope?: string };
 };

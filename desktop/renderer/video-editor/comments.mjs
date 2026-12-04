@@ -131,7 +131,7 @@ export function mountVideoComments({
         return;
       }
       draft = captured;
-      label.textContent = `Comment on ${captured.label}`;
+      label.textContent = captured.label;
       status.textContent = "";
       updateActions();
       overlay.showDraft(draft);
@@ -348,7 +348,12 @@ export function mountVideoComments({
         if (submission?.draft !== draft || submission.text !== text)
           submission = { draft, text, requestId: crypto.randomUUID() };
         await openComment(
-          { text, context: draft.context, image: draft.image },
+          {
+            text,
+            context: draft.context,
+            label: draft.label,
+            image: draft.image,
+          },
           submission.requestId
         );
         closeDraft();

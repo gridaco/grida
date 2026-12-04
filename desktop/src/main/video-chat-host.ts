@@ -26,9 +26,21 @@ export class VideoChatHost {
     return !!host?.state.chatOpen && !!host.frame();
   }
 
-  static chatScope(window: BrowserWindow): string | undefined {
+  static chatProject(window: BrowserWindow) {
     const host = this.hosts.get(window);
-    if (host?.frame()) return host.state.chatScope;
+    if (
+      host?.frame() &&
+      host.state.chatOpen &&
+      host.state.projectId &&
+      host.state.chatScope &&
+      host.state.chatProjectEntry
+    ) {
+      return {
+        id: host.state.projectId,
+        scope: host.state.chatScope,
+        entry: host.state.chatProjectEntry,
+      };
+    }
   }
 
   private state: VideoHostState = { chatOpen: false };
@@ -62,7 +74,10 @@ export class VideoChatHost {
 
   activate(
     project: Required<
-      Pick<VideoHostState, "projectId" | "projectTitle" | "chatScope">
+      Pick<
+        VideoHostState,
+        "projectId" | "projectTitle" | "chatScope" | "chatProjectEntry"
+      >
     >,
     scope: VideoChatScope,
     chatOpen: boolean

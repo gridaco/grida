@@ -83,6 +83,8 @@ export type ComposerDraftPending = Readonly<{
   editorContextId?: string;
   editorToolContextId?: string | NativeEditorSelection.Capture;
   messageContext?: NativeChatMessageContext;
+  /** Frozen wire context when the first request was prepared with guidance. */
+  guidedMessageContext?: NativeChatMessageContext;
   skills?: readonly NativeChatSkillReference[];
   outgoing?: Readonly<{
     id: string;
@@ -454,17 +456,14 @@ export class ComposerDrafts {
     )
       throw new Error("native_chat_retry_storage_invalid");
     const stored = record as Extract<ComposerDraftBlob, { kind: "pending" }>;
-    if (
-      stored.version !== 1 ||
-      stored.key !== key ||
-      !validPending(stored.submission)
-    )
+    const submission = restorePendingContext(stored.submission);
+    if (stored.version !== 1 || stored.key !== key || !validPending(submission))
       throw new Error("native_chat_retry_storage_invalid");
-    if (stored.submission.outgoing?.staged)
-      this.recoverDraftRotation(key, stored.submission.outgoing);
+    if (submission.outgoing?.staged)
+      this.recoverDraftRotation(key, submission.outgoing);
     this.clearRotation(key);
-    this.pending.set(key, stored.submission);
-    return stored.submission;
+    this.pending.set(key, submission);
+    return submission;
   }
 
   /** A reload can interrupt IndexedDB after the next draft was already typed. */
@@ -480,7 +479,7 @@ export class ComposerDrafts {
     // Earlier markers, and submissions still held by Home, contain only an ID.
     if (!raw?.startsWith("{")) return null;
     const journal: InterruptedCapture = JSON.parse(raw);
-    let pending = journal.submission;
+    let pending = restorePendingContext(journal.submission);
     if (!validPending(pending) || !pending.outgoing?.staged)
       throw new Error("native_chat_retry_storage_invalid");
     const slot =
@@ -1331,6 +1330,29 @@ function defaultStorage(): Storage | null {
   }
 }
 
+function restorePendingContext(
+  value: ComposerDraftPending
+): ComposerDraftPending {
+  // Preserve in-progress requests from builds that stored the guided context first.
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("composerMessageContext" in value) ||
+    !value.messageContext ||
+    value.guidedMessageContext !== undefined
+  )
+    return value;
+  const { composerMessageContext, messageContext, ...pending } =
+    value as ComposerDraftPending & {
+      composerMessageContext: NativeChatMessageContext | null;
+    };
+  return {
+    ...pending,
+    messageContext: composerMessageContext ?? undefined,
+    guidedMessageContext: messageContext,
+  };
+}
+
 function validPending(value: ComposerDraftPending): boolean {
   if (
     !value ||
@@ -1361,6 +1383,8 @@ function validPending(value: ComposerDraftPending): boolean {
       !NativeChatSkills.references(value.skills)) ||
     (value.messageContext !== undefined &&
       !parseNativeChatMessageContext(value.messageContext)) ||
+    (value.guidedMessageContext !== undefined &&
+      !parseNativeChatMessageContext(value.guidedMessageContext)) ||
     (value.editorContextId !== undefined &&
       (typeof value.editorContextId !== "string" ||
         !/^[a-f0-9-]{36}$/.test(value.editorContextId))) ||
@@ -1398,6 +1422,7 @@ function validPending(value: ComposerDraftPending): boolean {
           "editorContextId",
           "editorToolContextId",
           "messageContext",
+          "guidedMessageContext",
           "skills",
           "attachment",
           "attachments",

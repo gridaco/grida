@@ -35,6 +35,7 @@ export type AgentPaneProps = {
   initialProfileId?: string;
   onInitialSessionOpened?: () => void;
   firstMessage?: NativeFirstMessage;
+  firstRequestGuidance?: string;
   /** Offers the native window action for an attached saved chat. */
   allowChatWindow?: boolean;
   /** Keeps this presentation's selection and composer drafts independent. */
@@ -48,8 +49,6 @@ export type AgentPaneProps = {
   showBackgroundProcesses?: boolean;
   /** Connects an optional host-owned input source to this pane's chat. */
   bindCapturedInput?: (controller: NativeChatController) => () => void;
-  /** An input source is currently using the chat even without its view. */
-  needsCapturedInput?: boolean;
   /** Artifact presentation supplied by the host. */
   surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
@@ -68,6 +67,7 @@ export function AgentPane({
   initialProfileId,
   onInitialSessionOpened,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   persistenceScope,
   windowDraft,
@@ -75,7 +75,6 @@ export function AgentPane({
   showMainChat,
   showBackgroundProcesses,
   bindCapturedInput,
-  needsCapturedInput,
   surfaceHost,
   onProjectOnly,
   sideChatPlacement,
@@ -146,11 +145,11 @@ export function AgentPane({
             sideChatPlacement={sideChatPlacement}
             subagentPlacement={subagentPlacement}
             firstMessage={firstMessage}
+            firstRequestGuidance={firstRequestGuidance}
             allowChatWindow={allowChatWindow}
             showMainChat={showMainChat}
             showBackgroundProcesses={showBackgroundProcesses}
             bindCapturedInput={bindCapturedInput}
-            needsCapturedInput={needsCapturedInput}
             onProjectOnly={onProjectOnly}
             onProcessesChange={onProcessesChange}
           />

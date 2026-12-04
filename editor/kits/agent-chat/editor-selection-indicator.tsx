@@ -1,5 +1,6 @@
 import { ScanIcon, XIcon } from "lucide-react";
 import { cn } from "@app/ui/lib/utils";
+import type { ReactNode } from "react";
 
 /** An editor context label shared by a draft and its sent message. */
 export function EditorSelectionIndicator({
@@ -7,7 +8,7 @@ export function EditorSelectionIndicator({
   className,
   onClear,
 }: {
-  label: string;
+  label: ReactNode;
   className?: string;
   onClear?: () => void;
 }) {

@@ -2,7 +2,10 @@ import { lazy, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-images";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
-import { NATIVE_CHAT_WINDOW_PARAM } from "../src/bridge/native-chat-window";
+import {
+  CHAT_WINDOW_FILM_ENTRY,
+  NATIVE_CHAT_WINDOW_PARAM,
+} from "../src/bridge/native-chat-window";
 import {
   VIDEO_PROJECT_PARAM,
   VIDEO_PROJECTS_PATH,
@@ -43,6 +46,7 @@ function WorkspaceRoute() {
             workspace={workspace}
             initialSession={session}
             initialProfileId={profile ?? undefined}
+            filmEntry={launch.get(CHAT_WINDOW_FILM_ENTRY) ?? undefined}
             windowDraft={
               draftId
                 ? {

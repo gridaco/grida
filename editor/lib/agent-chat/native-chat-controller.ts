@@ -70,6 +70,7 @@ import type {
 import {
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
+  parseNativeChatMessageContext,
 } from "@grida/desktop-bridge";
 import { attachedChatActivity } from "./native-chat-activity";
 import { GoalSpending } from "./goal-spending";
@@ -467,6 +468,8 @@ type Scope = {
   selectionReady?: Promise<void>;
   selectionChange?: Promise<void>;
   firstInputId?: string;
+  /** A receipt can arrive before the first nonempty native observation. */
+  acceptedUserInput?: true;
   /** The document the person could edit before the host confirmed this draft. */
   startupComposer?: { key: string; original: unknown };
   /** Preserved only when the same send activates a different worker route. */
@@ -565,6 +568,7 @@ type Scope = {
     key: string;
     inputId: string;
     selectionRevision?: number;
+    guidedMessageContext?: NativeChatMessageContext;
   };
   pendingGoalControl?: {
     key: string;
@@ -609,6 +613,7 @@ type Scope = {
     editorContextId?: string;
     editorToolContextId?: string | NativeEditorSelection.Capture;
     messageContext?: NativeChatMessageContext;
+    guidedMessageContext?: NativeChatMessageContext;
     skills?: readonly NativeChatSkillReference[];
     outgoing?: ComposerDraftPending["outgoing"];
   };
@@ -836,7 +841,9 @@ export class NativeChatController {
     private readonly editorSurfaces?: NativeChatEditorSurfaces,
     private readonly libraryPicker = false,
     /** Bind this chat to one session it does not choose. */
-    private readonly fixed?: NativeChatController.FixedSession
+    private readonly fixed?: NativeChatController.FixedSession,
+    /** Optional workspace guidance on a newly started chat's first request. */
+    private readonly firstRequestGuidance?: string
   ) {
     this.composerPrediction = new NativeComposerPrediction(bridge);
     if (fixed)
@@ -2629,6 +2636,7 @@ export class NativeChatController {
       workbench: previous.workbench,
       manualApproval: previous.manualApproval,
       firstInputId: previous.firstInputId,
+      acceptedUserInput: previous.acceptedUserInput,
       selectedAttachment: previous.selectedAttachment,
       attachmentBatch: previous.attachmentBatch,
       messageContext: previous.messageContext,
@@ -5234,7 +5242,8 @@ export class NativeChatController {
 
   private async startGoalInScope(
     request: Omit<NativeChatGoalStartInput, "operatingRegime">,
-    maximumUsd?: string
+    maximumUsd?: string,
+    guidedMessageContext?: NativeChatMessageContext
   ): Promise<Scope | false> {
     let scope = this.scope;
     if (!scope || !this.canStartGoal || !this.bridge.startGoal) return false;
@@ -5281,6 +5290,7 @@ export class NativeChatController {
     }
     const payload: NativeChatGoalStartInput = {
       ...request,
+      ...(guidedMessageContext && { messageContext: guidedMessageContext }),
       operatingRegime: this.view.operatingRegime,
     };
     const key = JSON.stringify(payload);
@@ -5299,6 +5309,7 @@ export class NativeChatController {
         )
         .catch(() => null);
       if (accepted && this.owns(scope)) {
+        scope.acceptedUserInput = true;
         scope.pendingGoalStart = undefined;
         scope.firstInputId = undefined;
         this.readFirstTitle(scope, accepted);
@@ -5311,7 +5322,11 @@ export class NativeChatController {
     const pending: NonNullable<Scope["pendingGoalStart"]> =
       scope.pendingGoalStart?.key === key
         ? scope.pendingGoalStart
-        : { key, inputId: crypto.randomUUID() };
+        : {
+            key,
+            inputId: crypto.randomUUID(),
+            guidedMessageContext,
+          };
     scope.pendingGoalStart = pending;
     this.update({ acting: true, error: null });
     try {
@@ -5367,6 +5382,7 @@ export class NativeChatController {
         throw new Error("native_chat_goal_start_unavailable");
       }
       scope.pendingGoalStart = undefined;
+      scope.acceptedUserInput = true;
       scope.firstInputId = undefined;
       if (!this.owns(scope)) return false;
       this.readFirstTitle(scope, receipt);
@@ -5967,9 +5983,18 @@ export class NativeChatController {
     const messageContext = captured
       ? input.messageContext
       : (input.messageContext ?? scope.messageContext);
+    const guidedMessageContext = retryBlocked
+      ? undefined
+      : this.prepareFirstRequestContext(scope, {
+          text,
+          attachment,
+          attachments,
+          messageContext,
+        });
+    const hasMessageContext = !!(messageContext || guidedMessageContext);
     const model = scope.selection?.selection;
     const editorToolContextId =
-      !captured && !retryBlocked && text.trim() && !messageContext
+      !captured && !retryBlocked && text.trim() && !hasMessageContext
         ? this.captureEditorSelection(scope, this.view.operatingRegime)
         : undefined;
     const mode = this.needsQueue ? "enqueue" : "submit";
@@ -5979,7 +6004,7 @@ export class NativeChatController {
       mode,
       ...(attachment ||
       attachments?.length ||
-      messageContext ||
+      hasMessageContext ||
       this.bridge.submitInRegime
         ? { operatingRegime: this.view.operatingRegime }
         : {}),
@@ -5995,6 +6020,7 @@ export class NativeChatController {
       attachment,
       ...(attachments?.length && { attachments }),
       messageContext,
+      ...(guidedMessageContext && { guidedMessageContext }),
       ...(skills?.length && { skills }),
       ...(editorToolContextId && { editorToolContextId }),
       allowLibrarySelection: false,
@@ -6058,6 +6084,49 @@ export class NativeChatController {
       draftMessageContext: null,
     });
     return outgoing;
+  }
+
+  private prepareFirstRequestContext(
+    scope: Scope,
+    input: Pick<
+      NonNullable<Scope["pending"]>,
+      "text" | "attachment" | "attachments" | "messageContext"
+    >
+  ): NativeChatMessageContext | undefined {
+    const guidance = this.firstRequestGuidance;
+    const { text, attachment, attachments, messageContext } = input;
+    if (
+      !guidance ||
+      (!text.trim() &&
+        (!(attachment || attachments?.length) ||
+          !this.permitsEmptyInput(input))) ||
+      this.fixed ||
+      this.view.steering ||
+      scope.acceptedUserInput
+    )
+      return;
+    if (scope.requested) {
+      const snapshot = scope.observation?.snapshot;
+      if (
+        !scope.historyLoaded ||
+        !snapshot ||
+        snapshot.current ||
+        snapshot.latest ||
+        snapshot.queuedInputs ||
+        snapshot.pendingGoalId ||
+        scope.durable.length ||
+        scope.recentWindow?.older
+      )
+        return;
+    }
+    return (
+      parseNativeChatMessageContext({
+        modelText: messageContext
+          ? `${guidance}\n\n${messageContext.modelText}`
+          : guidance,
+        displayParts: messageContext?.displayParts ?? [],
+      }) ?? undefined
+    );
   }
 
   private async stageOutgoing(outgoing: Outgoing): Promise<void> {
@@ -6540,7 +6609,28 @@ export class NativeChatController {
           : this.canSubmitWithoutText))
     )
       throw new Error("native_chat_not_ready");
-    if (messageContext && !this.bridge.submitMessage) {
+    const retained = outgoing
+      ? original
+      : this.retainedSend(scope, text, skills);
+    const selectedAttachment = outgoing
+      ? outgoing.pending.attachment
+      : scope.selectedAttachment;
+    const attachments = outgoing
+      ? outgoing.pending.attachments
+      : scope.attachmentBatch;
+    const captured = outgoing?.pending ?? retained;
+    const guidedMessageContext = captured
+      ? captured.guidedMessageContext
+      : this.view.goalIntent && scope.pendingGoalStart
+        ? scope.pendingGoalStart.guidedMessageContext
+        : this.prepareFirstRequestContext(scope, {
+            text,
+            attachment: selectedAttachment,
+            attachments,
+            messageContext,
+          });
+    const hasMessageContext = !!(messageContext || guidedMessageContext);
+    if (hasMessageContext && !this.bridge.submitMessage) {
       this.update({ error: MESSAGE_CONTEXT_UNAVAILABLE });
       throw new Error(MESSAGE_CONTEXT_UNAVAILABLE);
     }
@@ -6553,17 +6643,8 @@ export class NativeChatController {
       )
         throw new Error("native_chat_skill_requires_new_turn");
     }
-    if (!outgoing && messageContext && this.view.steering)
+    if (!outgoing && hasMessageContext && this.view.steering)
       throw new Error("Send the message context in a new turn.");
-    const retained = outgoing
-      ? original
-      : this.retainedSend(scope, text, skills);
-    const selectedAttachment = outgoing
-      ? outgoing.pending.attachment
-      : scope.selectedAttachment;
-    const attachments = outgoing
-      ? outgoing.pending.attachments
-      : scope.attachmentBatch;
     if (
       (editorContextId !== undefined ||
         retained?.editorContextId !== undefined) &&
@@ -6572,7 +6653,7 @@ export class NativeChatController {
         attachments?.length ||
         this.view.goalIntent ||
         this.view.steering ||
-        messageContext ||
+        hasMessageContext ||
         (editorContextId !== undefined &&
           retained &&
           retained.editorContextId !== editorContextId))
@@ -6607,10 +6688,14 @@ export class NativeChatController {
       !!this.pausedTurn;
     if (!outgoing && this.view.goalIntent) {
       if (next) await this.endPausedTurn(scope);
-      const started = await this.startGoalInScope({
-        ...this.composerGoal(text),
-        ...(messageContext && { messageContext }),
-      });
+      const started = await this.startGoalInScope(
+        {
+          ...this.composerGoal(text),
+          ...(messageContext && { messageContext }),
+        },
+        undefined,
+        guidedMessageContext
+      );
       if (!started)
         throw new Error(this.view.error ?? "Couldn't start the goal.");
       scope = started;
@@ -6639,7 +6724,7 @@ export class NativeChatController {
       ? outgoing.pending.operatingRegime
       : selectedAttachment ||
           attachments?.length ||
-          messageContext ||
+          hasMessageContext ||
           this.bridge.submitInRegime
         ? this.view.operatingRegime
         : undefined;
@@ -6756,13 +6841,14 @@ export class NativeChatController {
           scope.librarySelectionAvailable === true &&
           !selectedAttachment &&
           !attachments?.length &&
-          !messageContext &&
+          !hasMessageContext &&
           !editorSelectionTarget,
         editorContextId,
         ...(editorSelectionTarget && {
           editorToolContextId: editorSelectionTarget,
         }),
         ...(messageContext && { messageContext }),
+        ...(guidedMessageContext && { guidedMessageContext }),
         ...(hasSkills && { skills }),
         ...(outgoing && {
           outgoing: {
@@ -6833,11 +6919,11 @@ export class NativeChatController {
         )
           throw new Error("native_chat_editor_context_unavailable");
         if (next) await this.endPausedTurn(scope);
+        const submittedContext =
+          pending.guidedMessageContext ?? pending.messageContext;
         const context = {
           ...(pending.skills?.length && { skills: pending.skills }),
-          ...(pending.messageContext && {
-            messageContext: pending.messageContext,
-          }),
+          ...(submittedContext && { messageContext: submittedContext }),
           ...(pending.webSearch && { webSearch: true as const }),
         };
         if (outgoing) outgoing.dispatched = true;
@@ -6937,7 +7023,7 @@ export class NativeChatController {
               selectionRevision: pending.selectionRevision,
             }),
           });
-        } else if (pending.messageContext) {
+        } else if (submittedContext) {
           if (!this.bridge.submitMessage || !pending.operatingRegime)
             throw new Error("native_chat_message_context_unavailable");
           accepted = await this.bridge.submitMessage(attachment.attachmentId, {
@@ -6945,9 +7031,8 @@ export class NativeChatController {
             inputId: pending.inputId,
             text: pending.text,
             operatingRegime: pending.operatingRegime,
-            ...(pending.webSearch && { webSearch: true }),
-            messageContext: pending.messageContext,
-            ...(pending.skills?.length && { skills: pending.skills }),
+            ...context,
+            messageContext: submittedContext,
             ...(pending.effort && { effort: pending.effort }),
             ...(pending.selectionRevision !== undefined && {
               selectionRevision: pending.selectionRevision,
@@ -8667,6 +8752,7 @@ export class NativeChatController {
         accepted.sessionId !== scope.attachment?.sessionId)
     )
       throw new Error("Couldn't confirm this input in the selected chat.");
+    scope.acceptedUserInput = true;
     if (accepted.disposition === "queued")
       scope.queuedComposerInputs = [
         accepted,
@@ -11038,6 +11124,7 @@ export class NativeChatController {
     next.outgoing = this.presentOutgoing(next, (outgoing) => {
       outgoing.capturedInputAccepted?.();
       const scope = this.scope;
+      if (scope) scope.acceptedUserInput = true;
       if (scope?.firstInputId === outgoing.pending.inputId)
         scope.firstInputId = undefined;
       if (

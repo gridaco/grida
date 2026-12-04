@@ -145,7 +145,7 @@ type NativeChatPresentation = {
   subagentPlacement?: NativeSubagentPlacement;
   showMainChat?: boolean;
   showBackgroundProcesses?: boolean;
-  needsCapturedInput?: boolean;
+  firstRequestGuidance?: string;
   bindCapturedInput?: (controller: NativeChatController) => () => void;
   allowChatWindow?: boolean;
   draftScope?: string;
@@ -185,10 +185,10 @@ export function NativeAgentPaneGate({
   editorSurfaces,
   sideChatPlacement,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   showMainChat = true,
   showBackgroundProcesses = false,
-  needsCapturedInput = false,
   bindCapturedInput,
   onProjectOnly,
   onProcessesChange,
@@ -218,10 +218,7 @@ export function NativeAgentPaneGate({
     readNoEditorSurfaces
   );
   const hostNeedsChat =
-    showMainChat ||
-    needsCapturedInput ||
-    hasOpenEditorSurfaces ||
-    showBackgroundProcesses;
+    showMainChat || hasOpenEditorSurfaces || showBackgroundProcesses;
   const [demand] = useState(() => new ChatControllerDemand(hostNeedsChat));
   useLayoutEffect(
     () => demand.setHostDemand(hostNeedsChat),
@@ -396,6 +393,7 @@ export function NativeAgentPaneGate({
       editorSurfaces={editorSurfaces}
       sideChatPlacement={sideChatPlacement}
       firstMessage={firstMessage}
+      firstRequestGuidance={firstRequestGuidance}
       allowChatWindow={allowChatWindow}
       showMainChat={showMainChat}
       attachmentDemand={demand}
@@ -455,6 +453,7 @@ export function NativeAgentPane({
   libraryRequestSource,
   sideChatPlacement,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   showMainChat = true,
   attachmentDemand,
@@ -494,7 +493,9 @@ export function NativeAgentPane({
       selectionMemory,
       selectionKey && `grida.nativeChat.${selectionKey}`,
       editorSurfaces,
-      !!workspaceId || !!libraryRequestSource
+      !!workspaceId || !!libraryRequestSource,
+      undefined,
+      firstRequestGuidance
     );
     created.keepDrafts(
       COMPOSER_DRAFTS,
@@ -516,6 +517,7 @@ export function NativeAgentPane({
     editorSurfaces,
     workspaceId,
     libraryRequestSource,
+    firstRequestGuidance,
   ]);
   const personalization = useDesktopBridge()?.personalization;
   useEffect(

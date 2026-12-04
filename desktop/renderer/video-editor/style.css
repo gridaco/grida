@@ -292,7 +292,7 @@
   }
 
   .comment-field {
-    @apply flex items-end gap-1 rounded-[1.375rem] border border-border bg-popover py-1 pr-1 pl-3 text-popover-foreground shadow-md focus-within:border-ring;
+    @apply flex flex-col gap-1 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-md focus-within:border-ring;
   }
 
   .comment-field textarea {
@@ -312,7 +312,7 @@
     @apply bg-primary text-primary-foreground hover:bg-primary/90;
   }
 
-  .comment-field svg,
+  .comment-field button svg,
   .comment-mark svg {
     @apply size-4;
     fill: none;

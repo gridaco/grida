@@ -22,7 +22,10 @@ import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
 import { ipc_sender } from "./main/ipc-sender";
 import { RUNTIME_APP_ICON } from "./branding";
 import { DESKTOP_LAUNCH, IS_DEV } from "./env";
-import { NATIVE_CHAT_WINDOW_PARAM } from "./bridge/native-chat-window";
+import {
+  CHAT_WINDOW_FILM_ENTRY,
+  NATIVE_CHAT_WINDOW_PARAM,
+} from "./bridge/native-chat-window";
 
 /**
  * Title-bar row height in CSS pixels. Its controls center at 22px. The
@@ -597,6 +600,7 @@ type WorkspaceWindowTarget = {
   profile_id?: string;
   chat_window?: boolean;
   chat_draft?: NativeChatWindowDraft;
+  chat_film_entry?: string;
 };
 
 export function workspaceWindowPath({
@@ -605,6 +609,7 @@ export function workspaceWindowPath({
   profile_id: profileId,
   chat_window: chatWindow,
   chat_draft: chatDraft,
+  chat_film_entry: filmEntry,
 }: WorkspaceWindowTarget): string {
   const query = new URLSearchParams();
   if (chatWindow) {
@@ -614,6 +619,7 @@ export function workspaceWindowPath({
   query.set("id", workspaceId);
   if (sessionId) query.set("session", sessionId);
   const hash = new URLSearchParams();
+  if (chatWindow && filmEntry) hash.set(CHAT_WINDOW_FILM_ENTRY, filmEntry);
   if ((sessionId || chatDraft) && profileId)
     hash.set("chat-profile", profileId);
   if (chatWindow && chatDraft) {

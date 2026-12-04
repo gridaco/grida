@@ -1,19 +1,19 @@
 ---
 name: desktop-film
-description: Work with an N4 film in Grida Desktop. Identify the active project, interpret comments captured from the preview or timeline, and verify an edit in Videos.
+description: Work with an N4 film in Grida Desktop. Identify the active project, interpret comments captured from the preview, timeline, or Media pane, and verify an edit in Videos.
 ---
 
 ## Identify the film
 
 - Use the project the user selected in **Videos**. A folder project opens from
   `composition.timeline`. The picker also accepts a `.nothing` scene directly.
-- A comment can carry a captured frame or timeline selection and its time. Use
-  that context to locate the edit, then check the current project files because
-  the capture describes an earlier editor state.
-- A Film chat can use a different workspace from the film folder. Confirm the
-  film location before editing, and use the workspace tools with their normal
-  access rules. If the film is outside the accessible workspace, ask the user
-  to make it available.
+- A comment can carry a preview point or region with a still, a timeline
+  target, or a media source frame. Use that context to locate the edit, then
+  check the current project files because the capture describes an earlier
+  editor state.
+- The first request in a new Film chat identifies the active project entry
+  relative to the workspace root. Use the workspace tools with their normal
+  access rules.
 
 ## Work with the project
 

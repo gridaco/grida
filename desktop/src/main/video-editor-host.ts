@@ -26,6 +26,7 @@ import { VideoProjectCovers } from "./video-project-covers";
 import type { WorkspaceLifecycle } from "./workspace-lifecycle";
 
 type ChatScope = Pick<VideoHostState, "workspace" | "error">;
+const PROJECT_TIMELINE = "composition.timeline";
 type Observation = Awaited<ReturnType<RecentStore["observe"]>>[number];
 type VideoProject = {
   target: RecentTarget.Target;
@@ -213,7 +214,7 @@ export class VideoEditorHost {
     check: () => void
   ): Promise<LocalOpenOutcome<string>> {
     const name = RecentTarget.name(selection.path);
-    const timeline = "composition.timeline";
+    const timeline = PROJECT_TIMELINE;
     let target = selection;
     if (!selection.directory && path.basename(selection.path) === timeline) {
       const root = await RecentTarget.select(path.dirname(selection.path));
@@ -370,6 +371,9 @@ export class VideoEditorHost {
             projectId: grant.id,
             projectTitle: path.basename(grant.target.path),
             chatScope: `video/${recentId(grant.target.path)}`,
+            chatProjectEntry: grant.target.directory
+              ? PROJECT_TIMELINE
+              : path.basename(grant.target.path),
           },
           grant.scope,
           this.chatAvailable

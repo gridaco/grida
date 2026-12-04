@@ -26,6 +26,7 @@ import {
   Notification,
   type IpcMainInvokeEvent,
   type WebContents,
+  type WebContentsDidStartNavigationEventParams,
 } from "electron";
 import { randomUUID } from "node:crypto";
 import type {
@@ -34,7 +35,10 @@ import type {
 } from "@grida/desktop-bridge";
 import { agent_notifications } from "./agent-notifications-policy";
 import { IPC_CHANNELS } from "../bridge/contract";
-import { isNativeChatWindowUrl } from "../bridge/native-chat-window";
+import {
+  CHAT_WINDOW_FILM_ENTRY,
+  isNativeChatWindowUrl,
+} from "../bridge/native-chat-window";
 import { isVideoWorkspaceUrl } from "../bridge/video-comment";
 import { open_workspace_window, workspaceWindowPath } from "../window";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
@@ -67,6 +71,7 @@ type ChatWindowHandoff = {
   popup: BrowserWindow;
   current: () => boolean;
   release: () => void;
+  capturedInputChannel?: string;
   draft?: {
     url: string;
     closing: boolean;
@@ -237,9 +242,14 @@ function windowState(window: BrowserWindow): NativeChatWindowState {
   const handoff = byOrigin.get(window);
   const popup = byPopup.get(window);
   const draftReturned = returnedDrafts.get(window);
+  const poppedOut = handoff?.current() === true;
+  const canReturn = popup?.current() === true;
+  const pair = poppedOut ? handoff : canReturn ? popup : undefined;
+  const capturedInputChannel = pair?.capturedInputChannel;
   return {
-    poppedOut: handoff?.current() === true,
-    canReturn: popup?.current() === true,
+    poppedOut,
+    canReturn,
+    ...(capturedInputChannel && { capturedInputChannel }),
     ...(popup?.draft?.closing && { draftClosing: true as const }),
     ...(draftReturned && { draftReturned }),
   };
@@ -338,11 +348,10 @@ export async function openNativeChatWindow(
   if (!origin || !senderFrame || !originUrl || isNativeChatWindowUrl(originUrl))
     return false;
   const isDraft = "draftId" in intent;
-  const videoScope =
-    isDraft && isVideoWorkspaceUrl(originUrl)
-      ? VideoChatHost.chatScope(origin)
-      : undefined;
-  if (isDraft && isVideoWorkspaceUrl(originUrl) && !videoScope) return false;
+  const isVideo = isVideoWorkspaceUrl(originUrl);
+  const film = isVideo ? VideoChatHost.chatProject(origin) : undefined;
+  if (isVideo && !film) return false;
+  const videoScope = film?.scope;
   const draft = isDraft
     ? { id: intent.draftId, checkpoint: intent.checkpoint, scope: videoScope }
     : undefined;
@@ -352,8 +361,8 @@ export async function openNativeChatWindow(
       !!url &&
       workspaceFor(raw) === workspaceId &&
       !isNativeChatWindowUrl(url) &&
-      isVideoWorkspaceUrl(url) === isVideoWorkspaceUrl(originUrl) &&
-      (!videoScope || VideoChatHost.chatScope(origin) === videoScope)
+      isVideoWorkspaceUrl(url) === isVideo &&
+      (!film || VideoChatHost.chatProject(origin)?.id === film.id)
     );
   };
   const source = new AbortController();
@@ -379,6 +388,7 @@ export async function openNativeChatWindow(
       const target = {
         workspace_id: workspaceId,
         profile_id: intent.profileId,
+        chat_film_entry: film?.entry,
         ...(isDraft
           ? { chat_draft: draft }
           : { session_id: intent.session.id }),
@@ -390,10 +400,14 @@ export async function openNativeChatWindow(
       if (existing && byPopup.get(existing)?.draft) return false;
       const reused =
         !isDraft &&
+        !film &&
         existing &&
         !existing.isDestroyed() &&
         navigation.admits(existing) &&
         presentsChatWindow(existing, workspaceId) &&
+        !new URLSearchParams(
+          new URL(existing.webContents.getURL()).hash.slice(1)
+        ).has(CHAT_WINDOW_FILM_ENTRY) &&
         navigation.chatPresentation?.(existing.webContents, intent.session) ===
           true;
       const popup = reused
@@ -414,7 +428,7 @@ export async function openNativeChatWindow(
           !popup.isDestroyed() &&
           navigation.admits(popup) &&
           presentsChatWindow(popup, workspaceId) &&
-          (!draft || contents.getURL() === targetUrl);
+          (!(draft || film) || contents.getURL() === targetUrl);
         const confirm = (draftStatus?: "ready" | "refused") => {
           if (!valid()) return cancel();
           if (isDraft && draftStatus === "refused") return cancel();
@@ -472,10 +486,12 @@ export async function openNativeChatWindow(
         byOrigin.get(origin)?.release();
         byPopup.get(popup)?.release();
         const contents = popup.webContents;
+        const publishPopupState = () => publishWindowState(popup);
         const release = () => {
           stopWatchingOrigin();
           contents.off("render-process-gone", release);
           contents.off("did-start-navigation", popupNavigating);
+          contents.off("did-finish-load", publishPopupState);
           if (handoff.draft) popup.off("close", closeDraft);
           if (byOrigin.get(origin) === handoff) byOrigin.delete(origin);
           if (byPopup.get(popup) === handoff) byPopup.delete(popup);
@@ -499,20 +515,23 @@ export async function openNativeChatWindow(
         };
         const popupNavigating = ({
           isMainFrame,
+          isSameDocument,
           url,
-        }: {
-          isMainFrame: boolean;
-          url: string;
-        }) => {
+        }: WebContentsDidStartNavigationEventParams) => {
           if (!isMainFrame) return;
           const parsed = URL.parse(url);
           if (
             !parsed ||
             !isNativeChatWindowUrl(parsed) ||
             workspaceFor(url) !== workspaceId ||
-            (draft && url !== targetUrl)
+            ((draft || film) && url !== targetUrl)
           )
             release();
+          else if (film && !isSameDocument) {
+            // A new renderer has no record of the old channel's attempted sends.
+            handoff.capturedInputChannel = randomUUID();
+            publishWindowState(origin);
+          }
         };
         const stopWatchingOrigin = ipc_sender.watchNavigation(
           sender,
@@ -524,6 +543,7 @@ export async function openNativeChatWindow(
           popup,
           current,
           release,
+          capturedInputChannel: film ? randomUUID() : undefined,
           ...(draft && {
             draft: {
               url: targetUrl,
@@ -547,6 +567,7 @@ export async function openNativeChatWindow(
         byPopup.set(popup, handoff);
         contents.once("render-process-gone", release);
         contents.on("did-start-navigation", popupNavigating);
+        if (film) contents.on("did-finish-load", publishPopupState);
         publishWindowState(origin);
       }
       publishWindowState(popup);

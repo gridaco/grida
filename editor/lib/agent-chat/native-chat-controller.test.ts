@@ -486,6 +486,312 @@ describe("captured chat input", () => {
   });
 });
 
+describe("first request guidance", () => {
+  const guidance = "Start from the open project.";
+  const guidedContext = { modelText: guidance, displayParts: [] };
+
+  function guidedController(bridge: DesktopNativeChat, hint = guidance) {
+    return new NativeChatController(
+      bridge,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      hint
+    );
+  }
+
+  it("adds passive context only to the first authored request", async () => {
+    const { bridge, transcripts } = fixture();
+    const runSubmit = bridge.submit.bind(bridge);
+    const submit = vi.spyOn(bridge, "submit");
+    const submitMessage = vi.fn<
+      NonNullable<DesktopNativeChat["submitMessage"]>
+    >(async (id, input) => ({
+      ...(await runSubmit(id, input.inputId, input.text)),
+      disposition: "completed",
+    }));
+    bridge.submitMessage = submitMessage;
+    const controller = guidedController(bridge);
+    try {
+      await controller.select(null);
+      expect(submitMessage).not.toHaveBeenCalled();
+      expect(controller.canSubmitWithoutText).toBe(false);
+      expect(controller.read().draftMessageContext).toBeNull();
+      expect(
+        controller.submitOptimistically("First", controller.read().scope)
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("accepted")
+      );
+      expect(submitMessage).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: expect.any(String),
+        text: "First",
+        operatingRegime: "act",
+        messageContext: guidedContext,
+      });
+      await vi.waitFor(() => expect(controller.canSubmit).toBe(true));
+      await controller.submit("Follow up");
+      expect(submit).toHaveBeenLastCalledWith(
+        "new",
+        expect.any(String),
+        "Follow up"
+      );
+
+      transcripts.set("existing", [
+        { messageId: "m1", role: "user", text: "Earlier" },
+      ]);
+      await controller.select("existing");
+      await controller.submit("Continue the existing chat");
+      expect(submit).toHaveBeenLastCalledWith(
+        "existing",
+        expect.any(String),
+        "Continue the existing chat"
+      );
+      expect(submitMessage).toHaveBeenCalledOnce();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it.each(["current", "earlier"] as const)(
+    "keeps a Plan request's exact prepared context after reloading a %s pending record",
+    async (format) => {
+      const { bridge } = fixture();
+      const blobs = new Map<string, ComposerDraftBlob>();
+      const documents = new Map<string, string>();
+      const drafts = durableDrafts(blobs, documents);
+      bridge.submitInRegime = (_mode, id, inputId, text) =>
+        bridge.submit(id, inputId, text);
+      const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+        (id, input) => bridge.submit(id, input.inputId, input.text)
+      );
+      submit.mockRejectedValueOnce(new Error("lost reply"));
+      bridge.submitMessage = submit;
+      const controller = guidedController(bridge);
+      const reopened = guidedController(bridge, "New guidance after reload.");
+      controller.keepDrafts(drafts, "workspace");
+      const restored = durableDrafts(blobs, documents);
+      reopened.keepDrafts(restored, "workspace");
+      try {
+        await controller.select(null);
+        await controller.submit("/plan");
+        expect(submit).not.toHaveBeenCalled();
+        expect(controller.read().operatingRegime).toBe("plan");
+        await expect(controller.submit("/plan Make a cut")).rejects.toThrow(
+          "lost reply"
+        );
+        const request = submit.mock.calls[0]![1];
+        expect(request).toMatchObject({
+          operatingRegime: "plan",
+          text: "Make a cut",
+          messageContext: guidedContext,
+        });
+
+        controller.disconnect();
+        const key = "\0pending:workspace:new";
+        const row = blobs.get(key);
+        if (row?.kind !== "pending")
+          throw new Error("Missing prepared request");
+        const { guidedMessageContext, ...submission } = row.submission;
+        expect(guidedMessageContext).toEqual(guidedContext);
+        if (format === "earlier") {
+          const earlier = {
+            ...submission,
+            messageContext: guidedMessageContext,
+            composerMessageContext: null,
+          };
+          blobs.set(key, { ...row, submission: earlier });
+        }
+        await reopened.select("new");
+        expect(reopened.read().draftMessageContext).toBeNull();
+        await reopened.submit("/plan Make a cut");
+        expect(submit).toHaveBeenLastCalledWith("new", request);
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(await restored.readPending("workspace:new")).toBeNull();
+      } finally {
+        controller.disconnect();
+        reopened.disconnect();
+      }
+    }
+  );
+
+  it("keeps guidance in an optimistic retry but restores only authored content for Edit", async () => {
+    const { bridge } = fixture();
+    const drafts = durableDrafts();
+    const controller = guidedController(bridge);
+    controller.keepDrafts(drafts, "workspace");
+    bridge.submitInRegime = (_mode, id, inputId, text) =>
+      bridge.submit(id, inputId, text);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    const refusal = new Error("project_instruction_limit_exceeded");
+    submit.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+    bridge.submitMessage = submit;
+    try {
+      await controller.select(null);
+      expect(
+        controller.submitOptimistically("First", controller.read().scope)
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("failed")
+      );
+      const id = controller.read().outgoing[0]!.id;
+      const first = submit.mock.calls[0]![1];
+      expect(first.messageContext).toEqual(guidedContext);
+
+      controller.retryOutgoing(id);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("failed")
+      );
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenLastCalledWith("new", first);
+
+      expect(await controller.editOutgoing(id, () => true)).toBe(true);
+      expect(controller.read().draftMessageContext).toBeNull();
+      await controller.submit("/plan");
+      expect(controller.read().operatingRegime).toBe("plan");
+      expect(submit).toHaveBeenCalledTimes(2);
+      await controller.submit("Edit the cut");
+      expect(submit).toHaveBeenLastCalledWith(
+        "new",
+        expect.objectContaining({
+          text: "Edit the cut",
+          operatingRegime: "plan",
+          messageContext: guidedContext,
+        })
+      );
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("adds guidance to an eligible image-only first request", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    bridge.acceptsAttachments = async () => true;
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitSelectedImage =
+      vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>();
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitAttachments"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitAttachments = submit;
+    const images = [
+      new File(["first"], "first.png", { type: "image/png" }),
+      new File(["second"], "second.jpg", { type: "image/jpeg" }),
+    ];
+    try {
+      await controller.select(null);
+      const { scope } = controller.read();
+      expect(controller.canSubmitWithoutText).toBe(false);
+      await controller.pickTransferredAttachment(
+        scope,
+        images.map((file) => ({ kind: "file", file }))
+      );
+      expect(controller.canSubmitWithoutText).toBe(true);
+      expect(controller.submitOptimistically("", scope)).toBe(true);
+      await vi.waitFor(() =>
+        expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+          action: "submit",
+          inputId: expect.any(String),
+          text: "",
+          operatingRegime: "act",
+          attachments: images.map((file) => ({ kind: "image", file })),
+          messageContext: guidedContext,
+        })
+      );
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("retains guidance on an unconfirmed goal even after observing a turn", async () => {
+    const { bridge, running } = fixture();
+    const controller = guidedController(bridge);
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    bridge.goal = async () => ({ observationId: null, goal: null });
+    const start = vi.fn<NonNullable<DesktopNativeChat["startGoal"]>>(
+      async (sessionId, inputId) => ({
+        sessionId,
+        inputId,
+        disposition: "queued",
+        inputPosition: 1,
+        turnId: null,
+      })
+    );
+    start.mockImplementationOnce(async () => {
+      running.add("new");
+      throw new Error("native_chat_goal_start_unverified");
+    });
+    bridge.startGoal = start;
+    try {
+      await controller.select(null);
+      await controller.submit("/goal");
+      expect(start).not.toHaveBeenCalled();
+      await expect(controller.submit("Check the cut")).rejects.toThrow(/goal/i);
+      expect(controller.read().observation?.snapshot.current?.disposition).toBe(
+        "running"
+      );
+      expect(start.mock.calls[0]?.[2].messageContext).toEqual(guidedContext);
+      await controller.submit("Check the cut");
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start.mock.calls[1]).toEqual(start.mock.calls[0]);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("combines a first captured comment's evidence, display part and image with guidance", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitSelectedImage = submit;
+    const image = new File(["frame"], "frame.jpg", { type: "image/jpeg" });
+    const comment = {
+      requestId: "captured-input",
+      text: "Adjust this frame",
+      messageContext: {
+        modelText: "Captured at 00:02",
+        displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+      },
+      image,
+    };
+    try {
+      await controller.select(null);
+      await controller.submitCapturedInput(comment, controller.read().scope);
+      expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: comment.requestId,
+        text: comment.text,
+        file: image,
+        operatingRegime: "act",
+        messageContext: {
+          modelText: `${guidance}\n\n${comment.messageContext.modelText}`,
+          displayParts: comment.messageContext.displayParts,
+        },
+      });
+      expect(controller.read().outgoing[0]?.displayParts).toEqual(
+        comment.messageContext.displayParts
+      );
+      expect(controller.read().draftMessageContext).toBeNull();
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
+
 it("moves a submitted attachment out of the composer before native acceptance", async () => {
   const { bridge, controller, running, transcripts } = fixture();
   const drafts = durableDrafts();
