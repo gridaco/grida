@@ -1,6 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { FilmIcon, FolderOpenIcon, PlusIcon } from "lucide-react";
 import { Button } from "@app/ui/components/button";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@app/ui/components/context-menu";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import type {
   VideoProjectsBridge,
   VideoRecentProject,
@@ -8,13 +21,56 @@ import type {
 import { mountVideoProjectCovers } from "./video-project-covers";
 
 const cardGrid =
-  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-4";
+  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4";
+
+function navigateProjectCards(event: KeyboardEvent<HTMLElement>) {
+  const { key, target } = event;
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey)
+    return;
+  if (
+    !(target instanceof HTMLButtonElement) ||
+    !target.matches("[data-video-project-card]")
+  )
+    return;
+
+  const vertical = key === "ArrowUp" || key === "ArrowDown";
+  if (!vertical && key !== "ArrowLeft" && key !== "ArrowRight") return;
+  event.preventDefault();
+
+  const direction = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  const origin = target.getBoundingClientRect();
+  let nearest: HTMLButtonElement | undefined;
+  let nearestRowOrColumn = Infinity;
+  let nearestColumn = Infinity;
+
+  for (const card of event.currentTarget.querySelectorAll<HTMLButtonElement>(
+    "[data-video-project-card]:enabled"
+  )) {
+    const rect = card.getBoundingClientRect();
+    const dx = rect.left - origin.left;
+    const dy = rect.top - origin.top;
+    const distance = direction * (vertical ? dy : dx);
+    if (distance <= 0 || (!vertical && dy !== 0)) continue;
+
+    const columnOffset = Math.abs(dx);
+    if (
+      distance < nearestRowOrColumn ||
+      (distance === nearestRowOrColumn && columnOffset < nearestColumn)
+    ) {
+      nearest = card;
+      nearestRowOrColumn = distance;
+      nearestColumn = columnOffset;
+    }
+  }
+  nearest?.focus();
+}
 
 export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
   const [recent, setRecent] = useState<readonly VideoRecentProject[]>();
   const [listError, setListError] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [opening, setOpening] = useState(false);
+  const [menuProjectId, setMenuProjectId] = useState<string>();
   const cards = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
@@ -72,6 +128,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
     <main
       aria-labelledby="video-projects-heading"
       className="min-w-0 flex-1 overflow-y-auto"
+      onKeyDown={navigateProjectCards}
     >
       <div className="mx-auto max-w-5xl px-6 pt-8 pb-10 sm:px-8">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -96,8 +153,9 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
         <div className={cardGrid}>
           <ProjectCard
             label="New Project"
+            isNew
             disabled={opening}
-            onClick={() => void choose(bridge.createProject)}
+            onActivate={() => void choose(bridge.createProject)}
           >
             <PlusIcon aria-hidden="true" className="size-6" />
           </ProjectCard>
@@ -120,19 +178,83 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
           {recent?.length ? (
             <ul ref={cards} className={cardGrid}>
               {recent.map((project) => (
-                <li key={project.id} className="min-w-0">
-                  <ProjectCard
-                    label={project.name}
-                    path={project.path}
-                    coverId={project.hasCover ? project.id : undefined}
-                    disabled={opening}
-                    onClick={() =>
-                      void choose(() => bridge.openRecentProject(project.id))
-                    }
+                <ContextMenu
+                  key={project.id}
+                  onOpenChange={(open) => {
+                    if (open) setMenuProjectId(project.id);
+                  }}
+                >
+                  <ContextMenuTrigger asChild>
+                    <li
+                      className="group/recent min-w-0"
+                      data-menu-active={
+                        menuProjectId === project.id ? "" : undefined
+                      }
+                      onContextMenu={(event) =>
+                        event.currentTarget
+                          .querySelector<HTMLButtonElement>(
+                            "[data-video-project-card]"
+                          )
+                          ?.focus({ preventScroll: true })
+                      }
+                    >
+                      <ProjectCard
+                        label={project.name}
+                        coverId={project.hasCover ? project.id : undefined}
+                        disabled={opening}
+                        onActivate={() =>
+                          void choose(() =>
+                            bridge.openRecentProject(project.id)
+                          )
+                        }
+                      >
+                        <FilmIcon aria-hidden="true" className="size-6" />
+                      </ProjectCard>
+                    </li>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent
+                    className="min-w-[200px]"
+                    onCloseAutoFocus={() => {
+                      // Keep the ring through the exit animation until Radix restores focus.
+                      setMenuProjectId((id) =>
+                        id === project.id ? undefined : id
+                      );
+                    }}
                   >
-                    <FilmIcon aria-hidden="true" className="size-6" />
-                  </ProjectCard>
-                </li>
+                    <ContextMenuItem
+                      className="text-xs"
+                      onSelect={async () => {
+                        try {
+                          await getDesktopBridge()?.shell.show_item_in_folder(
+                            project.path
+                          );
+                        } catch (error) {
+                          console.warn(
+                            "[video-projects] reveal failed:",
+                            error
+                          );
+                        }
+                      }}
+                    >
+                      Reveal in Finder
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      className="text-xs"
+                      onSelect={async () => {
+                        try {
+                          await navigator.clipboard.writeText(project.path);
+                        } catch (error) {
+                          console.warn(
+                            "[video-projects] clipboard write failed:",
+                            error
+                          );
+                        }
+                      }}
+                    >
+                      Copy path
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
               ))}
             </ul>
           ) : (
@@ -152,31 +274,50 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
 
 function ProjectCard({
   label,
-  path,
+  isNew = false,
   coverId,
   disabled,
-  onClick,
+  onActivate,
   children,
 }: {
   label: string;
-  path?: string;
+  isNew?: boolean;
   coverId?: string;
   disabled: boolean;
-  onClick: () => void;
+  onActivate: () => void;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
-      title={path ?? label}
+      data-video-project-card=""
+      data-existing={isNew ? undefined : ""}
       disabled={disabled}
-      onClick={onClick}
-      className="group grid w-full gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-60"
+      onKeyDown={(event) => {
+        if (isNew) return;
+        if (event.key === " ") event.preventDefault();
+        if (
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !event.repeat
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.currentTarget.blur();
+        }
+      }}
+      onClick={(event) => {
+        // Keyboard and assistive activation dispatch a click with no click count.
+        if (isNew || event.detail === 0) onActivate();
+        else event.currentTarget.focus();
+      }}
+      onDoubleClick={isNew ? undefined : onActivate}
+      className="group grid w-full gap-2 rounded-lg text-left outline-none disabled:opacity-60 data-existing:select-none"
     >
       <span
-        data-new={path ? undefined : ""}
+        data-new={isNew ? "" : undefined}
         data-cover={coverId ? "" : undefined}
-        className="relative grid aspect-video place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground transition-colors group-hover:bg-muted group-hover:text-foreground data-cover:bg-muted data-new:border-dashed"
+        className="relative grid aspect-video place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground ring-ring ring-offset-2 ring-offset-background transition-colors group-hover:bg-muted group-hover:text-foreground group-focus-visible:ring-2 group-[:focus[data-existing]]:ring-2 group-data-menu-active/recent:ring-2 data-cover:bg-muted data-new:border-dashed"
       >
         {coverId ? (
           <>
@@ -194,14 +335,7 @@ function ProjectCard({
           children
         )}
       </span>
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium">{label}</span>
-        {path && (
-          <span className="block truncate text-xs text-muted-foreground">
-            {path}
-          </span>
-        )}
-      </span>
+      <span className="truncate text-sm font-medium">{label}</span>
     </button>
   );
 }
