@@ -13,6 +13,8 @@ Welcome to the Grida Working Group documentation!
 
 This section contains technical documents that guide the development and architecture of Grida. Here you'll find working group documents, architectural design notes, implementation plans, and ongoing tasks.
 
+For graphics engine specifications and research, see the [Nothing Working Group](https://nothing.graphics/docs/wg).
+
 ## What's Here
 
 The working group documentation serves as the technical knowledge base for contributors and maintainers. These documents cover:

@@ -63,38 +63,6 @@ const nextConfig: NextConfig = {
         destination: "/:path",
         permanent: true,
       },
-      // Engine WG docs moved to the engine repo (gridaco/nothing) — the docs
-      // site no longer produces these pages. Path-shape contract: the tree
-      // stays docs/wg/<cluster>/<doc>.md over there; retarget these to the
-      // engine docs site when one exists. Redirects run before the /docs
-      // rewrite, so non-engine wg paths still reach docs.grida.co.
-      ...[
-        "canvas",
-        "format",
-        "research",
-        "feat-2d",
-        "feat-crdt",
-        "feat-css",
-        "feat-fontgen",
-        "feat-hash-nch",
-        "feat-history",
-        "feat-icu-uct",
-        "feat-image-filters",
-        "feat-layout",
-        "feat-masks",
-        "feat-painting",
-        "feat-paragraph",
-        "feat-resources",
-        "feat-schema",
-        "feat-svg",
-        "feat-text-editing",
-        "feat-tray",
-        "feat-vector-network",
-      ].map((cluster) => ({
-        source: `/docs/wg/${cluster}/:path*`,
-        destination: `https://github.com/gridaco/nothing/tree/main/docs/wg/${cluster}`,
-        permanent: true,
-      })),
       // FX docs are published at /docs/fx (from gridaco/fx — see
       // apps/docs/sources.json); /fx is the FX website, rewritten below.
       {
