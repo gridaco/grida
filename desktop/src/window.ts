@@ -57,6 +57,7 @@ const ONBOARDING_WINDOW_WIDTH = 720;
 const ONBOARDING_WINDOW_HEIGHT = 900;
 const MIN_COMPACT_WINDOW_WIDTH = 560;
 const MIN_COMPACT_WINDOW_HEIGHT = 600;
+const MIN_CHAT_WINDOW_WIDTH = 320;
 
 export type DesktopWindowPresentation = "main" | "compact" | "onboarding";
 
@@ -271,6 +272,7 @@ export function create_desktop_window({
   title = "Grida",
   additionalArguments = [],
   presentation = "main",
+  min_width: minWidth,
   show = true,
   on_disallowed_in_page_navigation: onDisallowedInPageNavigation,
 }: {
@@ -280,14 +282,17 @@ export function create_desktop_window({
   title?: string;
   additionalArguments?: string[];
   presentation?: DesktopWindowPresentation;
+  min_width?: number;
   show?: boolean;
   on_disallowed_in_page_navigation?: () => void;
 }) {
   const desktopArguments = app
     ? buildDesktopArguments({ app, extra: additionalArguments })
     : additionalArguments;
+  const options = get_window_constructor_options(presentation);
   const window = new BrowserWindow({
-    ...get_window_constructor_options(presentation),
+    ...options,
+    minWidth: minWidth ?? options.minWidth,
     title,
     show: show && urlPath === null,
     webPreferences: {
@@ -647,7 +652,11 @@ export function open_workspace_window({
     base_url: baseUrl,
     urlPath: defer_navigation ? null : workspaceWindowPath(target),
     show: !defer_navigation,
-    ...(target.chat_window && { presentation: "compact", title: "Grida Chat" }),
+    ...(target.chat_window && {
+      presentation: "compact",
+      title: "Grida Chat",
+      min_width: MIN_CHAT_WINDOW_WIDTH,
+    }),
     additionalArguments: buildDesktopArguments({ app }),
   });
 }

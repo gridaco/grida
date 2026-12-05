@@ -433,7 +433,7 @@ it.each([
   }
 );
 
-it("offers draft pop-out only in chat options and keeps the draft on failure", async () => {
+it("offers draft pop-out in the header and keeps the draft on failure", async () => {
   const openDraftWindow = vi.fn<
     NonNullable<DesktopNativeChat["openDraftWindow"]>
   >(async () => {
@@ -455,12 +455,9 @@ it("offers draft pop-out only in chat options and keeps the draft on failure", a
   await selectChat(null);
   await act(async () => userEvent.fill(composer, "Draft before pop-out"));
   await expect
-    .element(page.getByRole("button", { name: "Pop out chat" }))
+    .element(page.getByRole("button", { name: "Chat options" }))
     .not.toBeInTheDocument();
-  await click("Chat options");
-  await act(async () =>
-    page.getByRole("menuitem", { name: "Pop out chat" }).click()
-  );
+  await click("Pop out chat");
   await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
   expect(openDraftWindow.mock.calls[0]?.[1]).toEqual({
     document: expect.any(String),
@@ -502,10 +499,7 @@ it("returns edits from a new chat’s popup to the workspace composer", async ()
   );
   await selectChat(null);
   await act(async () => userEvent.fill(composer, "Before pop-out"));
-  await click("Chat options");
-  await act(async () =>
-    page.getByRole("menuitem", { name: "Pop out chat" }).click()
-  );
+  await click("Pop out chat");
   await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
   const [id, checkpoint] = openDraftWindow.mock.calls[0];
 

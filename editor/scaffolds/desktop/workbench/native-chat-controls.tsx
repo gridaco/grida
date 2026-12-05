@@ -344,6 +344,9 @@ export function NativeChatHeader({
     !state.loading &&
     state.selected === null &&
     !!controller.windowDraftId;
+  const showOptions =
+    state.selected !== null &&
+    (entry || state.catalogEntryError || canOpenWindow);
   useEffect(() => {
     if (disabled) return;
     const visible = () => pickerOpen.current && !document.hidden;
@@ -826,7 +829,7 @@ export function NativeChatHeader({
         </span>
       )}
       <ChatActivityIndicators {...chatActivity(state)} running={false} />
-      {canOpenWindow && (
+      {(canOpenWindow || canOpenDraftWindow) && (
         <Button
           type="button"
           variant="ghost"
@@ -840,10 +843,7 @@ export function NativeChatHeader({
           <ExternalLinkIcon aria-hidden className="size-3.5" />
         </Button>
       )}
-      {(entry ||
-        state.catalogEntryError ||
-        canOpenWindow ||
-        canOpenDraftWindow) && (
+      {showOptions && (
         <DropdownMenu
           open={currentOptions !== null}
           onOpenChange={(open) =>
@@ -882,7 +882,7 @@ export function NativeChatHeader({
               workingDirectory={workingDirectory}
               openingWindow={openingWindow}
               onPopOut={
-                canOpenWindow || canOpenDraftWindow
+                canOpenWindow
                   ? (event) => {
                       event.preventDefault();
                       void openChatWindow();
