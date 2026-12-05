@@ -1,0 +1,17 @@
+diff --git a/dist/electron/movie-preview.js b/dist/electron/movie-preview.js
+index 80d571acbceaa8902f450e35e12f6e6d5451a84b..4fec7b7aab79ccb4cacab05b0b69b064adf21560 100644
+--- a/dist/electron/movie-preview.js
++++ b/dist/electron/movie-preview.js
+@@ -53,7 +53,11 @@ export class MoviePreview {
+             if (!alias || alias.stamp !== stamp) {
+                 const filename = `movie-${this.nextAlias++}${extname(source)}`;
+                 const destination = join(directory, filename);
+-                await link(file, destination).catch(() => symlink(file, destination, 'file'));
++                // A Unix hardlink changes source ctime and invalidates the active movie index.
++                if (process.platform === 'win32')
++                    await link(file, destination).catch(() => symlink(file, destination, 'file'));
++                else
++                    await symlink(file, destination, 'file');
+                 alias = { filename, stamp };
+                 this.aliases.set(source, alias);
+             }

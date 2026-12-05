@@ -56,3 +56,7 @@ minimumReleaseAgeExclude:
   - "@nothing-sdk/n4-win32-x64@0.9.3"
   - "@nothing-sdk/n4-editor@0.9.3"
   - "@nothing-sdk/n4@0.9.3"
+
+patchedDependencies:
+  # Keep Unix movie thumbnail aliases from invalidating active playback.
+  "@nothing-sdk/n4-editor@0.9.3": patches/@nothing-sdk__n4-editor@0.9.3.patch

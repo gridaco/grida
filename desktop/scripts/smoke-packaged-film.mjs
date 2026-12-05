@@ -342,6 +342,13 @@ try {
       evaluate(
         `${preview}.getContext('2d').getImageData(80, 45, 1, 1).data[0]`
       );
+    // Open the actual movie thumbnail before playing. Its sampler must leave
+    // the source identity used by the timeline worker unchanged.
+    await waitFor("the movie thumbnail", () =>
+      evaluate(
+        `document.querySelector('[data-source="colors.mov"] canvas[data-role="video-media-thumbnail"]:not([hidden])') !== null`
+      )
+    );
     assert.equal(await frame(), 0);
     assert((await pixel()) < 16, "Expected the decoded black frame");
     await click('[data-role="playback"]');

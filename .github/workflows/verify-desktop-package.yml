@@ -61,8 +61,10 @@ jobs:
             arch: arm64
           - image: windows-latest
             arch: x64
+            filmExecutable: out/Grida-win32-x64/desktop.exe
           - image: macos-26
             arch: arm64
+            filmExecutable: out/Grida-darwin-arm64/Grida.app/Contents/MacOS/Grida
           - image: macos-15-intel
             arch: x64
     runs-on: ${{ matrix.image }}
@@ -112,11 +114,13 @@ jobs:
           DEBUG: ${{ runner.os == 'Windows' && 'electron-packager' || '' }}
         run: pnpm run make --arch="${{ matrix.arch }}"
 
-      - name: Smoke-test Film in packaged Windows Desktop
-        if: runner.os == 'Windows' && matrix.arch == 'x64'
+      - name: Smoke-test Film in packaged Desktop
+        if: matrix.filmExecutable != ''
         shell: bash
         timeout-minutes: 4
-        run: node scripts/smoke-packaged-film.mjs out/Grida-win32-x64/desktop.exe
+        env:
+          GRIDA_FILM_SMOKE_EXECUTABLE: ${{ matrix.filmExecutable }}
+        run: node scripts/smoke-packaged-film.mjs "$GRIDA_FILM_SMOKE_EXECUTABLE"
 
       - name: Verify chat recovery and tool bindings with the packaged native host
         if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
