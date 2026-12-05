@@ -1,17 +1,21 @@
 import { lazy, Suspense, type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@app/ui/components/button";
 import { Toaster } from "@app/ui/components/sonner";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import type { DesktopBridge } from "@grida/desktop-bridge";
+import { NATIVE_CHAT_WINDOW_PARAM } from "../src/bridge/native-chat-window";
 import {
   isVideoWorkspaceUrl,
+  VIDEO_WORKSPACE_PARAM,
   type VideoHostBridge,
   type VideoProjectsBridge,
 } from "../src/bridge/video-comment";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
+import { DockedWorkspaceRoute } from "./docked-workspace-route";
+import { NativeChatWindowRoute } from "./native-chat-window-route";
 import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
 import "./app.css";
 
@@ -101,6 +105,7 @@ function App({
   videoProjects?: VideoProjectsBridge;
 }) {
   const pathname = usePathname();
+  const params = useSearchParams();
   if (bridge) {
     switch (pathname) {
       case "/desktop/auth/sign-in":
@@ -114,7 +119,20 @@ function App({
       case "/desktop/tools":
         return <Workbench route={pathname} />;
       case "/desktop/workspace":
-        return <Workbench route={pathname} videoHost={videoHost} />;
+        if (params.get(VIDEO_WORKSPACE_PARAM) === "1") {
+          return <Workbench route={pathname} videoHost={videoHost} />;
+        }
+        if (params.get(NATIVE_CHAT_WINDOW_PARAM) === "1") {
+          return (
+            <NativeChatWindowRoute key={params.get("launch")} params={params} />
+          );
+        }
+        return (
+          <DockedWorkspaceRoute
+            workspaceId={params.get("id")}
+            initialActiveRelPath={params.get("path") ?? undefined}
+          />
+        );
     }
   }
 

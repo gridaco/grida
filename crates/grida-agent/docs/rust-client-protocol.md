@@ -139,6 +139,31 @@ retrying the query.
   wake subscribers even when another process is the writer. No transcript
   attachment or per-chat execution worker is required.
 
+### Read a saved transcript without a provider
+
+On the catalog's private stdio connection, negotiate
+`co.grida/catalog/transcript` version 1 and call
+`_co.grida/catalog/transcript` with `{cwd, sessionId, requestId, before?}`.
+Use the canonical workspace `cwd` from the launcher's registry and a session
+listed for that workspace. Archived conversations in scope remain readable.
+
+The host reads one bounded page from the existing store and revalidates the
+registry before publishing it. The same store can be open in an execution
+worker. Reading requires only retained history and leaves the reply read position
+and execution state alone. Older schemas return `catalog_migration_required`
+until the normal writer upgrades the store.
+
+The reply and replay notifications use the
+`co.grida/session/transcript-window` metadata described below. The catalog reply
+includes `archived` from the same committed SQLite snapshot as the page. Older
+hosts may omit this field. Pass the returned `older` cursor as `before` for the
+page preceding it. This operation provides
+the base transcript projection. Live updates, optional presentation
+capabilities, and attachment resource reads use the execution connection.
+The history `view` identifies a paging basis. On connection to live updates,
+use the existing transcript refresh to reconcile messages published since
+the read.
+
 ### Shared reply read state
 
 A public catalog row carries `_meta["co.grida/readState"]`, with `unread`,

@@ -202,6 +202,58 @@ function enableAutomaticSearch(controller: NativeChatController) {
 }
 
 describe("durable chat selection controller", () => {
+  it("shows attached history while model and workbench restore keep sending disabled", async () => {
+    const { bridge, states } = fixture();
+    const model = Promise.withResolvers<NativeChatSelectionState>();
+    const workbench = Promise.withResolvers<void>();
+    bridge.selection = vi.fn<NonNullable<DesktopNativeChat["selection"]>>(
+      () => model.promise
+    );
+    bridge.publishEditorSurfaces = vi.fn<
+      NonNullable<DesktopNativeChat["publishEditorSurfaces"]>
+    >(async () => {});
+    bridge.submitImage = vi.fn<NonNullable<DesktopNativeChat["submitImage"]>>();
+    bridge.acceptsPng = vi.fn<NonNullable<DesktopNativeChat["acceptsPng"]>>(
+      async () => true
+    );
+    const saved = {
+      messageId: "message-a",
+      role: "assistant",
+      text: "Saved",
+    } as const;
+    bridge.transcript = async () => [saved];
+    const controller = new NativeChatController(bridge, undefined, undefined, {
+      activateWorkbench: () => workbench.promise,
+      readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+      subscribeToEditorSurfaces: () => () => {},
+    });
+    const opening = controller.select("chat-a");
+    try {
+      await vi.waitFor(() =>
+        expect(controller.read().messages).toEqual([saved])
+      );
+      expect(controller.hasOpenedHistory).toBe(true);
+      expect(controller.canSubmit).toBe(false);
+      expect(bridge.publishEditorSurfaces).not.toHaveBeenCalled();
+      expect(bridge.acceptsPng).not.toHaveBeenCalled();
+      model.resolve(states.get("chat-a")!);
+      await vi.waitFor(() =>
+        expect(controller.modelSelectionRead).toBe("settled")
+      );
+      expect(controller.canSubmit).toBe(false);
+      workbench.resolve();
+      await opening;
+      expect(bridge.publishEditorSurfaces).toHaveBeenCalledOnce();
+      expect(bridge.acceptsPng).toHaveBeenCalledExactlyOnceWith("chat-a");
+      expect(controller.canSubmit).toBe(true);
+    } finally {
+      model.resolve(states.get("chat-a")!);
+      workbench.resolve();
+      await opening;
+      controller.disconnect();
+    }
+  });
+
   it("returns the promoted chat to the origin after the draft's first Send", async () => {
     const { bridge, memory } = fixture();
     const origin = new NativeChatController(

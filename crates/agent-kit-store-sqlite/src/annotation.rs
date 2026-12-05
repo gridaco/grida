@@ -23,6 +23,33 @@ fn current_view(db: &Connection, session: &SessionId) -> Result<(SessionRevision
     Ok((SessionRevision(unsigned(view)?), after))
 }
 
+pub(super) fn context_annotation_receipts(
+    db: &Connection,
+    session: &SessionId,
+    ids: &[ChangeId],
+) -> Result<BTreeMap<ChangeId, Fingerprint>> {
+    let (view, _) = current_view(db, session)?;
+    let mut found = BTreeMap::new();
+    let mut query = db
+        .prepare_cached(
+            "SELECT receipt FROM requests WHERE session=?1 AND kind='context-annotation' AND id=?2",
+        )
+        .map_err(database_error)?;
+    for id in ids {
+        let bytes: Option<Vec<u8>> = query
+            .query_row(params![session.as_str(), id.as_str()], |row| row.get(0))
+            .optional()
+            .map_err(database_error)?;
+        if let Some(bytes) = bytes {
+            let receipt: AnnotationReceipt = decode(&bytes)?;
+            if receipt.view == view {
+                found.insert(id.clone(), receipt.record);
+            }
+        }
+    }
+    Ok(found)
+}
+
 impl SqliteStore {
     /// Fingerprints of selected, verified contributions in the currently retained view.
     pub async fn context_annotation_receipts(
@@ -31,20 +58,9 @@ impl SqliteStore {
         ids: Vec<ChangeId>,
     ) -> Result<BTreeMap<ChangeId, Fingerprint>> {
         execute(Arc::clone(&self.inner), move |_, db| {
-            let (view, _) = current_view(db, &session)?;
-            let mut found = BTreeMap::new();
-            let mut query = db.prepare_cached("SELECT receipt FROM requests WHERE session=?1 AND kind='context-annotation' AND id=?2").map_err(database_error)?;
-            for id in ids {
-                let bytes: Option<Vec<u8>> = query.query_row(params![session.as_str(), id.as_str()], |row| row.get(0)).optional().map_err(database_error)?;
-                if let Some(bytes) = bytes {
-                    let receipt: AnnotationReceipt = decode(&bytes)?;
-                    if receipt.view == view {
-                        found.insert(id, receipt.record);
-                    }
-                }
-            }
-            Ok(found)
-        }).await
+            context_annotation_receipts(db, &session, &ids)
+        })
+        .await
     }
 
     /// Derive an annotation from a retained source in the current view. Verification,

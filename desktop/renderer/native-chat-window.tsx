@@ -13,6 +13,7 @@ import {
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import { VideoCommentChat } from "./video-comment-chat";
 import { VideoCommentWindow } from "./video-comment-window";
+import { DesktopReplyImages } from "./reply-images";
 
 const appliedLaunchKey = "grida.nativeChatWindow.appliedLaunch";
 
@@ -64,35 +65,37 @@ export default function NativeChatWindow({
   }, [workspace.name]);
 
   return (
-    <main
-      className="flex h-full min-h-0 flex-col bg-background"
-      aria-label="Chat window"
-      data-testid="native-chat-window"
-    >
-      <TitleBar className="border-b-0" navigationDisabled>
-        <h1 className="truncate font-medium text-foreground">
-          {workspace.name}
-        </h1>
-        <ReturnChatToMainWindowButton />
-      </TitleBar>
-      <AgentPane
-        className="min-h-0 flex-1"
-        workspace={workspace}
-        initialSession={startup.session}
-        initialProfileId={startup.profile}
-        firstRequestGuidance={FilmChatContext.firstRequestGuidance(filmEntry)}
-        bindCapturedInput={filmEntry ? commentChat.bind : undefined}
-        onInitialSessionOpened={markLaunchApplied}
-        persistenceScope={startup.draft ? "draft-chat-window" : "chat-window"}
-        windowDraft={startup.draft}
-        nativeOnly
-        sideChatPlacement={sideChats}
-        subagentPlacement={inlineSubagentPlacement}
-      />
-      <SideChatInlineRegion
-        placement={sideChats}
-        className="h-[40%] shrink-0 border-t"
-      />
-    </main>
+    <DesktopReplyImages>
+      <main
+        className="flex h-full min-h-0 flex-col bg-background"
+        aria-label="Chat window"
+        data-testid="native-chat-window"
+      >
+        <TitleBar className="border-b-0" navigationDisabled>
+          <h1 className="truncate font-medium text-foreground">
+            {workspace.name}
+          </h1>
+          <ReturnChatToMainWindowButton />
+        </TitleBar>
+        <AgentPane
+          className="min-h-0 flex-1"
+          workspace={workspace}
+          initialSession={startup.session}
+          initialProfileId={startup.profile}
+          firstRequestGuidance={FilmChatContext.firstRequestGuidance(filmEntry)}
+          bindCapturedInput={filmEntry ? commentChat.bind : undefined}
+          onInitialSessionOpened={markLaunchApplied}
+          persistenceScope={startup.draft ? "draft-chat-window" : "chat-window"}
+          windowDraft={startup.draft}
+          nativeOnly
+          sideChatPlacement={sideChats}
+          subagentPlacement={inlineSubagentPlacement}
+        />
+        <SideChatInlineRegion
+          placement={sideChats}
+          className="h-[40%] shrink-0 border-t"
+        />
+      </main>
+    </DesktopReplyImages>
   );
 }

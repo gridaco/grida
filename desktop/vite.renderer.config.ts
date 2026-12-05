@@ -147,6 +147,15 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
       ),
       emptyOutDir: true,
       assetsInlineLimit: 0,
+      rolldownOptions: {
+        output: {
+          // The bundled renderer serves flat assets with alphanumeric starts.
+          chunkFileNames: ({ name }) =>
+            /^[a-z\d]/i.test(name)
+              ? "assets/[name]-[hash].js"
+              : "assets/chunk-[name]-[hash].js",
+        },
+      },
     },
   };
 });

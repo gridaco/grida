@@ -79,7 +79,7 @@ function workspaceView(entry: StoredWorkspace): Workspace {
 
 export class WorkspaceRegistry {
   private entries: StoredWorkspace[] = [];
-  private loaded = false;
+  private loading?: Promise<void>;
   private readonly file_path: string;
   /**
    * GRIDA-SEC-004 — the host-injected managed root under which
@@ -115,9 +115,11 @@ export class WorkspaceRegistry {
    * is not load-bearing and a hand-edit-the-JSON-to-recover UX would
    * be hostile.
    */
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  private ensureLoaded(): Promise<void> {
+    return (this.loading ??= this.load());
+  }
+
+  private async load(): Promise<void> {
     try {
       const raw = await fs.readFile(this.file_path, "utf8");
       const parsed = JSON.parse(raw);

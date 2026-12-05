@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useState,
@@ -32,11 +34,20 @@ import {
   videoEditorFrameClassName,
   VideoEditorSkeleton,
 } from "./video-editor/editor-skeleton";
-import { VideoEditorSurface } from "./video-editor/video-editor";
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import "./video-editor/style.css";
 import { VideoCommentNotice } from "./video-comment-notice";
 import { VideoWorkspaceController } from "./video-workspace-controller";
+
+// Load the editor alongside the workspace lookup. Chat only needs the latter.
+const videoEditor = import("./video-editor/video-editor").then(
+  ({ VideoEditorSurface }) => ({ default: VideoEditorSurface }),
+  (error: unknown) => {
+    console.error("Could not load the video editor.", error);
+    return { default: VideoEditorLoadError };
+  }
+);
+const VideoEditorSurface = lazy(() => videoEditor);
 
 export default function VideoWorkspace({
   bridge,
@@ -187,15 +198,17 @@ export default function VideoWorkspace({
                 className={`min-h-0 min-w-0 flex-1 overflow-hidden ${framed ? videoEditorFrameClassName : ""}`}
               >
                 {state.projectId ? (
-                  <VideoEditorSurface
-                    key={state.projectId}
-                    projectId={state.projectId}
-                    projectRoot={state.projectRoot}
-                    bridge={bridge}
-                    submitComment={
-                      canComment ? host.trySubmitComment : undefined
-                    }
-                  />
+                  <Suspense fallback={<VideoEditorSkeleton />}>
+                    <VideoEditorSurface
+                      key={state.projectId}
+                      projectId={state.projectId}
+                      projectRoot={state.projectRoot}
+                      bridge={bridge}
+                      submitComment={
+                        canComment ? host.trySubmitComment : undefined
+                      }
+                    />
+                  </Suspense>
                 ) : (
                   <VideoEditorSkeleton />
                 )}
@@ -205,6 +218,14 @@ export default function VideoWorkspace({
         </div>
       )}
     </main>
+  );
+}
+
+function VideoEditorLoadError() {
+  return (
+    <p role="alert" className="p-4 text-sm text-destructive">
+      Could not load the video editor.
+    </p>
   );
 }
 

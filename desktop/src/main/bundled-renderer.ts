@@ -7,6 +7,7 @@ import {
   bundledLibraryOriginFile,
   bundledSupabaseOrigins,
 } from "../../bundled-library-origin";
+import { bundledRendererAssetMime } from "../../bundled-renderer-assets.mjs";
 import {
   BUNDLED_RENDERER_MIGRATION_PATH,
   BUNDLED_RENDERER_SCHEME_NAME,
@@ -28,24 +29,6 @@ export const BUNDLED_RENDERER_SCHEME: CustomScheme = {
 export function bundledRendererSession(): Session {
   return session.fromPartition("persist:grida-desktop-renderer");
 }
-
-const assetTypes = new Map([
-  [".css", "text/css; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".mjs", "text/javascript; charset=utf-8"],
-  [".png", "image/png"],
-  [".svg", "image/svg+xml"],
-  [".webp", "image/webp"],
-  [".jpg", "image/jpeg"],
-  [".jpeg", "image/jpeg"],
-  [".gif", "image/gif"],
-  [".avif", "image/avif"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-  [".ttf", "font/ttf"],
-  [".otf", "font/otf"],
-  [".wasm", "application/wasm"],
-]);
 
 const motionAssets = new Map([
   ["dance.glb", "model/gltf-binary"],
@@ -124,9 +107,9 @@ function bundledAsset(requestUrl: string): BundledAsset | undefined {
   if (onboardingAssets.has(url.pathname)) {
     return { relativePath: url.pathname.slice(1), mime: "image/webp" };
   }
-  if (!/^\/assets\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(url.pathname)) return;
-  const mime = assetTypes.get(path.extname(url.pathname));
-  if (mime) return { relativePath: url.pathname.slice(1), mime };
+  const relativePath = url.pathname.slice(1);
+  const mime = bundledRendererAssetMime(relativePath);
+  if (mime) return { relativePath, mime };
 }
 
 /** Install on the renderer partition after Electron is ready. */

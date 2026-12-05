@@ -1,6 +1,7 @@
 //! GRIDA-SEC-004 — independent catalog clients observe only the authorized store set.
 use super::*;
 use futures_util::StreamExt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -8,6 +9,9 @@ const WATCH: &str = "co.grida/catalog/watch";
 const READ: &str = "co.grida/session/read-state";
 const QUERY: &str = "co.grida/session/catalog-query";
 const CHANGED: &str = "_co.grida/catalog/changed";
+const TRANSCRIPT: &str = "co.grida/catalog/transcript";
+const READ_TRANSCRIPT: &str = "_co.grida/catalog/transcript";
+const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
 
 fn registry(path: &Path, workspaces: &[(&Path, &Path)]) {
     let workspaces: Vec<_> = workspaces
@@ -26,12 +30,18 @@ async fn catalog_connection(url: &str) -> SharedSocket {
         .await
         .unwrap();
     let mut init = extension_initialize();
-    for key in [WATCH, READ, QUERY] {
+    for key in [WATCH, READ, QUERY, TRANSCRIPT] {
         init["clientCapabilities"]["_meta"][key] = json!(1);
     }
     let reply = ws_rpc(&mut socket, 1, "initialize", init).await;
     assert_eq!(
         reply["result"]["agentCapabilities"]["_meta"][WATCH], 1,
+        "{reply}"
+    );
+    assert!(
+        reply["result"]["agentCapabilities"]["_meta"]
+            .get(TRANSCRIPT)
+            .is_none(),
         "{reply}"
     );
     socket
@@ -127,6 +137,16 @@ async fn catalog_subscription_observes_other_writers_scopes_and_owner_loss() {
     // RPC replies and invalidations share the wire. Keep this observer's
     // frames available while an authoritative list request is in flight.
     let mut queries = catalog_connection(&url).await;
+    let private = ws_rpc(
+        &mut queries,
+        3,
+        READ_TRANSCRIPT,
+        json!({"cwd":a,"sessionId":"session","requestId":"catalog-page"}),
+    )
+    .await;
+    assert_eq!(private["error"]["code"], -32601, "{private}");
+    let unregistered = ws_rpc(&mut queries, 4, READ_TRANSCRIPT, json!({})).await;
+    assert_eq!(unregistered["error"]["code"], -32601, "{unregistered}");
     assert!(
         list(&mut queries).await["sessions"]
             .as_array()
@@ -262,6 +282,197 @@ fn stdio_catalog(manifest: &Path) -> super::approvals::Stdio {
         .spawn()
         .unwrap();
     super::approvals::Stdio::from_child(child)
+}
+
+async fn stdio_replay(
+    client: &mut super::approvals::Stdio,
+    method: &str,
+    params: Value,
+) -> (Value, Vec<Value>) {
+    let id = client.send(method, params).await;
+    let mut updates = Vec::new();
+    loop {
+        let frame = client.read_frame().await;
+        if frame["id"] == id {
+            return (frame, updates);
+        }
+        assert_eq!(frame["method"], "session/update", "{frame}");
+        updates.push(frame["params"].clone());
+    }
+}
+
+#[tokio::test]
+async fn providerless_transcript_matches_attached_replay_and_respects_workspace_scope() {
+    use super::approvals::Stdio;
+
+    let directory = TempDir::new().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let state = root.join("state");
+    let manifest = root.join("registry.json");
+    registry(&manifest, &[(&cwd, &state)]);
+    let mut endpoint = Endpoint::start(vec![Reply::Finished("Saved answer.")]).await;
+    let mut writer = Stdio::from_child(spawn_serve(&state, &endpoint.url));
+
+    let mut init = extension_initialize();
+    for key in [
+        TRANSCRIPT_WINDOW,
+        "co.grida/side-chat/open",
+        "co.grida/side-chat/close",
+        "co.grida/session/organize",
+    ] {
+        init["clientCapabilities"]["_meta"][key] = json!(1);
+    }
+    let initialized = writer.request("initialize", init).await;
+    assert_eq!(
+        initialized["result"]["agentCapabilities"]["_meta"][TRANSCRIPT_WINDOW], 1,
+        "{initialized}"
+    );
+    let session = writer
+        .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await;
+    let session = session["result"]["sessionId"].as_str().unwrap();
+    let answered = writer
+        .request(
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":"Saved prompt."}]}),
+        )
+        .await;
+    assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
+    let _ = endpoint.request().await;
+
+    let params = json!({"cwd":cwd,"sessionId":session,"requestId":"catalog-page"});
+    let (attached, expected_updates) = stdio_replay(
+        &mut writer,
+        "session/load",
+        json!({"cwd":cwd,"sessionId":session,"mcpServers":[],
+            "_meta":{TRANSCRIPT_WINDOW:{"kind":"read","requestId":"catalog-page"}}}),
+    )
+    .await;
+    let expected_page = &attached["result"]["_meta"][TRANSCRIPT_WINDOW];
+    assert_eq!(expected_page["requestId"], "catalog-page", "{attached}");
+    assert_eq!(expected_page["older"], Value::Null, "{attached}");
+    assert!(expected_page.get("archived").is_none(), "{attached}");
+    let mut expected_retained_page = expected_page.clone();
+    expected_retained_page["archived"] = json!(false);
+    assert!(
+        expected_updates
+            .iter()
+            .any(|update| update["update"]["content"]["text"] == "Saved answer.")
+    );
+
+    let mut unnegotiated = stdio_catalog(&manifest);
+    let init = json!({"protocolVersion":1});
+    let initialized = unnegotiated.request("initialize", init).await;
+    assert_eq!(
+        initialized["result"]["agentCapabilities"]["_meta"][TRANSCRIPT], 1,
+        "{initialized}"
+    );
+    let (denied, updates) = stdio_replay(&mut unnegotiated, READ_TRANSCRIPT, params.clone()).await;
+    assert_eq!(denied["error"]["data"], "catalog_capability_unavailable");
+    assert!(updates.is_empty());
+    unnegotiated.close().await;
+
+    let mut catalog = stdio_catalog(&manifest);
+    let init = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{TRANSCRIPT:1}}});
+    let initialized = catalog.request("initialize", init).await;
+    assert_eq!(
+        initialized["result"]["agentCapabilities"]["_meta"][TRANSCRIPT], 1,
+        "{initialized}"
+    );
+    let first = catalog.send(READ_TRANSCRIPT, params.clone()).await;
+    let mut another = params.clone();
+    another["requestId"] = json!("concurrent-page");
+    let second = catalog.send(READ_TRANSCRIPT, another).await;
+    let mut pending = BTreeMap::from([(first, "catalog-page"), (second, "concurrent-page")]);
+    let mut answers = BTreeSet::new();
+    while !pending.is_empty() {
+        let frame = catalog.read_frame().await;
+        if let Some(id) = frame["id"].as_u64() {
+            let request = pending.remove(&id).expect("outstanding request");
+            let mut expected = expected_retained_page.clone();
+            expected["requestId"] = json!(request);
+            assert_eq!(frame["result"]["_meta"][TRANSCRIPT_WINDOW], expected);
+        } else {
+            assert_eq!(frame["method"], "session/update", "{frame}");
+            let update = &frame["params"]["update"];
+            if update["content"]["text"] == "Saved answer." {
+                let correlation = &frame["params"]["_meta"][TRANSCRIPT_WINDOW]["requestId"];
+                answers.insert(correlation.as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        answers,
+        BTreeSet::from(["catalog-page".to_owned(), "concurrent-page".to_owned()])
+    );
+
+    let mut entry = writer
+        .request(
+            "_co.grida/session/catalog-entry",
+            json!({"sessionId":session}),
+        )
+        .await;
+    for archived in [true, false] {
+        entry = writer
+            .request(
+                "_co.grida/session/organize",
+                json!({
+                    "sessionId":session,
+                    "revision":entry["result"]["revision"],
+                    "title":entry["result"]["title"],
+                    "archived":archived,
+                }),
+            )
+            .await;
+        assert_eq!(entry["result"]["archived"], archived, "{entry}");
+        let (page, updates) = stdio_replay(&mut catalog, READ_TRANSCRIPT, params.clone()).await;
+        let mut expected = expected_retained_page.clone();
+        expected["archived"] = json!(archived);
+        assert_eq!(page["result"]["_meta"][TRANSCRIPT_WINDOW], expected);
+        assert_eq!(updates, expected_updates);
+    }
+
+    let side = writer
+        .request("_co.grida/side-chat/open", json!({"sessionId":session}))
+        .await;
+    let side = side["result"]["sideChatId"].as_str().unwrap();
+    let (denied, updates) = stdio_replay(
+        &mut catalog,
+        READ_TRANSCRIPT,
+        json!({"cwd":cwd,"sessionId":side,"requestId":"side-page"}),
+    )
+    .await;
+    assert!(denied["error"].is_object(), "{denied}");
+    assert!(updates.is_empty());
+    let (denied, updates) = stdio_replay(
+        &mut catalog,
+        READ_TRANSCRIPT,
+        json!({"cwd":root.join("unregistered"),"sessionId":session,"requestId":"wrong-workspace"}),
+    )
+    .await;
+    assert_eq!(denied["error"]["data"], "session_catalog_scope_mismatch");
+    assert!(updates.is_empty());
+
+    writer.close().await;
+    let database = state.join("agent.sqlite");
+    let before = fs::read(&database).unwrap();
+    let (page, updates) = stdio_replay(&mut catalog, READ_TRANSCRIPT, params.clone()).await;
+    assert_eq!(
+        page["result"]["_meta"][TRANSCRIPT_WINDOW],
+        expected_retained_page,
+    );
+    assert_eq!(updates, expected_updates);
+    assert_eq!(fs::read(&database).unwrap(), before);
+
+    registry(&manifest, &[]);
+    let (denied, updates) = stdio_replay(&mut catalog, READ_TRANSCRIPT, params).await;
+    assert_eq!(denied["error"]["data"], "session_catalog_scope_mismatch");
+    assert!(updates.is_empty());
+    catalog.close().await;
+    endpoint.done().await;
 }
 
 #[tokio::test]

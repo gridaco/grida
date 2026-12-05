@@ -293,6 +293,8 @@ export const IPC_CHANNELS = {
     "grida:native-chat:answer-library-selection",
   NATIVE_CHAT_TRANSCRIPT: "grida:native-chat:transcript",
   NATIVE_CHAT_TRANSCRIPT_PAGE: "grida:native-chat:transcript-page",
+  NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE:
+    "grida:native-chat:retained-transcript-page",
   NATIVE_CHAT_CONTROL: "grida:native-chat:control",
   NATIVE_CHAT_SUBSCRIBE: "grida:native-chat:subscribe",
   NATIVE_CHAT_UNSUBSCRIBE: "grida:native-chat:unsubscribe",
@@ -311,6 +313,7 @@ export const IPC_CHANNELS = {
   CHATGPT_SIGN_OUT: "grida:chatgpt:sign-out",
   WORKSPACE_COMMAND: "grida:workspace:command",
   WORKSPACE_LIST: "grida:workspace:list",
+  WORKSPACE_CURRENT: "grida:workspace:current",
   WORKSPACE_PUBLISH_EDITOR_SURFACES: "grida:workspace:publish-editor-surfaces",
   WORKSPACE_PUBLISH_AUTOMATION_SURFACES:
     "grida:workspace:publish-automation-surfaces",

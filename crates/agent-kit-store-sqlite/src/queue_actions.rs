@@ -19,18 +19,7 @@ impl SqliteStore {
         turn: TurnId,
     ) -> Result<Vec<ChangeId>> {
         execute(Arc::clone(&self.inner), move |_, connection| {
-            let mut statement = connection
-                .prepare_cached(
-                    "SELECT input FROM queue_transfers WHERE session=?1 AND turn=?2 ORDER BY input",
-                )
-                .map_err(database_error)?;
-            let rows = statement
-                .query_map(params![session.as_str(), turn.as_str()], |row| {
-                    row.get::<_, String>(0)
-                })
-                .map_err(database_error)?;
-            rows.map(|row| ChangeId::new(row.map_err(database_error)?))
-                .collect()
+            transferred_input_ids(connection, &session, &turn)
         })
         .await
     }
@@ -51,6 +40,25 @@ impl SqliteStore {
         })
         .await
     }
+}
+
+pub(super) fn transferred_input_ids(
+    connection: &Connection,
+    session: &SessionId,
+    turn: &TurnId,
+) -> Result<Vec<ChangeId>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT input FROM queue_transfers WHERE session=?1 AND turn=?2 ORDER BY input",
+        )
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map(params![session.as_str(), turn.as_str()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(database_error)?;
+    rows.map(|row| ChangeId::new(row.map_err(database_error)?))
+        .collect()
 }
 
 pub(super) fn control_fingerprint(request: &ControlRequest) -> Result<Fingerprint> {

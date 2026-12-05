@@ -989,8 +989,9 @@ pixels through this reader, with no additional filesystem or model grant.
   the system browser at the fixed hosted profile URL.
 
 - The [local renderer handler](desktop/src/main/bundled-renderer.ts) sets
-  the bundled Content Security Policy. Its
-  [contract tests](desktop/src/main/bundled-renderer.test.ts) pin the asset
+  the bundled Content Security Policy. The runtime and packaged manifest
+  verifier share the [flat asset path and MIME policy](desktop/bundled-renderer-assets.mjs).
+  The handler's [contract tests](desktop/src/main/bundled-renderer.test.ts) pin the asset
   categories and permitted network destinations.
 
 - [Desktop personalization settings](desktop/src/main/desktop-personalization.ts),
@@ -1532,9 +1533,14 @@ pixels through this reader, with no additional filesystem or model grant.
   those pairs and revalidates the workspace roots represented on a page. The
   [IPC adapter](desktop/src/main/chat-catalog-ipc.ts) admits listing and observation
   from authenticated Home and workspace main frames. It revokes access on
-  navigation. Renderers receive workspace IDs and bounded chat metadata. A read
-  acknowledgement or manual unread mark derives its workspace from the admitted
-  workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
+  navigation. Listing returns workspace IDs and bounded chat metadata. A
+  saved transcript read derives its workspace from the current admitted
+  workspace frame and uses the negotiated private stdio catalog. The catalog
+  checks conversation membership and reads the bounded page and archive status
+  in one read-only snapshot. Main checks the reply belongs to the request and
+  rechecks the workspace root and frame before returning it. A read
+  acknowledgement or manual unread mark also derives its workspace from the
+  admitted workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
   for renaming or archiving still require an attached chat and its observed
   organizer revision. [Native process](crates/grida-agent/tests/process/live_catalog.rs),
   [Main catalog](desktop/src/main/live-chat-catalog.test.ts) and

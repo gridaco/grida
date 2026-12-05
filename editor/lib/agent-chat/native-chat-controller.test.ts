@@ -21,6 +21,7 @@ import type {
   NativeChatQueueItem,
   NativeChatRevisionInput,
   NativeChatRevisionReceipt,
+  NativeChatRetainedTranscriptPage,
   NativeChatTranscriptPage,
   NativeChatTurn,
   NativeChatTurnSummary,
@@ -1860,6 +1861,414 @@ it("publishes saved history while input capabilities and turn controls are still
     files.resolve(false);
     permissions.resolve(access);
     questions.resolve([]);
+    await opening;
+    controller.disconnect();
+  }
+});
+
+it("displays saved history without a provider and replaces it with the attached page and live output", async () => {
+  const { bridge, controller, running, updates } = fixture();
+  const saved = message("saved", "Earlier saved text");
+  const attached = Promise.withResolvers<NativeChatTranscriptPage>();
+  const load = vi.spyOn(bridge, "load");
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => ({ view: 1, older: "older", messages: [saved] }));
+  bridge.transcriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["transcriptPage"]>
+  >(() => attached.promise);
+  running.add("chat-a");
+  controller.prepareSavedHistory("chat-a", false);
+  let opening: Promise<void> | undefined;
+  try {
+    await vi.waitFor(() => expect(controller.read().messages).toEqual([saved]));
+    controller.connectForSelection();
+    expect(controller.canSubmit).toBe(false);
+    expect(controller.hasOpenedHistory).toBe(false);
+    expect(controller.canReadTranscriptPreviews).toBe(false);
+    expect(controller.read().canReadEarlier).toBe(false);
+    expect(load).not.toHaveBeenCalled();
+
+    controller.disconnect({ keepSavedHistory: true });
+    opening = controller.select("chat-a");
+    await vi.waitFor(() =>
+      expect(bridge.transcriptPage).toHaveBeenCalledOnce()
+    );
+    const delta = { ...text("new", "Live output", 0), turnId: "turn-chat-a" };
+    updates.get("chat-a")!(delta);
+    expect(controller.read().messages).toEqual([saved]);
+    expect(controller.canReadTranscriptPreviews).toBe(false);
+    attached.resolve({
+      view: 2,
+      older: "older",
+      messages: [{ ...saved, text: "Authoritative text" }],
+    });
+    await opening;
+    expect(controller.read().messages).toMatchObject([
+      { messageId: saved.messageId, text: "Authoritative text" },
+      { messageId: delta.messageId, text: "Live output" },
+    ]);
+    expect(controller.read().canReadEarlier).toBe(true);
+    expect(controller.hasOpenedHistory).toBe(true);
+    expect(controller.canReadTranscriptPreviews).toBe(true);
+    expect(bridge.retainedTranscriptPage).toHaveBeenCalledExactlyOnceWith(
+      "chat-a"
+    );
+  } finally {
+    attached.resolve({ view: 2, older: null, messages: [] });
+    await opening;
+    controller.disconnect();
+  }
+});
+
+it("discards a saved page from another selection and falls back when retained history is unavailable", async () => {
+  const { bridge, controller, transcripts } = fixture();
+  const delayed = Promise.withResolvers<NativeChatTranscriptPage>();
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >((sessionId) =>
+    sessionId === "chat-a" ? delayed.promise : Promise.resolve(null)
+  );
+  const current = message("b", "Current chat");
+  transcripts.set("chat-b", [current]);
+  controller.prepareSavedHistory("chat-a", false);
+  try {
+    await controller.select("chat-b");
+    delayed.resolve({ view: 1, older: null, messages: [message("a", "Old")] });
+    await delayed.promise;
+    expect(controller.read().messages).toEqual([current]);
+    expect(controller.read().selected).toBe("chat-b");
+  } finally {
+    delayed.resolve({ view: 1, older: null, messages: [] });
+    controller.disconnect();
+  }
+});
+
+it("reads the accepted selection before attachment and drops a superseded Workbench change", async () => {
+  const { bridge, transcripts } = fixture();
+  const permit = Promise.withResolvers<boolean>();
+  const attach =
+    Promise.withResolvers<Awaited<ReturnType<typeof bridge.load>>>();
+  const originalLoad = bridge.load;
+  bridge.load = vi.fn<DesktopNativeChat["load"]>((sessionId) =>
+    sessionId === "chat-c" ? attach.promise : originalLoad(sessionId)
+  );
+  const retained = message("c", "Ahead of attachment");
+  const durable = message("c", "Authoritative chat");
+  transcripts.set("chat-c", [durable]);
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async (sessionId) =>
+    sessionId === "chat-c"
+      ? { view: 1, older: null, messages: [retained] }
+      : null
+  );
+  const controller = new NativeChatController(bridge, undefined, undefined, {
+    beforeWorkbenchChange: (_, target) =>
+      target?.id === "chat-b" ? permit.promise : true,
+    activateWorkbench: () => {},
+    readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+    subscribeToEditorSurfaces: () => () => {},
+  });
+  let abandoned: Promise<void> | undefined;
+  let current: Promise<void> | undefined;
+  try {
+    await controller.select("chat-a");
+    abandoned = controller.select("chat-b");
+    expect(bridge.retainedTranscriptPage).not.toHaveBeenCalledWith("chat-b");
+    expect(controller.read().selected).toBe("chat-a");
+
+    current = controller.select("chat-c");
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual([retained])
+    );
+    expect(controller.presentedAttachmentId).toBeUndefined();
+    expect(controller.canSubmit).toBe(false);
+    permit.resolve(true);
+    await abandoned;
+    expect(bridge.retainedTranscriptPage).not.toHaveBeenCalledWith("chat-b");
+    expect(controller.read().selected).toBe("chat-c");
+
+    attach.resolve({ sessionId: "chat-c", attachmentId: "chat-c" });
+    await current;
+    expect(controller.read().messages).toEqual([durable]);
+  } finally {
+    permit.resolve(false);
+    attach.resolve({ sessionId: "chat-c", attachmentId: "chat-c" });
+    await Promise.all([abandoned, current]);
+    controller.disconnect();
+  }
+});
+
+it("displays a confirmed active remembered chat before attaching and reconciles a later archive", async () => {
+  const { bridge } = fixture();
+  const catalog = Promise.withResolvers<NativeChatCatalogEntry>();
+  bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+    () => catalog.promise
+  );
+  const retained = message("saved", "Earlier saved content");
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => ({
+    view: 1,
+    older: null,
+    messages: [retained],
+    archived: false,
+  }));
+  const load = vi.spyOn(bridge, "load");
+  const activateWorkbench = vi.fn<ActivateWorkbench>();
+  const controller = new NativeChatController(
+    bridge,
+    {
+      getItem: () =>
+        JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+      setItem: () => {},
+    },
+    "workspace",
+    {
+      activateWorkbench,
+      readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+      subscribeToEditorSurfaces: () => () => {},
+    }
+  );
+  const archived = {
+    sessionId: "chat-a",
+    archived: true,
+    title: null,
+    revision: 2,
+  };
+  controller.prepareSavedHistory(null, false);
+  try {
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual([retained])
+    );
+    expect(load).not.toHaveBeenCalled();
+    expect(activateWorkbench).not.toHaveBeenCalled();
+    expect(controller.hasOpenedHistory).toBe(false);
+    expect(controller.canSubmit).toBe(false);
+
+    controller.connect(null);
+    await vi.waitFor(() => expect(bridge.catalogEntry).toHaveBeenCalledOnce());
+    expect(controller.read().messages).toEqual([retained]);
+    catalog.resolve(archived);
+    await vi.waitFor(() => expect(controller.read().selected).toBeNull());
+    expect(controller.read().messages).toEqual([]);
+    expect(activateWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "draft" }),
+      expect.any(Function),
+      undefined
+    );
+  } finally {
+    catalog.resolve(archived);
+    controller.disconnect();
+  }
+});
+
+it.each([
+  { status: "archived", selected: null, transcriptReads: 0 },
+  { status: "unconfirmed", selected: "chat-a", transcriptReads: 1 },
+])(
+  "holds the early page for $status remembered workbench history",
+  async ({ status, selected, transcriptReads }) => {
+    const { bridge } = fixture();
+    const catalog = Promise.withResolvers<NativeChatCatalogEntry>();
+    const replay = Promise.withResolvers<NativeChatTranscriptPage>();
+    bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+      () => catalog.promise
+    );
+    bridge.transcriptPage = vi.fn<
+      NonNullable<DesktopNativeChat["transcriptPage"]>
+    >(() => replay.promise);
+    bridge.retainedTranscriptPage = vi.fn<
+      NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+    >(async () => ({
+      view: 1,
+      older: null,
+      messages: [message("provisional", "Unconfirmed saved content")],
+      ...(status === "archived" && { archived: true }),
+    }));
+    const controller = new NativeChatController(
+      bridge,
+      {
+        getItem: () =>
+          JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+        setItem: () => {},
+      },
+      "workspace",
+      {
+        activateWorkbench: () => {},
+        readEditorSurfaces: () => ({
+          active: null,
+          open: [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: () => () => {},
+      }
+    );
+    const seen: NativeChatMessage[] = [];
+    const unsubscribe = controller.subscribe(() =>
+      seen.push(...controller.read().messages)
+    );
+    controller.prepareSavedHistory(null, false);
+    const archived = {
+      sessionId: "chat-a",
+      archived: true,
+      title: null,
+      revision: 1,
+    };
+    const authoritative = {
+      view: 1,
+      older: null,
+      messages: [message("saved", "Verified saved content")],
+    };
+    const expectedMessages = selected ? authoritative.messages : [];
+    try {
+      controller.connect(null);
+      await vi.waitFor(() => expect(bridge.catalogEntry).toHaveBeenCalled());
+      expect(controller.read().messages).toEqual([]);
+      if (status === "archived") {
+        catalog.resolve(archived);
+      } else {
+        catalog.reject(new Error("temporary catalog error"));
+      }
+      await vi.waitFor(() => {
+        expect(controller.read().selected).toBe(selected);
+        expect(bridge.transcriptPage).toHaveBeenCalledTimes(transcriptReads);
+      });
+      expect(seen).toEqual([]);
+      replay.resolve(authoritative);
+      await vi.waitFor(() =>
+        expect(controller.read().messages).toEqual(expectedMessages)
+      );
+    } finally {
+      catalog.resolve(archived);
+      replay.resolve(authoritative);
+      unsubscribe();
+      controller.disconnect();
+    }
+  }
+);
+
+it("refuses an archived retained page that arrives after the attached catalog check", async () => {
+  const { bridge } = fixture();
+  const retained = Promise.withResolvers<NativeChatRetainedTranscriptPage>();
+  const attached = Promise.withResolvers<NativeChatTranscriptPage>();
+  const entry: NativeChatCatalogEntry = {
+    sessionId: "chat-a",
+    title: "Chat A",
+    revision: 1,
+    archived: false,
+  };
+  const archivedPage: NativeChatRetainedTranscriptPage = {
+    view: 1,
+    older: null,
+    archived: true,
+    messages: [message("archived", "Newly archived retained page")],
+  };
+  const livePage: NativeChatTranscriptPage = {
+    view: 2,
+    older: null,
+    messages: [message("live", "Attached history")],
+  };
+  bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+    async () => entry
+  );
+  bridge.listArchived = async () => ({ sessionIds: [], nextCursor: null });
+  bridge.organize = async () => entry;
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(() => retained.promise);
+  bridge.transcriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["transcriptPage"]>
+  >(() => attached.promise);
+  const controller = new NativeChatController(
+    bridge,
+    {
+      getItem: () => '{"selected":"chat-a","sessions":["chat-a"]}',
+      setItem: () => {},
+    },
+    "workspace"
+  );
+  const seen: NativeChatMessage[] = [];
+  const unsubscribe = controller.subscribe(() =>
+    seen.push(...controller.read().messages)
+  );
+  controller.prepareSavedHistory(null, false);
+  try {
+    controller.connect(null);
+    await vi.waitFor(() =>
+      expect(bridge.transcriptPage).toHaveBeenCalledOnce()
+    );
+    expect(controller.read().catalogEntry).toEqual(entry);
+    expect(bridge.catalogEntry).toHaveBeenCalledExactlyOnceWith("chat-a");
+    retained.resolve(archivedPage);
+    await retained.promise;
+    expect(controller.read().messages).toEqual([]);
+
+    attached.resolve(livePage);
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual(livePage.messages)
+    );
+    expect(seen).not.toContainEqual(archivedPage.messages[0]);
+    expect(bridge.retainedTranscriptPage).toHaveBeenCalledExactlyOnceWith(
+      "chat-a"
+    );
+    expect(bridge.catalogEntry).toHaveBeenCalledOnce();
+  } finally {
+    retained.resolve(archivedPage);
+    attached.resolve(livePage);
+    unsubscribe();
+    controller.disconnect();
+  }
+});
+
+it("opens transcript links only in the active Workbench scope", async () => {
+  const { bridge } = fixture();
+  const ready = Promise.withResolvers<void>();
+  const resolved = Promise.withResolvers<void>();
+  const tabs: string[] = [];
+  const open = vi.fn<NonNullable<NativeChatEditorSurfaces["open"]>>(
+    async (path, current) => {
+      await resolved.promise;
+      if (current()) tabs.push(path);
+    }
+  );
+  const controller = new NativeChatController(bridge, undefined, undefined, {
+    activateWorkbench: ({ id }) =>
+      id === "chat-a" ? ready.promise : undefined,
+    readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+    subscribeToEditorSurfaces: () => () => {},
+    open,
+  });
+  const opening = controller.select("chat-a");
+  try {
+    const firstScope = controller.read().scope;
+    expect(controller.canOpenTranscriptWorkspaceLinks).toBe(false);
+    await controller.openTranscriptWorkspaceLink("/pending", firstScope);
+    expect(open).not.toHaveBeenCalled();
+    ready.resolve();
+    await opening;
+    expect(controller.canOpenTranscriptWorkspaceLinks).toBe(true);
+
+    const previous = controller.openTranscriptWorkspaceLink(
+      "/resolving",
+      firstScope
+    );
+    await controller.select("chat-b");
+    await controller.openTranscriptWorkspaceLink("/old-row", firstScope);
+    expect(open).toHaveBeenCalledOnce();
+    resolved.resolve();
+    await previous;
+    expect(tabs).toEqual([]);
+
+    await controller.openTranscriptWorkspaceLink(
+      "/current",
+      controller.read().scope
+    );
+    expect(tabs).toEqual(["/current"]);
+  } finally {
+    ready.resolve();
+    resolved.resolve();
     await opening;
     controller.disconnect();
   }

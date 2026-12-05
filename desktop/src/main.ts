@@ -41,6 +41,8 @@ import {
   type ServicesSidecarInfo,
 } from "./main/services-sidecar-supervisor";
 import { registerIpcHandlers } from "./main/ipc-handlers";
+import { ChatRendererStartup } from "./main/chat-renderer-startup";
+import { ChatStartupTiming } from "./main/chat-startup-timing";
 import { BrowserHistory } from "./main/browser-history";
 import { BrowserDownloads } from "./main/browser-downloads";
 import { disposeAllTerminals } from "./main/terminal-host";
@@ -173,6 +175,13 @@ if (process.defaultApp && process.argv.length >= 2) {
 // matching `protocol.handle` is installed in the `ready` handler once the
 // sidecar is up. See `main/workspace-media-protocol.ts`.
 registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
+if (ChatStartupTiming.enabled())
+  app.on("browser-window-created", (_event, window) =>
+    ChatRendererStartup.observe(
+      window.webContents,
+      () => entryWindow?.ipcRoleFor(window) === "main"
+    )
+  );
 
 // The one canonical BrowserWindow that owns boot → sign-in → onboarding →
 // main. Auxiliary document/settings/workspace windows are admitted and

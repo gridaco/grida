@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "parse5";
+import { bundledRendererAssetMime } from "../bundled-renderer-assets.mjs";
 
 const templateRoot = "templates/slides";
 const templateIndex = `${templateRoot}/index.json`;
@@ -45,7 +46,12 @@ export function verifyRendererBundle(root) {
       }
     }
   }
-  for (const asset of emitted) file(asset);
+  for (const asset of emitted) {
+    if (!bundledRendererAssetMime(asset)) {
+      throw new Error(`Renderer manifest path cannot be served: ${asset}`);
+    }
+    file(asset);
+  }
 
   const html = parse(read("index.html")).childNodes.find(
     (node) => node.nodeName === "html"

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FxExtension } from "./fx-extension";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import {
   commandTemporaryRoot,
@@ -142,7 +143,9 @@ export namespace NativeCommandProfiles {
    * Falls back to this process's environment.
    */
   export function programEnvironment(): Promise<Record<string, string>> {
-    captured ??= captureShell().catch(() => fromEntries(process.env));
+    captured ??= ChatStartupTiming.measure("login-shell", captureShell).catch(
+      () => fromEntries(process.env)
+    );
     return captured.then(bounded);
   }
 

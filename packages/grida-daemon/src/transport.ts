@@ -278,6 +278,8 @@ export namespace DaemonTransport {
     readonly workspaces = {
       list: async (): Promise<Workspace[]> =>
         await this.postJson<Workspace[]>("/workspaces/list"),
+      find: async (id: string): Promise<Workspace | null> =>
+        await this.postJson<Workspace | null>("/workspaces/find", { id }),
       open: async (
         rootPath: string,
         registeredOnly?: boolean

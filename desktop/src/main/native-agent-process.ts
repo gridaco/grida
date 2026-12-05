@@ -16,6 +16,7 @@ import {
   type NativeEditorSurfaceSnapshot,
 } from "@grida/desktop-bridge";
 import { NativeProviderRoutes } from "./native-provider-routes";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import { NativeProviderSelection } from "./native-provider-selection";
 import { NativeAgentArtifacts } from "./native-agent-artifacts";
 import { NativeAgentBackgroundProcesses } from "./native-agent-background-processes";
@@ -75,6 +76,7 @@ const LIBRARY_SELECTION_CAPABILITIES = {
   "co.grida/session/answer-library-selection": 1,
 } as const;
 const CATALOG_QUERY = "co.grida/session/catalog-query";
+const CATALOG_TRANSCRIPT = "co.grida/catalog/transcript";
 export const QUESTION_BATCHES = {
   list: "co.grida/session/questions-v2",
   answer: "co.grida/session/answer-question-v2",
@@ -235,6 +237,7 @@ export class NativeAgentProcess {
   private agentEffort = false;
   private historyRevision = false;
   private transcriptWindow = false;
+  private catalogTranscript = false;
   private activityOrder = false;
   private compactionItems = false;
   private optionalQuestions = false;
@@ -365,6 +368,10 @@ export class NativeAgentProcess {
 
   get acceptsTranscriptWindow(): boolean {
     return this.connected && this.transcriptWindow;
+  }
+
+  get acceptsCatalogTranscript(): boolean {
+    return this.connected && this.catalogTranscript;
   }
 
   get acceptsActivityOrder(): boolean {
@@ -680,8 +687,10 @@ export class NativeAgentProcess {
   static async startCatalog(
     resourcesPath: string,
     registry: string,
-    onChanged: (params: unknown) => void
+    onChanged: (params: unknown) => void,
+    onSessionUpdate?: (params: unknown) => void
   ): Promise<NativeAgentProcess | null> {
+    const stopTiming = ChatStartupTiming.start("catalog-spawn-initialize");
     const child = spawn(
       this.executable(resourcesPath),
       ["serve-catalog", "--stdio", "--catalog-registry", registry],
@@ -693,13 +702,14 @@ export class NativeAgentProcess {
         stdio: "pipe",
       }
     );
-    const owner = new NativeAgentProcess(child);
+    const owner = new NativeAgentProcess(child, onSessionUpdate);
     owner.onCatalogChanged = onChanged;
     try {
       const capabilities = {
         [CATALOG_QUERY]: 1,
         "co.grida/catalog/watch": 1,
         "co.grida/session/read-state": 1,
+        ...(onSessionUpdate && { [CATALOG_TRANSCRIPT]: 1 }),
       };
       const reply = object(
         await owner.request(
@@ -717,6 +727,8 @@ export class NativeAgentProcess {
         await owner.close();
         return null;
       }
+      owner.catalogTranscript =
+        !!onSessionUpdate && advertised?.[CATALOG_TRANSCRIPT] === 1;
       owner.ready = true;
       return owner;
     } catch (error) {
@@ -724,6 +736,8 @@ export class NativeAgentProcess {
       // clap reports an unknown subcommand on binaries predating this capability.
       if ((await owner.exited).code === 2) return null;
       throw error;
+    } finally {
+      stopTiming();
     }
   }
 
@@ -759,19 +773,31 @@ export class NativeAgentProcess {
       }
     }
     const executable = NativeAgentProcess.executable(options.resourcesPath);
-    const hooks = options.workspace
-      ? await options.hooks?.launch(options.resourcesPath, options.workspace)
-      : undefined;
-    const permissionProfile = options.workspace
-      ? await NativeAgentPermissions.stage(
-          options.stateDirectory,
-          options.workspace,
-          hooks,
-          await NativeCommandProfiles.launch(
+    const workspace = options.workspace;
+    const hookOwner = options.hooks;
+    const hooks =
+      workspace && hookOwner
+        ? await ChatStartupTiming.measure("hooks-profile", () =>
+            hookOwner.launch(options.resourcesPath, workspace)
+          )
+        : undefined;
+    const commandProfile = workspace
+      ? await ChatStartupTiming.measure("command-profile", () =>
+          NativeCommandProfiles.launch(
             options.resourcesPath,
-            options.workspace.primary.path,
+            workspace.primary.path,
             hooks,
-            options.workspace.protectedPaths
+            workspace.protectedPaths
+          )
+        )
+      : undefined;
+    const permissionProfile = workspace
+      ? await ChatStartupTiming.measure("permission-profile", () =>
+          NativeAgentPermissions.stage(
+            options.stateDirectory,
+            workspace,
+            hooks,
+            commandProfile
           )
         )
       : undefined;
@@ -885,6 +911,7 @@ export class NativeAgentProcess {
         environment
       );
     }
+    const stopTiming = ChatStartupTiming.start("execution-spawn-initialize");
     const processOwner = new NativeAgentProcess(
       spawn(executable, args, {
         ...(options.processCwd && { cwd: options.processCwd }),
@@ -1187,6 +1214,8 @@ export class NativeAgentProcess {
     } catch (error) {
       await processOwner.close();
       throw error;
+    } finally {
+      stopTiming();
     }
   }
 

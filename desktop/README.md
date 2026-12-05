@@ -604,6 +604,71 @@ pnpm --dir desktop typecheck
 Use `@grida/ai-host` tests for retained-service behavior. Use desktop tests for Electron
 adapter behavior.
 
+### Chat startup benchmark
+
+```sh
+pnpm --dir desktop bench:chat --iterations 5 --json /tmp/grida-chat-timings.json
+```
+
+Run on macOS or Linux with a graphical session. The command builds the
+production renderer and preload and compiles an optimized native agent for
+the current machine. Pass `--resources /path/to/Contents/Resources` to reuse
+the native binaries from a compatible Desktop build, or
+`--renderer /path/to/renderer` to reuse a compatible Vite output directory.
+Both overrides let you reuse build artifacts when repeating measurements.
+
+The benchmark opens the bundled Chat renderer in hidden Electron windows
+with an isolated temporary profile, a seeded local conversation, and an
+offline provider fixture. Each iteration opens one cold popup and one warm
+popup in a fresh Electron process. The cold popup starts the workspace's
+native catalog and execution worker after the fixture conversation is
+seeded. The warm popup reuses them. The report gives median and p90 timings
+by scenario and stage. Use the optional JSON output to keep individual
+observations. The first-transcript measurement ends when the saved message
+has been rendered into the DOM. It measures the local startup path and
+excludes real account and provider setup, custom login-shell startup files,
+and OS window presentation. The reported stages can overlap. The raw JSON
+includes when each stage finished relative to window creation.
+
+Pass `--view workspace` to open a saved chat in the docked Workbench, or
+`--view remembered-workspace` to reopen the Workbench with that chat saved
+as the last selection. The second case seeds that selection in the benchmark
+preload. Both open a fresh workspace document.
+
+```sh
+pnpm --dir desktop bench:chat --view workspace-switch --iterations 20 --json /tmp/grida-chat-switch.json
+```
+
+This case alternates between two saved chats through the chat list in an
+already-mounted Workbench. Timing starts at selection and records the first
+destination message laid out behind the drawer and when the drawer clears it.
+The report also shows when the retained page and attached transcript arrive.
+Use `--hold-attach` to add a sample that holds the live attachment until the
+destination's saved message has rendered. The headless controller suite
+checks that the live transcript takes over when attachment resumes.
+
+Pass `--view home-workspace` to time the actual **Open workspace** action on
+Home. It verifies that navigation stays in the same document and times the
+remembered chat, editable composer, and Quick Start from the click.
+
+To collect timings for a real workspace or Chat popup, quit the development
+app, then launch it with a private trace file:
+
+```sh
+trace_dir=$(mktemp -d "${TMPDIR:-/tmp}/grida-chat-trace.XXXXXX")
+GRIDA_CHAT_STARTUP_TIMING_FILE="$trace_dir/timings.jsonl" pnpm --dir desktop dev
+```
+
+Sign in through the app's usual flow. Open one workspace or saved Chat
+popup at a time, wait for the transcript, then close the app normally.
+The trace contains stage names, timestamps, and durations in milliseconds.
+Main records workspace admission, provider preparation, command profile and
+login shell, native initialization, and the saved transcript reads.
+The observer records the first visible chat message when opening a
+workspace from Home or opening a new workspace window or Chat popup.
+Fresh documents also record DOM readiness and first contentful paint
+when available.
+
 Run the shared browser favicon fixtures in Electron and an installed Chrome
 from the repository root. Both use disposable profiles and a loopback server.
 

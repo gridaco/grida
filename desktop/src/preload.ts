@@ -1479,6 +1479,12 @@ const bridge: DesktopBridge = {
         attachmentId,
         before
       ),
+    retainedTranscriptPage: (sessionId, before) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE,
+        sessionId,
+        before
+      ),
     control: (attachmentId, control) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CONTROL, attachmentId, control),
     subscribe: async (
@@ -1656,6 +1662,7 @@ const bridge: DesktopBridge = {
   },
   workspaces: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST),
+    current: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CURRENT),
     publish_editor_surfaces: (snapshot) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.WORKSPACE_PUBLISH_EDITOR_SURFACES,

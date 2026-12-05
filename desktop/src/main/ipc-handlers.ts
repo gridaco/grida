@@ -27,7 +27,10 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "../bridge/contract";
-import { isVideoProjectsPage } from "../bridge/video-comment";
+import {
+  isVideoProjectsPage,
+  isVideoWorkspaceUrl,
+} from "../bridge/video-comment";
 import {
   localOpenFailureMessage,
   type LocalOpenOutcome,
@@ -99,6 +102,7 @@ import {
 import { NativeArchiveIpc } from "./native-archive-ipc";
 import { confirmChatDeletion } from "./chat-deletion-dialog";
 import { listDesktopChats, DesktopChatCatalogIpc } from "./chat-catalog-ipc";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type { DesktopChatCatalog } from "./native-desktop-chat-catalog";
 import type { NativeArchives } from "./native-archives";
 import type { NativeChatSelections } from "./native-chat-selections";
@@ -1419,6 +1423,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       nativeChat.transcriptPage(event, id, before)
   );
   guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE,
+    (event, sessionId: unknown, before?: unknown) =>
+      catalogIpc.transcriptPage(event, sessionId, before)
+  );
+  guarded(
     IPC_CHANNELS.NATIVE_CHAT_CONTROL,
     (event, id: string, control: unknown) =>
       nativeChat.control(event, id, control)
@@ -1492,6 +1501,21 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(IPC_CHANNELS.WORKSPACE_LIST, () =>
     servicesSidecarClient.listWorkspaces()
   );
+  guarded(IPC_CHANNELS.WORKSPACE_CURRENT, (event) => {
+    const href = event.senderFrame?.url;
+    const url = href && URL.parse(href);
+    if (!url || isVideoWorkspaceUrl(url)) return null;
+    const [id, duplicate] = url.searchParams.getAll("id");
+    if (duplicate !== undefined || !workspaceIdValue(id)) return null;
+    return ChatStartupTiming.measure("workspace-current", () =>
+      windowRequest(
+        event,
+        "workspace_lookup_unavailable",
+        () => servicesSidecarClient.findWorkspace(id),
+        (_window, frameUrl) => frameUrl === href
+      )
+    );
+  });
   guarded(
     IPC_CHANNELS.WORKSPACE_PUBLISH_EDITOR_SURFACES,
     (event, snapshot: unknown) =>

@@ -68,6 +68,7 @@ import { IPC_CHANNELS } from "../bridge/contract";
 import { DesktopGatewayGrantUnavailable } from "./account-session";
 import { ipc_sender } from "./ipc-sender";
 import { KeyedSerialQueue } from "./keyed-serial-queue";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type {
   NativeAgentChat,
   NativeChatSession,
@@ -799,10 +800,12 @@ export class NativeChatIpc {
   ): Promise<NativeChatStartupResult> {
     if (ipc_sender.pathname(event.senderFrame?.url) !== "/desktop/workspace")
       throw new Error("native_chat_scope_changed");
-    return this.readiness(
-      event,
-      true,
-      preferred === undefined ? undefined : chatProfileSelection(preferred)
+    return ChatStartupTiming.measure("workspace-readiness", () =>
+      this.readiness(
+        event,
+        true,
+        preferred === undefined ? undefined : chatProfileSelection(preferred)
+      )
     );
   }
 
@@ -1782,11 +1785,13 @@ export class NativeChatIpc {
   async selection(event: IpcMainInvokeEvent, value: unknown) {
     const { workspaceId, check } = this.selectionScope(event);
     const target = selectionTarget(value);
-    const result = await this.selections!.read(
-      workspaceId,
-      "sessionId" in target ? target.sessionId : null,
-      "draftId" in target ? target.draftId : undefined,
-      check
+    const result = await ChatStartupTiming.measure("saved-selection", () =>
+      this.selections!.read(
+        workspaceId,
+        "sessionId" in target ? target.sessionId : null,
+        "draftId" in target ? target.draftId : undefined,
+        check
+      )
     );
     check();
     this.presentedSelections.set(event.sender, {
@@ -2106,7 +2111,9 @@ export class NativeChatIpc {
     event: IpcMainInvokeEvent,
     sessionId: string
   ): Promise<NativeChatAttachment> {
-    return this.attach(event, (chat) => chat.load(sessionId));
+    return ChatStartupTiming.measure("session-attach", () =>
+      this.attach(event, (chat) => chat.load(sessionId))
+    );
   }
 
   async openWindow(
@@ -3695,7 +3702,9 @@ export class NativeChatIpc {
     attachmentId: string
   ): Promise<NativeChatObservation> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const snapshot = await owner.active.chat.observe(attachment.session);
+    const snapshot = await ChatStartupTiming.measure("session-snapshot", () =>
+      owner.active.chat.observe(attachment.session)
+    );
     this.revalidate(owner, attachment);
     if (
       !attachment.latestObservation ||
@@ -3968,9 +3977,8 @@ export class NativeChatIpc {
     before?: unknown
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const page = await owner.active.chat.transcriptPage(
-      attachment.session,
-      before
+    const page = await ChatStartupTiming.measure("session-transcript", () =>
+      owner.active.chat.transcriptPage(attachment.session, before)
     );
     this.revalidate(owner, attachment);
     return page;

@@ -29,13 +29,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  Loader2Icon,
-  PanelBottomIcon,
-  PanelRightIcon,
-  PlusIcon,
-  XIcon,
-} from "lucide-react";
+import { Loader2Icon, PanelBottomIcon, PlusIcon, XIcon } from "lucide-react";
 import { Toggle } from "@app/ui/components/toggle";
 import {
   ContextMenu,
@@ -58,6 +52,7 @@ import { EditorPaneStart } from "./editor-pane-start";
 import { BrowserPane } from "./browser-pane";
 import { BrowserTabIcon } from "./browser-tab-icon";
 import type { WorkspaceBrowserTabs } from "./workspace-browser-tabs";
+import { WorkspaceExplorerToggle } from "./workspace-explorer-toggle";
 import { EditorTabPreview } from "./editor-tab-preview";
 import { TabNativeDragRegion } from "./tab-native-drag-region";
 import { TabPreviewController } from "./tab-preview-controller";
@@ -761,7 +756,7 @@ export function EditorTitleBar({
         </Toggle>
       )}
       {onToggleTree && !treeVisible && (
-        <WorkspaceExplorerToggleButton
+        <WorkspaceExplorerToggle
           open={false}
           onToggle={onToggleTree}
           className="mr-3"
@@ -856,35 +851,6 @@ function StartTabItem() {
     >
       Quick Start
     </div>
-  );
-}
-
-export function WorkspaceExplorerToggleButton({
-  open,
-  onToggle,
-  className,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  className?: string;
-}) {
-  return (
-    <Toggle
-      type="button"
-      size="sm"
-      pressed={open}
-      className={cn(
-        "desktop-no-drag size-7 min-w-7 shrink-0 p-0 [&_svg:not([class*='size-'])]:size-3.5",
-        className
-      )}
-      onPressedChange={onToggle}
-      aria-label={open ? "Hide file tree pane" : "Show file tree pane"}
-      title={open ? "Hide file tree pane (⌘B)" : "Show file tree pane (⌘B)"}
-    >
-      <PanelRightIcon
-        className={cn(!open && "fill-muted text-muted-foreground")}
-      />
-    </Toggle>
   );
 }
 

@@ -2,7 +2,7 @@
 
 use super::transport::Delivery;
 use super::unavailable;
-use crate::host::{TranscriptInputFacts, command_actions, message_context};
+use crate::host::{TranscriptInputFacts, TranscriptPage, command_actions, message_context};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, ResourceLink, SessionId, SessionNotification, SessionUpdate,
@@ -44,6 +44,67 @@ pub(super) enum ReplayRequest {
         request_id: ChangeId,
         before: Option<ReplayCursor>,
     },
+}
+
+#[derive(Default)]
+pub(super) struct TranscriptOptions {
+    pub(super) tool_images: bool,
+    pub(super) order: Option<Arc<crate::host::activity_order::State>>,
+    pub(super) message_context: bool,
+    pub(super) editor_tool_context: bool,
+    pub(super) compaction_items: bool,
+    pub(super) running_standalone: Option<agent_kit_core::TurnId>,
+}
+
+pub(super) async fn send_transcript_page(
+    page: TranscriptPage,
+    session: SessionId,
+    request_id: ChangeId,
+    options: TranscriptOptions,
+    connection: &ConnectionTo<Client>,
+    delivery: &Delivery,
+) -> Result<Value> {
+    let TranscriptPage {
+        window,
+        mut input_facts,
+    } = page;
+    if !options.editor_tool_context {
+        input_facts.editor_tool_contexts.clear();
+    }
+    let mut projection = Projection::new(session)
+        .with_tool_images(options.tool_images)
+        .with_activity_order(options.order);
+    projection.correlate_replay(request_id.clone());
+    projection
+        .replay_window(
+            connection,
+            delivery,
+            window.records,
+            &window.turns,
+            &input_facts,
+            options.message_context,
+        )
+        .await?;
+    let turns: Vec<_> = window
+        .turns
+        .iter()
+        .map(|turn| {
+            let mut facts = turn_facts(turn, &input_facts);
+            if options.compaction_items
+                && let Some(items) =
+                    compaction_item_facts(turn, &input_facts, options.running_standalone.as_ref())
+            {
+                facts["compactions"] = items;
+            }
+            facts
+        })
+        .collect();
+    Ok(json!({
+        "requestId": request_id,
+        "view": window.view,
+        "older": window.older,
+        "turns": turns,
+    }))
 }
 
 pub(super) struct Projection {

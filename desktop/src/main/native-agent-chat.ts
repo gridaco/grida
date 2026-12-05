@@ -35,6 +35,7 @@ import type {
   NativeChatMessageContext,
   NativeChatSkillReference,
   NativeChatMessageAttachment,
+  NativeChatRetainedTranscriptPage,
   NativeChatTranscriptPage,
   NativeChatTurnRecord,
   NativeChatOperatingRegime,
@@ -2774,24 +2775,12 @@ export class NativeAgentChat {
         })
       );
       this.requireAttached(session);
-      const page = object(object(response._meta)[TRANSCRIPT_WINDOW]);
-      if (page.requestId !== requestId) throw invalidResponse();
-      if (capture.invalidActivityOrder)
-        throw new Error("native_chat_activity_order_invalid");
-      if (capture.overflow) throw new Error("native_chat_transcript_too_large");
-      const older =
-        page.older === null ? null : JSON.stringify(object(page.older));
-      if (older !== null) transcriptCursor(older);
-      return {
-        view: revision(page.view),
-        messages: [...capture.messages.values()],
-        turns: turnRecords(
-          page.turns,
-          this.process.acceptsReconsideration,
-          this.process.acceptsCompactionItems
-        ),
-        older,
-      };
+      return transcriptPageResult(
+        capture,
+        response,
+        this.process.acceptsReconsideration,
+        this.process.acceptsCompactionItems
+      );
     } finally {
       if (this.transcripts.get(id) === capture) this.transcripts.delete(id);
     }
@@ -3246,34 +3235,55 @@ export class NativeAgentChat {
       const capture = this.transcripts.get(sessionId);
       if (!listeners && !capture) return;
       const update = object(notification.update);
-      if (update.sessionUpdate === "tool_call") {
-        const replay = metadata?.[TRANSCRIPT_WINDOW];
-        if (replay !== undefined) {
-          const attribution = object(replay);
-          if (
-            capture &&
-            capture.requestId === identity(attribution.requestId)
-          ) {
-            orderedCapture = capture;
-            captureActivity(
-              capture,
-              identity(attribution.messageId),
-              optionalIdentity(attribution.turnId),
-              activity(
-                update,
-                attribution,
-                metadata,
-                this.process.acceptsActivityOrder,
-                this.process.acceptsToolImages
-                  ? { images: this.toolImages, sessionId }
-                  : undefined
-              )
-            );
-          }
-          return;
+      const replay = metadata?.[TRANSCRIPT_WINDOW];
+      const live = metadata?.["co.grida/session/updates"];
+      if (
+        live === undefined ||
+        (update.sessionUpdate === "tool_call" && replay !== undefined)
+      ) {
+        const attribution = replay === undefined ? undefined : object(replay);
+        if (
+          capture &&
+          capture.requestId ===
+            (attribution === undefined
+              ? undefined
+              : identity(attribution.requestId))
+        ) {
+          orderedCapture = capture;
+          captureTranscriptUpdate(capture, update, metadata, attribution, {
+            order: this.process.acceptsActivityOrder,
+            displayParts: this.process.acceptsMessageContext,
+            toolImages: this.process.acceptsToolImages
+              ? { images: this.toolImages, sessionId }
+              : undefined,
+            inputPreview: (messageId, content, entry) => {
+              if (
+                (this.process.acceptsInputImageChunks &&
+                  [
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "image/gif",
+                  ].includes(entry.mimeType ?? "")) ||
+                (this.process.acceptsInputImages &&
+                  entry.mimeType === "image/png")
+              ) {
+                return this.inputImages.offer(
+                  sessionId,
+                  messageId,
+                  content.uri,
+                  entry.size,
+                  entry.mimeType,
+                  this.process.acceptsInputImageChunks
+                );
+              }
+            },
+          });
         }
-        const live = metadata?.["co.grida/session/updates"];
-        if (live === undefined || !listeners) return;
+        return;
+      }
+      if (update.sessionUpdate === "tool_call") {
+        if (!listeners) return;
         const attribution = object(live);
         orderedListeners = listeners;
         const projected: NativeChatStreamUpdate = Object.freeze({
@@ -3307,113 +3317,14 @@ export class NativeAgentChat {
             : null;
       if (!role) return;
       const content = object(update.content);
-      if (content.type === "resource_link") {
-        // A person's attachment, named in a replayed transcript. Like text,
-        // it belongs to the capture its replay request identifies.
-        if (
-          role !== "user" ||
-          metadata?.["co.grida/session/updates"] !== undefined
-        )
-          return;
-        const replay = metadata?.[TRANSCRIPT_WINDOW];
-        const attribution = replay === undefined ? undefined : object(replay);
-        const requestId =
-          attribution === undefined
-            ? undefined
-            : identity(attribution.requestId);
-        if (capture && capture.requestId === requestId) {
-          orderedCapture = capture;
-          const messageId = identity(update.messageId);
-          const entry = attachment(content);
-          const order = NativeActivityOrder.notification(
-            metadata,
-            attribution,
-            this.process.acceptsActivityOrder,
-            true
-          );
-          const turnId = optionalIdentity(order.turnId ?? attribution?.turnId);
-          const previewId =
-            (this.process.acceptsInputImageChunks &&
-              ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
-                entry.mimeType ?? ""
-              )) ||
-            (this.process.acceptsInputImages && entry.mimeType === "image/png")
-              ? this.inputImages.offer(
-                  sessionId,
-                  messageId,
-                  content.uri,
-                  entry.size,
-                  entry.mimeType,
-                  this.process.acceptsInputImageChunks
-                )
-              : undefined;
-          captureAttachment(
-            capture,
-            messageId,
-            Object.freeze({ ...entry, ...(previewId && { previewId }) }),
-            {
-              ...order,
-              turnId,
-              ...authoredInputIdentity(role, turnId, attribution?.inputId),
-            }
-          );
-        }
-        return;
-      }
       if (
         content.type !== "text" ||
         typeof content.text !== "string" ||
-        Buffer.byteLength(content.text) > MAX_UPDATE_BYTES
+        Buffer.byteLength(content.text) > MAX_UPDATE_BYTES ||
+        !listeners
       )
         return;
-      const meta = metadata?.["co.grida/session/updates"];
-      if (meta === undefined) {
-        const replay = metadata?.[TRANSCRIPT_WINDOW];
-        const attribution = replay === undefined ? undefined : object(replay);
-        const requestId =
-          attribution === undefined
-            ? undefined
-            : identity(attribution.requestId);
-        if (capture && capture.requestId === requestId) {
-          orderedCapture = capture;
-          const displayParts =
-            role === "user"
-              ? this.readDisplayParts(attribution?.displayParts)
-              : undefined;
-          const order = NativeActivityOrder.notification(
-            metadata,
-            attribution,
-            this.process.acceptsActivityOrder,
-            content.text.length > 0
-          );
-          const turnId = optionalIdentity(order.turnId ?? attribution?.turnId);
-          captureText(capture, identity(update.messageId), role, content.text, {
-            ...order,
-            turnId,
-            ...authoredInputIdentity(role, turnId, attribution?.inputId),
-            phase: messagePhase(attribution?.phase, role),
-            ...(role === "assistant" &&
-              attribution?.citations !== undefined && {
-                citations: urlCitations(attribution.citations),
-              }),
-            ...(displayParts?.length && { displayParts }),
-            ...(role === "user" && questionReplyMetadata(attribution)),
-            ...(role === "user" &&
-              attribution?.turnId !== undefined &&
-              attribution.svgTextSelection === true && {
-                svgTextSelection: true,
-              }),
-            ...(role === "user" &&
-              attribution?.turnId !== undefined &&
-              attribution.editorToolContext === true && {
-                svgSelection: true,
-              }),
-          });
-        }
-        return;
-      }
-      if (!listeners) return;
-      const attribution = object(meta);
+      const attribution = object(live);
       const displayParts =
         role === "user"
           ? this.readDisplayParts(attribution.displayParts)
@@ -3737,6 +3648,180 @@ export class NativeAgentChat {
   private requireOpen(): void {
     if (this.closed) throw new Error("native_chat_closed");
   }
+}
+
+/** Decode a bounded display page from the providerless, request-correlated replay. */
+export class RetainedTranscriptReplay {
+  readonly requestId = randomUUID();
+  private readonly capture: TranscriptCapture = {
+    messages: new Map(),
+    bytes: 0,
+    overflow: false,
+    requestId: this.requestId,
+  };
+
+  constructor(private readonly sessionId: string) {}
+
+  static requestId(params: unknown): string | undefined {
+    try {
+      const metadata = object(object(params)._meta);
+      return identity(object(metadata[TRANSCRIPT_WINDOW]).requestId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  receive(params: unknown) {
+    const notification = object(params);
+    if (notification.sessionId !== this.sessionId) return;
+    const metadata = object(notification._meta);
+    if (metadata["co.grida/session/updates"] !== undefined) return;
+    captureTranscriptUpdate(
+      this.capture,
+      object(notification.update),
+      metadata,
+      object(metadata[TRANSCRIPT_WINDOW]),
+      { order: false, displayParts: false }
+    );
+  }
+
+  request(cwd: string, before?: string) {
+    return {
+      cwd,
+      sessionId: this.sessionId,
+      requestId: this.requestId,
+      ...(before !== undefined && { before: transcriptCursor(before) }),
+    };
+  }
+
+  finish(raw: unknown): NativeChatRetainedTranscriptPage {
+    const response = object(raw);
+    const page = transcriptPageResult(this.capture, response);
+    const archived = object(object(response._meta)[TRANSCRIPT_WINDOW]).archived;
+    return archived === undefined
+      ? page
+      : { ...page, archived: flag(archived) };
+  }
+}
+
+function transcriptPageResult(
+  capture: TranscriptCapture,
+  response: Record<string, unknown>,
+  reconsideration = false,
+  compactionItems = false
+): NativeChatTranscriptPage {
+  const page = object(object(response._meta)[TRANSCRIPT_WINDOW]);
+  if (page.requestId !== capture.requestId) throw invalidResponse();
+  if (capture.invalidActivityOrder)
+    throw new Error("native_chat_activity_order_invalid");
+  if (capture.overflow) throw new Error("native_chat_transcript_too_large");
+  const older = page.older === null ? null : JSON.stringify(object(page.older));
+  if (older !== null) transcriptCursor(older);
+  return {
+    view: revision(page.view),
+    messages: [...capture.messages.values()],
+    turns: turnRecords(page.turns, reconsideration, compactionItems),
+    older,
+  };
+}
+
+function captureTranscriptUpdate(
+  capture: TranscriptCapture,
+  update: Record<string, unknown>,
+  metadata: Record<string, unknown> | undefined,
+  attribution: Record<string, unknown> | undefined,
+  options: {
+    order: boolean;
+    displayParts: boolean;
+    toolImages?: { images: NativeToolImages; sessionId: string };
+    inputPreview?: (
+      messageId: string,
+      content: Record<string, unknown>,
+      entry: NativeChatMessageAttachment
+    ) => string | undefined;
+  }
+) {
+  if (update.sessionUpdate === "tool_call" && attribution) {
+    captureActivity(
+      capture,
+      identity(attribution.messageId),
+      optionalIdentity(attribution.turnId),
+      activity(update, attribution, metadata, options.order, options.toolImages)
+    );
+    return;
+  }
+  const role =
+    update.sessionUpdate === "agent_message_chunk"
+      ? "assistant"
+      : update.sessionUpdate === "user_message_chunk"
+        ? "user"
+        : null;
+  if (!role) return;
+  const content = object(update.content);
+  if (content.type === "resource_link" && role === "user") {
+    const messageId = identity(update.messageId);
+    const entry = attachment(content);
+    const order = NativeActivityOrder.notification(
+      metadata,
+      attribution,
+      options.order,
+      true
+    );
+    const turnId = optionalIdentity(order.turnId ?? attribution?.turnId);
+    const previewId = options.inputPreview?.(messageId, content, entry);
+    captureAttachment(
+      capture,
+      messageId,
+      Object.freeze({ ...entry, ...(previewId && { previewId }) }),
+      {
+        ...order,
+        turnId,
+        ...authoredInputIdentity(role, turnId, attribution?.inputId),
+      }
+    );
+    return;
+  }
+  if (
+    content.type !== "text" ||
+    typeof content.text !== "string" ||
+    Buffer.byteLength(content.text) > MAX_UPDATE_BYTES
+  )
+    return;
+  const displayParts =
+    role === "user" &&
+    options.displayParts &&
+    attribution?.displayParts !== undefined
+      ? parseNativeChatHostDisplayParts(attribution.displayParts)
+      : undefined;
+  const order = NativeActivityOrder.notification(
+    metadata,
+    attribution,
+    options.order,
+    content.text.length > 0
+  );
+  const turnId = optionalIdentity(order.turnId ?? attribution?.turnId);
+  captureText(capture, identity(update.messageId), role, content.text, {
+    ...order,
+    turnId,
+    ...authoredInputIdentity(role, turnId, attribution?.inputId),
+    phase: messagePhase(attribution?.phase, role),
+    ...(role === "assistant" &&
+      attribution?.citations !== undefined && {
+        citations: urlCitations(attribution.citations),
+      }),
+    ...(displayParts?.length && { displayParts }),
+    ...(role === "user" && questionReplyMetadata(attribution)),
+    ...(role === "user" &&
+      attribution?.turnId !== undefined &&
+      attribution.svgTextSelection === true && {
+        svgTextSelection: true,
+      }),
+    ...(role === "user" &&
+      attribution?.turnId !== undefined &&
+      attribution.editorToolContext === true && {
+        svgSelection: true,
+      }),
+  });
 }
 
 function transcriptCursor(value: unknown): Record<string, unknown> {

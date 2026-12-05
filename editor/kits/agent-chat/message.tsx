@@ -18,6 +18,8 @@
 "use client";
 
 import {
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -36,7 +38,7 @@ import markdownStyles from "@/components/chat-markdown.module.css";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
+import { mermaid } from "@/lib/markdown/mermaid";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -103,7 +105,7 @@ import { AttachmentImagePreview } from "./attachment-image-preview";
 import { EditorSelectionIndicator } from "./editor-selection-indicator";
 import { MessageContextParts } from "./message-context-parts";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
-import { ChatMessageEditor, type ChatMessageEdit } from "./message-editor";
+import type { ChatMessageEdit } from "./message-editor";
 import { WorkingIndicator } from "./working-indicator";
 import {
   isUserMessageSkillMarker,
@@ -117,6 +119,23 @@ import {
 } from "./surface-tool-card";
 
 export type { ChatMessage, ToolCallEntry };
+
+const ChatMessageEditor = lazy(() => {
+  const load = import("./message-editor");
+  return load.then(
+    ({ ChatMessageEditor }) => ({ default: ChatMessageEditor }),
+    () => ({
+      default: ({ edit }: { edit: ChatMessageEdit }) => (
+        <div className="rounded-xl bg-secondary px-4 py-3 text-sm">
+          <p role="alert">Couldn’t load the message editor.</p>
+          <MessageAction size="xs" onClick={edit.onCancel}>
+            Cancel
+          </MessageAction>
+        </div>
+      ),
+    })
+  );
+});
 
 /** Shared transcript typography, user and agent alike. */
 const CHAT_TEXT = "text-[14px] leading-[23px]";
@@ -338,7 +357,9 @@ export function ChatMessageView({
           loadAttachmentPreview={loadAttachmentPreview}
         />
         {edit ? (
-          <ChatMessageEditor edit={edit} />
+          <Suspense fallback={<p role="status">Opening message editor…</p>}>
+            <ChatMessageEditor edit={edit} />
+          </Suspense>
         ) : (
           hasText && (
             <MessageContent

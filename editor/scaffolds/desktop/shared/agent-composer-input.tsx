@@ -90,6 +90,16 @@ const noSubscription = () => () => {};
  */
 export type ComposerCommandAction = AgentComposerSubmission.Command;
 
+export type AgentComposerDraft = Pick<
+  ComposerController,
+  | "ready"
+  | "appendText"
+  | "focus"
+  | "readDocument"
+  | "restoreDocument"
+  | "recordHistoryEffect"
+>;
+
 export type AgentComposerInputProps = {
   /** Borrow this input for an existing message; the ordinary draft is retained. */
   editing?: Readonly<{
@@ -141,15 +151,7 @@ export type AgentComposerInputProps = {
    * in the newly selected session.
    */
   submissionScope?: string | number;
-  draftRef?: Ref<
-    Pick<ComposerController, "appendText" | "focus"> &
-      Partial<
-        Pick<
-          ComposerController,
-          "readDocument" | "restoreDocument" | "recordHistoryEffect"
-        >
-      >
-  >;
+  draftRef?: Ref<AgentComposerDraft>;
   /** An Escape confirmation applies only to the turn visible on the first press. */
   activeTurnId?: string;
   onStop: () => void;
@@ -367,6 +369,7 @@ function AgentComposerInner({
   useImperativeHandle(
     draftRef,
     () => ({
+      ready: composer.ready,
       appendText: composer.appendText,
       focus: composer.focus,
       readDocument,
@@ -374,6 +377,7 @@ function AgentComposerInner({
       recordHistoryEffect: composer.recordHistoryEffect,
     }),
     [
+      composer.ready,
       composer.appendText,
       composer.focus,
       composer.recordHistoryEffect,

@@ -19,6 +19,7 @@ import path from "node:path";
 import { DaemonServer } from "./daemon-server";
 import type { MediaPersistence } from "./media";
 import { DaemonTransport } from "./transport";
+import { WorkspaceRegistry } from "./workspaces";
 import type { DaemonTenant } from "./http/server";
 import type { DaemonCapabilities } from "./protocol/handshake";
 
@@ -38,6 +39,7 @@ async function makeDaemon(
     tenants?: readonly DaemonTenant[];
     port?: number;
     media_root?: string;
+    managed_projects?: boolean;
   } = {}
 ): Promise<{ daemon: DaemonServer; base_dir: string }> {
   const baseDir = await fs.mkdtemp(
@@ -48,6 +50,9 @@ async function makeDaemon(
     capabilities: opts.capabilities,
     tenants: opts.tenants,
     user_data_path: baseDir,
+    projects_root: opts.managed_projects
+      ? path.join(baseDir, "projects")
+      : undefined,
     media_root: opts.media_root,
     http_access: HTTP_ACCESS,
     port: opts.port ?? 0,
@@ -619,4 +624,55 @@ describe("standard Request delivery — perimeter (auth/referer/origin)", () => 
       VALID_ORIGIN
     );
   });
+});
+
+it("finds registered workspaces on a cold daemon without initializing its default", async () => {
+  const { daemon, base_dir } = await makeDaemon({ managed_projects: true });
+  try {
+    const root = path.join(base_dir, "existing-workspace");
+    await fs.mkdir(root);
+    const workspace = await new WorkspaceRegistry(base_dir).open(root);
+    await daemon.start({ listen: false });
+    const client = new DaemonTransport.Client({
+      base_url: "http://daemon.invalid",
+      password: PASSWORD,
+      origin: VALID_ORIGIN,
+      referer: VALID_REFERER,
+      fetch: (input, init) => daemon.fetch(new Request(input, init)),
+    });
+    const unauthorized = await daemon.fetch(
+      new Request("http://daemon.invalid/workspaces/find", {
+        method: "POST",
+        headers: {
+          origin: VALID_ORIGIN,
+          referer: VALID_REFERER,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ id: workspace.id }),
+      })
+    );
+    expect(unauthorized.status).toBe(401);
+    await expect(
+      Promise.all([
+        client.workspaces.find(workspace.id),
+        client.workspaces.find(workspace.id),
+      ])
+    ).resolves.toEqual([workspace, workspace]);
+    await expect(
+      client.workspaces.find("0000000000000000")
+    ).resolves.toBeNull();
+    await expect(client.workspaces.find(root)).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(
+      fs.access(path.join(base_dir, "projects"))
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const listed = await client.workspaces.list();
+    expect(listed.find((entry) => entry.is_default)).toMatchObject({
+      name: "projects",
+    });
+  } finally {
+    await daemon.stop();
+    await fs.rm(base_dir, { recursive: true, force: true });
+  }
 });

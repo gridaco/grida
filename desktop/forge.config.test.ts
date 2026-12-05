@@ -330,6 +330,25 @@ describe("Desktop native agent package", () => {
         );
         fs.renameSync(`${filepath}.missing`, filepath);
       }
+      const manifestPath = ".vite/manifest.json";
+      const originalManifest = fs.readFileSync(
+        path.join(renderer, manifestPath),
+        "utf8"
+      );
+      const rendererManifest = JSON.parse(originalManifest);
+      for (const unservableChunk of [
+        "assets/__vite-browser-external-fixture.js",
+        "assets/fixture.txt",
+      ]) {
+        rendererManifest["lazy.ts"].file = unservableChunk;
+        writeRendererFile(unservableChunk, "void 0;");
+        writeRendererFile(manifestPath, JSON.stringify(rendererManifest));
+        expect(() => verifyRendererBundle(renderer)).toThrow(
+          `Renderer manifest path cannot be served: ${unservableChunk}`
+        );
+        fs.unlinkSync(path.join(renderer, unservableChunk));
+      }
+      writeRendererFile(manifestPath, originalManifest);
       const lazyChunk = path.join(renderer, "assets/lazy.js");
       fs.renameSync(lazyChunk, `${lazyChunk}.missing`);
       await createPackage(app, path.join(resources, "app.asar"));

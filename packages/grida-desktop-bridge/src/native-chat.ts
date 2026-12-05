@@ -828,6 +828,12 @@ export type NativeChatTranscriptPage = Readonly<{
   older: string | null;
 }>;
 
+export type NativeChatRetainedTranscriptPage = NativeChatTranscriptPage &
+  Readonly<{
+    /** Archive state from the transcript snapshot. Older hosts omit it. */
+    archived?: boolean;
+  }>;
+
 export type NativeChatAcceptance = Readonly<{
   sessionId: string;
   inputId: string;
@@ -1745,6 +1751,11 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     attachmentId: string,
     before?: string
   ): Promise<NativeChatTranscriptPage>;
+  /** Read a saved display page in the current workspace, without attaching an agent. */
+  retainedTranscriptPage?(
+    sessionId: string,
+    before?: string
+  ): Promise<NativeChatRetainedTranscriptPage | null>;
   control(
     attachmentId: string,
     control: NativeChatControl

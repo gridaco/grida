@@ -20,16 +20,8 @@ import type {
   NativeChatReadiness,
 } from "@grida/desktop-bridge";
 import { Button } from "@app/ui/components/button";
-import { DesktopLibraryClient } from "@/lib/desktop/library-client";
-import { encodeLibraryPng } from "@/lib/agent-chat/image-attachment";
 import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-prediction";
-import {
-  PlayIcon,
-  SquareIcon,
-  GoalIcon,
-  ImagesIcon,
-  XIcon,
-} from "lucide-react";
+import { GoalIcon, ImagesIcon, XIcon } from "lucide-react";
 import {
   Conversation,
   ConversationContent,
@@ -45,7 +37,6 @@ import {
   QuestionPrompt,
   workspace_links,
 } from "@/kits/agent-chat";
-import { MessageContextParts } from "@/kits/agent-chat/message-context-parts";
 import {
   NativeChatController,
   type NativeChatEditorSurfaces,
@@ -56,34 +47,26 @@ import {
 import { useDesktopBridge } from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { PanelIsPresented } from "./workbench-panel-content";
-import type { LibraryExplorerPageLoader } from "@/kits/library-explorer";
 import { subscribeToNativeNotificationFocus } from "@/lib/desktop/agent-focus-session";
-import {
-  ComposerDropArea,
-  type ComposerCatalog,
-  type ComposerController,
-  type ComposerTransfer,
-} from "@/kits/composer";
+import type { ComposerTransfer } from "@/kits/composer/composer-transfer";
+import { ComposerDropArea } from "@/kits/composer/composer-drop-area";
+import type {
+  ConnectionRecovery,
+  LibraryRequestSource,
+} from "./native-chat-composer";
 import { AgentApprovalPrompt } from "../shared/agent-approval";
-import { AgentLibraryAttachmentPicker } from "../shared/agent-library-attachment-picker";
+import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { AgentPermissionConfirmation } from "../shared/agent-permission-confirmation";
-import { AgentComposer } from "../shared/agent-composer";
+import { useDeferredModule } from "../shared/use-deferred-module";
 import { OutgoingMessage, OutgoingMessageStatus } from "./outgoing-message";
 import type { WorkspaceArtifact } from "@/lib/desktop/workspace-artifact";
-import { useSkillMentions } from "../shared/use-skill-mentions";
 import { SkillMentions } from "@/lib/agent-chat/skill-mentions";
-import { useWorkspaceFileMentions } from "../shared/use-workspace-file-mentions";
-import { NativeComposerTray } from "./native-composer-tray";
 import { ComposerDrafts } from "@/lib/agent-chat/composer-drafts";
-import { ContextMeter } from "../shared/context-meter";
-import { computeContextUsage } from "@/lib/agent-chat/context-usage";
 import {
   SideChatPlacement,
   type SideChatPresentation,
 } from "./side-chat-placement";
 import { NativeTurnArtifacts } from "./native-turn-summary";
-import { NativeAttachmentCard } from "./native-attachment-card";
-import { AttachmentBatch } from "@/lib/agent-chat/attachment-batch";
 import { NativeEarlierMessages } from "./native-earlier-messages";
 import { NativeDisplayedReply } from "./native-displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
@@ -103,17 +86,30 @@ import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { toast } from "sonner";
 
-const NO_COMMANDS: ComposerCatalog["commands"] = [];
 const MAX_DRAFT_BYTES = 512 * 1024;
 const readNoActivity = () => null;
 const readNoEditorSurfaces = () => false;
 const subscribeNoActivity = () => () => {};
-const readNoEditorSelection = () => undefined;
+const loadComposer = () => import("./native-chat-composer");
 const selectionMemory = {
   getItem: (key: string) => window.localStorage.getItem(key),
   setItem: (key: string, value: string) =>
     window.localStorage.setItem(key, value),
 };
+
+// Main admits these reads only after the frame finishes loading.
+function afterDesktopFrameLoad(start: () => void | (() => void)) {
+  if (document.readyState === "complete") return start();
+  let stop: void | (() => void);
+  const load = () => {
+    stop = start();
+  };
+  window.addEventListener("load", load, { once: true });
+  return () => {
+    window.removeEventListener("load", load);
+    stop?.();
+  };
+}
 
 /** One store per window, so a draft outlives any composer instance. */
 const COMPOSER_DRAFTS = new ComposerDrafts();
@@ -164,12 +160,6 @@ type NativeChatPresentation = {
 type ComposerPredictionPreferences = Parameters<
   NativeComposerPrediction["connect"]
 >[0];
-
-type ConnectionRecovery = {
-  note: string;
-  retry(): void;
-  connected(selection: NativeChatProfileSelection): void;
-};
 
 export function NativeAgentPaneGate({
   bridge,
@@ -259,25 +249,29 @@ export function NativeAgentPaneGate({
       ? message.profileId
       : (launchProfile ??
         NativeChatController.rememberedProfile(selectionMemory, memoryKey));
-    return NativeChatController.watchReadiness(
-      bridge,
-      (readiness, recommendedProfileId) =>
-        setSelection({ bridge, attempt, readiness, recommendedProfileId }),
-      profileId
-        ? {
-            kind:
-              message && !message.composer?.preparedSessionId ? "new" : "saved",
-            id: profileId,
-          }
-        : null,
-      message
-        ? undefined
-        : {
-            memory: selectionMemory,
-            key: memoryKey,
-            initialSession: launchSession,
-          },
-      workspaceId ? "workspace" : "file"
+    return afterDesktopFrameLoad(() =>
+      NativeChatController.watchReadiness(
+        bridge,
+        (readiness, recommendedProfileId) =>
+          setSelection({ bridge, attempt, readiness, recommendedProfileId }),
+        profileId
+          ? {
+              kind:
+                message && !message.composer?.preparedSessionId
+                  ? "new"
+                  : "saved",
+              id: profileId,
+            }
+          : null,
+        message
+          ? undefined
+          : {
+              memory: selectionMemory,
+              key: memoryKey,
+              initialSession: launchSession,
+            },
+        workspaceId ? "workspace" : "file"
+      )
     );
   }, [
     bridge,
@@ -314,48 +308,49 @@ export function NativeAgentPaneGate({
       onProjectOnly?.();
   }, [needsController, unavailable, connectionRequired, onProjectOnly]);
   if (!needsController) return null;
-  if (unavailable) {
-    if (!showMainChat) return null;
-    const pending = firstMessage?.peek?.();
-    return (
-      <div className="flex flex-col gap-2 px-3 py-2 text-xs">
-        {pending && (
-          <OutgoingMessage
-            text={pending.text}
-            displayParts={SkillMentions.display(
-              pending.skills,
-              pending.messageContext?.displayParts
-            )}
-            attachmentName={
-              firstMessage?.composer?.attachment?.file.name ??
-              firstMessage?.composer?.missingAttachment?.name
-            }
-          />
-        )}
-        <span role="alert" className="text-destructive">
-          {readiness === null
-            ? "Couldn't check chat availability."
-            : (nativeChatConnectionNote[readiness] ??
-              "Native chat is unavailable.")}
-          {firstMessage?.waiting() &&
-            " Your message from Home is still waiting to send."}
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => setAttempt((current) => current + 1)}
-        >
-          Retry
-        </Button>
-      </div>
-    );
-  }
+  if (unavailable && !showMainChat) return null;
+  const pending = unavailable ? firstMessage?.peek?.() : undefined;
+  const unavailableNotice = unavailable ? (
+    <div className="flex flex-col gap-2 px-3 py-2 text-xs">
+      {pending && (
+        <OutgoingMessage
+          text={pending.text}
+          displayParts={SkillMentions.display(
+            pending.skills,
+            pending.messageContext?.displayParts
+          )}
+          attachmentName={
+            firstMessage?.composer?.attachment?.file.name ??
+            firstMessage?.composer?.missingAttachment?.name
+          }
+        />
+      )}
+      <span role="alert" className="text-destructive">
+        {readiness === null
+          ? "Couldn't check chat availability."
+          : (nativeChatConnectionNote[readiness] ??
+            "Native chat is unavailable.")}
+        {firstMessage?.waiting() &&
+          " Your message from Home is still waiting to send."}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={() => setAttempt((current) => current + 1)}
+      >
+        Retry
+      </Button>
+    </div>
+  ) : undefined;
+  if (unavailableNotice && (!workspaceId || !bridge.retainedTranscriptPage))
+    return unavailableNotice;
   return (
     <NativeAgentPane
       key={initialSession}
       bridge={bridge}
-      starting={starting}
+      starting={starting || unavailable}
+      unavailableNotice={unavailableNotice}
       recovery={
         connectionRequired && readiness
           ? {
@@ -426,16 +421,12 @@ const nativeChatConnectionNote: Partial<Record<NativeChatReadiness, string>> = {
     "Chat is already running in as many projects as Desktop keeps open at once. Quit and reopen Grida Desktop, then retry.",
 };
 
-type LibraryRequestSource = {
-  loadPage: LibraryExplorerPageLoader;
-  readPng(id: string, maxBytes: number): Promise<ArrayBuffer>;
-};
-
 export function NativeAgentPane({
   bridge,
   predictionPreferences,
   autofocus,
   starting = false,
+  unavailableNotice,
   recovery,
   recovered,
   selectionKey,
@@ -466,6 +457,7 @@ export function NativeAgentPane({
   autofocus?: boolean;
   /** The agent is still starting; the pane shows but does not connect yet. */
   starting?: boolean;
+  unavailableNotice?: ReactNode;
   /** No connection can run yet; the composer's model picker starts the chat. */
   recovery?: ConnectionRecovery;
   recovered?: NativeChatProfileSelection;
@@ -520,6 +512,15 @@ export function NativeAgentPane({
     firstRequestGuidance,
   ]);
   const personalization = useDesktopBridge()?.personalization;
+  const skipSavedHistory =
+    !workspaceId || !!windowDraft || !!firstMessage?.waiting();
+  useEffect(() => {
+    const prepare = () =>
+      controller.prepareSavedHistory(initialSession, skipSavedHistory);
+    if (skipSavedHistory) prepare();
+    else return afterDesktopFrameLoad(prepare);
+  }, [controller, initialSession, skipSavedHistory]);
+  useEffect(() => () => controller.disconnect(), [controller]);
   useEffect(
     () => controller.connectPersonalization(personalization),
     [controller, personalization]
@@ -557,7 +558,7 @@ export function NativeAgentPane({
       onProcessesChange?.(null);
     };
   }, [controller, onProcessesChange, starting, connectionRequired]);
-  const draft = useRef<NativeChatComposer>(null);
+  const draft = useRef<AgentComposerDraft>(null);
   const [draftOpening, setDraftOpening] = useState(false);
   const { draftClosing, draftReturned } = useNativeChatWindowState(
     !!allowChatWindow || !!windowDraft
@@ -682,7 +683,7 @@ export function NativeAgentPane({
     };
     if (connectionRequired) {
       controller.connectForSelection();
-      return () => controller.disconnect();
+      return () => controller.disconnect({ keepSavedHistory: true });
     }
     const message = firstMessage?.waiting() ? firstMessage : undefined;
     if (message && !initialSession)
@@ -709,7 +710,7 @@ export function NativeAgentPane({
     return () => {
       active = false;
       if (stopFocus) stopFocus();
-      controller.disconnect();
+      controller.disconnect({ keepSavedHistory: true });
     };
   }, [
     bridge,
@@ -759,9 +760,9 @@ export function NativeAgentPane({
       workspaceId={workspaceId}
       readWorkspaceDirectory={readWorkspaceDirectory}
       projectFolderId={projectFolderId}
-      editorSurfaces={editorSurfaces}
       libraryRequestSource={libraryRequestSource}
       recovery={recovery}
+      unavailableNotice={unavailableNotice}
       firstMessage={initialSession ? undefined : firstMessage}
       draftRef={draft}
       windowHandoff={draftOpening || draftClosing}
@@ -786,13 +787,6 @@ export function NativeAgentPane({
   );
 }
 
-/** The composer handle a chat pane lends its owner. */
-type NativeChatComposer = Pick<
-  ComposerController,
-  "appendText" | "focus" | "ready" | "readDocument"
-> &
-  Partial<Pick<ComposerController, "restoreDocument">>;
-
 /**
  * A side chat, as a placement presents it: the ordinary chat pane bound to
  * the side session, under a header with its title that closes it. It fills
@@ -804,7 +798,7 @@ export function NativeSideChatPane({
   presentation: SideChatPresentation;
 }) {
   const { chat, focus, host, close } = presentation;
-  const draft = useRef<NativeChatComposer>(null);
+  const draft = useRef<AgentComposerDraft>(null);
   // Each request to show the side chat puts the caret in its composer.
   useEffect(() => {
     draft.current?.focus();
@@ -815,7 +809,6 @@ export function NativeSideChatPane({
       bridge={host.bridge}
       workspaceId={host.workspaceId}
       readWorkspaceDirectory={host.readWorkspaceDirectory}
-      editorSurfaces={host.editorSurfaces}
       draftRef={draft}
       autofocus
       testId="native-side-chat"
@@ -858,9 +851,9 @@ function NativeChatPane({
   workspaceId,
   readWorkspaceDirectory,
   projectFolderId = workspaceId,
-  editorSurfaces,
   libraryRequestSource,
   recovery,
+  unavailableNotice,
   firstMessage,
   draftRef: draft,
   header,
@@ -876,12 +869,12 @@ function NativeChatPane({
   workspaceId?: string;
   readWorkspaceDirectory?: WorkspaceArtifact.Readdir;
   projectFolderId?: string;
-  editorSurfaces?: NativeChatEditorSurfaces;
   libraryRequestSource?: LibraryRequestSource;
   /** No connection can run yet; the composer's model picker starts the chat. */
   recovery?: ConnectionRecovery;
+  unavailableNotice?: ReactNode;
   firstMessage?: NativeFirstMessage;
-  draftRef: RefObject<NativeChatComposer | null>;
+  draftRef: RefObject<AgentComposerDraft | null>;
   header: (state: NativeChatView) => ReactNode;
   autofocus?: boolean;
   testId?: string;
@@ -889,36 +882,34 @@ function NativeChatPane({
   windowHandoff?: boolean;
 }) {
   const openWeb = useContext(BrowserOpen);
-  // Workspace file links in replies open in the workbench, which validates
-  // the path against the workspace before opening a tab.
-  const openWorkspaceLink = useMemo(() => {
-    const open = editorSurfaces?.open;
-    return open
-      ? (path: string) => {
-          const target = workspace_links.workspacePath(path);
-          if (target)
-            void open.call(editorSurfaces, target, () => true).catch(() => {});
-        }
-      : null;
-  }, [editorSurfaces]);
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.read,
     controller.read
   );
-  const queueEdit = state.queueDraft;
-  const queuedInputId = queueEdit?.inputId;
-  const queueEntries = queueEdit?.attachmentEntries;
-  const queueCards =
-    queueEntries ??
-    queueEdit?.attachments?.map((card, index) =>
-      AttachmentBatch.keep(card, index)
-    );
-  const canStageQueuedAttachment = controller.canEditQueueAttachments;
-  const queuedEditHasContent = queueEntries
-    ? !!(queueEntries.length || queueEdit?.displayParts?.length)
+  const openWorkspaceLink = useCallback(
+    (path: string) => {
+      const target = workspace_links.workspacePath(path);
+      if (target)
+        void controller
+          .openTranscriptWorkspaceLink(target, state.scope)
+          .catch(() => {});
+    },
+    [controller, state.scope]
+  );
+  const canReadPreviews = controller.canReadTranscriptPreviews;
+  const loadAttachmentPreview = canReadPreviews
+    ? controller.readAttachmentPreview
     : undefined;
-
+  const loadToolImage = canReadPreviews ? controller.readToolImage : undefined;
+  const [composerReady, setComposerReady] = useState(false);
+  const bindComposer = useCallback(
+    (composer: AgentComposerDraft | null) => {
+      draft.current = composer;
+      setComposerReady(composer?.ready === true);
+    },
+    [draft]
+  );
   const handoffInput =
     (!state.selected ||
       state.selected === firstMessage?.composer?.preparedSessionId) &&
@@ -940,26 +931,18 @@ function NativeChatPane({
           ? undefined
           : () => controller.retryOutgoing(item.id)
       }
-      onEdit={() =>
-        controller.editOutgoing(
-          item.id,
-          (doc) => draft.current?.restoreDocument?.(doc) ?? false
-        )
+      onEdit={
+        composerReady && !state.queueDraft
+          ? () =>
+              controller.editOutgoing(item.id, (doc) =>
+                draft.current?.ready
+                  ? draft.current.restoreDocument(doc)
+                  : false
+              )
+          : undefined
       }
       onDismiss={() => void controller.dismissOutgoing(item.id)}
     />
-  );
-  const awaitingProfiles =
-    !!bridge.profiles && !controller.fixedSession && !state.profilesLoaded;
-  const selectionRead = controller.modelSelectionRead;
-  const modelReadError =
-    (awaitingProfiles && state.profileReadError) ||
-    (selectionRead === "failed" && state.profileError) ||
-    null;
-  const editorSelection = useSyncExternalStore(
-    controller.subscribeToComposerEditorSelection,
-    controller.readComposerEditorSelection,
-    readNoEditorSelection
   );
   const subagentActivity = useSyncExternalStore(
     state.subagents?.subscribe ?? subscribeNoActivity,
@@ -978,64 +961,14 @@ function NativeChatPane({
       window.removeEventListener("online", refresh);
     };
   }, [controller]);
-  // One preview per staged draft; a new draft object means a new attachment.
-  const attachmentPreview = useMemo(
-    () => (state.attachmentDraft ? controller.attachmentPreview() : null),
-    [controller, state.attachmentDraft]
-  );
-  const searchMentions = useWorkspaceFileMentions(
-    workspaceId,
-    readWorkspaceDirectory
-  );
-  const skillMenu = useSkillMentions(
-    controller.fixedSession ||
-      (!workspaceId && !readWorkspaceDirectory) ||
-      !!queueEdit ||
-      state.steering ||
-      state.goalIntent
-      ? undefined
-      : bridge.skills,
-    workspaceId
-  );
-  const catalog = useMemo(
-    () => ({
-      commands: NO_COMMANDS,
-      mentions: [],
-      searchMentions,
-      skillMentions: skillMenu.mentions,
-    }),
-    [searchMentions, skillMenu.mentions]
-  );
-  const pngPicker = useRef<HTMLInputElement>(null);
-  const filePicker = useRef<HTMLInputElement>(null);
   const [questionTranscript, setQuestionTranscript] =
     useState<HTMLDivElement | null>(null);
-  const [libraryScope, setLibraryScope] = useState<number | null>(null);
   const SubagentOverlay =
     subagentPlacement && "overlay" in subagentPlacement
       ? subagentPlacement.overlay
       : undefined;
   const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
-  const desktop = useDesktopBridge();
-  const preferences = predictionPreferences ?? desktop?.composerPredictions;
-  const prediction = controller.composerPrediction;
-  useEffect(() => prediction.connect(preferences), [prediction, preferences]);
-  useLayoutEffect(() => {
-    const report = () =>
-      prediction.setPresented(
-        !controller.fixedSession &&
-          panelPresented &&
-          !activityOpen &&
-          !document.hidden
-      );
-    report();
-    document.addEventListener("visibilitychange", report);
-    return () => {
-      document.removeEventListener("visibilitychange", report);
-      prediction.setPresented(false);
-    };
-  }, [prediction, controller, panelPresented, activityOpen]);
   const conversationPane = useRef<HTMLDivElement>(null);
   const attachmentId = controller.presentedAttachmentId;
   useEffect(() => {
@@ -1046,6 +979,10 @@ function NativeChatPane({
     report(panelPresented && !activityOpen);
     return () => report(false);
   }, [attachmentId, bridge, panelPresented, activityOpen]);
+  const composerModule = useDeferredModule(
+    loadComposer,
+    "Couldn’t load the composer"
+  );
   const [libraryRequest, setLibraryRequest] = useState<{
     scope: number;
     selectionId: string;
@@ -1056,12 +993,6 @@ function NativeChatPane({
   const interrupted = turn?.disposition === "interrupted";
   const running =
     turn?.disposition === "running" && !turn.paused && !turn.cancelled;
-  const canResume = !!turn && controller.hasPausedTurn;
-  const goalTurn =
-    !!turn && state.goal?.goal?.reservation?.turnId === turn.turnId;
-  // A paused turn resumes from the composer; a Goal's own pause resumes from
-  // its strip.
-  const resumable = canResume && !(goalTurn && state.goal?.goal?.paused);
   // Show Resume as soon as Pause is chosen; it waits for the pause to settle.
   const pausing =
     !!turn &&
@@ -1093,8 +1024,6 @@ function NativeChatPane({
       message.role === "assistant" &&
       (!!message.text || !!message.activity?.length)
   );
-  const queued = snapshot?.queuedInputs ?? 0;
-  const streamingControlsOnly = running && !bridge.enqueue;
   const unconfirmedQueueChange = !!state.queueEditRecovery;
   const recoverableQueueEdit = controller.recoverableQueueEdit;
   const error =
@@ -1104,26 +1033,6 @@ function NativeChatPane({
     state.questionError ??
     controller.turnOptionsError;
 
-  const selectedProfile =
-    state.profiles?.saved.find((p) => p.id === state.profiles?.active) ??
-    state.profiles?.choices.find((p) => p.id === state.profiles?.active);
-  const modelCapacity =
-    selectedProfile?.contextWindow ??
-    (state.profiles?.active === null
-      ? state.profiles.defaultContextWindow
-      : undefined);
-  const recordedContext = turn_activity.contextUsage(
-    state.turnRecords,
-    modelCapacity
-  );
-  const contextUsage = computeContextUsage(
-    state.messages.map((message) => ({
-      role: message.role,
-      parts: [{ type: "text", text: message.text }],
-    })),
-    recordedContext?.window,
-    recordedContext?.tokens
-  );
   const blocks = turn_activity.group(
     state.messages,
     state.turnRecords,
@@ -1196,8 +1105,8 @@ function NativeChatPane({
       <ChatMessageView
         key={message.messageId}
         ref={replyId === message.messageId ? bindReply : undefined}
-        loadAttachmentPreview={controller.readAttachmentPreview}
-        loadToolImage={controller.readToolImage}
+        loadAttachmentPreview={loadAttachmentPreview}
+        loadToolImage={loadToolImage}
         responseFooter={
           openWeb && cards?.length ? (
             <ChatResponseCards cards={cards} open={openWeb} />
@@ -1249,6 +1158,8 @@ function NativeChatPane({
     void controller.pickTransferredAttachment(state.scope, resources);
   };
 
+  if (unavailableNotice && !state.messages.length) return unavailableNotice;
+
   const chatContent = (
     <>
       <div
@@ -1257,6 +1168,7 @@ function NativeChatPane({
         className="relative flex min-h-0 flex-1 flex-col"
       >
         <div className="min-w-0 shrink-0">{header(state)}</div>
+        {unavailableNotice}
         {(state.profileError ||
           state.catalogEntryError ||
           state.permissionModeError) && (
@@ -1296,7 +1208,13 @@ function NativeChatPane({
             </Button>
           </div>
         )}
-        <workspace_links.Opener.Provider value={openWorkspaceLink}>
+        <workspace_links.Opener.Provider
+          value={
+            controller.canOpenTranscriptWorkspaceLinks
+              ? openWorkspaceLink
+              : null
+          }
+        >
           <Conversation
             className={questions.length ? "min-h-8 flex-1" : "min-h-0 flex-1"}
             initial="instant"
@@ -1360,8 +1278,8 @@ function NativeChatPane({
                         : undefined
                     }
                     renderMessage={renderMessage}
-                    loadAttachmentPreview={controller.readAttachmentPreview}
-                    loadToolImage={controller.readToolImage}
+                    loadAttachmentPreview={loadAttachmentPreview}
+                    loadToolImage={loadToolImage}
                     subagentEvents={subagentActivity?.events.filter(
                       (event) => event.parentTurnId === block.turnId
                     )}
@@ -1633,7 +1551,11 @@ function NativeChatPane({
                     type="button"
                     size="xs"
                     className="text-sm font-normal"
-                    disabled={state.acting}
+                    disabled={
+                      state.acting ||
+                      !composerModule ||
+                      composerModule === "error"
+                    }
                     onClick={() =>
                       setLibraryRequest({
                         scope: state.scope,
@@ -1650,561 +1572,45 @@ function NativeChatPane({
             )}
           </div>
         )}
-        <div className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}>
-          {state.imageInput && (
-            <input
-              key={`png-${state.scope}-${queuedInputId ?? "draft"}`}
-              ref={pngPicker}
-              type="file"
-              multiple={state.attachmentBatches}
-              accept={
-                state.attachmentBatches
-                  ? "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif"
-                  : "image/png,.png"
-              }
-              aria-label="Select PNG"
-              className="hidden"
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const files = Array.from(input.files ?? []);
-                input.value = "";
-                if (state.attachmentBatches) {
-                  void controller.pickTransferredAttachment(
-                    state.scope,
-                    files.map((file) => ({ kind: "file", file }))
-                  );
-                } else if (files[0])
-                  void controller.pickAttachment(state.scope, "png", files[0]);
-              }}
-            />
-          )}
-          {(state.fileInput || state.fileReferenceInput) && (
-            <input
-              key={`file-${state.scope}-${queuedInputId ?? "draft"}`}
-              ref={filePicker}
-              type="file"
-              multiple={state.attachmentBatches}
-              aria-label="Select file to attach"
-              className="hidden"
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const files = Array.from(input.files ?? []);
-                input.value = "";
-                void controller.pickTransferredAttachment(
-                  state.scope,
-                  files.map((file) => ({ kind: "file", file }))
-                );
-              }}
-            />
-          )}
-          {!homeInput && state.attachmentReading && (
-            <p
-              role="status"
-              className="text-muted-foreground px-1 pb-1 text-xs"
-            >
-              Reading attachment…
-            </p>
-          )}
-          {!homeInput &&
-            state.attachmentDraft &&
-            (state.attachmentDraft.error ||
-              !(state.attachmentDraft.kind === "image"
-                ? state.selectedImageInput
-                : state.attachmentDraft.kind === "png"
-                  ? state.imageInput
-                  : state.attachmentDraft.kind === "file"
-                    ? state.fileInput
-                    : state.fileReferenceInput)) && (
-              <p
-                role="status"
-                className="text-muted-foreground px-1 pb-1 text-xs"
-              >
-                {state.attachmentDraft.error ??
-                  (state.attachmentDraft.kind === "png" ||
-                  state.attachmentDraft.kind === "image"
-                    ? "This connection cannot use the attached PNG. Remove it from this draft or use a compatible connection."
-                    : "This chat cannot inspect the attached file. Remove it to send the message by itself.")}
-              </p>
-            )}
-          {state.attachmentNotice && (
-            <p
-              role="status"
-              className="text-muted-foreground px-1 pb-1 text-xs"
-            >
-              {state.attachmentNotice}
-            </p>
-          )}
-          {controller.attachmentBatchProblem && (
-            <p
-              role="status"
-              className="text-muted-foreground px-1 pb-1 text-xs"
-            >
-              {controller.attachmentBatchProblem}
-            </p>
-          )}
-          {(state.commandRunning === "fork" ||
-            state.commandNotice ||
-            controller.canRetryCompactionStart) && (
-            <div className="flex items-center gap-2 px-1 pb-1 text-xs">
-              <span role="status">
-                {state.commandRunning === "fork"
-                  ? "Creating fork…"
-                  : state.commandNotice}
-              </span>
-              {controller.canRetryCompactionStart && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void controller.retryCompactionStart()}
-                >
-                  Retry compaction
-                </Button>
-              )}
-              {state.commandFork && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void controller.select(state.commandFork)}
-                >
-                  Open fork
-                </Button>
-              )}
-            </div>
-          )}
-          <NativeComposerTray
+        {composerModule === "error" ? (
+          <p
+            role="alert"
+            className={`pt-3 pb-4 text-sm ${layout.contentInset}`}
+          >
+            Couldn’t load the composer.
+          </p>
+        ) : composerModule ? (
+          <composerModule.NativeChatComposerPane
             controller={controller}
-            view={state}
+            bridge={bridge}
+            state={state}
+            predictionPreferences={predictionPreferences}
+            presented={panelPresented && !activityOpen}
+            initialSession={initialSession}
+            workspaceId={workspaceId}
+            readWorkspaceDirectory={readWorkspaceDirectory}
+            libraryRequestSource={libraryRequestSource}
+            recovery={recovery}
+            draftRef={bindComposer}
+            autofocus={autofocus}
+            homeInput={!!homeInput}
+            turn={turn}
+            running={running}
+            pausing={pausing}
+            onAttachmentTransfer={transferAttachment}
+            libraryRequest={libraryRequest}
+            onDismissLibraryRequest={() => setLibraryRequest(null)}
             renderOutgoingStatus={renderOutgoingStatus}
           />
-          {/* Draft binding and submissionScope handle chat changes. Keep the
-            composer mounted so model reattachment preserves its popovers. */}
-          <AgentComposer
-            access={{
-              mode: controller.composerPermissionMode,
-              loading:
-                state.permissionModeLoading ||
-                (!state.scope &&
-                  !!initialSession &&
-                  !recovery &&
-                  controller.supportsPermissionModeRead),
-              available: state.permissionModeAvailable,
-              fullAccess:
-                state.permissionMode?.available.includes("full_access"),
-              automaticReview: state.permissionMode
-                ? state.permissionMode.available.includes("approve_for_me")
-                : state.draftAutomaticReviewAvailable &&
-                  state.permissionModeAvailable,
-              uncertain: state.permissionModeUncertain,
-              onRetry: () => void controller.checkPermissionMode(),
-              busy:
-                !!queueEdit ||
-                state.permissionModeBusy ||
-                state.loading ||
-                state.acting ||
-                state.submitting ||
-                state.profileBusy,
-              error: state.permissionModeError,
-              onChange: (mode) => void controller.selectPermissionMode(mode),
-            }}
-            draft={controller.composerDraft()}
-            history={{
-              previous: controller.previousComposerPrompts,
-              beforeRecall: controller.recallQueuedPrompt,
-              recallBlockedMessage: "This queued message can’t be recalled.",
-              attachments: controller.composerHistoryAttachments(state.scope),
-              disabled:
-                !!homeInput ||
-                !!state.draftMessageContext ||
-                state.attachmentReading ||
-                !!state.attachmentDraft?.error ||
-                state.goalIntent ||
-                !!state.connectionRecovery ||
-                state.loading,
-            }}
-            prediction={prediction}
-            editing={
-              queueEdit
-                ? {
-                    id: `${state.selected}:${queueEdit.checkoutId ?? queueEdit.inputId}`,
-                    text: queueEdit.text,
-                    savedDocument: queueEdit.savedDocument,
-                    onWrite: queueEdit.checkoutId
-                      ? (document) =>
-                          controller.keepQueueEditDocument(
-                            queueEdit.checkoutId!,
-                            document
-                          )
-                      : undefined,
-                    onCancel: () => controller.closeQueueDraft(),
-                  }
-                : undefined
-            }
-            readOnly={
-              !!queueEdit &&
-              (state.acting ||
-                unconfirmedQueueChange ||
-                !!state.connectionRecovery)
-            }
-            autofocus={autofocus}
-            catalog={catalog}
-            onSkillMenuOpen={skillMenu.refresh}
-            commands={
-              queueEdit
-                ? []
-                : controller.composerCommands.map((id) => ({
-                    id,
-                    run: () => controller.runComposerCommand(id),
-                    ...(id === "compact" &&
-                      controller.supportsCompactionStart && {
-                        dispatch: () => controller.dispatchCompaction(),
-                      }),
-                  }))
-            }
-            attachments={
-              queueEdit ? (
-                queueCards?.length || queueEdit.displayParts?.length ? (
-                  <>
-                    {queueEdit.displayParts?.length ? (
-                      <MessageContextParts parts={queueEdit.displayParts} />
-                    ) : null}
-                    {queueCards?.map((entry) => (
-                      <NativeAttachmentCard
-                        key={entry.id}
-                        name={entry.card.name}
-                        size={entry.card.size}
-                        mimeType={entry.card.mimeType}
-                        png={false}
-                        preview={AttachmentBatch.preview(entry)}
-                        video={entry.card.preview}
-                        queuedPreview={
-                          entry.card.previewId
-                            ? {
-                                inputId: queueEdit.inputId,
-                                previewId: entry.card.previewId,
-                                read: controller.readQueuedAttachmentPreview,
-                              }
-                            : undefined
-                        }
-                        onRemove={
-                          canStageQueuedAttachment
-                            ? () =>
-                                controller.removeAttachmentEntry(
-                                  state.scope,
-                                  entry.id
-                                )
-                            : undefined
-                        }
-                      />
-                    ))}
-                  </>
-                ) : null
-              ) : (
-                !homeInput &&
-                (state.draftMessageContext ||
-                  (state.attachmentDraft && !state.attachmentReading) ||
-                  state.batchAttachments?.length) && (
-                  <>
-                    {state.draftMessageContext && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {state.draftMessageContext.displayParts.length ? (
-                          <MessageContextParts
-                            parts={state.draftMessageContext.displayParts}
-                          />
-                        ) : (
-                          <span className="text-xs text-muted-foreground">
-                            Message context
-                          </span>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="Remove message context"
-                          disabled={!controller.canRemoveMessageContext}
-                          onClick={() =>
-                            controller.removeMessageContext(state.scope)
-                          }
-                        >
-                          <XIcon className="size-3.5" />
-                        </Button>
-                      </div>
-                    )}
-                    {state.batchAttachments?.map((entry) => (
-                      <NativeAttachmentCard
-                        key={entry.id}
-                        name={entry.card.name}
-                        size={entry.card.size}
-                        mimeType={entry.card.mimeType}
-                        png={false}
-                        preview={AttachmentBatch.preview(entry)}
-                        video={entry.card.preview}
-                        onRemove={() =>
-                          controller.removeAttachmentEntry(
-                            state.scope,
-                            entry.id
-                          )
-                        }
-                      />
-                    ))}
-                    {state.attachmentDraft && !state.attachmentReading && (
-                      <NativeAttachmentCard
-                        name={state.attachmentDraft.name}
-                        size={state.attachmentDraft.size}
-                        png={state.attachmentDraft.kind === "png"}
-                        preview={attachmentPreview}
-                        mimeType={state.attachmentDraft.mimeType}
-                        video={state.attachmentDraft.preview}
-                        onRemove={() =>
-                          controller.removeAttachment(state.scope)
-                        }
-                      />
-                    )}
-                  </>
-                )
-              )
-            }
-            allowEmptySubmit={
-              queueEdit
-                ? (queuedEditHasContent ?? !!queueEdit.allowEmpty)
-                : controller.canSubmitWithoutText
-            }
-            selectionLabel={queueEdit ? undefined : editorSelection}
-            onClearSelection={controller.clearComposerEditorSelection}
-            onAttachmentTransfer={transferAttachment}
-            awaitSubmission
-            onCapture={(text, document, skills) =>
-              controller.canSubmitOptimistically(text, skills)
-                ? controller.submitOptimistically(
-                    text,
-                    state.scope,
-                    document,
-                    skills
-                  )
-                : undefined
-            }
-            canSubmit={
-              queueEdit
-                ? !state.acting &&
-                  !state.queueEditRecovery &&
-                  !state.queueLoading &&
-                  !state.attachmentReading &&
-                  !queueEntries?.some(({ input }) => !input) &&
-                  !state.connectionRecovery
-                : !homeInput &&
-                  controller.canSubmit &&
-                  (!state.goalIntent || controller.canStartGoal)
-            }
-            busy={!!turn}
-            submitting={state.submitting}
-            isStreaming={streamingControlsOnly}
-            emptyAction={
-              resumable || (pausing && !(goalTurn && state.goal?.goal?.paused))
-                ? {
-                    label: "Resume",
-                    icon: <PlayIcon className="size-3.5 fill-current" />,
-                    onClick: () => void controller.resumeTurn(),
-                  }
-                : state.acting
-                  ? undefined
-                  : running && !turn?.paused
-                    ? {
-                        label: "Pause",
-                        icon: <SquareIcon className="size-3 fill-current" />,
-                        onClick: () => void controller.control("pause"),
-                        confirmWithEscape: true,
-                      }
-                    : controller.canResumeQueue && queued > 0 && !state.acting
-                      ? {
-                          label: "Resume queue",
-                          icon: <PlayIcon className="size-3.5 fill-current" />,
-                          onClick: () =>
-                            void controller.editQueue({ action: "resume" }),
-                        }
-                      : undefined
-            }
-            activeTurnId={turn?.turnId}
-            submissionScope={state.scope}
-            draftRef={draft}
-            onSubmit={(text, document, skills) =>
-              controller.submitFromComposer(
-                text,
-                state.scope,
-                queuedInputId,
-                queuedEditHasContent,
-                document,
-                skills
-              )
-            }
-            onStop={() => void controller.control("stop")}
-            actions={{
-              files:
-                state.fileInput || state.fileReferenceInput
-                  ? {
-                      disabled: queueEdit
-                        ? !canStageQueuedAttachment
-                        : !!homeInput ||
-                          state.goalIntent ||
-                          !(
-                            controller.canAttach("file") ||
-                            controller.canAttach("reference")
-                          ),
-                      onSelect: () => filePicker.current?.click(),
-                    }
-                  : undefined,
-              image: state.imageInput
-                ? {
-                    disabled: queueEdit
-                      ? !canStageQueuedAttachment
-                      : !!homeInput ||
-                        state.goalIntent ||
-                        !controller.canAttach("png"),
-                    onSelect: () => pngPicker.current?.click(),
-                  }
-                : undefined,
-              library:
-                (workspaceId || libraryRequestSource) && state.imageInput
-                  ? {
-                      disabled: queueEdit
-                        ? !canStageQueuedAttachment
-                        : !!homeInput || state.acting || state.goalIntent,
-                      onSelect: () => setLibraryScope(state.scope),
-                    }
-                  : undefined,
-              goal: {
-                active: !queueEdit && state.goalIntent,
-                offered: !!bridge.startGoal && controller.offers("goals"),
-                disabled:
-                  !!queueEdit || state.acting || !controller.canStartGoal,
-                removeDisabled: state.acting,
-                onChange: (active) => controller.selectGoalIntent(active),
-              },
-              plan: {
-                active: !queueEdit && state.operatingRegime === "plan",
-                offered: !!bridge.submitInRegime,
-                disabled: !!queueEdit || state.acting,
-                onChange: (active) =>
-                  controller.selectOperatingRegime(active ? "plan" : "act"),
-              },
-            }}
-            modelLeading={<ContextMeter usage={contextUsage} />}
-            model={{
-              profiles: state.profiles,
-              loading: awaitingProfiles || selectionRead === "loading",
-              initialError: modelReadError,
-              defaultUnavailable: !!recovery || selectionRead === "unavailable",
-              busy:
-                !!queueEdit ||
-                state.profileBusy ||
-                state.acting ||
-                state.permissionModeBusy,
-              onSelect:
-                bridge.selectProfile && !controller.fixedSession
-                  ? async (selection) => {
-                      if (recovery) {
-                        if (await controller.selectConnection(selection))
-                          recovery.connected(selection);
-                      } else await controller.selectProfile(selection);
-                    }
-                  : undefined,
-              onRefresh: () => {
-                if (selectionRead === "failed")
-                  void controller.select(state.selected);
-                void controller.readProfiles();
-              },
-              refreshError: state.profileReadError,
-              effort: state.effort,
-              speed:
-                bridge.turnCapabilities &&
-                !controller.fixedSession &&
-                !state.goalIntent
-                  ? {
-                      value: state.speed,
-                      capabilities: state.turnCapabilities,
-                      onChange: (speed) => controller.selectSpeed(speed),
-                      refresh: () => void controller.refreshTurnCapabilities(),
-                    }
-                  : undefined,
-              ultraAvailable: controller.ultraAvailability,
-              ultraOffered: controller.offers("delegation"),
-              goal: state.goalIntent,
-              onEffort: recovery
-                ? undefined
-                : (effort) => controller.selectEffort(effort),
-            }}
-          />
-          {(workspaceId || libraryRequestSource) &&
-            (!queueEdit || canStageQueuedAttachment) &&
-            state.imageInput &&
-            libraryScope === state.scope && (
-              <AgentLibraryAttachmentPicker
-                open
-                single
-                loadPage={libraryRequestSource?.loadPage}
-                onOpenChange={(open) => {
-                  if (!open) setLibraryScope(null);
-                }}
-                onAttach={([pin]) => {
-                  if (!pin) return;
-                  const readPng =
-                    libraryRequestSource?.readPng ?? readLibraryPng;
-                  const name = `Library: ${pin.title}`;
-                  void controller.pickLibraryImage(
-                    state.scope,
-                    name,
-                    (maxBytes) => readPng(pin.id, maxBytes)
-                  );
-                }}
-              />
-            )}
-          {librarySelection &&
-            libraryRequest?.scope === state.scope &&
-            libraryRequest.selectionId === librarySelection.selectionId && (
-              <AgentLibraryAttachmentPicker
-                key={librarySelection.selectionId}
-                open
-                single
-                loadPage={libraryRequestSource?.loadPage}
-                onOpenChange={(open) => {
-                  if (!open) setLibraryRequest(null);
-                }}
-                onAttach={([pin]) => {
-                  if (pin)
-                    void controller.answerLibrarySelection(
-                      librarySelection.selectionId,
-                      {
-                        id: pin.id,
-                        readPng: (maxBytes) =>
-                          (libraryRequestSource?.readPng ?? readLibraryPng)(
-                            pin.id,
-                            maxBytes
-                          ),
-                      }
-                    );
-                }}
-                request={{
-                  initialQuery: librarySelection.initialSearchQuery,
-                  busy: state.acting,
-                  error: state.librarySelectionError,
-                  skip: () => {
-                    void controller.answerLibrarySelection(
-                      librarySelection.selectionId,
-                      "skip"
-                    );
-                  },
-                  retry: state.librarySelectionRetry
-                    ? () => {
-                        void controller.answerLibrarySelection(
-                          librarySelection.selectionId,
-                          "retry"
-                        );
-                      }
-                    : undefined,
-                }}
-              />
-            )}
-        </div>
+        ) : (
+          <div
+            role="status"
+            aria-label="Loading composer"
+            className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}
+          >
+            <div className="h-24 rounded-2xl bg-muted" />
+          </div>
+        )}
       </div>
       {SubagentOverlay && <SubagentOverlay subagents={state.subagents} />}
     </>
@@ -2242,13 +1648,4 @@ function NativeChatPane({
       )}
     </ComposerDropArea>
   );
-}
-
-async function readLibraryPng(
-  id: string,
-  maxBytes: number
-): Promise<ArrayBuffer> {
-  const source = await DesktopLibraryClient.attachment(id);
-  if (!source) throw new Error("library_image_unavailable");
-  return encodeLibraryPng(source, maxBytes);
 }

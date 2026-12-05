@@ -58,6 +58,7 @@ import {
   type NativeNestedDeckGrant,
 } from "./native-workspace-catalog";
 import { NativeWorkspaceAgents } from "./native-workspace-agents";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type {
   NativeProviderRoutes,
   NativeProviderRouteLaunch,
@@ -893,13 +894,19 @@ export class NativeDesktopAgent {
         requireCurrent();
         requireFrame();
       };
-      const profile = await this.providerProfile(workspace, selection, check);
+      const profile = await ChatStartupTiming.measure(
+        "provider-resolution",
+        () => this.providerProfile(workspace, selection, check)
+      );
       const owners = (this.owners ??= this.newOwners());
       await owners.open(workspace, {
         ...profile,
         admit: check,
         prepare: async (signal) => {
-          const { launch, release } = await profile.prepare(signal);
+          const { launch, release } = await ChatStartupTiming.measure(
+            "provider-prepare",
+            () => profile.prepare(signal)
+          );
           try {
             return {
               launch: {
@@ -1448,10 +1455,19 @@ export class NativeDesktopAgent {
     try {
       if (this.accountDrain) await this.accountDrain;
       requireCurrent();
-      const grant = await this.workspaceGrant?.(workspaceId);
-      const workspace = grant
-        ? { id: grant.workspaceId, root: grant.root, identity: grant.identity }
-        : await servicesSidecarClient.findWorkspace(workspaceId);
+      const workspace = await ChatStartupTiming.measure(
+        "workspace-lookup",
+        async () => {
+          const grant = await this.workspaceGrant?.(workspaceId);
+          return grant
+            ? {
+                id: grant.workspaceId,
+                root: grant.root,
+                identity: grant.identity,
+              }
+            : await servicesSidecarClient.findWorkspace(workspaceId);
+        }
+      );
       requireCurrent();
       if (workspace?.id !== workspaceId)
         throw new Error("native_workspace_not_registered");
@@ -1544,7 +1560,10 @@ export class NativeDesktopAgent {
     const owners: NativeWorkspaceAgents = new NativeWorkspaceAgents(
       this.store,
       async (workspace, signal) => {
-        const { provider, release } = await this.prepareProvider(signal);
+        const { provider, release } = await ChatStartupTiming.measure(
+          "provider-prepare",
+          () => this.prepareProvider(signal)
+        );
         try {
           if (
             "gatewayScope" in provider &&

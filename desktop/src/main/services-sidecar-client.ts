@@ -161,9 +161,10 @@ export namespace servicesSidecarClient {
   }
 
   export async function findWorkspace(id: string): Promise<Workspace | null> {
+    if (!/^[a-f0-9]{16}$/.test(id)) return null;
     return catalog
       ? await catalog.find(id)
-      : ((await listWorkspaces()).find((entry) => entry.id === id) ?? null);
+      : await client().workspaces.find(id);
   }
 
   export function reopenWorkspace(root: string) {

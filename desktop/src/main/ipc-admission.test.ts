@@ -111,6 +111,7 @@ describe("ipc_admission", () => {
           channel !== IPC_CHANNELS.SERVICE_SET_KEY &&
           channel !== IPC_CHANNELS.SERVICE_DELETE_KEY &&
           channel !== IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION &&
+          channel !== IPC_CHANNELS.WORKSPACE_CURRENT &&
           channel !== IPC_CHANNELS.WORKSPACE_SEARCH_PATHS &&
           !workbenchPublication.includes(channel) &&
           !channel.startsWith("grida:welcome:chat-") &&

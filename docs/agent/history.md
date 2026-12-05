@@ -32,11 +32,13 @@ at their saved addresses, and a site can ask you to stay before leaving.
 You can read the transcript while Desktop loads any pending questions or
 permissions. Review them before continuing. [Guide and interrupt work](./controls.md)
 
-When you reopen a workspace while its chat connection is still starting,
-Desktop waits for startup to finish. The chat list can use a connection that
-is already running for that workspace. If the workspace has no running chat
-connection and all its providers are unavailable, its saved chats stay on disk.
-You can browse them again after a connection starts.
+On compatible Desktop builds, opening a saved chat can show recent messages
+while its model connection starts. The composer and actions that need the
+connection become available when it is ready. Older builds read saved messages
+once the connection is ready.
+When you reopen a workspace, Desktop can also show the last selected chat
+while its connection starts if the chat is still active. Archived chats remain
+available from **Settings → Archived chats**.
 
 On compatible Desktop builds, a spinner in the chat header or beside a chat
 in the list means a turn is running. **Input needed** means there is a question,

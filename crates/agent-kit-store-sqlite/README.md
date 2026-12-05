@@ -79,7 +79,10 @@ stored data.
 One execution store holds an exclusive operating-system lock for its lifetime.
 Store clones and bound journal handles share that owner. Another execution store
 must wait until ownership is released. A separate catalog client can read
-indexed metadata or update the read position for an authorized chat.
+indexed metadata, read bounded history in its authorized conversation group,
+or update the read position for an authorized chat. A group-scoped history
+read verifies membership and derives the transcript page and its facts in one
+SQLite snapshot.
 Different sessions execute independently
 while short database transactions serialize. Database I/O runs on blocking
 workers. The host needs a Tokio runtime to poll asynchronous operations.

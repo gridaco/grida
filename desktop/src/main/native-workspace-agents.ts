@@ -8,6 +8,7 @@ import type {
 } from "./native-agent-chat";
 import type { NativeChatStore } from "./native-chat-store";
 import { NativeAgentTerminationPending } from "./native-agent-process";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type { ActiveNativeChat } from "./native-chat-ipc";
 import type { NativeDesktopProfile } from "./native-desktop-profile";
 
@@ -219,7 +220,9 @@ export class NativeWorkspaceAgents {
     };
     this.transitions.set(workspace.id, transition);
     try {
-      transition.result = this.openOwned(workspace, profile, admit);
+      transition.result = ChatStartupTiming.measure("workspace-owner", () =>
+        this.openOwned(workspace, profile, admit)
+      );
       return await transition.result;
     } finally {
       if (!this.recoveries.has(workspace.id))
@@ -301,9 +304,9 @@ export class NativeWorkspaceAgents {
     const signal = AbortSignal.any([this.stopping.signal, stopping.signal]);
     const generation = this.workspaceGenerations.get(id);
     const opened = Promise.resolve().then(async () => {
-      const candidate = await (profile
-        ? profile.prepare(signal)
-        : this.prepare(workspace, signal));
+      const candidate = await ChatStartupTiming.measure("owner-prepare", () =>
+        profile ? profile.prepare(signal) : this.prepare(workspace, signal)
+      );
       let handed = false;
       let replaced = false;
       let started: Owner | undefined;

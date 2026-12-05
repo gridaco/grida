@@ -21,6 +21,10 @@ const fixture = vi.hoisted(() => ({
       (window: unknown, options: unknown) => Promise<{ response: number }>
     >(),
   openPath: vi.fn<(file: string) => Promise<string>>(),
+  findWorkspace:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.findWorkspace
+    >(),
   endpoints: {
     set: vi.fn<(input: unknown, check: () => void) => Promise<void>>(),
     remove: vi.fn<(id: string, check: () => void) => Promise<void>>(),
@@ -49,7 +53,9 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../window", () => ({ isSafeExternalUrl: vi.fn<() => boolean>() }));
-vi.mock("./services-sidecar-client", () => ({ servicesSidecarClient: {} }));
+vi.mock("./services-sidecar-client", () => ({
+  servicesSidecarClient: { findWorkspace: fixture.findWorkspace },
+}));
 vi.mock("./services-sidecar-supervisor", () => ({
   nativeAgentGatewayApiKeySettings:
     vi.fn<
@@ -79,6 +85,7 @@ beforeEach(() => {
   fixture.windows = [];
   fixture.confirm.mockReset().mockResolvedValue({ response: 0 });
   fixture.openPath.mockReset().mockResolvedValue("");
+  fixture.findWorkspace.mockReset().mockResolvedValue(null);
   fixture.endpoints.set.mockReset().mockResolvedValue();
   fixture.endpoints.remove.mockReset().mockResolvedValue();
   fixture.endpoints.probe
@@ -183,6 +190,60 @@ it("revokes an endpoint Save request after navigation or role loss during native
     ).rejects.toThrow("denied");
   }
   expect(fixture.confirm).not.toHaveBeenCalled();
+});
+
+it("reads only the workspace named by the admitted route", async () => {
+  const f = setup();
+  const channel = IPC_CHANNELS.WORKSPACE_CURRENT;
+  const workspace = {
+    id: "0123456789abcdef",
+    name: "Project",
+    root: "/fixture/project",
+    opened_at: 0,
+    pinned: false,
+  };
+  const route = "grida-app://desktop/desktop/workspace";
+  f.mainFrame.url = `${route}?id=${workspace.id}&chat-window=1&launch=1#draft=x`;
+  fixture.findWorkspace.mockResolvedValueOnce(workspace);
+  await expect(f.hook(channel, "fedcba9876543210")).resolves.toBe(workspace);
+  expect(fixture.findWorkspace).toHaveBeenCalledExactlyOnceWith(workspace.id);
+  fixture.findWorkspace.mockClear();
+
+  for (const suffix of [
+    "",
+    "?id=invalid",
+    `?id=${workspace.id}&id=${workspace.id}`,
+    `?id=${workspace.id}&video=1`,
+  ]) {
+    f.mainFrame.url = route + suffix;
+    expect(f.hook(channel)).toBeNull();
+  }
+  f.mainFrame.url = `${route}?id=${workspace.id}`;
+  f.event.senderFrame = { url: f.mainFrame.url };
+  expect(() => f.hook(channel)).toThrow("denied");
+  f.event.senderFrame = f.mainFrame;
+  f.role("sign-in");
+  expect(() => f.hook(channel)).toThrow("denied");
+  expect(fixture.findWorkspace).not.toHaveBeenCalled();
+});
+
+it("revokes an in-flight workspace lookup on navigation", async () => {
+  const f = setup();
+  const id = "0123456789abcdef";
+  f.mainFrame.url = `grida-app://desktop/desktop/workspace?id=${id}`;
+  fixture.findWorkspace.mockImplementationOnce(async () => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    return {
+      id,
+      name: "Project",
+      root: "/fixture/project",
+      opened_at: 0,
+      pinned: false,
+    };
+  });
+  await expect(f.hook(IPC_CHANNELS.WORKSPACE_CURRENT)).rejects.toThrow(
+    "workspace_lookup_unavailable"
+  );
 });
 
 function setup(

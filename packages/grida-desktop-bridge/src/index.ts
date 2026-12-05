@@ -485,6 +485,8 @@ export type DesktopBridge = {
   };
   workspaces: {
     list: () => Promise<Workspace[]>;
+    /** Resolve the registered workspace named by the current workspace route. */
+    current: () => Promise<Workspace | null>;
     publish_editor_surfaces?: (
       snapshot: NativeEditorSurfaceSnapshot
     ) => Promise<boolean>;
