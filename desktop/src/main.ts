@@ -11,10 +11,11 @@ import {
 } from "electron";
 import path from "node:path";
 import started from "electron-squirrel-startup";
-import { MediaStore, RecentStore } from "@grida/daemon/server";
+import { MediaStore, ProtectedRoots, RecentStore } from "@grida/daemon/server";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import create_menu, {
   focus_or_open_canvas_window,
+  focus_or_open_workspace_window,
   open_or_focus_settings,
   rebuild_application_menu,
 } from "./menu";
@@ -64,6 +65,8 @@ import { dirtyState } from "./main/dirty-state";
 import { open_handoff } from "./main/open-handoff";
 import { localOpenFailureMessage } from "./bridge/local-open";
 import { RecentTarget } from "./main/recent-target";
+import { DesktopProjects } from "./main/desktop-projects";
+import { ProjectHistory } from "./main/project-history";
 import { startup_window } from "./main/startup-window-policy";
 import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
@@ -186,6 +189,7 @@ let nativeDesktopAgent: NativeDesktopAgent | undefined;
 let nativeDocuments: NativeDocumentFiles | undefined;
 let nativeFileWorkspaces: NativeWorkspaceCatalog | undefined;
 let recentFiles: RecentStore;
+let desktopProjects: DesktopProjects | undefined;
 let nativeQuitDrain: Promise<void> | undefined;
 let nativeEditorMcp: NativeEditorMcpExport | undefined;
 let nativeExternalRuns: NativeExternalRuns | undefined;
@@ -202,8 +206,8 @@ const windowAdmission = {
       ? nativeDocuments !== undefined
       : open_handoff.isSupportedFile(filePath) &&
         nativeDocumentOwner(filePath) !== undefined,
-  native_workspaces: () =>
-    nativeFileWorkspaces && servicesSidecarClient.workspaces,
+  list_projects: () => desktopProjects?.list() ?? Promise.resolve([]),
+  open_project: openDesktopProject,
   register: (window: BrowserWindow) => {
     if (entryWindow) return entryWindow.registerSecondary(window);
     window.close();
@@ -314,7 +318,7 @@ const menu = create_menu(app, shell, {
 });
 Menu.setApplicationMenu(menu);
 
-// Keep File ▸ Open Recent in sync with the workspace list (the same recents the
+// Keep File ▸ Open Recent in sync with project history (the same recents the
 // renderer's ⌃R palette shows). Rebuilds are signature-guarded, so firing on
 // every window focus is cheap and only re-sets the menu when recents change —
 // which catches the auto-create flow (a project made via client-side nav never
@@ -648,63 +652,53 @@ async function recordReadDocument(docId: string, sender: Electron.WebContents) {
   }
 }
 
-/**
- * Open a `.canvas` package directory as a slides deck. Unlike a single
- * document (registered by docId), a `.canvas` is a folder: register it as a
- * workspace — the registry respects the opened path as-is, no git-root
- * expansion — and open (or focus) its canvas window.
- */
-async function openCanvasBundleForPath(dirPath: string) {
-  if (!nativeFileWorkspaces && !getServicesSidecarInfo()) {
-    console.warn("[grida] cannot open .canvas: services sidecar not ready");
-    return;
-  }
-  let workspaceId: string;
+async function openDesktopProject(
+  source: DesktopProjects.Source
+): Promise<void> {
+  const window = entryWindow?.window;
+  const projects = desktopProjects;
+  if (!window || !projects || !windowAdmission.admits(window)) return;
+  const current = () =>
+    entryWindow?.window === window && windowAdmission.admits(window);
   try {
-    const result = await RecentTarget.select(dirPath);
-    if (result.kind !== "available") {
+    const result = await projects.open(window, source, () => {
+      if (!current()) throw new Error("Project open cancelled.");
+    });
+    if (!current() || result.kind === "cancelled") return;
+    if (result.kind !== "opened") {
       dialog.showErrorBox(
-        "Couldn’t open canvas",
-        localOpenFailureMessage(result, "canvas")
+        "Couldn’t open project",
+        localOpenFailureMessage(result, "project")
       );
       return;
     }
-    if (!result.target.directory) {
-      dialog.showErrorBox(
-        "Couldn’t open canvas",
-        localOpenFailureMessage(
-          { kind: "invalid", name: RecentTarget.name(dirPath) },
-          "canvas"
-        )
-      );
-      return;
+    const { destination } = result;
+    if (destination.kind === "film") {
+      entryWindow?.focus();
+      await window.loadURL(new URL(destination.href, RENDERER_BASE_URL).href);
+    } else {
+      const present =
+        destination.kind === "canvas"
+          ? focus_or_open_canvas_window
+          : focus_or_open_workspace_window;
+      present({
+        app,
+        workspace_id: destination.workspace.id,
+        admission: windowAdmission,
+      });
     }
-    const workspace = await servicesSidecarClient.workspaces.openSelected(
-      result.target.path,
-      result.target.identity
-    );
-    workspaceId = workspace.id;
-  } catch (err) {
-    console.error("[grida] open .canvas failed:", err);
+    if ("path" in source)
+      app.addRecentDocument(
+        destination.kind === "film" ? source.path : destination.workspace.root
+      );
+  } catch (error) {
+    if (!current()) return;
+    console.warn("[grida] Couldn’t open the project.", error);
     dialog.showErrorBox(
-      "Couldn't open canvas",
-      localOpenFailureMessage(
-        { kind: "unavailable", name: RecentTarget.name(dirPath) },
-        "canvas"
-      )
+      "Couldn’t open project",
+      localOpenFailureMessage({ kind: "unavailable" }, "project")
     );
-    return;
   }
-  if (!entryWindow?.isMain) {
-    if (!pendingFiles.includes(dirPath)) pendingFiles.push(dirPath);
-    return;
-  }
-  focus_or_open_canvas_window({
-    app,
-    workspace_id: workspaceId,
-    admission: windowAdmission,
-  });
-  app.addRecentDocument(dirPath);
 }
 
 function handleFilePath(filePath: string) {
@@ -724,7 +718,7 @@ function handleFilePath(filePath: string) {
     if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
     return;
   }
-  if (isCanvas) void openCanvasBundleForPath(filePath);
+  if (isCanvas) void openDesktopProject({ path: filePath });
   else void openDocumentWindowForPath(filePath);
 }
 
@@ -1210,16 +1204,51 @@ app.on("ready", async () => {
   });
   const filmHost = await resolveFilmHost(profile);
   const filmChatAvailable = !!nativeDesktopAgent;
+  const projectHistory = new ProjectHistory(
+    profile.userData,
+    servicesSidecarClient.listWorkspaces
+  );
+  const projectProtectedRoots = new ProtectedRoots([
+    profile.userData,
+    ...(workspaceCatalog?.fileProtectionPaths() ??
+      NativeDesktopProfile.ordinaryChatProtection(app).workspace),
+  ]);
   const n4Editor = filmHost
     ? new VideoEditorHost(
         filmHost,
-        profile.userData,
         (window) =>
           window === entryWindow?.window && windowAdmission.admits(window),
-        servicesSidecarClient.workspaces,
-        filmChatAvailable
+        filmChatAvailable,
+        async (id) => {
+          const entry = await projectHistory.find(id);
+          if (
+            entry?.kind === "film" &&
+            !projectProtectedRoots.overlaps(entry.path)
+          )
+            return entry.path;
+        }
       )
     : undefined;
+  desktopProjects = new DesktopProjects(
+    projectHistory,
+    servicesSidecarClient.workspaces,
+    projectProtectedRoots,
+    async (window, action) => {
+      const creating = action === "create";
+      const result = await dialog.showOpenDialog(window, {
+        title: creating
+          ? "Choose a Folder for the New Project"
+          : "Open Video Project",
+        buttonLabel: creating ? "Create Project" : "Open Project",
+        properties: creating
+          ? ["openDirectory", "createDirectory"]
+          : ["openDirectory", "openFile"],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    refresh_recent_menu,
+    n4Editor
+  );
   let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({
     app,
@@ -1327,6 +1356,7 @@ app.on("ready", async () => {
     resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
+    projects: desktopProjects,
     video_projects: n4Editor,
     open_tools: () => {
       if (toolsWindow && windowAdmission.admits(toolsWindow)) {

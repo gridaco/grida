@@ -58,8 +58,6 @@ export type MediaReadResult = {
 };
 
 export type Workspace = {
-  /** A Film project has composition.timeline at the workspace root. */
-  kind?: "film";
   id: string;
   root: string;
   name: string;

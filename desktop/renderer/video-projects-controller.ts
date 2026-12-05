@@ -93,7 +93,6 @@ export class VideoProjectsController {
           this.presentation.navigate(result.destination);
           return;
         }
-        if (project && result.recentRemoved) this.removeFromList(project.id);
         this.presentation.error(
           localOpenFailureMessage(result, "video project", action)
         );

@@ -59,9 +59,11 @@ it("checks for a cover without opening it or requesting pixels", async () => {
     .mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error("Could not read the cover"));
 
-  expect(await covers.hasCover("/project")).toBe(true);
-  expect(await covers.hasCover("/missing")).toBe(false);
-  expect(await covers.hasCover("/unreadable")).toBe(false);
+  expect(await covers.hasCover("unknown")).toBe(false);
+  expect(sdk.findProjectCover).not.toHaveBeenCalled();
+  expect(await covers.hasCover("recent")).toBe(true);
+  expect(await covers.hasCover("recent")).toBe(false);
+  expect(await covers.hasCover("recent")).toBe(false);
   expect(sdk.openScene).not.toHaveBeenCalled();
   expect(renderFrame).not.toHaveBeenCalled();
 });
@@ -105,7 +107,7 @@ it.each([
       path === from ? to : path
     );
     try {
-      expect(await covers.hasCover("/project")).toBe(false);
+      expect(await covers.hasCover("recent")).toBe(false);
       expect(
         await covers.load(owner(), "recent", route(), admitted)
       ).toBeNull();
@@ -136,8 +138,9 @@ it("rechecks the entry before opening a delayed cover", async () => {
   };
   try {
     const loading = covers.load(owner(), "recent", route(), check);
-    await Promise.resolve();
-    expect(sdk.findProjectCover).toHaveBeenCalledWith("/project");
+    await vi.waitFor(() =>
+      expect(sdk.findProjectCover).toHaveBeenCalledWith("/project")
+    );
     allowed = false;
     lookup.resolve("/project/thumbnail.nothing");
     expect(await loading).toBeNull();

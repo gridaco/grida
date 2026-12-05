@@ -21,10 +21,6 @@ export namespace RecentTarget {
 
   export type Result = { kind: "available"; target: Target } | LocalOpenFailure;
 
-  export function identityKey(identity: WorkspaceDirectoryIdentity): string {
-    return [identity.device, identity.inode, identity.birthTimeNs].join("/");
-  }
-
   export function name(filename: string): string {
     return path
       .basename(filename)
@@ -36,7 +32,13 @@ export namespace RecentTarget {
     left: WorkspaceDirectoryIdentity | undefined,
     right: WorkspaceDirectoryIdentity | undefined
   ): boolean {
-    return !!left && !!right && identityKey(left) === identityKey(right);
+    return (
+      !!left &&
+      !!right &&
+      left.device === right.device &&
+      left.inode === right.inode &&
+      left.birthTimeNs === right.birthTimeNs
+    );
   }
 
   async function parentIdentity(filename: string) {
@@ -46,7 +48,8 @@ export namespace RecentTarget {
       return directoryIdentity(stat);
   }
 
-  async function read(filename: string): Promise<Result> {
+  /** Read the current object at a canonical location without following a new alias. */
+  export async function read(filename: string): Promise<Result> {
     const label = name(filename);
     try {
       const stat = await fs.lstat(filename, { bigint: true });
@@ -91,11 +94,6 @@ export namespace RecentTarget {
   // File Provider and iCloud roots can expose an incomplete local namespace.
   async function confirmedMissing(entry: Observation): Promise<boolean> {
     if (!entry.parent_identity || process.platform === "win32") return false;
-    if (
-      entry.target_identity &&
-      entry.target_identity.device !== entry.parent_identity.device
-    )
-      return false;
     try {
       const home = await fs.realpath(os.homedir());
       const homeStat = await fs.stat(home, { bigint: true });
@@ -127,21 +125,14 @@ export namespace RecentTarget {
   export async function reopen(
     recents: RecentStore,
     entry: Observation,
-    requireCurrent: () => void,
-    expected?: Target
+    requireCurrent: () => void
   ): Promise<Result> {
     const result = await read(entry.path);
     requireCurrent();
     if (result.kind === "available") {
       if (
-        (expected && !matches(expected, result.target, true)) ||
-        (entry.target_identity &&
-          !same(entry.target_identity, result.target.identity)) ||
-        (entry.parent_identity &&
-          !same(entry.parent_identity, result.target.parentIdentity)) ||
-        (entry.workspace_identity !== undefined &&
-          (!result.target.directory ||
-            entry.workspace_identity !== identityKey(result.target.identity)))
+        entry.parent_identity &&
+        !same(entry.parent_identity, result.target.parentIdentity)
       )
         return { kind: "replaced", name: name(entry.path) };
       return result;
@@ -220,39 +211,12 @@ export namespace RecentTarget {
 
   export async function record(
     recents: RecentStore,
-    target: Target,
-    options?: {
-      workspaceIdentity?: string;
-      workspaceSelection?: "folder" | "file";
-      clearWorkspaceIdentity?: true;
-      observed?: Observation;
-      followTargetIdentity?: boolean;
-    }
+    target: Target
   ): Promise<boolean> {
     if (!(await verify(target))) return false;
-    const reference = {
+    await recents.touch(target.path, {
       parentIdentity: target.parentIdentity,
-      targetIdentity: options?.followTargetIdentity
-        ? target.identity
-        : undefined,
-      clearWorkspaceIdentity: options?.clearWorkspaceIdentity,
-      workspaceSelection: options?.workspaceSelection,
-    };
-    if (options?.observed) {
-      if (options.observed.path === target.path)
-        return await recents.touchObserved(
-          options.observed,
-          options.workspaceIdentity,
-          reference
-        );
-      return await recents.relocateObserved(
-        options.observed,
-        target.path,
-        options.workspaceIdentity,
-        reference
-      );
-    }
-    await recents.touch(target.path, options?.workspaceIdentity, reference);
+    });
     return true;
   }
 }

@@ -35,9 +35,9 @@ async function select() {
 }
 
 async function record() {
-  await expect(
-    RecentTarget.record(recents, await select(), { followTargetIdentity: true })
-  ).resolves.toBe(true);
+  await expect(RecentTarget.record(recents, await select())).resolves.toBe(
+    true
+  );
   return (await recents.observe())[0];
 }
 
@@ -69,7 +69,7 @@ it("keeps an absent ancestor or a missing path without a prior parent identity",
   await expect(
     RecentTarget.reopen(recents, observed, () => {})
   ).resolves.toEqual({ kind: "unavailable", name: "Frame.svg" });
-  await recents.touch(filename, undefined, {});
+  await recents.touch(filename, {});
   const [legacy] = await recents.observe();
   await expect(RecentTarget.reopen(recents, legacy, () => {})).resolves.toEqual(
     { kind: "unavailable", name: "Frame.svg" }
@@ -90,7 +90,7 @@ it("reports a missing legacy target without removing its shortcut", async () => 
   await expect(recents.list()).resolves.toHaveLength(1);
 });
 
-it("retains permission failures and rejects a different file at the same path", async () => {
+it("retains permission failures and rejects a replaced parent directory", async () => {
   const observed = await record();
   const access = vi
     .spyOn(fs, "lstat")
@@ -101,7 +101,8 @@ it("retains permission failures and rejects a different file at the same path", 
     RecentTarget.reopen(recents, observed, () => {})
   ).resolves.toEqual({ kind: "unavailable", name: "Frame.svg" });
   access.mockRestore();
-  await fs.rename(filename, path.join(root, "old.svg"));
+  await fs.rename(root, path.join(scratch, "old-projects"));
+  await fs.mkdir(root);
   await fs.writeFile(filename, "<svg/>");
   await expect(
     RecentTarget.reopen(recents, observed, () => {})
@@ -141,5 +142,4 @@ it("records a standalone selection only while its initial target remains current
   const [stored] = await recents.observe();
   expect(stored.path).toBe(filename);
   expect(stored.parent_identity).toBeDefined();
-  expect(stored.target_identity).toBeUndefined();
 });

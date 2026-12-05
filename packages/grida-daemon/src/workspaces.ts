@@ -39,8 +39,6 @@ import {
 } from "./workspaces/directory-identity";
 
 export type Workspace = {
-  /** A Film project has composition.timeline at the workspace root. */
-  kind?: "film";
   /** sha256(realRoot).slice(0,16) — stable across launches. */
   id: string;
   /** Absolute, realpath'd directory the caller opened. */
@@ -76,7 +74,6 @@ function workspaceView(entry: StoredWorkspace): Workspace {
     name,
     opened_at,
     pinned,
-    ...(entry.kind === "film" && { kind: entry.kind }),
   };
 }
 
@@ -184,9 +181,6 @@ export class WorkspaceRegistry {
       .digest("hex")
       .slice(0, 16);
 
-    const manifest = await fs
-      .lstat(path.join(resolvedRoot, "composition.timeline"))
-      .catch(() => null);
     await this.ensureLoaded();
     const now = Date.now();
     const idx = this.entries.findIndex((e) => e.id === id);
@@ -205,8 +199,6 @@ export class WorkspaceRegistry {
         pinned: false,
       };
     }
-    if (manifest?.isFile()) entry.kind = "film";
-    else delete entry.kind;
     if (identity) entry.directory_identity = identity;
     this.entries.unshift(entry);
     this.trim();

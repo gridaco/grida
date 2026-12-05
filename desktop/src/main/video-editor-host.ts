@@ -1,40 +1,28 @@
 // GRIDA-SEC-004 — the bundled Videos renderer receives one selected project.
-import {
-  dialog,
-  type BrowserWindow,
-  type WebContents,
-  type WebFrameMain,
-} from "electron";
+import type { BrowserWindow, WebContents, WebFrameMain } from "electron";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { RecentStore } from "@grida/daemon/server";
 import { bindViewer } from "@nothing-sdk/n4-editor/electron-main";
 import {
   VIDEO_EDITOR_FOCUS,
   VIDEO_PROJECT_READY,
   type VideoHostState,
-  type VideoRecentProject,
 } from "../bridge/video-comment";
-import type { LocalOpenOutcome } from "../bridge/local-open";
+import type { LocalOpenFailure } from "../bridge/local-open";
 import { ipc_sender } from "./ipc-sender";
 import { RecentTarget } from "./recent-target";
 import { VideoChatHost, videoWorkspaceUrl } from "./video-chat-host";
 import { VideoProjectCovers } from "./video-project-covers";
-import type { WorkspaceLifecycle } from "./workspace-lifecycle";
 
 type ChatScope = Pick<VideoHostState, "workspace" | "error">;
 const PROJECT_TIMELINE = "composition.timeline";
-type Observation = Awaited<ReturnType<RecentStore["observe"]>>[number];
 type VideoProject = {
   target: RecentTarget.Target;
-  recent?: Observation;
-  canonicalRecent?: Observation;
-  legacyTimeline?: Observation;
-  workspaceSelection?: "folder" | "file";
   scope: ChatScope;
+  recordReady: () => Promise<void>;
 };
 type VideoGrant = VideoProject & {
   id: string;
@@ -43,7 +31,6 @@ type VideoGrant = VideoProject & {
 };
 type EntryBinding = {
   window: BrowserWindow;
-  chat: VideoChatHost;
   remember(project: VideoProject): string;
   revoke(): void;
 };
@@ -78,29 +65,21 @@ function viewerContents(
   } as WebContents;
 }
 
-function recentId(project: string): string {
+function projectKey(project: string): string {
   return createHash("sha256").update(project).digest("hex");
 }
 
 export class VideoEditorHost {
   private entry?: EntryBinding;
-  private readonly recents: RecentStore;
   readonly covers: VideoProjectCovers;
-  private selecting = false;
 
   constructor(
     private readonly host: string,
-    userData: string,
     readonly admits: (window: BrowserWindow) => boolean,
-    private readonly workspaces: WorkspaceLifecycle,
-    private readonly chatAvailable: boolean
+    private readonly chatAvailable: boolean,
+    recentPath: (id: string) => Promise<string | undefined>
   ) {
-    this.recents = new RecentStore(path.join(userData, "n4-editor"), {
-      privateFile: true,
-    });
-    this.covers = new VideoProjectCovers(this.host, (id) =>
-      this.recentPath(id)
-    );
+    this.covers = new VideoProjectCovers(host, recentPath);
   }
 
   close(): void {
@@ -108,192 +87,73 @@ export class VideoEditorHost {
     this.covers.close();
   }
 
-  private async recentPath(id: string): Promise<string | undefined> {
-    return (await this.recents.list()).find(({ path }) => recentId(path) === id)
-      ?.path;
-  }
-
-  async removeRecentProject(id: string, check: () => void) {
-    const entry = (await this.recents.observe()).find(
-      ({ path }) => recentId(path) === id
-    );
-    check();
-    return { removed: !!entry && (await this.recents.forgetObserved(entry)) };
-  }
-
-  async listProjects(
-    window: BrowserWindow
-  ): Promise<readonly VideoRecentProject[]> {
-    if (!this.admits(window)) throw new Error("Video editor is unavailable.");
-    const entries = await this.recents.list();
-    return Promise.all(
-      entries.map(async ({ path: project }) => ({
-        id: recentId(project),
-        name: path.basename(project),
-        path: project,
-        hasCover: await this.covers.hasCover(project),
-      }))
-    );
-  }
-
-  async selectProject(
-    parent: BrowserWindow,
-    selection: "create" | "open" | { recentId: string },
-    check: () => void
-  ): Promise<LocalOpenOutcome<string>> {
-    if (!this.admits(parent)) throw new Error("Video editor is unavailable.");
-    if (this.selecting) return { kind: "cancelled" };
-    this.selecting = true;
-    try {
-      if (typeof selection === "object") {
-        const recent = (await this.recents.observe()).find(
-          ({ path }) => recentId(path) === selection.recentId
-        );
-        check();
-        if (!recent) return { kind: "missing" };
-        const resolved = await RecentTarget.reopen(this.recents, recent, check);
-        if (resolved.kind !== "available") return resolved;
-        return await this.prepareProject(
-          parent,
-          resolved.target,
-          recent,
-          check
-        );
-      }
-
-      const create = selection === "create";
-      const result = await dialog.showOpenDialog(parent, {
-        title: create
-          ? "Choose a Folder for the New Project"
-          : "Open Video Project",
-        buttonLabel: create ? "Create Project" : "Open Project",
-        properties: create
-          ? ["openDirectory", "createDirectory"]
-          : ["openDirectory", "openFile"],
-      });
-      check();
-      const selected = result.filePaths[0];
-      if (result.canceled || !selected) return { kind: "cancelled" };
-      const resolved = await RecentTarget.select(selected);
-      check();
-      if (resolved.kind !== "available") return resolved;
-      if (create) {
-        const name = RecentTarget.name(resolved.target.path);
-        if (!resolved.target.directory) return { kind: "invalid", name };
-        try {
-          await promisify(execFile)(
-            this.host,
-            ["--init", resolved.target.path],
-            {
-              timeout: 30_000,
-            }
-          );
-        } catch (error) {
-          console.warn(
-            "[grida] Couldn't create the selected video project.",
-            error
-          );
-          return { kind: "unavailable", name };
-        }
-      }
-      return await this.prepareProject(
-        parent,
-        resolved.target,
-        undefined,
-        check
+  async supports(target: RecentTarget.Target): Promise<boolean> {
+    if (!target.directory)
+      return (
+        path.basename(target.path) === PROJECT_TIMELINE ||
+        path.extname(target.path) === ".nothing"
       );
-    } finally {
-      this.selecting = false;
+    try {
+      return (await lstat(path.join(target.path, PROJECT_TIMELINE))).isFile();
+    } catch {
+      return false;
     }
   }
 
-  private async prepareProject(
-    window: BrowserWindow,
-    selection: RecentTarget.Target,
-    observed: Observation | undefined,
-    check: () => void
-  ): Promise<LocalOpenOutcome<string>> {
+  async prepare(selection: RecentTarget.Target): Promise<RecentTarget.Result> {
     const name = RecentTarget.name(selection.path);
-    const timeline = PROJECT_TIMELINE;
     let target = selection;
-    if (!selection.directory && path.basename(selection.path) === timeline) {
+    if (
+      !selection.directory &&
+      path.basename(selection.path) === PROJECT_TIMELINE
+    ) {
       const root = await RecentTarget.select(path.dirname(selection.path));
       if (root.kind !== "available") return root;
       target = root.target;
     }
-    const recheckProject = async () => {
-      const selected = observed
-        ? await RecentTarget.reopen(this.recents, observed, check, selection)
-        : await RecentTarget.recheck(selection);
-      if (selected.kind !== "available" || target === selection)
-        return selected;
-      return await RecentTarget.recheck(target);
-    };
     if (target.directory) {
       try {
-        const index = await lstat(path.join(target.path, timeline));
+        const index = await lstat(path.join(target.path, PROJECT_TIMELINE));
         if (!index.isFile()) return { kind: "invalid", name };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-          return { kind: "unavailable", name };
-        const current = await recheckProject();
-        return current.kind === "available"
+        return (error as NodeJS.ErrnoException).code === "ENOENT"
           ? { kind: "invalid", name, reason: "missing-timeline" }
-          : current;
+          : { kind: "unavailable", name };
       }
     } else if (path.extname(target.path) !== ".nothing") {
       return { kind: "invalid", name };
     }
-    check();
-    const root = target.directory ? target.path : path.dirname(target.path);
-    let scope: ChatScope;
-    let workspaceChanged = false;
+    return { kind: "available", target };
+  }
+
+  async create(
+    target: RecentTarget.Target
+  ): Promise<LocalOpenFailure | undefined> {
+    const name = RecentTarget.name(target.path);
+    if (!target.directory) return { kind: "invalid", name };
     try {
-      if (!selection.directory) {
-        scope = { workspace: await this.workspaces.reopen(root) };
-      } else if (observed) {
-        scope = {
-          workspace: await this.workspaces.reopenRecent(target, observed),
-        };
-      } else {
-        scope = {
-          workspace: await this.workspaces.openSelected(root, target.identity),
-        };
-      }
+      await promisify(execFile)(this.host, ["--init", target.path], {
+        timeout: 30_000,
+      });
     } catch (error) {
-      workspaceChanged =
-        error instanceof Error &&
-        error.message === "workspace_directory_changed";
-      scope = this.chatAvailable
-        ? { error: "Chat couldn’t open this project’s workspace." }
-        : {};
+      console.warn(
+        "[grida] Couldn't create the selected video project.",
+        error
+      );
+      return { kind: "unavailable", name };
     }
-    const current = await recheckProject();
-    if (current.kind !== "available") return current;
-    if (workspaceChanged) return { kind: "replaced", name };
-    const entries = target.directory ? await this.recents.observe() : [];
-    const canonicalRecent = entries.find(({ path }) => path === target.path);
-    const legacyTimeline = entries.find(
-      ({ path: filename }) => filename === path.join(target.path, timeline)
-    );
-    const workspaceSelection = !selection.directory
-      ? "file"
-      : (observed?.workspace_selection ??
-        (!observed || !observed.target_identity ? "folder" : undefined));
-    check();
+  }
+
+  open(
+    window: BrowserWindow,
+    target: RecentTarget.Target,
+    scope: ChatScope,
+    recordReady: () => Promise<void>
+  ): string {
+    if (!this.admits(window)) throw new Error("Video editor is unavailable.");
     const entry =
       this.entry?.window === window ? this.entry : this.bindEntry(window);
-    return {
-      kind: "opened",
-      destination: entry.remember({
-        target,
-        recent: observed,
-        canonicalRecent,
-        legacyTimeline,
-        workspaceSelection,
-        scope,
-      }),
-    };
+    return entry.remember({ target, scope, recordReady });
   }
 
   private bindEntry(window: BrowserWindow): EntryBinding {
@@ -373,7 +233,7 @@ export class VideoEditorHost {
             projectRoot: grant.target.directory
               ? grant.target.path
               : path.dirname(grant.target.path),
-            chatScope: `video/${recentId(grant.target.path)}`,
+            chatScope: `video/${projectKey(grant.target.path)}`,
             chatProjectEntry: grant.target.directory
               ? PROJECT_TIMELINE
               : path.basename(grant.target.path),
@@ -424,7 +284,7 @@ export class VideoEditorHost {
         title.trim().slice(0, 512) || path.basename(grant.target.path)
       );
       grant.ready = true;
-      grant.recording ??= this.recordRecent(grant).catch((error) => {
+      grant.recording ??= grant.recordReady().catch((error) => {
         grant.recording = undefined;
         console.warn("[grida] Couldn't update recent video projects.", error);
       });
@@ -433,7 +293,6 @@ export class VideoEditorHost {
 
     const entry: EntryBinding = {
       window,
-      chat,
       remember: (project) => {
         // Keep grants for this window's history so Forward can reopen a film.
         const history = contents.navigationHistory;
@@ -456,35 +315,5 @@ export class VideoEditorHost {
     });
     this.entry = entry;
     return entry;
-  }
-
-  private async recordRecent(project: VideoProject) {
-    const { target, scope, recent, canonicalRecent, legacyTimeline } = project;
-    const targetIdentity = RecentTarget.identityKey(target.identity);
-    const previousBinding = (recent ?? canonicalRecent)?.workspace_identity;
-    const keepFolderSelection =
-      canonicalRecent?.workspace_selection === "folder" &&
-      canonicalRecent.target_identity &&
-      RecentTarget.identityKey(canonicalRecent.target_identity) ===
-        targetIdentity;
-    const recorded = await RecentTarget.record(this.recents, target, {
-      observed: recent ?? canonicalRecent,
-      followTargetIdentity: target.directory,
-      workspaceSelection: keepFolderSelection
-        ? "folder"
-        : project.workspaceSelection,
-      clearWorkspaceIdentity:
-        !recent &&
-        previousBinding !== undefined &&
-        previousBinding !== targetIdentity
-          ? true
-          : undefined,
-      workspaceIdentity:
-        target.directory && scope.workspace?.root === target.path
-          ? targetIdentity
-          : undefined,
-    });
-    if (recorded && legacyTimeline && legacyTimeline.path !== recent?.path)
-      await this.recents.relocateObserved(legacyTimeline, target.path);
   }
 }

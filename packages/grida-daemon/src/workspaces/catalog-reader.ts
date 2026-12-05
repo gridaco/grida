@@ -32,20 +32,12 @@ export class WorkspaceCatalogReader {
     return (await this.resolve(id))?.workspace ?? null;
   }
 
-  async resolve(
-    id: string,
-    expectedIdentity?: WorkspaceDirectoryIdentity
-  ): Promise<BoundWorkspace | null> {
+  async resolve(id: string): Promise<BoundWorkspace | null> {
     if (!/^[a-f0-9]{16}$/.test(id)) return null;
     const bound = (await this.snapshot()).find(
       (entry) => entry.workspace.id === id
     );
     if (!bound || this.denials.overlaps(bound.workspace.root)) return null;
-    if (
-      expectedIdentity &&
-      !sameDirectoryIdentity(expectedIdentity, bound.identity)
-    )
-      throw new Error("workspace_directory_changed");
     const { root } = bound.workspace;
     try {
       const stat = await fs.lstat(root, { bigint: true });
@@ -147,7 +139,6 @@ function entries(value: unknown): BoundWorkspace[] {
         name,
         opened_at,
         pinned,
-        ...(entry.kind === "film" && { kind: entry.kind }),
       },
       identity: {
         device: directory_identity.device,

@@ -135,7 +135,7 @@ describe("RecentStore", () => {
     const [original] = await store.observe();
     const parent = { device: "1", inode: "4", birthTimeNs: "23" };
     await expect(
-      store.touchObserved(original!, undefined, { parentIdentity: parent })
+      store.touchObserved(original!, { parentIdentity: parent })
     ).resolves.toBe(true);
     await expect(store.touchObserved(original!)).resolves.toBe(false);
     const [current] = await store.observe();
@@ -164,79 +164,13 @@ describe("RecentStore", () => {
     await expect(new RecentStore(root).list()).resolves.toEqual([prior[1]]);
   });
 
-  it("does not migrate a removed or republished alias", async () => {
-    const store = new RecentStore(root);
-    const [alias] = await store.observe();
-    const forget = store.forgetObserved(alias!);
-    const reopen = store.touch(alias!.path);
-    await expect(
-      store.relocateObserved(alias!, "/canonical.svg")
-    ).resolves.toBe(false);
-    await expect(forget).resolves.toBe(true);
-    await reopen;
-    await expect(new RecentStore(root).list()).resolves.toMatchObject(
-      prior.map(({ path, pinned }) => ({ path, pinned }))
-    );
-  });
-
-  it("preserves the canonical entry's recency and metadata while merging the alias pin", async () => {
-    const store = new RecentStore(root);
-    const aliasPath = prior[0]!.path;
-    const canonicalPath = prior[1]!.path;
-    const canonicalParent = { device: "1", inode: "4", birthTimeNs: "23" };
-    await store.pin(aliasPath, true);
-    await store.touch(canonicalPath, "1/5/56", {
-      parentIdentity: canonicalParent,
-    });
-    const [canonical, alias] = await store.observe();
-
-    await expect(
-      store.relocateObserved(alias!, canonicalPath, "2/6/12", {})
-    ).resolves.toBe(true);
-    await expect(new RecentStore(root).observe()).resolves.toEqual([
-      { ...canonical, pinned: true },
-    ]);
-  });
-
-  it("records a new canonical path with the alias pin and fresh destination identities", async () => {
-    const store = new RecentStore(root);
-    const aliasPath = prior[0]!.path;
-    const aliasParent = { device: "1", inode: "4", birthTimeNs: "23" };
-    const canonicalTarget = { device: "2", inode: "6", birthTimeNs: "12" };
-    await store.pin(aliasPath, true);
-    await store.touch(aliasPath, "1/5/56", {
-      parentIdentity: aliasParent,
-      workspaceSelection: "file",
-    });
-    const [alias] = await store.observe();
-
-    await expect(
-      store.relocateObserved(alias!, "/canonical.svg", "2/6/12", {
-        targetIdentity: canonicalTarget,
-      })
-    ).resolves.toBe(true);
-    await expect(new RecentStore(root).observe()).resolves.toEqual([
-      {
-        path: "/canonical.svg",
-        pinned: true,
-        opened_at: expect.any(Number),
-        workspace_identity: "2/6/12",
-        workspace_selection: "file",
-        target_identity: canonicalTarget,
-      },
-      prior[1],
-    ]);
-  });
-
   it("persists native reference metadata without returning it in the public list", async () => {
     const store = new RecentStore(root);
     const filename = prior[0]!.path;
     const parent = { device: "1", inode: "4", birthTimeNs: "23" };
-    const target = { device: "1", inode: "5", birthTimeNs: "56" };
-    await store.touch(filename, "1/5/56", {
+    await store.touch(filename, {
       parentIdentity: parent,
-      targetIdentity: target,
-      workspaceSelection: "folder",
+      kind: "example",
     });
     await store.touch(filename);
     const reopened = new RecentStore(root);
@@ -248,38 +182,16 @@ describe("RecentStore", () => {
     await expect(reopened.observe()).resolves.toEqual([
       {
         ...expected,
-        workspace_identity: "1/5/56",
-        workspace_selection: "folder",
+        kind: "example",
         parent_identity: parent,
-        target_identity: target,
       },
       prior[1],
     ]);
     await expect(reopened.list()).resolves.toEqual([expected, prior[1]]);
 
-    await reopened.touch(filename, undefined, { parentIdentity: parent });
-    await expect(reopened.observe()).resolves.toEqual([
-      {
-        ...expected,
-        workspace_identity: "1/5/56",
-        workspace_selection: "folder",
-        parent_identity: parent,
-      },
-      prior[1],
-    ]);
-    await reopened.touch(filename, undefined, {});
+    await reopened.touch(filename, {});
     await expect(new RecentStore(root).observe()).resolves.toEqual([
-      {
-        ...expected,
-        workspace_identity: "1/5/56",
-        workspace_selection: "folder",
-      },
-      prior[1],
-    ]);
-
-    await reopened.touch(filename, undefined, { clearWorkspaceIdentity: true });
-    await expect(new RecentStore(root).observe()).resolves.toEqual([
-      { ...expected, workspace_selection: "folder" },
+      { ...expected, kind: "example" },
       prior[1],
     ]);
   });
@@ -288,9 +200,7 @@ describe("RecentStore", () => {
     await fs.writeFile(
       file,
       JSON.stringify([
-        { ...prior[0], workspace_identity: 42 },
-        { ...prior[0], target_identity: { device: "1", inode: "4" } },
-        { ...prior[0], workspace_selection: "unknown" },
+        { ...prior[0], parent_identity: { device: "1", inode: "4" } },
         prior[1],
       ])
     );

@@ -42,24 +42,17 @@ async function setup() {
   return { bridge, controller, presentation, unmount };
 }
 
-it("removes a confirmed missing recent and discards the older refresh", async () => {
-  const { bridge, controller, presentation } = await setup();
+it("discards an older refresh after removing a recent", async () => {
+  const { bridge, controller } = await setup();
   const beforeRemoval = Promise.withResolvers<readonly VideoRecentProject[]>();
   bridge.listProjects
     .mockReturnValueOnce(beforeRemoval.promise)
     .mockResolvedValue([second]);
-  bridge.openRecentProject.mockResolvedValue({
-    kind: "missing",
-    name: first.name,
-    recentRemoved: true,
-  });
+  bridge.removeRecentProject.mockResolvedValue({ removed: true });
 
   const olderRefresh = controller.refresh();
-  await controller.choose(first, () => true);
-  expect(bridge.openRecentProject).toHaveBeenCalledExactlyOnceWith(first.id);
-  expect(presentation.error).toHaveBeenCalledExactlyOnceWith(
-    "Couldn’t find “First Film”. Removed from Recents."
-  );
+  await controller.remove(first.id);
+  expect(bridge.removeRecentProject).toHaveBeenCalledExactlyOnceWith(first.id);
   expect(controller.read().recent).toEqual([second]);
 
   beforeRemoval.resolve([first, second]);
@@ -67,20 +60,21 @@ it("removes a confirmed missing recent and discards the older refresh", async ()
   expect(controller.read().recent).toEqual([second]);
 });
 
-it("keeps an inaccessible project and reports its unavailable state once", async () => {
-  const { bridge, controller, presentation } = await setup();
-  bridge.openRecentProject.mockResolvedValue({
-    kind: "unavailable",
-    name: first.name,
-  });
+it.each([
+  ["missing", "Couldn’t find “First Film”."],
+  ["unavailable", "Couldn’t open “First Film”. Try again."],
+] as const)(
+  "keeps a %s project in Recents and reports the error",
+  async (kind, message) => {
+    const { bridge, controller, presentation } = await setup();
+    bridge.openRecentProject.mockResolvedValue({ kind, name: first.name });
 
-  await controller.choose(first, () => true);
+    await controller.choose(first, () => true);
 
-  expect(presentation.error).toHaveBeenCalledExactlyOnceWith(
-    "Couldn’t open “First Film”. Try again."
-  );
-  expect(controller.read().recent).toEqual([first, second]);
-});
+    expect(presentation.error).toHaveBeenCalledExactlyOnceWith(message);
+    expect(controller.read().recent).toEqual([first, second]);
+  }
+);
 
 it("explains a missing timeline without removing its project", async () => {
   const { bridge, controller, presentation } = await setup();

@@ -37,16 +37,12 @@ const findProjectCover = Reflect.get(n4, "findProjectCover") as
 async function resolveCover(project: string): Promise<string | null> {
   if (!SceneRenderClient || !findProjectCover) return null;
   try {
+    if ((await realpath(project)) !== project) return null;
     const cover = await findProjectCover(project);
     if (!cover) return null;
-    const [entry, scene] = await Promise.all([
-      realpath(project),
-      realpath(cover),
-    ]);
+    const scene = await realpath(cover);
     // Recents stores canonical entry paths. Automatic previews stay beside that entry.
-    return entry === project && dirname(scene) === dirname(cover)
-      ? scene
-      : null;
+    return dirname(scene) === dirname(cover) ? scene : null;
   } catch {
     return null;
   }
@@ -69,8 +65,9 @@ export class VideoProjectCovers {
     private readonly recentPath: (id: string) => Promise<string | undefined>
   ) {}
 
-  async hasCover(project: string): Promise<boolean> {
-    return Boolean(await resolveCover(project));
+  async hasCover(id: string): Promise<boolean> {
+    const project = await this.recentPath(id);
+    return !!project && Boolean(await resolveCover(project));
   }
 
   async load(

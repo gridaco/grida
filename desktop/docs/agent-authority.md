@@ -430,10 +430,10 @@ confirms the open file remains in scope before delivering each chunk.
 In-root symbolic aliases can resolve to regular files. Hard links without
 proven scope and cross-device targets are refused. On the packaged macOS
 arm64 native chat profile, Main captures the directory identity when the user
-opens a workspace through a trusted Desktop action. After restarting Desktop,
-selecting **Open Recent** or a recent project reopens the exact registered
-folder for media previews. If the folder changed, select it through the native
-**Open Folder** picker to admit its current identity. The native media route
+opens a workspace through a trusted Desktop action. **Open Recent** resolves the
+remembered project location. Workspace media and Chat require the current folder
+to match its existing registration. Select the folder through the native
+**Open Folder** picker to register its current identity. The native media route
 requires a current registration and streams through a bounded pool of
 read-only Seatbelt workers. It preserves Range seeking and cancels the
 corresponding worker when the viewer cancels a request. A refused native read

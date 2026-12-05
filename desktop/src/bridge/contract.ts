@@ -41,6 +41,10 @@ export const NATIVE_WORKSPACE_CHAT_ARGUMENT = "grida-native-workspace-chat";
 export const N4_EDITOR_ARGUMENT = "grida-n4-editor";
 export const N4_EDITOR_CHAT_ARGUMENT = "grida-n4-editor-chat";
 
+export function isDesktopHomePath(pathname: string): boolean {
+  return pathname === "/desktop/welcome" || pathname === "/desktop";
+}
+
 export const IPC_CHANNELS = {
   BROWSER_ATTACH: "grida:browser:attach",
   BROWSER_THUMBNAIL: "grida:browser:thumbnail",
@@ -89,6 +93,7 @@ export const IPC_CHANNELS = {
   WINDOW_CLOSE: "grida:window:close",
   WINDOW_OPEN_SETTINGS: "grida:window:open-settings",
   WINDOW_OPEN_TOOLS: "grida:window:open-tools",
+  PROJECTS: "grida:projects",
   VIDEO_PROJECTS: "grida:n4:projects",
   VOICE_SETTINGS_GET: "grida:voice:settings-get",
   VOICE_SETTINGS_UPDATE: "grida:voice:settings-update",

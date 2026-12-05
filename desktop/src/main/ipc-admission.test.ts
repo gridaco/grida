@@ -70,18 +70,20 @@ describe("ipc_admission", () => {
     expect(allowedFor("onboarding", "/desktop/auth/sign-in")).toEqual([]);
   });
 
-  it("admits Video project requests only from Home", () => {
-    const channel = IPC_CHANNELS.VIDEO_PROJECTS;
-    expect(allowedFor("main", "/desktop/welcome")).toContain(channel);
-    expect(allowedFor("main", "/desktop")).toContain(channel);
-    expect(allowedFor("main", "/desktop/workspace")).not.toContain(channel);
-    expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
-      channel
-    );
-    expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
-      channel
-    );
-  });
+  it.each([IPC_CHANNELS.PROJECTS, IPC_CHANNELS.VIDEO_PROJECTS])(
+    "admits %s only from Home",
+    (channel) => {
+      expect(allowedFor("main", "/desktop/welcome")).toContain(channel);
+      expect(allowedFor("main", "/desktop")).toContain(channel);
+      expect(allowedFor("main", "/desktop/workspace")).not.toContain(channel);
+      expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
+        channel
+      );
+      expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
+        channel
+      );
+    }
+  );
 
   it("admits the Tools route with its separate native media capabilities", () => {
     expect(allowedFor("main", "/desktop/tools")).toEqual(
@@ -98,6 +100,7 @@ describe("ipc_admission", () => {
           !nativeChat.includes(channel) &&
           !nativeExternal.includes(channel) &&
           channel !== IPC_CHANNELS.WINDOW_OPEN_TOOLS &&
+          channel !== IPC_CHANNELS.PROJECTS &&
           channel !== IPC_CHANNELS.VIDEO_PROJECTS &&
           channel !== IPC_CHANNELS.ACCOUNT_OPEN &&
           channel !== IPC_CHANNELS.ACCOUNT_START_SIGN_IN &&

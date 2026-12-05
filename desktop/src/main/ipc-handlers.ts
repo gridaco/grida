@@ -19,6 +19,7 @@ import type { BrowserDownloads } from "./browser-downloads";
 import type { RecentStore } from "@grida/daemon/server";
 import {
   IPC_CHANNELS,
+  isDesktopHomePath,
   type ConfirmOptions,
   type DesktopSettingsSection,
   type IpcChannel,
@@ -28,7 +29,12 @@ import {
 } from "../bridge/contract";
 import { isVideoProjectsPage } from "../bridge/video-comment";
 import {
+  localOpenFailureMessage,
+  type LocalOpenOutcome,
+} from "../bridge/local-open";
+import {
   isDesktopVoiceReady,
+  type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
   type NativeChatSkill,
 } from "@grida/desktop-bridge";
@@ -99,6 +105,7 @@ import type { NativeChatSelections } from "./native-chat-selections";
 import type { VoiceService } from "./voice";
 import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
 import type { VideoEditorHost } from "./video-editor-host";
+import { DesktopProjects } from "./desktop-projects";
 
 type RegisterIpcHandlersOptions = {
   start_account_sign_in?: () => Promise<void>;
@@ -112,14 +119,11 @@ type RegisterIpcHandlersOptions = {
   on_native_chat?: (chat: NativeChatIpc) => void;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
-  video_projects?: Pick<
-    VideoEditorHost,
-    | "admits"
-    | "listProjects"
-    | "selectProject"
-    | "removeRecentProject"
-    | "covers"
+  projects?: Pick<
+    DesktopProjects,
+    "list" | "open" | "select" | "removeRecent" | "rememberWorkspace"
   >;
+  video_projects?: Pick<VideoEditorHost, "admits" | "covers">;
   open_tools: () => void;
   voice?: Pick<
     VoiceService,
@@ -1447,6 +1451,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     const workspaces = await servicesSidecarClient.listWorkspaces();
     return workspaces.find((workspace) => workspace.is_default) ?? null;
   });
+  async function rememberWorkspace(
+    workspace: Awaited<ReturnType<typeof servicesSidecarClient.openWorkspace>>
+  ) {
+    await options.projects?.rememberWorkspace(workspace).catch((error) => {
+      console.warn("[grida] Couldn’t record the workspace.", error);
+    });
+    return workspace;
+  }
   async function chooseWorkspace(event: IpcMainInvokeEvent) {
     const window = BrowserWindow.fromWebContents(event.sender);
     const { sender, senderFrame: frame } = event;
@@ -1469,7 +1481,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         result.filePaths.length !== 1
       )
         return null;
-      return await servicesSidecarClient.openWorkspace(result.filePaths[0]);
+      return await rememberWorkspace(
+        await servicesSidecarClient.openWorkspace(result.filePaths[0])
+      );
     } finally {
       revoke();
     }
@@ -1514,13 +1528,15 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       throw new Error("workspace_root_invalid");
     return servicesSidecarClient.reopenWorkspace(root);
   });
-  guarded(IPC_CHANNELS.WORKSPACE_CREATE, (_event, name: unknown) => {
+  guarded(IPC_CHANNELS.WORKSPACE_CREATE, async (_event, name: unknown) => {
     if (
       name !== undefined &&
       (typeof name !== "string" || Buffer.byteLength(name) > 4096)
     )
       throw new Error("workspace_name_invalid");
-    return servicesSidecarClient.createWorkspace(name);
+    return await rememberWorkspace(
+      await servicesSidecarClient.createWorkspace(name)
+    );
   });
   guarded(
     IPC_CHANNELS.WORKSPACE_PIN,
@@ -2013,30 +2029,105 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     options.open_tools();
   });
 
-  guarded(IPC_CHANNELS.VIDEO_PROJECTS, (event, ...args: unknown[]) => {
-    const projects = options.video_projects;
+  const projects = options.projects;
+  guarded(IPC_CHANNELS.PROJECTS, (event, ...args: unknown[]) => {
     const parent = admittedWindow(event.sender);
-    if (!projects || !parent)
+    if (!projects || !parent) throw new Error("Projects are unavailable.");
+    const [action, id] = args;
+    const home = (_window: BrowserWindow, href: string) =>
+      isDesktopHomePath(new URL(href).pathname);
+    if (action === "list" && args.length === 1)
+      return windowRequest(
+        event,
+        "Projects are unavailable.",
+        () => projects.list(),
+        home
+      );
+    if (
+      action !== "open-recent" ||
+      args.length !== 2 ||
+      typeof id !== "string" ||
+      !/^[a-f0-9]{64}$/.test(id)
+    )
+      throw new Error("Invalid project request.");
+    return windowRequest<DesktopProjectOpenResult>(
+      event,
+      "Projects are unavailable.",
+      async (_signal, check) => {
+        const outcome = await projects.open(parent, { recentId: id }, check);
+        if (outcome.kind === "cancelled") return outcome;
+        if (outcome.kind !== "opened")
+          return {
+            kind: "failed",
+            message: localOpenFailureMessage(outcome, "project"),
+          };
+        return {
+          kind: "opened",
+          href: DesktopProjects.href(outcome.destination),
+          requiresFullLoad: outcome.destination.kind === "film",
+        };
+      },
+      home,
+      () => ({ kind: "cancelled" })
+    );
+  });
+
+  guarded(IPC_CHANNELS.VIDEO_PROJECTS, (event, ...args: unknown[]) => {
+    const video = options.video_projects;
+    const parent = admittedWindow(event.sender);
+    if (!projects || !video || !parent)
       throw new Error("Video projects are unavailable.");
     const [action, id, frame] = args;
+    const projectUrl = (
+      outcome: LocalOpenOutcome<DesktopProjects.Destination>
+    ): LocalOpenOutcome<string> =>
+      outcome.kind === "opened"
+        ? {
+            kind: "opened",
+            destination: DesktopProjects.href(outcome.destination),
+          }
+        : outcome;
     return windowRequest<unknown>(
       event,
       "Video projects are unavailable outside the Videos tab.",
       async (signal, check) => {
-        if (action === "list" && args.length === 1)
-          return projects.listProjects(parent);
+        if (action === "list" && args.length === 1) {
+          const rows = await projects.list();
+          check();
+          return Promise.all(
+            rows
+              .filter((entry) => entry.kind === "film")
+              .map(async ({ id, name, path }) => ({
+                id,
+                name,
+                path,
+                hasCover: await video.covers.hasCover(id),
+              }))
+          );
+        }
         if ((action === "create" || action === "open") && args.length === 1)
-          return projects.selectProject(parent, action, check);
+          return projectUrl(
+            await projects.select(parent, action, check, "film")
+          );
         if (typeof id === "string" && /^[a-f0-9]{64}$/.test(id)) {
           if (args.length === 2) {
             if (action === "open-recent")
-              return projects.selectProject(parent, { recentId: id }, check);
-            if (action === "remove-recent")
-              return projects.removeRecentProject(id, check);
+              return projectUrl(
+                await projects.open(parent, { recentId: id }, check, "film")
+              );
+            if (action === "remove-recent") {
+              const rows = await projects.list();
+              check();
+              if (
+                rows.some((entry) => entry.id === id && entry.kind === "film")
+              )
+                return projects.removeRecent(id, check);
+              return { removed: false };
+            }
             if (action === "load-cover")
-              return projects.covers.load(event.sender, id, signal, check);
+              return video.covers.load(event.sender, id, signal, check);
             if (action === "cancel-cover-frame")
-              return projects.covers.cancel(event.sender, id);
+              return video.covers.cancel(event.sender, id);
           }
           if (
             action === "cover-frame" &&
@@ -2046,18 +2137,12 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
             frame >= 0 &&
             frame <= 0xffffffff
           )
-            return projects.covers.frame(
-              event.sender,
-              id,
-              frame,
-              signal,
-              check
-            );
+            return video.covers.frame(event.sender, id, frame, signal, check);
         }
         throw new Error("Invalid video project request.");
       },
       (window, href) =>
-        projects.admits(window) && isVideoProjectsPage(new URL(href)),
+        video.admits(window) && isVideoProjectsPage(new URL(href)),
       action === "load-cover" || action === "cover-frame"
         ? () => null
         : action === "create" || action === "open" || action === "open-recent"

@@ -54,7 +54,6 @@ import {
 import { welcome_message } from "@/lib/desktop/welcome-message";
 import { imagesMessageContext } from "@/lib/desktop/images-message-context";
 import { workflowMessageContext } from "@/lib/desktop/workflow-message-context";
-import { dotcanvas } from "dotcanvas";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentComposer } from "@/scaffolds/desktop/shared/agent-composer";
 import { AgentPermissionConfirmation } from "@/scaffolds/desktop/shared/agent-permission-confirmation";
@@ -557,39 +556,6 @@ function WelcomeSurface({
     io.observe(slot);
     return () => io.disconnect();
   }, []);
-
-  // Auto-detect `.canvas` decks/boards among the recents: a folder containing
-  // `.canvas.json` opens the board file window (`/desktop/file?id=`) instead of
-  // the file workbench. Probed via the bridge once per list.
-  const [canvasIds, setCanvasIds] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const ids = new Set<string>();
-      // The native reader has finite workers. Leave room for open editors
-      // while checking every remembered workspace.
-      for (let index = 0; index < workspaces.length; index += 2) {
-        if (cancelled) return;
-        await Promise.all(
-          workspaces.slice(index, index + 2).map(async (w) => {
-            try {
-              const entries = await workspacesNs.readdir(w.id);
-              if (
-                entries.some((e) => e.rel_path === dotcanvas.MANIFEST_FILENAME)
-              )
-                ids.add(w.id);
-            } catch {
-              // Unavailable folders remain available as ordinary workspace rows.
-            }
-          })
-        );
-      }
-      if (!cancelled) setCanvasIds(ids);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaces]);
 
   // Native connection choices for the first chat. Only choices that do not
   // depend on a workspace are offered here; the opened workspace selects the
@@ -1356,8 +1322,6 @@ function WelcomeSurface({
       <RecentProjectsCommand
         open={commandOpen && !hidden}
         onOpenChange={setCommandOpen}
-        workspaces={workspaces}
-        canvasIds={canvasIds}
         onOpenFolder={onOpen}
       />
     </div>

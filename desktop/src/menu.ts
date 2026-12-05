@@ -7,8 +7,7 @@ import {
   dialog,
   type BaseWindow,
 } from "electron";
-import { existsSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 import {
   open_welcome_window,
   open_settings_window,
@@ -19,8 +18,7 @@ import { ipc_sender } from "./main/ipc-sender";
 import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
 import { bundledRendererSession } from "./main/bundled-renderer";
 import { getServicesSidecarInfo } from "./main/services-sidecar-supervisor";
-import { servicesSidecarClient } from "./main/services-sidecar-client";
-import type { WorkspaceLifecycle } from "./main/workspace-lifecycle";
+import type { ProjectHistory } from "./main/project-history";
 import { focusWindowByUrl } from "./main/window-focus";
 import { openAboutWindow } from "./main/about-window";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "./bridge/contract";
@@ -33,9 +31,10 @@ import { RecentTarget } from "./main/recent-target";
 export type DesktopWindowAdmission = {
   can_open: () => boolean;
   native_file_available?: (filePath?: string) => boolean;
-  native_workspaces?: () =>
-    | Pick<WorkspaceLifecycle, "list" | "openSelected" | "reopen">
-    | undefined;
+  list_projects?: () => Promise<readonly ProjectHistory.Entry[]>;
+  open_project?: (
+    source: { path: string } | { recentId: string }
+  ) => Promise<void>;
   register: (window: BrowserWindow) => boolean;
   focus_entry: () => void;
 };
@@ -83,28 +82,13 @@ export function open_or_focus_settings(
   admission?.register(window);
 }
 
-/**
- * "Open…" menu handler. Drives the native open panel from main. The
- * picker accepts **both** a folder (opened as a workspace, or as a
- * `.canvas` deck when it contains `.canvas.json`) and a single supported
- * file (`.svg` / `.grida`, opened in its own document window). The
- * file branch is delegated to `onOpenFile` — the same handler the OS
- * file-open path uses — so document dedup + the dirty-close prompt are
- * shared, not re-implemented here.
- *
- * Each workspace gets at most one Electron BrowserWindow — opening
- * an already-open workspace refocuses the existing window rather
- * than spawning a duplicate. Dedup is by the URL's `?id=` query
- * since the renderer side encodes it there.
- */
 /** What the open panel selects. macOS can offer both in one dialog; Windows
  *  and Linux can't — Electron degrades a combined `openFile` + `openDirectory`
  *  panel to a directory selector — so there the File menu splits this into
  *  separate "Open File…" / "Open Folder…" items, each requesting one `kind`. */
 type OpenKind = "any" | "file" | "directory";
 
-async function open_picker_and_register(
-  app: App,
+async function open_picker(
   kind: OpenKind,
   onOpenFile?: (filePath: string) => void,
   admission?: DesktopWindowAdmission
@@ -116,7 +100,7 @@ async function open_picker_and_register(
   if (
     !getServicesSidecarInfo() &&
     !(kind !== "directory" && admission?.native_file_available?.()) &&
-    !(kind !== "file" && admission?.native_workspaces?.())
+    !(kind !== "file" && admission?.open_project)
   )
     return;
   const focused = BrowserWindow.getFocusedWindow() ?? undefined;
@@ -179,33 +163,7 @@ async function open_picker_and_register(
     return;
   }
 
-  const owner = admission?.native_workspaces?.();
-  if (!owner && !getServicesSidecarInfo()) return;
-  let workspace: { id: string; root: string };
-  try {
-    workspace = owner
-      ? await owner.openSelected(picked)
-      : await servicesSidecarClient.openWorkspace(picked);
-  } catch (err) {
-    console.error("[grida] open workspace failed:", err);
-    dialog.showErrorBox(
-      "Couldn't open folder",
-      localOpenFailureMessage(
-        { kind: "unavailable", name: RecentTarget.name(picked) },
-        "folder"
-      )
-    );
-    return;
-  }
-  if (admission && !admission.can_open()) {
-    admission.focus_entry();
-    return;
-  }
-  route_workspace_window(app, workspace, admission);
-  // Record the folder in Recents, matching the OS-open paths (`main.ts` adds
-  // both files and directories). The file branch above already does this via
-  // `onOpenFile`, so only the directory branch needs it here.
-  app.addRecentDocument(picked);
+  await admission?.open_project?.({ path: picked });
 }
 
 /**
@@ -274,85 +232,17 @@ export { focus_or_open_workspace_window, focus_or_open_canvas_window };
  *  complete, searchable list). */
 const MAX_RECENT_MENU_ITEMS = 12;
 
-/**
- * Route a registered workspace to its window: a root containing the bundle
- * marker (`.canvas.json`) opens the `.canvas` board window, anything else the
- * file workbench — with the shared focus-or-open dedup. The ONE main-process
- * copy of this rule, used by the Open… flow and File ▸ Open Recent. Sniffs the
- * RESOLVED root (the agent server may expand the picked path). This process has
- * no `dotcanvas` import by design — keep the marker name in sync with
- * `dotcanvas.MANIFEST_FILENAME`.
- */
-function route_workspace_window(
-  app: App,
-  workspace: { id: string; root: string },
-  admission?: DesktopWindowAdmission
-) {
-  if (admission && !admission.can_open()) {
-    admission.focus_entry();
-    return;
-  }
-  if (!admission?.native_workspaces?.() && !getServicesSidecarInfo()) return;
-  const isCanvas = existsSync(join(workspace.root, ".canvas.json"));
-  if (isCanvas) {
-    focus_or_open_canvas_window({
-      app,
-      workspace_id: workspace.id,
-      admission,
-    });
-  } else {
-    focus_or_open_workspace_window({
-      app,
-      workspace_id: workspace.id,
-      admission,
-    });
-  }
-}
-
-async function reopen_recent_workspace(
-  app: App,
-  workspace: { root: string },
-  admission?: DesktopWindowAdmission
-) {
-  if (admission && !admission.can_open()) {
-    admission.focus_entry();
-    return;
-  }
-  const owner = admission?.native_workspaces?.();
-  if (!owner && !getServicesSidecarInfo()) return;
+async function list_recent_projects(admission?: DesktopWindowAdmission) {
   try {
-    const reopened = owner
-      ? await owner.reopen(workspace.root)
-      : await servicesSidecarClient.reopenWorkspace(workspace.root);
-    route_workspace_window(app, reopened, admission);
+    const projects = await admission?.list_projects?.();
+    return projects?.slice(0, MAX_RECENT_MENU_ITEMS) ?? [];
   } catch {
-    if (admission && !admission.can_open()) return;
-    dialog.showErrorBox(
-      "Couldn't reopen project",
-      "The registered folder may have moved or changed. Select it again through Open Folder."
-    );
-  }
-}
-
-/**
- * The recent workspaces for File ▸ Open Recent — the SAME source the renderer's
- * ⌃R "Recent projects" palette uses (`workspaces.list()`), so the two stay in
- * lock-step. Empty when the sidecar isn't ready yet or nothing's been opened.
- */
-async function list_recent_workspaces(admission?: DesktopWindowAdmission) {
-  try {
-    const owner = admission?.native_workspaces?.();
-    const workspaces = owner
-      ? await owner.list()
-      : await servicesSidecarClient.listWorkspaces();
-    return workspaces.slice(0, MAX_RECENT_MENU_ITEMS);
-  } catch {
-    // Sidecar not ready / transient — an empty Open Recent (disabled placeholder).
+    // The menu can precede the project service during startup.
     return [];
   }
 }
 
-// Last-built Open Recent signature (ordered workspace ids). `rebuild_application_menu`
+// Last-built Open Recent signature (ordered project ids). `rebuild_application_menu`
 // skips re-setting the native menu when the recents are unchanged, so frequent
 // triggers (window focus) don't thrash it.
 let last_recent_signature: string | null = null;
@@ -373,7 +263,7 @@ let rebuild_task: Promise<void> | null = null;
 
 /**
  * Re-fetch recents and rebuild the whole application menu so File ▸ Open Recent
- * reflects the current workspace list. Cheap and idempotent — it no-ops when the
+ * reflects the current project list. Cheap and idempotent — it no-ops when the
  * recents are unchanged (signature match), so it's safe to call on every window
  * focus. Call once the sidecar is ready and whenever recents may have shifted.
  */
@@ -410,7 +300,7 @@ async function rebuild_application_menu_locked(
 ): Promise<void> {
   const readyAtStart = opts?.windowAdmission?.can_open() ?? true;
   let recents = readyAtStart
-    ? await list_recent_workspaces(opts?.windowAdmission)
+    ? await list_recent_projects(opts?.windowAdmission)
     : [];
   // Authentication may change during the fetch. Never install prior-account
   // workspace names or enabled commands after admission has closed.
@@ -418,14 +308,15 @@ async function rebuild_application_menu_locked(
   if (!ready) recents = [];
   const signature = [
     ready ? "ready" : "gated",
-    ...recents.map((w) => w.id),
+    ...recents.map((project) => project.id),
   ].join("\u0000");
   if (signature === last_recent_signature && Menu.getApplicationMenu()) return;
   last_recent_signature = signature;
-  const recent: MenuItemConstructorOptions[] = recents.map((w) => ({
-    label: w.name || w.root,
+  const recent: MenuItemConstructorOptions[] = recents.map((project) => ({
+    label: project.name || project.path,
     enabled: opts?.windowAdmission?.can_open() ?? true,
-    click: () => void reopen_recent_workspace(app, w, opts?.windowAdmission),
+    click: () =>
+      void opts?.windowAdmission?.open_project?.({ recentId: project.id }),
   }));
   Menu.setApplicationMenu(create_menu(app, shell, { ...opts, recent }));
 }
@@ -730,8 +621,7 @@ export default function create_menu(
                 accelerator: "CmdOrCtrl+O",
                 enabled: opts?.windowAdmission?.can_open() ?? true,
                 click: () => {
-                  void open_picker_and_register(
-                    app,
+                  void open_picker(
                     "any",
                     opts?.onOpenFile,
                     opts?.windowAdmission
@@ -745,8 +635,7 @@ export default function create_menu(
                 accelerator: "CmdOrCtrl+O",
                 enabled: opts?.windowAdmission?.can_open() ?? true,
                 click: () => {
-                  void open_picker_and_register(
-                    app,
+                  void open_picker(
                     "file",
                     opts?.onOpenFile,
                     opts?.windowAdmission
@@ -758,8 +647,7 @@ export default function create_menu(
                 accelerator: "CmdOrCtrl+Shift+O",
                 enabled: opts?.windowAdmission?.can_open() ?? true,
                 click: () => {
-                  void open_picker_and_register(
-                    app,
+                  void open_picker(
                     "directory",
                     opts?.onOpenFile,
                     opts?.windowAdmission

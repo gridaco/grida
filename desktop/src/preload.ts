@@ -47,6 +47,7 @@ import {
 import {
   DESKTOP_BRIDGE_PROTOCOL,
   IPC_CHANNELS,
+  isDesktopHomePath,
   N4_EDITOR_ARGUMENT,
   N4_EDITOR_CHAT_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
@@ -1641,6 +1642,18 @@ const bridge: DesktopBridge = {
     },
   },
 
+  projects: {
+    list: () => {
+      if (!isDesktopHomePath(location.pathname))
+        return Promise.reject(new Error("Open projects from Home."));
+      return ipcRenderer.invoke(IPC_CHANNELS.PROJECTS, "list");
+    },
+    open_recent: (id) => {
+      if (!isDesktopHomePath(location.pathname))
+        return Promise.reject(new Error("Open projects from Home."));
+      return ipcRenderer.invoke(IPC_CHANNELS.PROJECTS, "open-recent", id);
+    },
+  },
   workspaces: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST),
     publish_editor_surfaces: (snapshot) =>

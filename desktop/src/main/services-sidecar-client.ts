@@ -40,10 +40,12 @@ import {
   nativeAgentEndpointNetwork,
   type ServicesSidecarInfo,
 } from "./services-sidecar-supervisor";
-import type { ProtectedRoots } from "@grida/daemon/server";
+import type {
+  ProtectedRoots,
+  WorkspaceDirectoryIdentity,
+} from "@grida/daemon/server";
 import { NativeProviderSelection } from "./native-provider-selection";
 import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
-import { WorkspaceLifecycle } from "./workspace-lifecycle";
 import { NativeWorkspaceReads } from "./native-workspace-reads";
 import { NativeWorkspaceWrites } from "./native-workspace-writes";
 import type { WorkspaceFileWorkers } from "./workspace-file-worker";
@@ -135,21 +137,20 @@ export namespace servicesSidecarClient {
     return workspace;
   }
 
-  export const workspaces = new WorkspaceLifecycle({
-    list: listWorkspaces,
-    openSelected: (root, identity) =>
-      workspaceOpened(
+  export const workspaces = {
+    openSelected(root: string, identity?: WorkspaceDirectoryIdentity) {
+      return workspaceOpened(
         catalog
           ? catalog.openSelected(root, identity)
           : client().workspaces.open(root)
-      ),
-    reopen: (root, recoveryIdentity, expectedIdentity) =>
-      workspaceOpened(
-        catalog
-          ? catalog.reopen(root, recoveryIdentity, expectedIdentity)
-          : client().workspaces.open(root, !recoveryIdentity)
-      ),
-  });
+      );
+    },
+    reopen(root: string) {
+      return workspaceOpened(
+        catalog ? catalog.reopen(root) : client().workspaces.open(root, true)
+      );
+    },
+  };
 
   export function openWorkspace(root: string) {
     return workspaces.openSelected(root);

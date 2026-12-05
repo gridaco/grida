@@ -178,19 +178,11 @@ export class NativeWorkspaceCatalog {
     return this.run(() => this.openRoot(root, identity));
   }
 
-  reopen(
-    root: string,
-    recoveryIdentity?: WorkspaceDirectoryIdentity,
-    expectedIdentity?: WorkspaceDirectoryIdentity
-  ): Promise<Workspace> {
+  reopen(root: string): Promise<Workspace> {
     return this.run(async () => {
       const entry = await this.registry.findByRoot(root);
-      if (!entry) {
-        // Main supplies this identity only for a legacy Recent it can import.
-        if (recoveryIdentity) return this.openRoot(root, recoveryIdentity);
-        throw unavailable();
-      }
-      const bound = await this.reader.resolve(entry.id, expectedIdentity);
+      if (!entry) throw unavailable();
+      const bound = await this.reader.resolve(entry.id);
       if (!bound) throw unavailable();
       return this.openRoot(bound.workspace.root, bound.identity);
     });

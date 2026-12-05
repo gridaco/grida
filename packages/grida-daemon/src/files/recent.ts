@@ -31,22 +31,15 @@ import type { RecentEntry } from "../protocol/resources";
 import { atomicWrite } from "../storage/atomic-write";
 import type { WorkspaceDirectoryIdentity } from "../workspaces/directory-identity";
 
-type WorkspaceSelection = "folder" | "file";
+type RecentSeed = Readonly<RecentEntry> & { readonly kind?: string };
 
-type StoredRecentEntry = Readonly<RecentEntry> & {
-  /** Directory identity captured when this project was bound to a workspace. */
-  readonly workspace_identity?: string;
-  /** Whether the host selected a directory or the file it contains. */
-  readonly workspace_selection?: WorkspaceSelection;
+type StoredRecentEntry = RecentSeed & {
   readonly parent_identity?: WorkspaceDirectoryIdentity;
-  readonly target_identity?: WorkspaceDirectoryIdentity;
 };
 
 type RecentReference = Readonly<{
+  kind?: string;
   parentIdentity?: WorkspaceDirectoryIdentity;
-  targetIdentity?: WorkspaceDirectoryIdentity;
-  workspaceSelection?: WorkspaceSelection;
-  clearWorkspaceIdentity?: true;
 }>;
 
 declare const observedEntry: unique symbol;
@@ -74,6 +67,8 @@ export class RecentStore {
     private readonly options: {
       privateFile?: true;
       legacyDirectory?: string;
+      initialEntries?: () => Promise<readonly RecentSeed[]>;
+      maxEntries?: number;
     } = {}
   ) {
     this.file_path = path.join(userDataPath, FILE_NAME);
@@ -99,6 +94,9 @@ export class RecentStore {
       const legacy = await this.read(legacyFile, true).catch(() => null);
       const entries = legacy === null ? null : parseEntries(legacy);
       if (entries) await this.persist(entries);
+    } else if (this.options.initialEntries) {
+      const entries = await this.options.initialEntries();
+      await this.persist(this.trim([...entries]));
     }
     this.loaded = true;
   }
@@ -180,38 +178,28 @@ export class RecentStore {
    * timestamp. Preserves the `pinned` flag if the entry already
    * existed. Trims to `MAX_ENTRIES`, evicting un-pinned entries
    * first (pinned items are guaranteed to survive). A supplied reference
-   * replaces both filesystem identities. An omitted reference keeps them.
+   * replaces the observed parent. An omitted reference keeps it.
    */
-  async touch(
-    filePath: string,
-    workspaceIdentity?: string,
-    reference?: RecentReference
-  ): Promise<void> {
-    await this.touchEntry(filePath, workspaceIdentity, reference);
+  async touch(filePath: string, reference?: RecentReference): Promise<void> {
+    await this.touchEntry(filePath, reference);
   }
 
   /** Updates recency only if the observed entry is still current. */
   touchObserved(
     observation: RecentObservation,
-    workspaceIdentity?: string,
     reference?: RecentReference
   ): Promise<boolean> {
-    return this.touchEntry(
-      observation.path,
-      workspaceIdentity,
-      reference,
-      observation
-    );
+    return this.touchEntry(observation.path, reference, observation);
   }
 
   private async touchEntry(
     filePath: string,
-    workspaceIdentity?: string,
     reference?: RecentReference,
     observation?: RecentObservation
   ): Promise<boolean> {
-    const metadata = captureReference(reference);
-    const clearWorkspaceIdentity = reference?.clearWorkspaceIdentity === true;
+    const parent = parseIdentity(reference?.parentIdentity);
+    if (reference?.parentIdentity !== undefined && !parent)
+      throw new Error("recent_reference_identity_invalid");
     return this.serialize(async () => {
       const previous = this.entries.find((entry) => entry.path === filePath);
       if (
@@ -219,27 +207,16 @@ export class RecentStore {
         (!previous || this.observations.get(observation) !== previous)
       )
         return false;
-      const workspace_identity =
-        workspaceIdentity ??
-        (clearWorkspaceIdentity ? undefined : previous?.workspace_identity);
-      const workspace_selection =
-        metadata.workspace_selection ?? previous?.workspace_selection;
-      const parent_identity = reference
-        ? metadata.parent_identity
-        : previous?.parent_identity;
-      const target_identity = reference
-        ? metadata.target_identity
-        : previous?.target_identity;
+      const kind = reference?.kind ?? previous?.kind;
+      const parent_identity = reference ? parent : previous?.parent_identity;
       await this.persist(
         this.trim([
           {
             path: filePath,
             pinned: previous?.pinned ?? false,
             opened_at: Date.now(),
-            ...(workspace_identity !== undefined && { workspace_identity }),
-            ...(workspace_selection && { workspace_selection }),
+            ...(kind && { kind }),
             ...(parent_identity && { parent_identity }),
-            ...(target_identity && { target_identity }),
           },
           ...this.entries.filter((entry) => entry.path !== filePath),
         ])
@@ -277,56 +254,17 @@ export class RecentStore {
     });
   }
 
-  /** Moves an unchanged alias to its resolved path in one committed mutation. */
-  async relocateObserved(
-    observation: RecentObservation,
-    targetPath: string,
-    workspaceIdentity?: string,
-    reference?: RecentReference
-  ): Promise<boolean> {
-    const metadata = captureReference(reference);
-    return this.serialize(async () => {
-      const source = this.observations.get(observation);
-      if (
-        !source ||
-        source.path === targetPath ||
-        !this.entries.includes(source)
-      )
-        return false;
-
-      const next = this.entries.filter((entry) => entry !== source);
-      const destination = next.findIndex((entry) => entry.path === targetPath);
-      if (destination === -1) {
-        const workspace_selection =
-          metadata.workspace_selection ?? source.workspace_selection;
-        next.unshift({
-          path: targetPath,
-          pinned: source.pinned,
-          opened_at: Date.now(),
-          ...(workspaceIdentity !== undefined && {
-            workspace_identity: workspaceIdentity,
-          }),
-          ...metadata,
-          ...(workspace_selection && { workspace_selection }),
-        });
-      } else if (source.pinned && !next[destination]!.pinned) {
-        next[destination] = { ...next[destination]!, pinned: true };
-      }
-      await this.persist(next);
-      return true;
-    });
-  }
-
   /**
    * Cap to `MAX_ENTRIES`. Eviction policy: keep all pinned entries;
    * among un-pinned, keep the most-recently-opened. (Array is
    * already most-recent-first thanks to `touch` semantics.)
    */
   private trim(entries: StoredRecentEntry[]): StoredRecentEntry[] {
-    if (entries.length <= MAX_ENTRIES) return entries;
+    const maxEntries = this.options.maxEntries ?? MAX_ENTRIES;
+    if (entries.length <= maxEntries) return entries;
     const pinned = entries.filter((entry) => entry.pinned);
     const unpinned = entries.filter((entry) => !entry.pinned);
-    const room = Math.max(0, MAX_ENTRIES - pinned.length);
+    const room = Math.max(0, maxEntries - pinned.length);
     const keptUnpinned = unpinned.slice(0, room);
     // Re-order: stable insertion order is "MRU within each group",
     // but visually we want one mixed list. We restore the original
@@ -348,73 +286,28 @@ function parseEntries(raw: string): StoredRecentEntry[] | null {
   return null;
 }
 
-function captureReference(
-  reference: RecentReference | undefined
-): Pick<
-  StoredRecentEntry,
-  "parent_identity" | "target_identity" | "workspace_selection"
-> {
-  const parent_identity = parseIdentity(reference?.parentIdentity);
-  const target_identity = parseIdentity(reference?.targetIdentity);
-  const workspace_selection = reference?.workspaceSelection;
-  if (
-    (reference?.parentIdentity !== undefined && !parent_identity) ||
-    (reference?.targetIdentity !== undefined && !target_identity)
-  )
-    throw new Error("recent_reference_identity_invalid");
-  if (
-    workspace_selection !== undefined &&
-    !isWorkspaceSelection(workspace_selection)
-  )
-    throw new Error("recent_workspace_selection_invalid");
-  return {
-    ...(parent_identity && { parent_identity }),
-    ...(target_identity && { target_identity }),
-    ...(workspace_selection && { workspace_selection }),
-  };
-}
-
 function parseStoredEntry(value: unknown): StoredRecentEntry | null {
   if (!value || typeof value !== "object") return null;
-  const {
-    path,
-    pinned,
-    opened_at,
-    workspace_identity,
-    workspace_selection,
-    parent_identity,
-    target_identity,
-  } = value as Record<string, unknown>;
+  const { path, pinned, opened_at, kind, parent_identity } = value as Record<
+    string,
+    unknown
+  >;
   if (
     typeof path !== "string" ||
     typeof pinned !== "boolean" ||
     typeof opened_at !== "number" ||
-    (workspace_identity !== undefined &&
-      typeof workspace_identity !== "string") ||
-    (workspace_selection !== undefined &&
-      !isWorkspaceSelection(workspace_selection))
+    !Number.isFinite(opened_at)
   )
     return null;
   const parent = parseIdentity(parent_identity);
-  const target = parseIdentity(target_identity);
-  if (
-    (parent_identity !== undefined && !parent) ||
-    (target_identity !== undefined && !target)
-  )
-    return null;
+  if (parent_identity !== undefined && !parent) return null;
   return {
     path,
     pinned,
     opened_at,
-    ...(workspace_identity !== undefined && { workspace_identity }),
-    ...(workspace_selection && { workspace_selection }),
+    ...(typeof kind === "string" && { kind }),
     ...(parent && { parent_identity: parent }),
-    ...(target && { target_identity: target }),
   };
-}
-
-function isWorkspaceSelection(value: unknown): value is WorkspaceSelection {
-  return value === "folder" || value === "file";
 }
 
 function parseIdentity(value: unknown): WorkspaceDirectoryIdentity | undefined {

@@ -1,6 +1,9 @@
 // GRIDA-SEC-004 / GRIDA-SEC-005 — native role-scoped IPC capability policy.
-import { IPC_CHANNELS, type IpcChannel } from "../bridge/contract";
-import { isDesktopHomePath } from "../bridge/video-comment";
+import {
+  IPC_CHANNELS,
+  isDesktopHomePath,
+  type IpcChannel,
+} from "../bridge/contract";
 
 export type DesktopIpcRole = "sign-in" | "onboarding" | "main";
 
@@ -105,7 +108,10 @@ export namespace ipc_admission {
         }
         if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
           return pathname === "/desktop/welcome";
-        if (channel === IPC_CHANNELS.VIDEO_PROJECTS)
+        if (
+          channel === IPC_CHANNELS.PROJECTS ||
+          channel === IPC_CHANNELS.VIDEO_PROJECTS
+        )
           return isDesktopHomePath(pathname);
         if (
           channel === IPC_CHANNELS.VOICE_TRANSCRIBE ||

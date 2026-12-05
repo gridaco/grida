@@ -1,5 +1,6 @@
 import type { Workspace } from "@grida/desktop-bridge";
 import type { LocalOpenOutcome } from "./local-open";
+import { isDesktopHomePath } from "./contract";
 
 export const VIDEO_PROJECT_READY = "grida:n4:project-ready";
 export const VIDEO_EDITOR_FOCUS = "grida:n4:editor-focus";
@@ -8,10 +9,6 @@ export const VIDEO_HOST_STATE = "grida:n4:host-state";
 export const VIDEO_WORKSPACE_PARAM = "video";
 export const VIDEO_PROJECT_PARAM = "project";
 export const VIDEO_PROJECTS_PATH = "/desktop/welcome?preset=video";
-
-export function isDesktopHomePath(pathname: string): boolean {
-  return pathname === "/desktop/welcome" || pathname === "/desktop";
-}
 
 export function isVideoProjectsPage(url: URL): boolean {
   return (

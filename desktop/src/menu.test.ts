@@ -5,7 +5,6 @@ import type {
   MenuItemConstructorOptions,
   Shell,
 } from "electron";
-import type { Workspace } from "@grida/daemon";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -48,11 +47,6 @@ const fixture = vi.hoisted(() => {
     Window,
     appSession,
     template: [] as MenuItemConstructorOptions[],
-    open: vi.fn<(options: { workspace_id: string }) => object>(() => ({})),
-    deck: vi.fn<(options: { workspace_id: string }) => object>(() => ({})),
-    openWorkspace: vi.fn<(root: string) => Promise<Workspace>>(),
-    reopen: vi.fn<(root: string) => Promise<Workspace>>(),
-    list: vi.fn<() => Promise<Workspace[]>>(),
     error: vi.fn<(title: string, message: string) => void>(),
     picker: vi.fn<() => Promise<{ canceled: boolean; filePaths: string[] }>>(),
     sidecarReady: true,
@@ -75,8 +69,6 @@ vi.mock("electron", () => ({
   dialog: { showErrorBox: fixture.error, showOpenDialog: fixture.picker },
 }));
 vi.mock("./window", () => ({
-  open_workspace_window: fixture.open,
-  open_canvas_window: fixture.deck,
   open_settings_window: fixture.settings,
 }));
 vi.mock("./main/bundled-renderer", () => ({
@@ -85,13 +77,6 @@ vi.mock("./main/bundled-renderer", () => ({
 vi.mock("./main/about-window", () => ({ openAboutWindow: fixture.about }));
 vi.mock("./main/services-sidecar-supervisor", () => ({
   getServicesSidecarInfo: () => (fixture.sidecarReady ? {} : null),
-}));
-vi.mock("./main/services-sidecar-client", () => ({
-  servicesSidecarClient: {
-    listWorkspaces: fixture.list,
-    openWorkspace: fixture.openWorkspace,
-    reopenWorkspace: fixture.reopen,
-  },
 }));
 vi.mock("./main/window-focus", () => ({
   focusWindowByUrl: fixture.focusSettings,
@@ -104,7 +89,6 @@ beforeEach(() => {
   fixture.template = [];
   fixture.Window.focused = null;
   fixture.Window.windows = [];
-  fixture.list.mockResolvedValue([]);
   fixture.sidecarReady = true;
   fixture.focusSettings.mockReturnValue(false);
 });
@@ -208,53 +192,6 @@ it("withholds Settings until entry admission and retained services are available
   expect(admission.register).not.toHaveBeenCalled();
 });
 
-it("waits for a recent root to reopen and refuses a replaced root", async () => {
-  const workspace = {
-    id: "exact",
-    root: "/fixture/recent-workspace",
-    name: "Recent fixture",
-  } as Workspace;
-  fixture.list.mockResolvedValue([workspace]);
-  const admission = {
-    can_open: () => true,
-    register: () => true,
-    focus_entry: () => {},
-  };
-  await rebuild_application_menu(
-    { name: "Grida fixture" } as App,
-    {} as Shell,
-    { windowAdmission: admission }
-  );
-  const file = fixture.template.find((item) => item.label === "File")!;
-  const recent = (file.submenu as MenuItemConstructorOptions[]).find(
-    (item) => item.label === "Open Recent"
-  )!;
-  const entry = (recent.submenu as MenuItemConstructorOptions[])[0];
-  const pending = Promise.withResolvers<Workspace>();
-  fixture.reopen.mockReturnValueOnce(pending.promise);
-  entry.click!({} as MenuItem, undefined, {} as Electron.KeyboardEvent);
-  await vi.waitFor(() =>
-    expect(fixture.reopen).toHaveBeenCalledWith(workspace.root)
-  );
-  expect(fixture.open).not.toHaveBeenCalled();
-  pending.resolve(workspace);
-  await vi.waitFor(() =>
-    expect(fixture.open).toHaveBeenCalledWith(
-      expect.objectContaining({ workspace_id: workspace.id })
-    )
-  );
-
-  fixture.reopen.mockRejectedValueOnce(new Error("workspace_not_registered"));
-  entry.click!({} as MenuItem, undefined, {} as Electron.KeyboardEvent);
-  await vi.waitFor(() =>
-    expect(fixture.error).toHaveBeenCalledWith(
-      "Couldn't reopen project",
-      expect.stringContaining("Open Folder")
-    )
-  );
-  expect(fixture.open).toHaveBeenCalledTimes(1);
-});
-
 it("opens a native SVG during a sidecar restart and declines unowned files", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "grida-menu-svg-"));
   const svg = path.join(root, "drawing.svg");
@@ -299,7 +236,6 @@ it("opens a native SVG during a sidecar restart and declines unowned files", asy
     await Promise.resolve();
     expect(fixture.picker).toHaveBeenCalledTimes(3);
     expect(onOpenFile).toHaveBeenCalledTimes(1);
-    expect(fixture.openWorkspace).not.toHaveBeenCalled();
 
     const pending = Promise.withResolvers<{
       canceled: boolean;
@@ -325,58 +261,51 @@ it("opens a native SVG during a sidecar restart and declines unowned files", asy
   }
 });
 
-it("opens and reopens an admitted native deck while compatibility is unavailable", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "grida-menu-deck-"));
-  const bundle = path.join(root, "Launch.canvas");
-  const workspace = {
-    id: "native-deck",
-    root: bundle,
-    name: "Launch",
-  } as Workspace;
+it("delegates native folder selection and Recent to the project opener", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "grida-menu-project-"));
+  const open = vi
+    .fn<(source: { path: string } | { recentId: string }) => Promise<void>>()
+    .mockResolvedValue();
   fixture.sidecarReady = false;
-  const owner = {
-    list: vi.fn<() => Promise<Workspace[]>>().mockResolvedValue([workspace]),
-    openSelected: vi
-      .fn<(root: string) => Promise<Workspace>>()
-      .mockResolvedValue(workspace),
-    reopen: vi
-      .fn<(root: string) => Promise<Workspace>>()
-      .mockResolvedValue(workspace),
-  };
   try {
-    await fs.mkdir(bundle);
-    await fs.writeFile(path.join(bundle, ".canvas.json"), "{}");
-    const app = {
-      name: "Grida fixture",
-      addRecentDocument: vi.fn<(filename: string) => void>(),
-    } as unknown as App;
-    await rebuild_application_menu(app, {} as Shell, {
-      windowAdmission: {
-        can_open: () => true,
-        register: () => true,
-        focus_entry: () => {},
-        native_workspaces: () => owner,
-      },
-    });
-    expect(owner.list).toHaveBeenCalledOnce();
+    await rebuild_application_menu(
+      { name: "Grida fixture" } as App,
+      {} as Shell,
+      {
+        windowAdmission: {
+          can_open: () => true,
+          register: () => true,
+          focus_entry: () => {},
+          list_projects: async () => [
+            {
+              id: "project-id",
+              path: root,
+              name: "Recent project",
+              kind: "workspace",
+              pinned: false,
+              opened_at: 0,
+            },
+          ],
+          open_project: open,
+        },
+      }
+    );
     fixture.picker.mockResolvedValueOnce({
       canceled: false,
-      filePaths: [bundle],
+      filePaths: [root],
     });
     click(
       fileMenuItem(process.platform === "darwin" ? "Open…" : "Open Folder…")
     );
-    await vi.waitFor(() => expect(fixture.deck).toHaveBeenCalledTimes(1));
-    expect(owner.openSelected).toHaveBeenCalledExactlyOnceWith(bundle);
-    expect(app.addRecentDocument).toHaveBeenCalledExactlyOnceWith(bundle);
-    click(
-      (fileMenuItem("Open Recent").submenu as MenuItemConstructorOptions[])[0]
+    await vi.waitFor(() =>
+      expect(open).toHaveBeenCalledExactlyOnceWith({ path: root })
     );
-    await vi.waitFor(() => expect(fixture.deck).toHaveBeenCalledTimes(2));
-    expect(owner.reopen).toHaveBeenCalledExactlyOnceWith(bundle);
-    expect(fixture.list).not.toHaveBeenCalled();
-    expect(fixture.openWorkspace).not.toHaveBeenCalled();
-    expect(fixture.reopen).not.toHaveBeenCalled();
+    const recent = (
+      fileMenuItem("Open Recent").submenu as MenuItemConstructorOptions[]
+    )[0];
+    expect(recent.label).toBe("Recent project");
+    click(recent);
+    expect(open).toHaveBeenLastCalledWith({ recentId: "project-id" });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

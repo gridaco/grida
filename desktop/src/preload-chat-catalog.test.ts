@@ -47,7 +47,7 @@ it("forwards Film recent outcomes and limits removal to the Videos route", async
       ([name]) => name === "gridaVideoProjects"
     )?.[1] as unknown as VideoProjectsBridge;
     const id = "a".repeat(64);
-    const missing = { kind: "missing", name: "Film", recentRemoved: true };
+    const missing = { kind: "missing", name: "Film" };
     ipc.invoke
       .mockResolvedValueOnce(missing)
       .mockResolvedValueOnce({ removed: true });
