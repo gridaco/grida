@@ -264,6 +264,7 @@ function VideoChat({
         allowChatWindow
         persistenceScope={persistenceScope}
         showMainChat={showMainChat}
+        autofocus={false}
         firstRequestGuidance={firstRequestGuidance}
         sideChatPlacement={sideChat}
         subagentPlacement={inlineSubagentPlacement}

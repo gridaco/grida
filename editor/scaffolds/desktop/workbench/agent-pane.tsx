@@ -45,6 +45,8 @@ export type AgentPaneProps = {
   nativeOnly?: boolean;
   /** Whether to mount the primary chat presentation owned by this pane. */
   showMainChat?: boolean;
+  /** Focus the primary composer's editor on mount and draft restore. */
+  autofocus?: boolean;
   /** The workspace Processes panel uses the chat's live process controls. */
   showBackgroundProcesses?: boolean;
   /** Connects an optional host-owned input source to this pane's chat. */
@@ -73,6 +75,7 @@ export function AgentPane({
   windowDraft,
   nativeOnly,
   showMainChat,
+  autofocus,
   showBackgroundProcesses,
   bindCapturedInput,
   surfaceHost,
@@ -148,6 +151,7 @@ export function AgentPane({
             firstRequestGuidance={firstRequestGuidance}
             allowChatWindow={allowChatWindow}
             showMainChat={showMainChat}
+            autofocus={autofocus}
             showBackgroundProcesses={showBackgroundProcesses}
             bindCapturedInput={bindCapturedInput}
             onProjectOnly={onProjectOnly}

@@ -141,6 +141,7 @@ export type NativeSubagentPlacement =
 type NativeChatPresentation = {
   subagentPlacement?: NativeSubagentPlacement;
   showMainChat?: boolean;
+  autofocus?: boolean;
   showBackgroundProcesses?: boolean;
   firstRequestGuidance?: string;
   bindCapturedInput?: (controller: NativeChatController) => () => void;
@@ -179,6 +180,7 @@ export function NativeAgentPaneGate({
   firstRequestGuidance,
   allowChatWindow,
   showMainChat = true,
+  autofocus,
   showBackgroundProcesses = false,
   bindCapturedInput,
   onProjectOnly,
@@ -392,6 +394,7 @@ export function NativeAgentPaneGate({
       firstRequestGuidance={firstRequestGuidance}
       allowChatWindow={allowChatWindow}
       showMainChat={showMainChat}
+      autofocus={autofocus}
       attachmentDemand={demand}
       bindCapturedInput={bindCapturedInput}
       onProcessesChange={onProcessesChange}
