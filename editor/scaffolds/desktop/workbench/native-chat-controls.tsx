@@ -296,7 +296,6 @@ export function NativeChatHeader({
   onChatSelected,
   onOpenWindow,
   onOpenDraftWindow,
-  lockChatList = false,
 }: {
   controller: NativeChatController;
   state: NativeChatView;
@@ -305,7 +304,6 @@ export function NativeChatHeader({
   onChatSelected?: () => void;
   onOpenWindow?: (attachmentId: string) => Promise<void>;
   onOpenDraftWindow?: () => Promise<void>;
-  lockChatList?: boolean;
 }) {
   const [presentation, setPresentation] = useState<
     "closed" | "preview" | "open" | "swipe"
@@ -387,7 +385,7 @@ export function NativeChatHeader({
       const spacer = surface?.querySelector<HTMLElement>(
         `:scope > .${layout.chatListSwipeSpacer}`
       );
-      if (!surface || !spacer || disabled || lockChatList) return;
+      if (!surface || !spacer || disabled) return;
       return bindChatListOpening(
         surface,
         spacer,
@@ -403,7 +401,7 @@ export function NativeChatHeader({
         }
       );
     },
-    [closeChatList, disabled, lockChatList, openChatList]
+    [closeChatList, disabled, openChatList]
   );
 
   const bindChatList = useCallback(
@@ -529,24 +527,22 @@ export function NativeChatHeader({
         modal={false}
         open={open}
         onOpenChange={(next) => {
-          if (next && !lockChatList) openChatList("open");
+          if (next) openChatList("open");
           else closeChatList();
         }}
       >
-        {!lockChatList && (
-          <DialogTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              disabled={disabled}
-              aria-label="Open chat list"
-              title="Open chat list"
-            >
-              <ListIcon className="size-3.5" />
-            </Button>
-          </DialogTrigger>
-        )}
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={disabled}
+            aria-label="Open chat list"
+            title="Open chat list"
+          >
+            <ListIcon className="size-3.5" />
+          </Button>
+        </DialogTrigger>
         <DialogPrimitive.Content
           aria-describedby={undefined}
           inert={!open}

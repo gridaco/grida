@@ -87,6 +87,7 @@ import { NativeComposerPrediction } from "./native-composer-prediction";
 import { NativeSubagentController } from "./native-subagent-controller";
 import { NativeBackgroundProcessController } from "./native-background-process-controller";
 import { NativeChatOutgoing } from "./native-chat-outgoing";
+import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
 import { AttachmentBatch } from "./attachment-batch";
 import { SkillMentions } from "./skill-mentions";
 
@@ -852,7 +853,7 @@ export class NativeChatController {
 
   constructor(
     private readonly bridge: DesktopNativeChat,
-    private readonly memory?: Pick<Storage, "getItem" | "setItem">,
+    private readonly memory?: NativeChatDraftHandoff.Storage,
     private readonly memoryKey?: string,
     private readonly editorSurfaces?: NativeChatEditorSurfaces,
     private readonly libraryPicker = false,
@@ -966,7 +967,10 @@ export class NativeChatController {
       void binding.store
         .matchesWindowCheckpoint(binding.key, draft.checkpoint)
         .then((matches) => {
-          if (active) result(matches && this.owns(scope));
+          if (!active) return;
+          const restored = matches && this.owns(scope);
+          if (restored) this.windowDraft?.handoff.start();
+          result(restored);
         })
         .catch(() => {
           if (active) result(false);
@@ -1008,45 +1012,94 @@ export class NativeChatController {
     return revision;
   }
 
-  /** Restore the selection that the popup committed before closing. */
-  resumeWindowDraft(originDraftId: string): void {
-    const { selected, draftId, sessions, promotedWindowDraft } = this.restore();
-    const drafts = this.drafts;
-    const target = selected ?? (draftId ? `draft/${draftId}` : "new");
-    drafts?.store.forgetWindowDraft(`${drafts.workspace}:${target}`);
-    this.recents = sessions;
-    this.restoredDraftId = draftId;
-    if (selected && promotedWindowDraft === originDraftId)
-      this.editorSurfaces?.promoteWorkbench?.(originDraftId, selected);
-    void this.bind(selected, { reattach: true, preferredDraftId: draftId });
+  /** Restore this handoff, including a promotion interrupted by window loss. */
+  async resumeWindowDraft(originDraftId: string): Promise<void> {
+    const { drafts, memory } = this;
+    if (!drafts || !memory) return;
+    const handoff = new NativeChatDraftHandoff(
+      originDraftId,
+      drafts.workspace,
+      memory,
+      this.moveDraft
+    );
+    if (!handoff.exists) return;
+    const sessionId = handoff.sessionId;
+    drafts.store.forgetWindowDraft(handoff.key);
+    if (sessionId)
+      drafts.store.forgetWindowDraft(handoff.sessionKey(sessionId));
+    await handoff.finishPromotion();
+    this.returnedComposer =
+      handoff.target.kind === "fresh"
+        ? undefined
+        : {
+            key: sessionId ? handoff.sessionKey(sessionId) : handoff.key,
+            bindingRevision: Symbol(),
+          };
+    this.recents = this.restore().sessions;
+    this.restoredDraftId = undefined;
+    if (sessionId)
+      this.editorSurfaces?.promoteWorkbench?.(originDraftId, sessionId);
+    let missing = false;
+    await this.bind(sessionId ?? null, {
+      reattach: handoff.target.kind !== "fresh",
+      preferredDraftId:
+        handoff.target.kind === "draft" ? originDraftId : undefined,
+      onMissing: () => {
+        missing = true;
+      },
+    });
+    if (missing && sessionId) handoff.forgetSession(sessionId);
+    const saved = this.restore();
+    const target = handoff.target;
+    const restored =
+      target.kind === "chat"
+        ? saved.selected === target.sessionId
+        : saved.selected === null &&
+          !!saved.draftId &&
+          (target.kind === "draft"
+            ? saved.draftId === originDraftId
+            : saved.draftId !== originDraftId);
+    if (restored) handoff.consume();
   }
 
-  /** Commit only the selected chat, keeping the origin's other recent chats. */
-  saveWindowDraftReturn(selectionKey: string, originDraftId: string): void {
-    const key = `grida.nativeChat.${selectionKey}`;
-    const { selected } = this.view;
-    if (!this.memory || (!selected && !this.windowDraftId))
+  /** Return the draft this window opened, even while browsing another chat. */
+  async saveWindowDraftReturn(
+    readDocument: () => unknown | null
+  ): Promise<void> {
+    const handoff = this.windowDraft?.handoff;
+    const drafts = this.drafts;
+    if (!handoff || !drafts)
       throw new Error("Couldn't restore this chat in the main window.");
-    const previous = NativeChatController.readMemory(this.memory, key);
-    this.memory.setItem(
-      key,
-      JSON.stringify({
-        selected,
-        draftId: this.windowDraftId,
-        promotedWindowDraft:
-          this.scope?.promotedDraftFrom ===
-          `${selectionKey}:draft/${originDraftId}`
-            ? originDraftId
-            : undefined,
-        sessions: selected
-          ? [
-              selected,
-              ...previous.sessions.filter((id) => id !== selected),
-            ].slice(0, RECENTS_LIMIT)
-          : previous.sessions,
-        profileId: previous.profileId,
-      })
-    );
+    if (handoff.busy)
+      throw new Error(
+        "Finish the current draft operation before moving this chat."
+      );
+    if (handoff.target.kind === "fresh") {
+      handoff.commitReturn();
+      return;
+    }
+    await handoff.finishPromotion();
+    const selected = handoff.sessionId ?? null;
+    const draftKey = selected ? handoff.sessionKey(selected) : handoff.key;
+    if (this.composerDraft()?.key === draftKey) {
+      await this.checkpointWindowDraft(readDocument);
+    } else {
+      try {
+        await drafts.store.checkpointWindow(
+          draftKey,
+          drafts.store.read(draftKey)
+        );
+      } catch (error) {
+        // Bring a blocked draft back into view so the person can resolve it.
+        void this.bind(selected, {
+          reattach: true,
+          preferredDraftId: selected ? undefined : handoff.id,
+        });
+        throw error;
+      }
+    }
+
+    handoff.commitReturn();
   }
 
   get supportsPermissionModeRead(): boolean {
@@ -1073,7 +1126,9 @@ export class NativeChatController {
   }
 
   private drafts?: { store: ComposerDrafts; workspace: string };
+  private windowDraft?: { handoff: NativeChatDraftHandoff; applied: boolean };
   private startupComposer?: Scope["startupComposer"];
+  private returnedComposer?: { key: string; bindingRevision: symbol };
 
   /**
    * Keep Plan, Goal and an attachment with each chat's unsent draft. The
@@ -1084,12 +1139,29 @@ export class NativeChatController {
     workspace: string,
     opening?: {
       sessionId: string | null;
-      draftId?: string;
       home?: NativeChatInitialComposer;
+      windowDraft?: {
+        id: string;
+        applied: boolean;
+        workspace: string;
+      };
     }
   ): void {
     this.drafts = { store, workspace };
+    if (opening?.windowDraft && this.memory) {
+      const draft = opening.windowDraft;
+      this.windowDraft = {
+        applied: draft.applied,
+        handoff: new NativeChatDraftHandoff(
+          draft.id,
+          draft.workspace,
+          this.memory,
+          this.moveDraft
+        ),
+      };
+    }
     if (opening && this.remembersSelection) {
+      const initialDraft = this.initialWindowDraftId;
       const saved = this.restore();
       const remembered =
         saved.selected ?? (saved.draftId && `draft/${saved.draftId}`);
@@ -1098,22 +1170,40 @@ export class NativeChatController {
         : "new";
       const target =
         opening.sessionId ??
-        (opening.draftId ? `draft/${opening.draftId}` : undefined) ??
+        this.recoveredWindowSession(saved) ??
+        (initialDraft ? `draft/${initialDraft}` : undefined) ??
         (opening.home ? newChat : (remembered ?? "new"));
-      const key = `${workspace}:${target}`;
+      const key = this.draftKeyFor(target)!;
       this.startupComposer = { key, original: store.read(key) };
     }
   }
 
+  private get initialWindowDraftId(): string | undefined {
+    return this.windowDraft?.applied === false
+      ? this.windowDraft.handoff.id
+      : undefined;
+  }
+
+  private recoveredWindowSession(saved: {
+    selected: string | null;
+    draftId?: string;
+  }): string | undefined {
+    const window = this.windowDraft;
+    if (
+      window?.applied &&
+      !saved.selected &&
+      (!saved.draftId || saved.draftId === window.handoff.id)
+    )
+      return window.handoff.sessionId;
+  }
+
   /** Where the composer keeps the selected chat's unsent draft. */
   composerDraft():
-    | { key: string; store: ComposerDrafts; promotedFrom?: string }
+    | (ComposerDraftBinding.Target & { store: ComposerDrafts })
     | undefined {
-    const key =
-      this.startupComposer?.key ??
-      this.scope?.startupComposer?.key ??
-      this.draftKey();
+    const key = this.composerKey();
     if (!key || !this.drafts) return undefined;
+    if (this.blocksHandoffComposer(key)) return undefined;
     if (
       !this.scope?.draftRestored &&
       this.drafts.store.isRecoveringRotation(key)
@@ -1123,16 +1213,41 @@ export class NativeChatController {
       key,
       store: this.drafts.store,
       promotedFrom: this.scope?.promotedDraftFrom,
+      bindingRevision:
+        this.returnedComposer?.key === key
+          ? this.returnedComposer.bindingRevision
+          : undefined,
     };
+  }
+
+  get composerHandoffBlocked(): boolean {
+    const key = this.composerKey();
+    return key !== null && this.blocksHandoffComposer(key);
+  }
+
+  private composerKey(): string | null {
+    return (
+      this.startupComposer?.key ??
+      this.scope?.startupComposer?.key ??
+      this.draftKey()
+    );
+  }
+
+  private blocksHandoffComposer(key: string): boolean {
+    const scope = this.scope;
+    // The live source stays editable until its active move commits.
+    if (scope?.promotingDraft && scope.opening) return false;
+    return (
+      this.windowDraft?.handoff.blocksComposer(key, scope?.requested ?? null) ??
+      false
+    );
   }
 
   /** The draft key the composer uses for the selected chat. */
   draftKey(): string | null {
     return this.scope
       ? this.scopeDraftKey(this.scope)
-      : this.drafts
-        ? `${this.drafts.workspace}:${this.view.selected ?? "new"}`
-        : null;
+      : this.draftKeyFor(this.view.selected ?? "new");
   }
 
   /** The draft key of a chat's scope, whichever chat is selected now. */
@@ -1143,9 +1258,14 @@ export class NativeChatController {
       scope.selection && "draftId" in scope.selection.target
         ? scope.selection.target.draftId
         : undefined;
-    return this.drafts
-      ? `${this.drafts.workspace}:${session ?? (draftId ? `draft/${draftId}` : "new")}`
-      : null;
+    return this.draftKeyFor(session ?? (draftId ? `draft/${draftId}` : "new"));
+  }
+
+  private draftKeyFor(target: string): string | null {
+    const draft = this.windowDraft?.handoff;
+    if (draft && target === `draft/${draft.id}`) return draft.key;
+    if (draft && target === draft.sessionId) return draft.sessionKey(target);
+    return this.drafts ? `${this.drafts.workspace}:${target}` : null;
   }
 
   private saveDraftModes(key = this.draftKey()): void {
@@ -1243,13 +1363,18 @@ export class NativeChatController {
     scope: Scope,
     attachmentReady?: Promise<unknown>
   ): Promise<void> {
-    const drafts = this.drafts,
-      key = this.draftKey();
-    if (!drafts || !key || !this.owns(scope) || scope.startsWithMessage) return;
+    const drafts = this.drafts;
+    if (!drafts || !this.owns(scope) || scope.startsWithMessage) return;
+    const handoff = this.windowDraft?.handoff;
+    if (handoff && scope.requested !== null)
+      await handoff.prepareSession(scope.requested);
+    const key = this.scopeDraftKey(scope);
+    if (!key || !this.owns(scope)) return;
     if (
       !scope.requested &&
       scope.selection &&
-      "draftId" in scope.selection.target
+      "draftId" in scope.selection.target &&
+      key !== handoff?.key
     )
       await drafts.store.initializeDraft(`${drafts.workspace}:new`, key);
     if (!this.owns(scope)) return;
@@ -1619,16 +1744,16 @@ export class NativeChatController {
   connect(
     initial: string | null,
     profileId?: string | null,
-    recovered?: NativeChatProfileSelection,
-    initialDraftId?: string
+    recovered?: NativeChatProfileSelection
   ): void {
     if (this.fixed) {
       this.binding ??= this.bind(null).then(() => undefined);
       return;
     }
+    const initialDraftId = this.initialWindowDraftId;
     const saved = this.beginConnection();
     const { kind, sessionId: target } = this.startupOpening(
-      initial,
+      initial ?? this.recoveredWindowSession(saved) ?? null,
       saved.selected,
       !!initialDraftId
     );
@@ -3007,12 +3132,14 @@ export class NativeChatController {
       origin,
       skipWorkbenchGuard = false,
       preferredDraftId,
+      onMissing,
     }: {
       reattach?: boolean;
       prepared?: { profileId: string | null };
       manualApproval?: true;
       skipWorkbenchGuard?: boolean;
       preferredDraftId?: string;
+      onMissing?(): void;
     } & WorkbenchStart = {}
   ): Promise<Scope | undefined> {
     const remembered = sessionId !== null && origin === "remembered";
@@ -3125,6 +3252,12 @@ export class NativeChatController {
       () => true,
       (error: unknown) => {
         if (this.owns(scope)) {
+          if (onMissing && missingChat(error)) {
+            onMissing();
+            return Promise.resolve(this.forgetDeletedChat(scope)).then(
+              () => false
+            );
+          }
           if (remembered && missingChat(error)) this.forgetDeletedChat(scope);
           else
             this.update({
@@ -3209,7 +3342,10 @@ export class NativeChatController {
       ]);
     } catch (error) {
       if (this.owns(scope)) {
-        if (
+        if (onMissing && missingChat(error)) {
+          onMissing();
+          await this.forgetDeletedChat(scope);
+        } else if (
           deletedAttachment(error) ||
           (scope.pendingRememberedEntry && missingChat(error))
         )
@@ -9874,10 +10010,12 @@ export class NativeChatController {
   ): Promise<void> {
     if (scope.opening) return scope.opening;
     if (scope.attachment) return this.promoteDraft(scope);
+    const newDraft =
+      scope.requested === null ? this.scopeDraftKey(scope) : null;
+    const handoff = this.windowDraft?.handoff;
+    const movingFromHandoff = handoff?.key === newDraft;
     const opening = this.attachments.then(async () => {
       if (!this.owns(scope)) return;
-      const newDraft =
-        scope.requested === null ? this.scopeDraftKey(scope) : null;
       const attachment = this.fixed
         ? await this.fixed.open()
         : scope.requested
@@ -9899,9 +10037,19 @@ export class NativeChatController {
         throw new Error(PREPARED_MESSAGE_NOT_SENT);
       }
       if (newDraft && this.drafts) {
+        if (movingFromHandoff) {
+          try {
+            handoff.beginPromotion(attachment.sessionId);
+          } catch (error) {
+            await this.bridge.detach(attachment.attachmentId).catch(() => {});
+            throw error;
+          }
+        }
         scope.promotingDraft = {
           from: newDraft,
-          to: `${this.drafts.workspace}:${attachment.sessionId}`,
+          to: movingFromHandoff
+            ? handoff.sessionKey(attachment.sessionId)
+            : `${this.drafts.workspace}:${attachment.sessionId}`,
         };
       }
       if (
@@ -9971,6 +10119,7 @@ export class NativeChatController {
       // stays in the composer whatever happens to the send that created it.
       if (newDraft && this.drafts) {
         await this.promoteDraft(scope);
+        if (!this.owns(scope)) return;
       }
       this.update({
         selected: attachment.sessionId,
@@ -9983,8 +10132,16 @@ export class NativeChatController {
       void this.readBackgroundProcesses(scope, attachment);
       await this.renewSubscription(scope);
     });
-    this.attachments = opening.catch(() => {});
-    scope.opening = opening.finally(() => {
+    const settled = movingFromHandoff
+      ? handoff.trackOpening(
+          opening.finally(() => {
+            // Native creation can finish while this window opens another chat.
+            if (!this.owns(scope)) return this.promoteDraft(scope);
+          })
+        )
+      : opening;
+    this.attachments = settled.catch(() => {});
+    scope.opening = settled.finally(() => {
       scope.opening = undefined;
     });
     return scope.opening;
@@ -10037,16 +10194,25 @@ export class NativeChatController {
 
   private async promoteDraft(scope: Scope): Promise<void> {
     const promotion = scope.promotingDraft;
-    if (!promotion || !this.drafts) return;
-    await this.drafts.store.move(promotion.from, promotion.to);
+    if (!promotion) return;
+    const handoff = this.windowDraft?.handoff;
+    if (handoff?.key === promotion.from) await handoff.finishPromotion();
+    else await this.moveDraft(promotion.from, promotion.to);
     if (scope.promotingDraft === promotion) {
-      for (const item of this.outgoing.values()) {
-        if (item.key === promotion.from) item.key = promotion.to;
-      }
       scope.promotingDraft = undefined;
       scope.promotedDraftFrom = promotion.from;
     }
   }
+
+  private readonly moveDraft = async (
+    from: string,
+    to: string
+  ): Promise<void> => {
+    await this.drafts?.store.move(from, to);
+    for (const item of this.outgoing.values()) {
+      if (item.key === from) item.key = to;
+    }
+  };
 
   private queueRelease(scope: Scope | undefined): void {
     if (!scope) return;
@@ -11358,7 +11524,9 @@ export class NativeChatController {
     return [...new Set([...this.recents, ...catalog])];
   }
 
-  private forgetDeletedChat(scope: Scope): void {
+  private forgetDeletedChat(
+    scope: Scope
+  ): Promise<Scope | undefined> | undefined {
     if (this.fixed) {
       // Deleting the chat that opened it discarded this one.
       if (this.owns(scope)) {
@@ -11370,6 +11538,11 @@ export class NativeChatController {
     }
     const session = scope.attachment?.sessionId ?? scope.requested;
     if (!session) return;
+    try {
+      this.windowDraft?.handoff.forgetSession(session);
+    } catch {
+      // The origin can still resolve a missing session on return.
+    }
     this.editorSurfaces?.forgetWorkbench?.(session);
     const selected = this.owns(scope);
     if (
@@ -11388,14 +11561,16 @@ export class NativeChatController {
         ),
       };
     }
+    let replacement;
     if (selected) {
       if (scope.preparedStart)
         this.update({ error: PREPARED_MESSAGE_NOT_SENT });
-      else void this.bind(null, { skipWorkbenchGuard: true });
+      else replacement = this.bind(null, { skipWorkbenchGuard: true });
     }
     this.update({ sessions: this.sessionChoices() });
     this.save();
     void this.listChats();
+    return replacement;
   }
 
   private restore() {
@@ -11414,7 +11589,6 @@ export class NativeChatController {
     profileId: string | null;
     remembered: boolean;
     draftId?: string;
-    promotedWindowDraft?: string;
   } {
     try {
       const value = JSON.parse(key ? (memory?.getItem(key) ?? "null") : "null");
@@ -11433,9 +11607,6 @@ export class NativeChatController {
             ) && {
               draftId: value.draftId,
             }),
-          ...(typeof value.promotedWindowDraft === "string" && {
-            promotedWindowDraft: value.promotedWindowDraft,
-          }),
           sessions,
           selected: sessions.includes(value.selected) ? value.selected : null,
           profileId:

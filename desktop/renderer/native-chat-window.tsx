@@ -85,7 +85,7 @@ export default function NativeChatWindow({
           firstRequestGuidance={FilmChatContext.firstRequestGuidance(filmEntry)}
           bindCapturedInput={filmEntry ? commentChat.bind : undefined}
           onInitialSessionOpened={markLaunchApplied}
-          persistenceScope={startup.draft ? "draft-chat-window" : "chat-window"}
+          persistenceScope="chat-window"
           windowDraft={startup.draft}
           nativeOnly
           sideChatPlacement={sideChats}

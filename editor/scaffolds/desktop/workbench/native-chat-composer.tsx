@@ -382,8 +382,11 @@ export function NativeChatComposerPane({
             : undefined
         }
         readOnly={
-          !!queueEdit &&
-          (state.acting || unconfirmedQueueChange || !!state.connectionRecovery)
+          controller.composerHandoffBlocked ||
+          (!!queueEdit &&
+            (state.acting ||
+              unconfirmedQueueChange ||
+              !!state.connectionRecovery))
         }
         autofocus={autofocus}
         catalog={catalog}

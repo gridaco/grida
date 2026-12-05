@@ -95,6 +95,7 @@ const selectionMemory = {
   getItem: (key: string) => window.localStorage.getItem(key),
   setItem: (key: string, value: string) =>
     window.localStorage.setItem(key, value),
+  removeItem: (key: string) => window.localStorage.removeItem(key),
 };
 
 // Main admits these reads only after the frame finishes loading.
@@ -491,13 +492,19 @@ export function NativeAgentPane({
     );
     created.keepDrafts(
       COMPOSER_DRAFTS,
-      draftScope ?? workspaceId ?? "standalone",
+      (windowDraft ? selectionKey : draftScope) ?? workspaceId ?? "standalone",
       {
         sessionId:
           initialSession ?? firstMessage?.composer?.preparedSessionId ?? null,
-        draftId:
-          windowDraft && !windowDraft.applied ? windowDraft.id : undefined,
         home: firstMessage?.waiting() ? firstMessage.composer : undefined,
+        windowDraft:
+          windowDraft && draftScope
+            ? {
+                id: windowDraft.id,
+                applied: windowDraft.applied,
+                workspace: draftScope,
+              }
+            : undefined,
       }
     );
     return created;
@@ -564,9 +571,12 @@ export function NativeAgentPane({
     !!allowChatWindow || !!windowDraft
   );
   const readDraft = useCallback(() => {
-    if (draft.current?.ready) return draft.current.readDocument();
     const location = controller.composerDraft();
-    return location ? location.store.read(location.key) : null;
+    if (!location) return null;
+    const document = draft.current?.readDraftDocument(location);
+    return document === undefined
+      ? location.store.read(location.key)
+      : document;
   }, [controller]);
 
   async function openDraftWindow() {
@@ -597,18 +607,11 @@ export function NativeAgentPane({
   }, [bridge, controller, onInitialSessionOpened, windowDraft]);
 
   useEffect(() => {
-    if (
-      !windowDraft ||
-      !draftClosing ||
-      !draftScope ||
-      !bridge.draftWindowStatus
-    )
-      return;
+    if (!windowDraft || !draftClosing || !bridge.draftWindowStatus) return;
     const status = bridge.draftWindowStatus;
     void (async () => {
       try {
-        await controller.checkpointWindowDraft(readDraft);
-        controller.saveWindowDraftReturn(draftScope, windowDraft.id);
+        await controller.saveWindowDraftReturn(readDraft);
         await status("returned");
       } catch (error) {
         const message =
@@ -619,7 +622,7 @@ export function NativeAgentPane({
         await status("refused").catch(() => {});
       }
     })();
-  }, [bridge, controller, draftClosing, draftScope, readDraft, windowDraft]);
+  }, [bridge, controller, draftClosing, readDraft, windowDraft]);
 
   useLayoutEffect(() => {
     if (
@@ -636,7 +639,10 @@ export function NativeAgentPane({
     )
       return;
     resumedDraftWindows.set(selectionKey, draftReturned.id);
-    controller.resumeWindowDraft(draftReturned.draftId);
+    void controller.resumeWindowDraft(draftReturned.draftId).catch(() => {
+      resumedDraftWindows.delete(selectionKey);
+      toast.error("Couldn’t restore this draft in the main window.");
+    });
   }, [
     allowChatWindow,
     connectionRequired,
@@ -694,8 +700,7 @@ export function NativeAgentPane({
       controller.connect(
         initialSession,
         initialProfileId ?? startupProfileId,
-        recovered,
-        windowDraft && !windowDraft.applied ? windowDraft.id : undefined
+        recovered
       );
     const stopFocus =
       workspaceId &&
@@ -717,7 +722,6 @@ export function NativeAgentPane({
     controller,
     initialSession,
     initialProfileId,
-    windowDraft,
     startupProfileId,
     recovered,
     firstMessage,
@@ -780,7 +784,6 @@ export function NativeAgentPane({
               ? openDraftWindow
               : undefined
           }
-          lockChatList={!!windowDraft}
         />
       )}
     />
