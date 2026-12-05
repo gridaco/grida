@@ -38,8 +38,8 @@ export function PresetRail({
   const renderItem = (p: ApplicationPresetSpec) => {
     const Icon = p.icon;
     const active = p.id === value;
-    const isBeta = p.id === "video";
-    const label = isBeta ? `${p.label} beta` : p.label;
+    const isAlpha = p.id === "video";
+    const label = isAlpha ? `${p.label}, Alpha` : p.label;
     const unavailable = !ApplicationPreset.isAvailable(p, videoAvailable);
     const status = p.comingSoon ? "Coming soon" : "Unavailable on this device";
     // Keep unavailable modes hoverable so the tooltip can explain their status.
@@ -116,11 +116,11 @@ export function PresetRail({
                 : "from-black/35 via-black/15 text-white text-shadow-[0_1px_3px_rgb(0_0_0_/_0.8)]"
             )}
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <div className="text-xs font-semibold">{p.label}</div>
-              {isBeta && (
+              {isAlpha && (
                 <span className="font-handwritten text-lg leading-none font-semibold">
-                  Beta
+                  Alpha
                 </span>
               )}
               {unavailable && (

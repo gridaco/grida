@@ -7,8 +7,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { FilmIcon, FolderOpenIcon, InfoIcon, PlusIcon } from "lucide-react";
+import { FilmIcon, FolderOpenIcon, PlusIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@app/ui/components/alert";
+import { Badge } from "@app/ui/components/badge";
 import { Button } from "@app/ui/components/button";
 import {
   ContextMenu,
@@ -17,6 +18,7 @@ import {
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import videoArt from "@/scaffolds/desktop/home/artwork/video.svg";
 import { showVideoProjectError } from "@/scaffolds/desktop/video-project-feedback";
 import type {
   VideoProjectsBridge,
@@ -115,14 +117,20 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1
             id="video-projects-heading"
-            className="text-2xl font-semibold tracking-tight"
+            className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight"
           >
             Videos
+            <Badge
+              variant="outline"
+              className="border-orange-500/25 bg-orange-500/10 font-handwritten text-lg leading-none font-semibold tracking-normal text-orange-800 dark:text-orange-300"
+            >
+              Alpha
+            </Badge>
           </h1>
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={() => choose("picker")}
           >
@@ -131,12 +139,24 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
           </Button>
         </header>
 
-        <Alert role="note" className="mb-6 bg-muted/40">
-          <InfoIcon aria-hidden="true" />
-          <AlertTitle>Videos is in beta</AlertTitle>
-          <AlertDescription>
-            You may encounter bugs, and features may change between releases.
-          </AlertDescription>
+        <Alert
+          role="note"
+          className="mb-6 block overflow-hidden rounded-xl border-orange-500/20 bg-linear-to-br from-orange-100 via-amber-50 to-background p-6 sm:p-7 dark:from-orange-950/65 dark:via-amber-950/25"
+        >
+          <img
+            src={`${videoArt}#still`}
+            alt=""
+            className="pointer-events-none absolute inset-y-0 right-0 hidden h-full w-[44%] mask-[linear-gradient(to_right,transparent,rgb(0_0_0_/_0.04)_15%,rgb(0_0_0_/_0.22)_32%,rgb(0_0_0_/_0.55)_52%,rgb(0_0_0_/_0.9)_78%,black)] object-cover md:block"
+          />
+          <div className="relative space-y-1 md:w-[56%]">
+            <AlertTitle className="text-lg font-semibold">
+              Technical Preview
+            </AlertTitle>
+            <AlertDescription className="max-w-[44ch] leading-relaxed">
+              Videos is still in development. You may encounter bugs, and
+              features may change between releases.
+            </AlertDescription>
+          </div>
         </Alert>
 
         <div className={cardGrid}>
