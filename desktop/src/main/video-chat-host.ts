@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — the primary renderer hosts chat in a registered workspace.
 import type { BrowserWindow, WebFrameMain } from "electron";
+import filmExtension from "../../../extensions/desktop-film/extension.json";
 import {
   VIDEO_HOST_REQUEST,
   VIDEO_HOST_STATE,
@@ -31,12 +32,15 @@ export class VideoChatHost {
     if (
       host?.frame() &&
       host.state.chatOpen &&
+      host.state.workspace &&
       host.state.projectId &&
       host.state.chatScope &&
       host.state.chatProjectEntry
     ) {
       return {
         id: host.state.projectId,
+        workspaceId: host.state.workspace.id,
+        extensionId: filmExtension.id,
         scope: host.state.chatScope,
         entry: host.state.chatProjectEntry,
       };

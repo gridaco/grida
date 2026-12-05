@@ -87,10 +87,10 @@ reach only the files within the deck.
 
 ## Send a Film comment
 
-Open a project from **Videos**. When you send the first message in a new Film
-chat, Grida includes the active project’s entry filename and guidance for
-working on the film. You can start with a message in Chat or a comment from
-the editor.
+Open a project from **Videos**. A new Film chat receives guidance for working
+on the film throughout the conversation. The first message identifies the
+active project’s entry file. You can start with a message in Chat or a comment
+from the editor.
 
 1. Select **Comment** in the Film toolbar. Click the preview to mark a
    point, drag across it to select a region, or click a timeline clip,

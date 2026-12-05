@@ -17,7 +17,9 @@ poster at rest and animates on hover according to the system motion preference.
 Projects without a usable cover show the Film icon.
 
 Source launches use the pinned npm packages by default and can select a local
-`gridaco/nothing` checkout. The Film skill is declared for repository use.
+`gridaco/nothing` checkout. New chats launched through Film use the extension's
+bundled [system instructions](system-instructions.md). The native agent can read
+the Film workflow skill on demand in those chats.
 Film uses the regular Desktop workspace registry. Open, Create, and opening a
 project folder from Recents bind Chat to that folder. Opening an older recent
 project registers the folder on first use. Subsequent opens check its recorded

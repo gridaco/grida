@@ -62,7 +62,7 @@ fn system_instructions(root: &Path, path: &Path) -> String {
 
 fn main() {
     let mut catalog = String::from("&[\n");
-    for package in ["browser", "desktop-fx"] {
+    for package in ["browser", "desktop-fx", "desktop-film"] {
         append_extension(
             &mut catalog,
             package,

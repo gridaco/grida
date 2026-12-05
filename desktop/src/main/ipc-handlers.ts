@@ -95,6 +95,7 @@ import type { NativeExternalRuns } from "./native-external-runs";
 import {
   confirmNativeChatWindowPresentation,
   nativeChatDraftWindowStatus,
+  nativeChatWindowExtension,
   readNativeChatWindowState,
   returnNativeChatToMainWindow,
   takeNativeNotificationFocus,
@@ -109,6 +110,7 @@ import type { NativeChatSelections } from "./native-chat-selections";
 import type { VoiceService } from "./voice";
 import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
 import type { VideoEditorHost } from "./video-editor-host";
+import { VideoChatHost } from "./video-chat-host";
 import { DesktopProjects } from "./desktop-projects";
 
 type RegisterIpcHandlersOptions = {
@@ -316,7 +318,17 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     browserTools,
     options.resolve_welcome_chat_workspace,
     options.personalization,
-    options.native_chat_skills
+    options.native_chat_skills,
+    (event, workspaceId) => {
+      const url = URL.parse(event.senderFrame?.url ?? "");
+      if (!url || !isVideoWorkspaceUrl(url))
+        return nativeChatWindowExtension(event, workspaceId);
+      const window = admittedWindow(event.sender);
+      const project = window && VideoChatHost.chatProject(window);
+      if (!project || project.workspaceId !== workspaceId)
+        throw new Error("native_chat_extension_scope_changed");
+      return project.extensionId;
+    }
   );
   options.on_native_chat?.(nativeChat);
   const externalAgent = new NativeExternalRunIpc(

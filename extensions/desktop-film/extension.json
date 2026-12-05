@@ -2,6 +2,9 @@
   "id": "desktop-film",
   "description": "Open and edit films in Grida Desktop.",
   "skills": ["desktop-film"],
+  "agent": {
+    "systemInstructions": "system-instructions.md"
+  },
   "package": "@nothing-sdk/n4",
   "sdkPackage": "@nothing-sdk/n4-editor",
   "resourceDirectory": "n4",

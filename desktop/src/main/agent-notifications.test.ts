@@ -14,6 +14,7 @@ import {
   confirmNativeChatWindowPresentation,
   focusNativeChat,
   nativeChatDraftWindowStatus,
+  nativeChatWindowExtension,
   notifyNativeChat,
   openNativeChatWindow,
   readNativeChatWindowState,
@@ -367,6 +368,19 @@ it("pairs a Film pop-out to its admitted project and shares the comment channel 
     capturedInputChannel: state.capturedInputChannel,
   });
   expect(readNativeChatWindowState(ordinary.invoke())).toEqual(standalone);
+  expect(nativeChatWindowExtension(popup.invoke(), workspaceId)).toBe(
+    "desktop-film"
+  );
+  expect(
+    nativeChatWindowExtension(ordinary.invoke(), workspaceId)
+  ).toBeUndefined();
+  expect(() =>
+    nativeChatWindowExtension(popup.invoke(), "ffffffffffffffff")
+  ).toThrow("native_chat_extension_scope_changed");
+  ordinary.state.url = new URL(target, ordinary.href).href;
+  expect(() =>
+    nativeChatWindowExtension(ordinary.invoke(), workspaceId)
+  ).toThrow("native_chat_extension_scope_changed");
   expect(readNativeChatWindowState(popup.invoke(origin.frame))).toEqual(
     standalone
   );
@@ -404,7 +418,66 @@ it("pairs a Film pop-out to its admitted project and shares the comment channel 
   });
   expect(readNativeChatWindowState(origin.invoke())).toEqual(standalone);
   expect(readNativeChatWindowState(popup.invoke())).toEqual(standalone);
+  expect(() => nativeChatWindowExtension(popup.invoke(), workspaceId)).toThrow(
+    "native_chat_extension_scope_changed"
+  );
   popup.window.close();
+});
+
+it("binds Film instructions before a draft popup confirms its presentation", async () => {
+  const origin = workspaceWindow();
+  const popup = detachedWindow();
+  const projectId = "film-draft";
+  const entry = "selected.nothing";
+  origin.state.url = videoWorkspaceUrl(projectId, workspaceId);
+  host.windows.mockReturnValue([origin.window, popup.window]);
+  host.path.mockReturnValue(
+    `/desktop/workspace?chat-window=1&id=${workspaceId}#${CHAT_WINDOW_FILM_ENTRY}=${entry}`
+  );
+  const film = new VideoChatHost(
+    origin.window as unknown as BrowserWindow,
+    () => true,
+    async () => {}
+  );
+  film.activate(
+    {
+      projectId,
+      projectTitle: "Film",
+      projectRoot: "/film",
+      chatScope: "video/film-draft",
+      chatProjectEntry: entry,
+    },
+    {
+      workspace: {
+        id: workspaceId,
+        name: "Film",
+        root: "/film",
+        opened_at: 0,
+        pinned: false,
+      },
+    },
+    true
+  );
+  const opening = openNativeChatWindow(
+    workspaceId,
+    {
+      draftId: "film-draft",
+      checkpoint: { document: "revision", attachment: null },
+    },
+    navigation(),
+    origin.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  expect(nativeChatWindowExtension(popup.invoke(), workspaceId)).toBe(
+    "desktop-film"
+  );
+  film.reset();
+  expect(() => nativeChatWindowExtension(popup.invoke(), workspaceId)).toThrow(
+    "native_chat_extension_scope_changed"
+  );
+  nativeChatDraftWindowStatus(popup.invoke(), "ready");
+  await expect(opening).resolves.toBe(false);
+  expect(popup.state.destroyed).toBe(true);
 });
 
 it("keeps both ends of a draft handoff until the paired popup confirms them", async () => {

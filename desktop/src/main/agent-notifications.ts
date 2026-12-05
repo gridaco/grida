@@ -60,9 +60,16 @@ type PendingFocus = Readonly<{
 const pendingFocus = new WeakMap<WebContents, PendingFocus>();
 const chatWindows = new Map<string, BrowserWindow>();
 const openingChatWindows = new Map<string, Promise<boolean>>();
+type ChatWindowExtension = {
+  id: string;
+  current: () => boolean;
+};
 const preparingChatWindows = new WeakMap<
   BrowserWindow,
-  (draft?: "ready" | "refused") => void
+  {
+    confirm: (draft?: "ready" | "refused") => void;
+    extension?: ChatWindowExtension;
+  }
 >();
 const CHAT_WINDOW_PRESENTATION_TIMEOUT_MS = 15_000;
 
@@ -71,6 +78,7 @@ type ChatWindowHandoff = {
   popup: BrowserWindow;
   current: () => boolean;
   release: () => void;
+  extension?: ChatWindowExtension;
   capturedInputChannel?: string;
   draft?: {
     url: string;
@@ -276,7 +284,28 @@ export function readNativeChatWindowState(event: IpcMainInvokeEvent) {
 
 export function confirmNativeChatWindowPresentation(event: IpcMainInvokeEvent) {
   const popup = requestWindow(event);
-  if (popup) preparingChatWindows.get(popup)?.();
+  if (popup) preparingChatWindows.get(popup)?.confirm();
+}
+
+/** Main-owned launch context for any chat created in a paired pop-out. */
+export function nativeChatWindowExtension(
+  event: IpcMainInvokeEvent,
+  workspaceId: string
+): string | undefined {
+  const popup = requestWindow(event);
+  const href = event.senderFrame?.url ?? "";
+  const url = URL.parse(href);
+  if (!popup || !url || !isNativeChatWindowUrl(url)) return;
+  const extension =
+    byPopup.get(popup)?.extension ?? preparingChatWindows.get(popup)?.extension;
+  if (extension) {
+    if (workspaceFor(href) !== workspaceId || !extension.current())
+      throw new Error("native_chat_extension_scope_changed");
+    return extension.id;
+  }
+  // A route marker can require the original handoff, but cannot supply it.
+  if (new URLSearchParams(url.hash.slice(1)).has(CHAT_WINDOW_FILM_ENTRY))
+    throw new Error("native_chat_extension_scope_changed");
 }
 
 export function nativeChatDraftWindowStatus(
@@ -289,7 +318,7 @@ export function nativeChatDraftWindowStatus(
     throw new Error("native_chat_window_unavailable");
   const prepare = preparingChatWindows.get(popup);
   if (prepare && (status === "ready" || status === "refused")) {
-    prepare(status);
+    prepare.confirm(status);
     return;
   }
   const handoff = byPopup.get(popup);
@@ -350,7 +379,7 @@ export async function openNativeChatWindow(
   const isDraft = "draftId" in intent;
   const isVideo = isVideoWorkspaceUrl(originUrl);
   const film = isVideo ? VideoChatHost.chatProject(origin) : undefined;
-  if (isVideo && !film) return false;
+  if (isVideo && film?.workspaceId !== workspaceId) return false;
   const videoScope = film?.scope;
   const draft = isDraft
     ? { id: intent.draftId, checkpoint: intent.checkpoint, scope: videoScope }
@@ -418,17 +447,18 @@ export async function openNativeChatWindow(
             defer_navigation: true,
             ...target,
           });
+      const popupCurrent = () =>
+        current() &&
+        !popup.isDestroyed() &&
+        navigation.admits(popup) &&
+        presentsChatWindow(popup, workspaceId) &&
+        (!(draft || film) || popup.webContents.getURL() === targetUrl);
+      const extension = film && { id: film.extensionId, current: popupCurrent };
       if (!reused) {
         const contents = popup.webContents;
         const ready = Promise.withResolvers<boolean>();
         const cancel = () => ready.resolve(false);
-        const valid = () =>
-          current() &&
-          attachmentCurrent() &&
-          !popup.isDestroyed() &&
-          navigation.admits(popup) &&
-          presentsChatWindow(popup, workspaceId) &&
-          (!(draft || film) || contents.getURL() === targetUrl);
+        const valid = () => popupCurrent() && attachmentCurrent();
         const confirm = (draftStatus?: "ready" | "refused") => {
           if (!valid()) return cancel();
           if (isDraft && draftStatus === "refused") return cancel();
@@ -443,7 +473,13 @@ export async function openNativeChatWindow(
             ready.resolve(true);
         };
         // Keep the old window alive until the new renderer presents the chat.
-        preparingChatWindows.set(popup, confirm);
+        preparingChatWindows.set(popup, {
+          confirm,
+          extension: extension && {
+            id: extension.id,
+            current: valid,
+          },
+        });
         const timeout = setTimeout(cancel, CHAT_WINDOW_PRESENTATION_TIMEOUT_MS);
         source.signal.addEventListener("abort", cancel, { once: true });
         popup.once("closed", cancel);
@@ -543,6 +579,7 @@ export async function openNativeChatWindow(
           popup,
           current,
           release,
+          extension,
           capturedInputChannel: film ? randomUUID() : undefined,
           ...(draft && {
             draft: {
