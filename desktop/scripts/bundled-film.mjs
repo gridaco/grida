@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { filmExtension, resolveFilmPackage } from "../film-extension.mjs";
+import {
+  filmExtension,
+  filmHostExecutable,
+  resolveFilmPackage,
+} from "../film-extension.mjs";
 import { readExecutable } from "./native-agent-package.mjs";
 
 const payload = [
@@ -72,10 +76,8 @@ export function verifyBundledFilm(resources, platform, arch) {
     "Packaged N4 closure differs from the published runtime"
   );
   const files = JSON.parse(actual).map(({ path: file }) => file);
-  assert(
-    files.includes(filmExtension.hostExecutable),
-    "Packaged N4 closure is missing its host"
-  );
+  const host = filmHostExecutable(platform);
+  assert(files.includes(host), "Packaged N4 closure is missing its host");
   for (const file of files) {
     assert(/^native\/(?:lib\/)?[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(file));
     const target = path.join(directory, file);
@@ -89,7 +91,7 @@ export function verifyBundledFilm(resources, platform, arch) {
     }
   }
   if (platform === process.platform && arch === process.arch) {
-    const executable = path.join(directory, filmExtension.hostExecutable);
+    const executable = path.join(directory, host);
     const titles = execFileSync(executable, ["--timeline-names"], {
       encoding: "utf8",
       env: {},

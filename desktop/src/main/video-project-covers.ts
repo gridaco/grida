@@ -2,7 +2,11 @@
 import { realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { WebContents } from "electron";
-import * as n4 from "@nothing-sdk/n4-editor/client";
+import {
+  findProjectCover,
+  SceneRenderClient,
+  type RenderableScene,
+} from "@nothing-sdk/n4-editor/client";
 import type {
   VideoCoverPicture,
   VideoCoverPoster,
@@ -11,31 +15,7 @@ import { ipc_sender } from "./ipc-sender";
 
 const bounds = [320, 180] as const;
 
-// Keep the published SDK usable until the new exports ship in a matched release.
-type Scene = {
-  readonly frameRate: readonly [number, number];
-  readonly frameCount: number;
-  renderFrame(
-    frame: number,
-    bounds: readonly [number, number],
-    options: { signal: AbortSignal }
-  ): Promise<VideoCoverPicture>;
-};
-
-type SceneClient = {
-  openScene(path: string): Promise<Scene>;
-  close(): Promise<void>;
-};
-
-const SceneRenderClient = Reflect.get(n4, "SceneRenderClient") as
-  | (new (executable: string) => SceneClient)
-  | undefined;
-const findProjectCover = Reflect.get(n4, "findProjectCover") as
-  | ((project: string) => Promise<string | null>)
-  | undefined;
-
 async function resolveCover(project: string): Promise<string | null> {
-  if (!SceneRenderClient || !findProjectCover) return null;
   try {
     if ((await realpath(project)) !== project) return null;
     const cover = await findProjectCover(project);
@@ -50,8 +30,8 @@ async function resolveCover(project: string): Promise<string | null> {
 
 type Visit = {
   owner: WebContents;
-  client: SceneClient;
-  scenes: Map<string, Promise<Scene | null>>;
+  client: SceneRenderClient;
+  scenes: Map<string, Promise<RenderableScene | null>>;
   lifetime: AbortController;
   hover?: { id: string; abort: AbortController };
   unwatch(): void;
@@ -76,7 +56,6 @@ export class VideoProjectCovers {
     signal: AbortSignal,
     check: () => void
   ): Promise<VideoCoverPoster | null> {
-    if (!SceneRenderClient) return null;
     const project = await this.recentPath(id);
     check();
     if (!project) return null;

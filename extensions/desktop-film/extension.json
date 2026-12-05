@@ -12,6 +12,7 @@
   "checkoutHostExecutable": "target/debug/n4-host",
   "platformPackages": {
     "darwin-arm64": "@nothing-sdk/n4-darwin-arm64",
-    "linux-x64": "@nothing-sdk/n4-linux-x64-gnu"
+    "linux-x64": "@nothing-sdk/n4-linux-x64-gnu",
+    "win32-x64": "@nothing-sdk/n4-win32-x64"
   }
 }

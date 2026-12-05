@@ -59,7 +59,11 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
   async () => {
     const checkout = await mkdtemp(path.join(tmpdir(), "grida-film-"));
     try {
-      const host = path.join(checkout, "custom-profile", "n4-host");
+      const host = path.join(
+        checkout,
+        "custom-profile",
+        process.platform === "win32" ? "n4-host.exe" : "n4-host"
+      );
       await mkdir(path.dirname(host), { recursive: true });
       await writeFile(host, "", { mode: 0o700 });
       vi.stubEnv("GRIDA_N4_CHECKOUT", checkout);
@@ -92,7 +96,7 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
       const host = path.join(
         resourcesPath,
         filmExtension.resourceDirectory,
-        filmExtension.hostExecutable
+        process.platform === "win32" ? "native/n4-host.exe" : "native/n4-host"
       );
       await mkdir(path.dirname(host), { recursive: true });
       await writeFile(host, "", { mode: 0o700 });

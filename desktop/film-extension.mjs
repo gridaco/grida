@@ -24,6 +24,14 @@ export function supportsFilm(platform, arch) {
   return Object.hasOwn(filmExtension.platformPackages, `${platform}-${arch}`);
 }
 
+function executablePath(file, platform) {
+  return platform === "win32" ? `${file}.exe` : file;
+}
+
+export function filmHostExecutable(platform) {
+  return executablePath(filmExtension.hostExecutable, platform);
+}
+
 export function supportsFilmGlibc(runtime, minimum) {
   const version = /^\d+\.\d+$/;
   if (
@@ -119,7 +127,11 @@ async function resolveFilmCheckout(checkout) {
     throw new Error(`N4 checkout is unavailable at ${checkout}.`, { cause });
   });
   const hostPath =
-    hostOverride ?? path.join(root, filmExtension.checkoutHostExecutable);
+    hostOverride ??
+    path.join(
+      root,
+      executablePath(filmExtension.checkoutHostExecutable, process.platform)
+    );
   const host = await executable(hostPath).catch((cause) => {
     const buildHelp =
       hostOverride === undefined
@@ -174,7 +186,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
         path.join(
           resourcesPath,
           filmExtension.resourceDirectory,
-          filmExtension.hostExecutable
+          filmHostExecutable(process.platform)
         )
       );
 
@@ -186,7 +198,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
 
     const installed = resolveFilmPackage(process.platform, process.arch);
     return await publishedFilmExecutable(
-      path.join(installed.directory, filmExtension.hostExecutable)
+      path.join(installed.directory, filmHostExecutable(process.platform))
     );
   } catch (error) {
     console.warn("[grida] Film runtime is unavailable.", error);
