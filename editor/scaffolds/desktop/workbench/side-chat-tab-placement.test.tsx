@@ -47,8 +47,7 @@ describe("SideChatTabPlacement", () => {
     const html = renderToStaticMarkup(<>{panel.content}</>);
     expect(html).toContain('data-testid="native-side-chat"');
     expect(html).toContain('aria-label="Close side chat"');
-    // The same transcript and composer as any chat, without choosing chats.
-    expect(html).toContain('aria-label="Send"');
+    expect(html).toContain('aria-label="Loading composer"');
     expect(html).not.toContain('aria-label="Open chat list"');
     expect(html).not.toContain('aria-label="New chat"');
     expect(html).not.toContain('aria-label="Chat options"');

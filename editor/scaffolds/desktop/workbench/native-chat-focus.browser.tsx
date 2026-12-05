@@ -1205,6 +1205,13 @@ it("reports a side tab as hidden while it stays mounted behind another tab", asy
     async () => {}
   );
   const f = await setup({ setPresented }, { sideChat: true });
+  await expect
+    .element(
+      page
+        .getByTestId("native-side-chat")
+        .getByRole("button", { name: "Send", exact: true })
+    )
+    .toBeVisible();
   expect(setPresented).toHaveBeenLastCalledWith(f.first, true);
   await f.render(f.first, false);
   expect(setPresented).toHaveBeenLastCalledWith(f.first, false);

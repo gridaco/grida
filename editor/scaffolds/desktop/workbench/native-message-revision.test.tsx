@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { describe, expect, it } from "vitest";
 import { NativeMessageRevision } from "./native-message-revision";
 
@@ -9,10 +9,10 @@ const draft = {
   unverified: false,
 };
 
-function render(
+async function render(
   changes: Partial<Parameters<typeof NativeMessageRevision>[0]> = {}
 ) {
-  return renderToStaticMarkup(
+  const { prelude } = await prerender(
     <NativeMessageRevision
       draft={draft}
       submitting={false}
@@ -24,11 +24,12 @@ function render(
       {...changes}
     />
   );
+  return new Response(prelude).text();
 }
 
 describe("Native message revision presentation", () => {
-  it("replaces the bubble with one multiline editor and explains the edit's effect", () => {
-    const html = render();
+  it("replaces the bubble with one multiline editor and explains the edit's effect", async () => {
+    const html = await render();
     expect(html.match(/<form\b/g)).toHaveLength(1);
     expect(html).toContain('aria-label="Replacement message"');
     expect(html).toContain(draft.text);
@@ -39,8 +40,8 @@ describe("Native message revision presentation", () => {
     expect(html).not.toContain("Edit and resubmit");
   });
 
-  it("locks text and Cancel while submission is pending and shows progress", () => {
-    const html = render({ submitting: true });
+  it("locks text and Cancel while submission is pending and shows progress", async () => {
+    const html = await render({ submitting: true });
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('readOnly=""');
     expect(html.match(/disabled=""/g)).toHaveLength(2);
@@ -48,15 +49,15 @@ describe("Native message revision presentation", () => {
     expect(html).toContain("animate-spin");
   });
 
-  it("keeps an unconfirmed edit frozen while allowing the same request to be retried", () => {
-    const html = render({ draft: { ...draft, unverified: true } });
+  it("keeps an unconfirmed edit frozen while allowing the same request to be retried", async () => {
+    const html = await render({ draft: { ...draft, unverified: true } });
     expect(html).toContain('readOnly=""');
     expect(html.match(/disabled=""/g)).toHaveLength(1);
     expect(html).toContain(">Retry edit</button>");
   });
 
-  it("keeps the text available when an unconfirmed edit loses its review", () => {
-    const html = render({
+  it("keeps the text available when an unconfirmed edit loses its review", async () => {
+    const html = await render({
       draft: { ...draft, unverified: true, reviewExpired: true },
     });
     expect(html).toContain(draft.text);
@@ -65,8 +66,8 @@ describe("Native message revision presentation", () => {
     expect(html).not.toContain('readOnly=""');
   });
 
-  it("blocks original Ultra resubmission while its connection is unavailable", () => {
-    const html = render({
+  it("blocks original Ultra resubmission while its connection is unavailable", async () => {
+    const html = await render({
       draft: { ...draft, effort: "ultra" },
       effortAvailable: false,
     });
@@ -75,8 +76,8 @@ describe("Native message revision presentation", () => {
     expect(html).not.toContain('readOnly=""');
   });
 
-  it("keeps empty text editable but refuses empty sends", () => {
-    const html = render({ draft: { ...draft, text: "\n  " } });
+  it("keeps empty text editable but refuses empty sends", async () => {
+    const html = await render({ draft: { ...draft, text: "\n  " } });
     expect(html.match(/disabled=""/g)).toHaveLength(1);
     expect(html).not.toContain('readOnly=""');
   });
