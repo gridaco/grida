@@ -58,10 +58,15 @@ export function registerWorkspacesRoutes(
   app.post("/workspaces/list", async (c) => c.json(await registry.list()));
 
   app.post("/workspaces/open", async (c) => {
-    const r = await body(c, { path: v.string });
+    const r = await body(c, {
+      path: v.string,
+      registered_only: v.optional(v.boolean),
+    });
     if (!r.ok) return r.res;
     try {
-      const workspace = await registry.open(r.data.path);
+      const workspace = await registry.open(r.data.path, {
+        registeredOnly: r.data.registered_only,
+      });
       return c.json(workspace);
     } catch (err) {
       const message =

@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import type {
   NativeChatTurnCapabilities,
   NativeChatTurnRecord,
   NativeChatUpdate,
+  NativeChatWindowState,
 } from "@grida/desktop-bridge";
 import {
   NativeAgentPane,
@@ -24,6 +25,8 @@ import {
   NativeSideChatPane,
 } from "./native-agent-pane";
 import { AgentPane } from "./agent-pane";
+import { inlineSubagentPlacement } from "./native-agent-activity";
+import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 import { PanelTabContent } from "./workbench-panel-content";
 import {
   NativeChatController,
@@ -73,14 +76,26 @@ async function setup(
     workingDirectory,
     allowChatWindow,
     workspace,
+    initialPersistenceScope,
+    bindCapturedInput,
     surfaceHost,
+    personalization,
+    subagentPlacement,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
     workingDirectory?: string;
     allowChatWindow?: boolean;
     workspace?: Workspace;
+    initialPersistenceScope?: string;
+    bindCapturedInput?: (controller: NativeChatController) => () => void;
     surfaceHost?: NativeChatEditorSurfaces;
+    personalization?: Parameters<
+      NativeChatController["connectPersonalization"]
+    >[0];
+    subagentPlacement?: ComponentProps<
+      typeof NativeAgentPane
+    >["subagentPlacement"];
   } = {}
 ) {
   (
@@ -185,6 +200,7 @@ async function setup(
       window: {},
       workspaces: { list: async () => [workspace] },
       nativeChat: bridge,
+      personalization,
     });
   const container = document.createElement("section");
   container.className = "flex h-[760px] w-[820px] flex-col bg-background";
@@ -236,6 +252,7 @@ async function setup(
               allowChatWindow={allowChatWindow}
               persistenceScope={persistenceScope}
               showMainChat={presented}
+              bindCapturedInput={bindCapturedInput}
               surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
@@ -246,13 +263,14 @@ async function setup(
               workingDirectory={workingDirectory}
               allowChatWindow={allowChatWindow}
               sideChatPlacement={{ present() {}, withdraw() {} }}
+              subagentPlacement={subagentPlacement}
             />
           )}
           <Toaster />
         </>
       )
     );
-  await render(first);
+  await render(first, true, initialPersistenceScope);
   if (waitForHistory)
     await expect
       .element(page.getByText("First saved request", { exact: true }))
@@ -287,41 +305,254 @@ async function click(name: string) {
   );
 }
 
-it("opens the Workspace chat from the header while keeping its draft", async () => {
-  const pending = Promise.withResolvers<void>();
-  const openWindow = vi
-    .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
-    .mockReturnValue(pending.promise);
-  const workspace = {
-    id: crypto.randomUUID(),
-    root: "/fixture/workspace",
-    name: "Workspace",
-    opened_at: 0,
-    pinned: false,
-  };
-  const { first, composer } = await setup(
-    { openWindow },
-    { allowChatWindow: true, workspace }
-  );
-  const openButton = page.getByRole("button", {
-    name: "Pop out chat",
+it.each([true, false])(
+  "shows the subagent viewer only when requested by the host (inline placement: %s)",
+  async (inline) => {
+    const fixture = await NativeActivityFixtures.create();
+    try {
+      const turnId = "parent-turn";
+      const { composer, container } = await setup(
+        {
+          ...fixture.client,
+          observe: async (sessionId) => ({
+            ...fixture.parent,
+            snapshot: { ...fixture.parent.snapshot, sessionId },
+          }),
+          transcriptPage: async () => ({
+            view: 0,
+            older: null,
+            messages: [
+              {
+                messageId: "parent-input",
+                role: "user",
+                turnId,
+                text: "First saved request",
+              },
+            ],
+            turns: [
+              {
+                turnId,
+                status: "succeeded",
+                startedAtMs: 1000,
+                settledAtMs: 2000,
+              },
+            ],
+          }),
+        },
+        { subagentPlacement: inline ? inlineSubagentPlacement : undefined }
+      );
+      container.style.width = "430px";
+      const surface = page.getByTestId("workspace-native-chat").element();
+      const transcript = surface.querySelector(
+        `.${layout.chatListSwipeViewport}`
+      )!;
+      await expect.poll(() => surface.scrollLeft).toBeGreaterThan(0);
+      await act(async () => userEvent.fill(composer, "Unsent draft"));
+      await act(async () =>
+        page.getByRole("button", { name: /Worked for/ }).click()
+      );
+      const panel = page.getByRole("region", {
+        name: "Subagents",
+        exact: true,
+      });
+      const event = page.getByRole("button", {
+        name: "Reviewer finished",
+        exact: true,
+      });
+
+      if (!inline) {
+        await expect
+          .element(page.getByText("Reviewer finished", { exact: true }))
+          .toBeVisible();
+        await expect.element(event).not.toBeInTheDocument();
+        await expect.element(panel).not.toBeInTheDocument();
+        return;
+      }
+
+      const scrollLeft = surface.scrollLeft;
+      await act(async () => event.click());
+      await expect.element(panel).toBeVisible();
+      const viewport = transcript.getBoundingClientRect();
+      const overlay = panel.element().getBoundingClientRect();
+      expect(surface.scrollLeft).toBe(scrollLeft);
+      expect(overlay.left).toBeCloseTo(viewport.left);
+      expect(overlay.right).toBeCloseTo(viewport.right);
+      await expect
+        .element(panel.getByText("The second approach preserves the contract."))
+        .toBeVisible();
+      await act(async () => userEvent.keyboard("{Escape}"));
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(event).toHaveFocus();
+      expect(composer.textContent).toBe("Unsent draft");
+    } finally {
+      fixture.dispose();
+    }
+  }
+);
+
+it.each([
+  { workbench: "workspace", initialPersistenceScope: undefined },
+  { workbench: "video", initialPersistenceScope: "video" },
+])(
+  "opens the $workbench chat from the header while keeping its draft",
+  async ({ initialPersistenceScope }) => {
+    const pending = Promise.withResolvers<void>();
+    const openWindow = vi
+      .fn<NonNullable<DesktopNativeChat["openWindow"]>>()
+      .mockReturnValue(pending.promise);
+    const workspace = {
+      id: crypto.randomUUID(),
+      root: "/fixture/workspace",
+      name: "Workspace",
+      opened_at: 0,
+      pinned: false,
+    };
+    const { first, composer } = await setup(
+      { openWindow },
+      { allowChatWindow: true, initialPersistenceScope, workspace }
+    );
+    const openButton = page.getByRole("button", {
+      name: "Pop out chat",
+    });
+    await act(async () => userEvent.fill(composer, "Unsent draft"));
+    await click("Pop out chat");
+    expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
+    await expect.element(openButton).toBeDisabled();
+    await act(async () => pending.reject(new Error("window failed")));
+    await expect
+      .element(page.getByText("Couldn't pop out this chat."))
+      .toBeVisible();
+    await expect.element(openButton).toBeEnabled();
+    openWindow.mockResolvedValueOnce();
+    await click("Pop out chat");
+    expect(openWindow.mock.calls).toEqual([[first], [first]]);
+    expect(composer.textContent).toBe("Unsent draft");
+
+    await selectChat(null);
+    await expect.element(openButton).not.toBeInTheDocument();
+  }
+);
+
+it("offers draft pop-out only in chat options and keeps the draft on failure", async () => {
+  const openDraftWindow = vi.fn<
+    NonNullable<DesktopNativeChat["openDraftWindow"]>
+  >(async () => {
+    throw new Error("native_chat_window_unavailable");
   });
-  await act(async () => userEvent.fill(composer, "Unsent draft"));
-  await click("Pop out chat");
-  expect(openWindow).toHaveBeenCalledExactlyOnceWith(first);
-  await expect.element(openButton).toBeDisabled();
-  await act(async () => pending.reject(new Error("window failed")));
+  const { composer, bridge } = await setup(
+    { openDraftWindow },
+    {
+      allowChatWindow: true,
+      workspace: {
+        id: crypto.randomUUID(),
+        name: "Workspace",
+        root: "/fixture",
+        opened_at: 0,
+        pinned: false,
+      },
+    }
+  );
+  await selectChat(null);
+  await act(async () => userEvent.fill(composer, "Draft before pop-out"));
+  await expect
+    .element(page.getByRole("button", { name: "Pop out chat" }))
+    .not.toBeInTheDocument();
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Pop out chat" }).click()
+  );
+  await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
+  expect(openDraftWindow.mock.calls[0]?.[1]).toEqual({
+    document: expect.any(String),
+    attachment: null,
+  });
+  expect(bridge.createFromDraft).not.toHaveBeenCalled();
   await expect
     .element(page.getByText("Couldn't pop out this chat."))
     .toBeVisible();
-  await expect.element(openButton).toBeEnabled();
-  openWindow.mockResolvedValueOnce();
-  await click("Pop out chat");
-  expect(openWindow.mock.calls).toEqual([[first], [first]]);
-  expect(composer.textContent).toBe("Unsent draft");
+  expect(composer.textContent).toBe("Draft before pop-out");
+});
 
+it("returns edits from a new chat’s popup to the workspace composer", async () => {
+  const listeners = new Set<(state: NativeChatWindowState) => void>();
+  const openDraftWindow = vi
+    .fn<NonNullable<DesktopNativeChat["openDraftWindow"]>>()
+    .mockResolvedValue(undefined);
+  const draftWindowStatus = vi
+    .fn<NonNullable<DesktopNativeChat["draftWindowStatus"]>>()
+    .mockResolvedValue(undefined);
+  const workspace = {
+    id: crypto.randomUUID(),
+    name: "Workspace",
+    root: "/fixture",
+    opened_at: 0,
+    pinned: false,
+  };
+  const { composer, render, container } = await setup(
+    {
+      openDraftWindow,
+      draftWindowStatus,
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    { allowChatWindow: true, workspace }
+  );
   await selectChat(null);
-  await expect.element(openButton).not.toBeInTheDocument();
+  await act(async () => userEvent.fill(composer, "Before pop-out"));
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Pop out chat" }).click()
+  );
+  await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
+  const [id, checkpoint] = openDraftWindow.mock.calls[0];
+
+  await render(null, false);
+  const popup = document.createElement("section");
+  document.body.append(popup);
+  const popupRoot = createRoot(popup);
+  roots.push(popupRoot);
+  await act(async () =>
+    popupRoot.render(
+      <AgentPane
+        workspace={workspace}
+        initialSession={null}
+        persistenceScope="draft-chat-window"
+        windowDraft={{ id, checkpoint, applied: false }}
+        sideChatPlacement={{ present() {}, withdraw() {} }}
+      />
+    )
+  );
+  await expect.poll(() => draftWindowStatus.mock.calls).toEqual([["ready"]]);
+  const popupComposer = popup.querySelector<HTMLElement>(
+    '[contenteditable="true"]'
+  )!;
+  await expect.poll(() => popupComposer.textContent).toBe("Before pop-out");
+  await act(async () => userEvent.fill(popupComposer, "Edited in pop-out"));
+  await act(async () => {
+    for (const listener of listeners)
+      listener({ poppedOut: false, canReturn: true, draftClosing: true });
+  });
+  await expect
+    .poll(() => draftWindowStatus.mock.calls)
+    .toEqual([["ready"], ["returned"]]);
+  act(() => popupRoot.unmount());
+  await render(null, true);
+  await act(async () => {
+    for (const listener of listeners)
+      listener({
+        poppedOut: false,
+        canReturn: false,
+        draftReturned: { id: crypto.randomUUID(), draftId: id },
+      });
+  });
+  await expect
+    .poll(
+      () => container.querySelector('[contenteditable="true"]')?.textContent
+    )
+    .toBe("Edited in pop-out");
 });
 
 it("keeps another chat's options open when the previous chat window opens", async () => {
@@ -455,6 +686,74 @@ it.each(["view only", "editor idle", "editor open"])(
       .toBe("Unsent draft");
   }
 );
+
+it("keeps personalization on the controller while an open editor needs it without a chat view", async () => {
+  const workspace = {
+    id: crypto.randomUUID(),
+    root: "/fixture/workspace",
+    name: "Workspace",
+    opened_at: 0,
+    pinned: false,
+  };
+  const preferences: DesktopPersonalizationSettings = {
+    suggestedPrompts: false,
+    webSearch: "live",
+    revision: 1,
+  };
+  let receive = (_value: DesktopPersonalizationSettings) => {};
+  let editorOpen = true;
+  let editorChanged = () => {};
+  const unsubscribe = vi.fn<() => void>();
+  const bind = vi.fn<(controller: NativeChatController) => () => void>(
+    () => () => {}
+  );
+  const f = await setup(
+    {
+      turnCapabilities: async () => ({
+        status: "available",
+        speeds: [],
+        webSearch: true,
+      }),
+    },
+    {
+      workspace,
+      bindCapturedInput: bind,
+      surfaceHost: {
+        readEditorSurfaces: () => ({
+          active: editorOpen ? "file:scene.svg" : null,
+          open: editorOpen ? ["file:scene.svg"] : [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: (listener) => {
+          editorChanged = listener;
+          return () => {};
+        },
+      },
+      personalization: {
+        get: async () => preferences,
+        onChange: (listener) => {
+          receive = listener;
+          return unsubscribe;
+        },
+      },
+    }
+  );
+  const controller = bind.mock.calls[0]![0];
+  await expect.poll(() => controller.read().webSearch).toBe(true);
+  await f.render(f.first, false);
+  expect(f.composer.isConnected).toBe(false);
+  expect(controller.read().webSearch).toBe(true);
+  expect(unsubscribe).not.toHaveBeenCalled();
+  await act(async () =>
+    receive({ ...preferences, webSearch: "disabled", revision: 2 })
+  );
+  expect(controller.read().webSearch).toBe(false);
+  await act(async () => {
+    editorOpen = false;
+    editorChanged();
+  });
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
 
 it("copies the saved chat ID and workspace path and forks through the existing command", async () => {
   const workingDirectory = "/projects/fixture";
@@ -2267,14 +2566,26 @@ describe("Native chat composer focus", () => {
 
   it("previews a swipe to open and commits only when the scroll ends", async () => {
     const f = await setup();
-    f.container.style.width = "360px";
+    f.container.style.width = "640px";
     const surface = page.getByTestId("workspace-native-chat").element();
     const dialog = page.getByRole("dialog", { name: "Chat list" });
     const preview = () =>
       surface.querySelector<HTMLElement>("[data-swipe-preview]");
-    const width = surface.scrollWidth - surface.clientWidth;
-    expect(width).toBeCloseTo(surface.clientWidth * 0.8, 0);
+    const spacer = surface.querySelector<HTMLElement>(
+      `:scope > .${layout.chatListSwipeSpacer}`
+    )!;
+    const width = spacer.offsetWidth;
+    expect(width).toBeGreaterThan(0);
+
+    // Unrelated overflow can extend the scroll range without changing the layout column.
+    const overflow = document.createElement("div");
+    overflow.style.cssText =
+      "position:absolute;inset-inline-start:100%;inline-size:36rem;block-size:1px;pointer-events:none";
+    surface.append(overflow);
+    expect(surface.scrollWidth - surface.clientWidth).toBeGreaterThan(width);
+
     await userEvent.click(f.composer);
+    expect(surface.scrollLeft).toBe(width);
     const left = f.composer.getBoundingClientRect().left;
 
     const wheel = (deltaX: number, deltaY = 0, ctrlKey = false) =>
@@ -2297,16 +2608,22 @@ describe("Native chat composer focus", () => {
     expect(preview()).toBeNull();
     end();
 
-    wheel(-20);
-    move(20);
+    const shortOfHalfway = Math.ceil(width / 2) - 1;
+    wheel(-shortOfHalfway);
+    move(shortOfHalfway);
     expect(preview()?.inert).toBe(true);
+    const contentWidth = preview()!
+      .querySelector(`.${layout.chatListPanel}`)!
+      .getBoundingClientRect().width;
+    const halfway = Math.ceil(contentWidth / 2);
+    expect(width).toBeCloseTo(contentWidth, 0);
     expect(
       Number(
         getComputedStyle(surface).getPropertyValue(
           "--chat-list-opening-progress"
         )
       )
-    ).toBeCloseTo(20 / width);
+    ).toBeCloseTo(shortOfHalfway / width);
     expect(f.composer).toBe(document.activeElement);
     end();
     await vi.waitFor(() => expect(preview()).toBeNull());
@@ -2323,11 +2640,22 @@ describe("Native chat composer focus", () => {
         )
       )
     ).toBeCloseTo(90 / width);
-    move(140);
+    move(0);
+    end();
+    await vi.waitFor(() => expect(preview()).toBeNull());
+
+    // A single scroll sample starts at zero velocity. Release at the midpoint
+    // of the rendered content column in both directions.
+    wheel(-halfway);
+    move(halfway);
     end();
     await expect.element(dialog).toBeVisible();
     expect(f.composer).toBe(document.activeElement);
-    dialog.element().scrollLeft = 100;
+    const scrollArea = page.getByRole("listbox", { name: "Chats" }).element();
+    expect(scrollArea.getBoundingClientRect().width).toBeGreaterThan(
+      contentWidth
+    );
+    dialog.element().scrollLeft = halfway;
     await expect.element(dialog).not.toBeInTheDocument();
     expect(f.composer).toBe(document.activeElement);
   });
@@ -2379,6 +2707,62 @@ describe("Native chat composer focus", () => {
     );
   });
 
+  it("catches an opening chat list with a second wheel gesture", async () => {
+    const f = await setup();
+    f.container.style.width = "360px";
+    const surface = page.getByTestId("workspace-native-chat").element();
+    const dialog = page.getByRole("dialog", { name: "Chat list" });
+    const preview = () => surface.querySelector("[data-swipe-preview]");
+    const width = surface.scrollWidth - surface.clientWidth;
+    const distance = Math.round(width * 0.6);
+    const displayed = () =>
+      Number(
+        getComputedStyle(surface).getPropertyValue(
+          "--chat-list-opening-progress"
+        )
+      ) * width;
+    const wheel = (deltaX: number) =>
+      f.composer.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, deltaX })
+      );
+    const move = (offset: number) => {
+      surface.scrollLeft = offset;
+      surface.dispatchEvent(new Event("scroll"));
+    };
+    const end = () => surface.dispatchEvent(new Event("scrollend"));
+
+    await userEvent.click(f.composer);
+    flushSync(() => {
+      wheel(-distance);
+      move(width - distance);
+      end();
+    });
+    const opening = surface
+      .getAnimations()
+      .find((animation) => animation instanceof CSSTransition)!;
+    opening.pause();
+    opening.currentTime = 60;
+    const beforeCatch = displayed();
+    expect(beforeCatch).toBeGreaterThan(distance);
+    expect(beforeCatch).toBeLessThan(width);
+
+    wheel(8);
+    expect(opening.playState).toBe("idle");
+    expect(surface.scrollLeft).toBeCloseTo(width - beforeCatch, 0);
+    expect(displayed()).toBeCloseTo(beforeCatch);
+    surface.dispatchEvent(new Event("scroll"));
+    end();
+    expect(surface.dataset.swipeOpeningSettling).toBeUndefined();
+
+    move(surface.scrollLeft + 8);
+    expect(displayed()).toBeCloseTo(beforeCatch - 8, 0);
+    end();
+    await vi.waitFor(() => expect(preview()).toBeNull());
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(surface.scrollLeft).toBe(width);
+    expect(document.activeElement).toBe(f.composer);
+  });
+
   it("moves the chat list through partial positions during a Chromium scroll gesture", async () => {
     await setup();
     const surface = page.getByTestId("workspace-native-chat").element();
@@ -2414,7 +2798,9 @@ describe("Native chat composer focus", () => {
       await (cdp() as CDPSession).send("Input.synthesizeScrollGesture", {
         x: (frame?.left ?? 0) + box.left + box.width / 2,
         y: (frame?.top ?? 0) + box.top + box.height / 2,
-        xDistance: 150,
+        xDistance: Math.round(
+          (surface.scrollWidth - surface.clientWidth) * 0.6
+        ),
         speed: 300,
         gestureSourceType: "mouse",
         preventFling: true,
@@ -2465,7 +2851,7 @@ describe("Native chat composer focus", () => {
       .element();
     const focus = vi.fn<() => void>();
     trigger.addEventListener("focus", focus);
-    overlay.scrollLeft = 100;
+    overlay.scrollLeft = Math.round(width * 0.6);
     await expect.element(dialog).not.toBeInTheDocument();
     await new Promise(requestAnimationFrame);
     expect(focus).not.toHaveBeenCalled();
@@ -2491,14 +2877,15 @@ describe("Native chat composer focus", () => {
         { once: true }
       );
     });
-    dialog.scrollLeft = 100;
-    const transition = await closing;
     const width = dialog.scrollWidth - dialog.clientWidth;
+    const distance = Math.round(width * 0.6);
+    dialog.scrollLeft = distance;
+    const transition = await closing;
     const displayed =
       Number(
         getComputedStyle(dialog).getPropertyValue("--chat-list-swipe-progress")
       ) * width;
-    expect(displayed).toBeGreaterThan(100);
+    expect(displayed).toBeGreaterThan(distance);
     dialog.dispatchEvent(
       new WheelEvent("wheel", { deltaX: -80, bubbles: true })
     );
@@ -2544,7 +2931,7 @@ describe("Native chat composer focus", () => {
     await act(async () =>
       userEvent.dragAndDrop(gutter, dialog, {
         sourcePosition,
-        targetPosition: { x: 220, y: 100 },
+        targetPosition: { x: 130, y: 100 },
       })
     );
     await expect.element(dialog).not.toBeInTheDocument();

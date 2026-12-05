@@ -133,7 +133,13 @@ function entries(value: unknown): BoundWorkspace[] {
       throw invalid();
     ids.add(id);
     return {
-      workspace: { id, root, name, opened_at, pinned },
+      workspace: {
+        id,
+        root,
+        name,
+        opened_at,
+        pinned,
+      },
       identity: {
         device: directory_identity.device,
         inode: directory_identity.inode,

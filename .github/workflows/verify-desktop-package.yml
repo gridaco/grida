@@ -45,7 +45,6 @@ on:
       - "editor/public/brand/grida-symbol-240.svg"
       - "editor/public/brands/figma/symbol-outline.svg"
       - "editor/public/onboarding/*.webp"
-      - "fixtures/fonts/Inter/**"
       - ".github/workflows/realease-desktop-app.yml"
       - ".github/workflows/verify-desktop-package.yml"
   workflow_dispatch:
@@ -88,7 +87,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify linked package and archive guards
-        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts
+        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts film-extension.test.ts
 
       - name: Build linked workspace packages
         # The desktop bundles several @grida/* workspace packages whose dist/ is

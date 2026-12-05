@@ -1,5 +1,5 @@
 /**
- * Home output intents and gallery choices. The shared composer displays the
+ * Home tabs, output intents and gallery choices. The shared composer displays the
  * selected intent; prompt lowering makes that choice explicit to the agent.
  * These are ordinary user instructions, not a separate agent or skill protocol.
  */
@@ -103,13 +103,11 @@ export namespace ApplicationPreset {
     {
       id: "video",
       label: "Videos",
-      composerTooltip: "Generate a video",
       icon: VideoIcon,
-      composerQuestion: "What should we bring to life",
-      description: "Generate short video loops.",
+      composerQuestion: "",
+      description: "Create and edit video projects.",
       art: videoArt,
       reducedMotionArt: `${videoArt}#still`,
-      comingSoon: true,
     },
   ];
 
@@ -117,10 +115,21 @@ export namespace ApplicationPreset {
     return list.find((p) => p.id === id) ?? list[0];
   }
 
-  export function fromParam(value: string | null): ApplicationPresetId {
+  export function isAvailable(
+    preset: ApplicationPresetSpec,
+    videoAvailable: boolean
+  ): boolean {
+    return preset.id === "video" ? videoAvailable : !preset.comingSoon;
+  }
+
+  export function fromParam(
+    value: string | null,
+    videoAvailable: boolean
+  ): ApplicationPresetId {
     return (
-      list.find((preset) => preset.id === value && !preset.comingSoon)?.id ??
-      DEFAULT
+      list.find(
+        (preset) => preset.id === value && isAvailable(preset, videoAvailable)
+      )?.id ?? DEFAULT
     );
   }
 

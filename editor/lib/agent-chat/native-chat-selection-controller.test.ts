@@ -202,6 +202,60 @@ function enableAutomaticSearch(controller: NativeChatController) {
 }
 
 describe("durable chat selection controller", () => {
+  it("returns the promoted chat to the origin after the draft's first Send", async () => {
+    const { bridge, memory } = fixture();
+    const origin = new NativeChatController(
+      bridge,
+      memory,
+      "grida.nativeChat.workspace"
+    );
+    const popup = new NativeChatController(bridge, memory, "popup");
+    const rows = new Map<string, ComposerDraftBlob>();
+    const store = new ComposerDrafts(null, {
+      get: async (key) => rows.get(key) ?? null,
+      put: async (key, value) => {
+        rows.set(key, value);
+      },
+      delete: async (key) => {
+        rows.delete(key);
+      },
+    });
+    origin.keepDrafts(store, "workspace");
+    popup.keepDrafts(store, "workspace");
+    try {
+      origin.connect(null);
+      await vi.waitFor(() => expect(origin.windowDraftId).toBeDefined());
+      const id = origin.windowDraftId!;
+      popup.connect(null, undefined, undefined, id);
+      await vi.waitFor(() => expect(popup.windowDraftId).toBe(id));
+      expect(popup.draftKey()).toBe(origin.draftKey());
+      expect(bridge.createFromDraft).not.toHaveBeenCalled();
+
+      await popup.submit("First request");
+      expect(bridge.createFromDraft).toHaveBeenCalledWith(id);
+      popup.saveWindowDraftReturn("workspace", id);
+      expect(
+        JSON.parse(memory.getItem("grida.nativeChat.workspace")!)
+      ).toMatchObject({ promotedWindowDraft: id });
+      origin.resumeWindowDraft(id);
+      await vi.waitFor(() => {
+        expect(origin.read().selected).toBe("created");
+        expect(origin.read().loading).toBe(false);
+      });
+      expect(origin.draftKey()).toBe("workspace:created");
+      expect(bridge.createFromDraft).toHaveBeenCalledOnce();
+
+      await popup.select("chat-a");
+      popup.saveWindowDraftReturn("workspace", id);
+      expect(
+        JSON.parse(memory.getItem("grida.nativeChat.workspace")!)
+      ).not.toHaveProperty("promotedWindowDraft");
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
   it("carries a Home send through a slow workspace opening without consuming the follow-up draft", async () => {
     const f = fixture();
     const controller = f.make();

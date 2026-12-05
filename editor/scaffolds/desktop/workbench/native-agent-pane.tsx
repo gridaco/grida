@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -90,7 +91,6 @@ import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import { NativeMessageRevision } from "./native-message-revision";
-import { NativeSubagentActivityPanel } from "./native-agent-activity";
 import { SubagentPlacement } from "./subagent-placement";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 
@@ -99,6 +99,9 @@ import { attachedChatActivity } from "@/lib/agent-chat/native-chat-activity";
 import { ChatActivityIndicators } from "./chat-activity-indicators";
 import layout from "./native-chat-layout.module.css";
 import { ChatControllerDemand } from "./chat-controller-demand";
+import { useNativeChatWindowState } from "./use-native-chat-window-state";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
+import { toast } from "sonner";
 
 const NO_COMMANDS: ComposerCatalog["commands"] = [];
 const MAX_DRAFT_BYTES = 512 * 1024;
@@ -114,6 +117,7 @@ const selectionMemory = {
 
 /** One store per window, so a draft outlives any composer instance. */
 const COMPOSER_DRAFTS = new ComposerDrafts();
+const resumedDraftWindows = new Map<string, string>();
 
 /**
  * A first message chosen before the workspace opened, with its connection.
@@ -132,12 +136,20 @@ export type NativeFirstMessage = Readonly<{
   take: () => NativeChatFirstInput | null;
 }>;
 
+/** A host can place the viewer elsewhere or supply an overlay inside Chat. */
+export type NativeSubagentPlacement =
+  | SubagentPlacement
+  | { overlay: ComponentType<{ subagents: NativeChatView["subagents"] }> };
+
 type NativeChatPresentation = {
-  subagentPlacement?: SubagentPlacement;
+  subagentPlacement?: NativeSubagentPlacement;
   showMainChat?: boolean;
   showBackgroundProcesses?: boolean;
+  firstRequestGuidance?: string;
+  bindCapturedInput?: (controller: NativeChatController) => () => void;
   allowChatWindow?: boolean;
   draftScope?: string;
+  windowDraft?: NativeChatWindowDraft & { applied: boolean };
   onInitialSessionOpened?: () => void;
   /** Working directory already resolved by the owning workspace UI. */
   workingDirectory?: string;
@@ -163,6 +175,7 @@ export function NativeAgentPaneGate({
   bridge,
   selectionKey,
   draftScope,
+  windowDraft,
   workspaceId,
   workingDirectory,
   projectFolderId,
@@ -172,9 +185,11 @@ export function NativeAgentPaneGate({
   editorSurfaces,
   sideChatPlacement,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   showMainChat = true,
   showBackgroundProcesses = false,
+  bindCapturedInput,
   onProjectOnly,
   onProcessesChange,
   subagentPlacement,
@@ -363,6 +378,7 @@ export function NativeAgentPaneGate({
       }
       selectionKey={selectionKey}
       draftScope={draftScope}
+      windowDraft={windowDraft}
       workspaceId={workspaceId}
       workingDirectory={workingDirectory}
       projectFolderId={projectFolderId}
@@ -377,9 +393,11 @@ export function NativeAgentPaneGate({
       editorSurfaces={editorSurfaces}
       sideChatPlacement={sideChatPlacement}
       firstMessage={firstMessage}
+      firstRequestGuidance={firstRequestGuidance}
       allowChatWindow={allowChatWindow}
       showMainChat={showMainChat}
       attachmentDemand={demand}
+      bindCapturedInput={bindCapturedInput}
       onProcessesChange={onProcessesChange}
       subagentPlacement={subagentPlacement}
     />
@@ -422,6 +440,7 @@ export function NativeAgentPane({
   recovered,
   selectionKey,
   draftScope,
+  windowDraft,
   workspaceId,
   readWorkspaceDirectory,
   workingDirectory,
@@ -434,9 +453,11 @@ export function NativeAgentPane({
   libraryRequestSource,
   sideChatPlacement,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   showMainChat = true,
   attachmentDemand,
+  bindCapturedInput,
   onProcessesChange,
   subagentPlacement,
 }: {
@@ -472,7 +493,9 @@ export function NativeAgentPane({
       selectionMemory,
       selectionKey && `grida.nativeChat.${selectionKey}`,
       editorSurfaces,
-      !!workspaceId || !!libraryRequestSource
+      !!workspaceId || !!libraryRequestSource,
+      undefined,
+      firstRequestGuidance
     );
     created.keepDrafts(
       COMPOSER_DRAFTS,
@@ -480,6 +503,8 @@ export function NativeAgentPane({
       {
         sessionId:
           initialSession ?? firstMessage?.composer?.preparedSessionId ?? null,
+        draftId:
+          windowDraft && !windowDraft.applied ? windowDraft.id : undefined,
         home: firstMessage?.waiting() ? firstMessage.composer : undefined,
       }
     );
@@ -488,10 +513,17 @@ export function NativeAgentPane({
     bridge,
     selectionKey,
     draftScope,
+    windowDraft,
     editorSurfaces,
     workspaceId,
     libraryRequestSource,
+    firstRequestGuidance,
   ]);
+  const personalization = useDesktopBridge()?.personalization;
+  useEffect(
+    () => controller.connectPersonalization(personalization),
+    [controller, personalization]
+  );
   useLayoutEffect(() => {
     const destination = controller.composerDraft();
     if (destination && firstMessage?.waiting())
@@ -526,6 +558,94 @@ export function NativeAgentPane({
     };
   }, [controller, onProcessesChange, starting, connectionRequired]);
   const draft = useRef<NativeChatComposer>(null);
+  const [draftOpening, setDraftOpening] = useState(false);
+  const { draftClosing, draftReturned } = useNativeChatWindowState(
+    !!allowChatWindow || !!windowDraft
+  );
+  const readDraft = useCallback(() => {
+    if (draft.current?.ready) return draft.current.readDocument();
+    const location = controller.composerDraft();
+    return location ? location.store.read(location.key) : null;
+  }, [controller]);
+
+  async function openDraftWindow() {
+    const id = controller.windowDraftId;
+    if (!id || !bridge.openDraftWindow) return;
+    setDraftOpening(true);
+    try {
+      const checkpoint = await controller.checkpointWindowDraft(readDraft);
+      if (controller.windowDraftId !== id)
+        throw new Error("The selected draft changed.");
+      await bridge.openDraftWindow(id, checkpoint);
+    } finally {
+      setDraftOpening(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!windowDraft || windowDraft.applied || !bridge.draftWindowStatus)
+      return;
+    const status = bridge.draftWindowStatus;
+    return controller.watchWindowDraft(windowDraft, (restored) => {
+      void status(restored ? "ready" : "refused")
+        .then(() => {
+          if (restored) onInitialSessionOpened?.();
+        })
+        .catch(() => {});
+    });
+  }, [bridge, controller, onInitialSessionOpened, windowDraft]);
+
+  useEffect(() => {
+    if (
+      !windowDraft ||
+      !draftClosing ||
+      !draftScope ||
+      !bridge.draftWindowStatus
+    )
+      return;
+    const status = bridge.draftWindowStatus;
+    void (async () => {
+      try {
+        await controller.checkpointWindowDraft(readDraft);
+        controller.saveWindowDraftReturn(draftScope, windowDraft.id);
+        await status("returned");
+      } catch (error) {
+        const message =
+          error instanceof Error && !error.message.startsWith("native_chat_")
+            ? error.message
+            : "Couldn’t return this draft. It’s still open here.";
+        toast.error(message);
+        await status("refused").catch(() => {});
+      }
+    })();
+  }, [bridge, controller, draftClosing, draftScope, readDraft, windowDraft]);
+
+  useLayoutEffect(() => {
+    if (
+      starting ||
+      connectionRequired ||
+      !allowChatWindow ||
+      !showMainChat ||
+      !selectionKey ||
+      !draftReturned ||
+      (draftReturned.scope
+        ? `${workspaceId}/${draftReturned.scope}`
+        : workspaceId) !== selectionKey ||
+      resumedDraftWindows.get(selectionKey) === draftReturned.id
+    )
+      return;
+    resumedDraftWindows.set(selectionKey, draftReturned.id);
+    controller.resumeWindowDraft(draftReturned.draftId);
+  }, [
+    allowChatWindow,
+    connectionRequired,
+    controller,
+    draftReturned,
+    selectionKey,
+    showMainChat,
+    starting,
+    workspaceId,
+  ]);
   useLayoutEffect(
     () =>
       attachmentDemand?.track(
@@ -573,7 +693,8 @@ export function NativeAgentPane({
       controller.connect(
         initialSession,
         initialProfileId ?? startupProfileId,
-        recovered
+        recovered,
+        windowDraft && !windowDraft.applied ? windowDraft.id : undefined
       );
     const stopFocus =
       workspaceId &&
@@ -595,6 +716,7 @@ export function NativeAgentPane({
     controller,
     initialSession,
     initialProfileId,
+    windowDraft,
     startupProfileId,
     recovered,
     firstMessage,
@@ -603,7 +725,17 @@ export function NativeAgentPane({
     starting,
   ]);
   useEffect(() => {
-    if (!subagentPlacement || starting || connectionRequired) return;
+    if (starting || connectionRequired) return;
+    return bindCapturedInput?.(controller);
+  }, [bindCapturedInput, controller, starting, connectionRequired]);
+  useEffect(() => {
+    if (
+      !subagentPlacement ||
+      "overlay" in subagentPlacement ||
+      starting ||
+      connectionRequired
+    )
+      return;
     return SubagentPlacement.connect(
       controller,
       subagentPlacement,
@@ -632,7 +764,8 @@ export function NativeAgentPane({
       recovery={recovery}
       firstMessage={initialSession ? undefined : firstMessage}
       draftRef={draft}
-      subagentsInTabs={!!subagentPlacement}
+      windowHandoff={draftOpening || draftClosing}
+      subagentPlacement={subagentPlacement}
       header={(state) => (
         <NativeChatHeader
           controller={controller}
@@ -641,6 +774,12 @@ export function NativeAgentPane({
           disabled={starting || connectionRequired}
           onChatSelected={() => draft.current?.focus()}
           onOpenWindow={allowChatWindow ? bridge.openWindow : undefined}
+          onOpenDraftWindow={
+            allowChatWindow && bridge.openDraftWindow
+              ? openDraftWindow
+              : undefined
+          }
+          lockChatList={!!windowDraft}
         />
       )}
     />
@@ -648,7 +787,10 @@ export function NativeAgentPane({
 }
 
 /** The composer handle a chat pane lends its owner. */
-type NativeChatComposer = Pick<ComposerController, "appendText" | "focus"> &
+type NativeChatComposer = Pick<
+  ComposerController,
+  "appendText" | "focus" | "ready" | "readDocument"
+> &
   Partial<Pick<ComposerController, "restoreDocument">>;
 
 /**
@@ -724,7 +866,8 @@ function NativeChatPane({
   header,
   autofocus = true,
   testId = "workspace-native-chat",
-  subagentsInTabs = false,
+  subagentPlacement,
+  windowHandoff,
 }: {
   controller: NativeChatController;
   bridge: DesktopNativeChat;
@@ -742,7 +885,8 @@ function NativeChatPane({
   header: (state: NativeChatView) => ReactNode;
   autofocus?: boolean;
   testId?: string;
-  subagentsInTabs?: boolean;
+  subagentPlacement?: NativeSubagentPlacement;
+  windowHandoff?: boolean;
 }) {
   const openWeb = useContext(BrowserOpen);
   // Workspace file links in replies open in the workbench, which validates
@@ -867,15 +1011,14 @@ function NativeChatPane({
   const [questionTranscript, setQuestionTranscript] =
     useState<HTMLDivElement | null>(null);
   const [libraryScope, setLibraryScope] = useState<number | null>(null);
-  const activityOpen = !subagentsInTabs && !!subagentActivity?.open;
+  const SubagentOverlay =
+    subagentPlacement && "overlay" in subagentPlacement
+      ? subagentPlacement.overlay
+      : undefined;
+  const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
   const desktop = useDesktopBridge();
   const preferences = predictionPreferences ?? desktop?.composerPredictions;
-  const personalization = desktop?.personalization;
-  useEffect(
-    () => controller.connectPersonalization(personalization),
-    [controller, personalization]
-  );
   const prediction = controller.composerPrediction;
   useEffect(() => prediction.connect(preferences), [prediction, preferences]);
   useLayoutEffect(() => {
@@ -1102,32 +1245,16 @@ function NativeChatPane({
   // editor; the composer consumes its own drops first, so each is handled once.
   // (see test/desktop-agent-chat-pane-drop.md)
   const transferAttachment = ({ resources }: ComposerTransfer.Event) => {
-    if (activityOpen || homeInput) return;
+    if (activityOpen || homeInput || windowHandoff) return;
     void controller.pickTransferredAttachment(state.scope, resources);
   };
 
-  return (
-    <ComposerDropArea
-      data-testid={testId}
-      data-chat-list-swipe-surface=""
-      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
-      onTransfer={transferAttachment}
-    >
-      <AgentPermissionConfirmation
-        review={
-          state.permissionModeReview && {
-            workspaceName: state.permissionModeReview.workspaceName,
-            workspaceId: projectFolderId,
-          }
-        }
-        onAnswer={(confirmed) =>
-          controller.answerPermissionModeReview(confirmed)
-        }
-      />
+  const chatContent = (
+    <>
       <div
         ref={conversationPane}
         inert={activityOpen}
-        className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+        className="relative flex min-h-0 flex-1 flex-col"
       >
         <div className="min-w-0 shrink-0">{header(state)}</div>
         {(state.profileError ||
@@ -1238,8 +1365,11 @@ function NativeChatPane({
                     subagentEvents={subagentActivity?.events.filter(
                       (event) => event.parentTurnId === block.turnId
                     )}
-                    onOpenSubagent={(childId, inputId) =>
-                      void state.subagents?.openChild(childId, inputId)
+                    onOpenSubagent={
+                      subagentPlacement
+                        ? (childId, inputId) =>
+                            void state.subagents?.openChild(childId, inputId)
+                        : undefined
                     }
                   />
                 ) : block.kind === "compaction" ? (
@@ -1286,7 +1416,8 @@ function NativeChatPane({
                     {renderOutgoingStatus(item)}
                   </OutgoingMessage>
                 ))}
-              {subagentActivity?.activityAvailable &&
+              {subagentPlacement &&
+                subagentActivity?.activityAvailable &&
                 !subagentActivity.eventsComplete && (
                   <Button
                     type="button"
@@ -2075,8 +2206,39 @@ function NativeChatPane({
             )}
         </div>
       </div>
-      {!subagentsInTabs && (
-        <NativeSubagentActivityPanel subagents={state.subagents} />
+      {SubagentOverlay && <SubagentOverlay subagents={state.subagents} />}
+    </>
+  );
+
+  return (
+    <ComposerDropArea
+      inert={windowHandoff}
+      data-testid={testId}
+      data-chat-list-swipe-surface=""
+      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
+      onTransfer={transferAttachment}
+    >
+      {(dropOverlay) => (
+        <>
+          <div aria-hidden className={layout.chatListSwipeSpacer} />
+          <AgentPermissionConfirmation
+            review={
+              state.permissionModeReview && {
+                workspaceName: state.permissionModeReview.workspaceName,
+                workspaceId: projectFolderId,
+              }
+            }
+            onAnswer={(confirmed) =>
+              controller.answerPermissionModeReview(confirmed)
+            }
+          />
+          <div
+            className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+          >
+            {chatContent}
+            {dropOverlay}
+          </div>
+        </>
       )}
     </ComposerDropArea>
   );

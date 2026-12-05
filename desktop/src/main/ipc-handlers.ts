@@ -19,6 +19,7 @@ import type { BrowserDownloads } from "./browser-downloads";
 import type { RecentStore } from "@grida/daemon/server";
 import {
   IPC_CHANNELS,
+  isDesktopHomePath,
   type ConfirmOptions,
   type DesktopSettingsSection,
   type IpcChannel,
@@ -26,8 +27,14 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "../bridge/contract";
+import { isVideoProjectsPage } from "../bridge/video-comment";
+import {
+  localOpenFailureMessage,
+  type LocalOpenOutcome,
+} from "../bridge/local-open";
 import {
   isDesktopVoiceReady,
+  type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
   type NativeChatSkill,
 } from "@grida/desktop-bridge";
@@ -84,6 +91,7 @@ import { NativeExternalRunIpc } from "./native-external-run-ipc";
 import type { NativeExternalRuns } from "./native-external-runs";
 import {
   confirmNativeChatWindowPresentation,
+  nativeChatDraftWindowStatus,
   readNativeChatWindowState,
   returnNativeChatToMainWindow,
   takeNativeNotificationFocus,
@@ -96,6 +104,8 @@ import type { NativeArchives } from "./native-archives";
 import type { NativeChatSelections } from "./native-chat-selections";
 import type { VoiceService } from "./voice";
 import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
+import type { VideoEditorHost } from "./video-editor-host";
+import { DesktopProjects } from "./desktop-projects";
 
 type RegisterIpcHandlersOptions = {
   start_account_sign_in?: () => Promise<void>;
@@ -109,6 +119,11 @@ type RegisterIpcHandlersOptions = {
   on_native_chat?: (chat: NativeChatIpc) => void;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
+  projects?: Pick<
+    DesktopProjects,
+    "list" | "open" | "select" | "removeRecent" | "rememberWorkspace"
+  >;
+  video_projects?: Pick<VideoEditorHost, "admits" | "covers">;
   open_tools: () => void;
   voice?: Pick<
     VoiceService,
@@ -129,6 +144,7 @@ type RegisterIpcHandlersOptions = {
   document_files?: NativeDocumentFiles;
   resolve_document_window?: (id: string) => BrowserWindow | undefined;
   resolve_sidecar_document_window?: (id: string) => BrowserWindow | undefined;
+  document_read?: (id: string, sender: Electron.WebContents) => Promise<void>;
   resolve_native_chat?: (
     window: BrowserWindow,
     workspaceId: string,
@@ -189,7 +205,6 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       if (error) throw new Error("native folder open failed");
     },
   });
-  const recentFiles = options.recent_files ?? servicesSidecarClient.recent;
   const admittedWindow = (sender: WebContents) => {
     const window = BrowserWindow.fromWebContents(sender);
     return window &&
@@ -628,13 +643,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     ) => media.audio.textToSpeech.generate(request)
   );
 
-  guarded(IPC_CHANNELS.DOCUMENT_READ, (event, id: unknown) => {
+  guarded(IPC_CHANNELS.DOCUMENT_READ, async (event, id: unknown) => {
     if (
       typeof id === "string" &&
       options.resolve_sidecar_document_window?.(id)?.webContents ===
         event.sender
     ) {
-      return windowRequest(
+      const result = await windowRequest(
         event,
         "The selected document is unavailable.",
         () => servicesSidecarClient.readSelectedDocument(id),
@@ -642,10 +657,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
           options.resolve_sidecar_document_window?.(id) === window &&
           ipc_sender.isDocument(url, id)
       );
+      void options.document_read?.(id, event.sender);
+      return result;
     }
-    return documentRequest(event, id, (files, docId, owner) =>
+    const result = await documentRequest(event, id, (files, docId, owner) =>
       files.read(docId, owner)
     );
+    if (typeof id === "string") void options.document_read?.(id, event.sender);
+    return result;
   });
   guarded(
     IPC_CHANNELS.DOCUMENT_WRITE,
@@ -968,6 +987,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     (event, ...args: unknown[]) => {
       if (args.length) throw new Error("native_chat_window_request_invalid");
       return readNativeChatWindowState(event);
+    }
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS,
+    (event, ...args: unknown[]) => {
+      if (args.length !== 1)
+        throw new Error("native_chat_window_request_invalid");
+      return nativeChatDraftWindowStatus(event, args[0]);
     }
   );
   guarded(
@@ -1424,6 +1451,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     const workspaces = await servicesSidecarClient.listWorkspaces();
     return workspaces.find((workspace) => workspace.is_default) ?? null;
   });
+  async function rememberWorkspace(
+    workspace: Awaited<ReturnType<typeof servicesSidecarClient.openWorkspace>>
+  ) {
+    await options.projects?.rememberWorkspace(workspace).catch((error) => {
+      console.warn("[grida] Couldn’t record the workspace.", error);
+    });
+    return workspace;
+  }
   async function chooseWorkspace(event: IpcMainInvokeEvent) {
     const window = BrowserWindow.fromWebContents(event.sender);
     const { sender, senderFrame: frame } = event;
@@ -1446,7 +1481,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         result.filePaths.length !== 1
       )
         return null;
-      return await servicesSidecarClient.openWorkspace(result.filePaths[0]);
+      return await rememberWorkspace(
+        await servicesSidecarClient.openWorkspace(result.filePaths[0])
+      );
     } finally {
       revoke();
     }
@@ -1491,13 +1528,15 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       throw new Error("workspace_root_invalid");
     return servicesSidecarClient.reopenWorkspace(root);
   });
-  guarded(IPC_CHANNELS.WORKSPACE_CREATE, (_event, name: unknown) => {
+  guarded(IPC_CHANNELS.WORKSPACE_CREATE, async (_event, name: unknown) => {
     if (
       name !== undefined &&
       (typeof name !== "string" || Buffer.byteLength(name) > 4096)
     )
       throw new Error("workspace_name_invalid");
-    return servicesSidecarClient.createWorkspace(name);
+    return await rememberWorkspace(
+      await servicesSidecarClient.createWorkspace(name)
+    );
   });
   guarded(
     IPC_CHANNELS.WORKSPACE_PIN,
@@ -1615,7 +1654,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     event: IpcMainInvokeEvent,
     unavailable: string,
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
-    owner?: (window: BrowserWindow, frameUrl: string) => boolean
+    owner?: (window: BrowserWindow, frameUrl: string) => boolean,
+    onNavigation?: () => T
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
@@ -1641,6 +1681,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       const result = await run(controller.signal, check);
       check();
       return result;
+    } catch (error) {
+      if (controller.signal.aborted && onNavigation) return onNavigation();
+      throw error;
     } finally {
       unwatch();
     }
@@ -1986,6 +2029,128 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     options.open_tools();
   });
 
+  const projects = options.projects;
+  guarded(IPC_CHANNELS.PROJECTS, (event, ...args: unknown[]) => {
+    const parent = admittedWindow(event.sender);
+    if (!projects || !parent) throw new Error("Projects are unavailable.");
+    const [action, id] = args;
+    const home = (_window: BrowserWindow, href: string) =>
+      isDesktopHomePath(new URL(href).pathname);
+    if (action === "list" && args.length === 1)
+      return windowRequest(
+        event,
+        "Projects are unavailable.",
+        () => projects.list(),
+        home
+      );
+    if (
+      action !== "open-recent" ||
+      args.length !== 2 ||
+      typeof id !== "string" ||
+      !/^[a-f0-9]{64}$/.test(id)
+    )
+      throw new Error("Invalid project request.");
+    return windowRequest<DesktopProjectOpenResult>(
+      event,
+      "Projects are unavailable.",
+      async (_signal, check) => {
+        const outcome = await projects.open(parent, { recentId: id }, check);
+        if (outcome.kind === "cancelled") return outcome;
+        if (outcome.kind !== "opened")
+          return {
+            kind: "failed",
+            message: localOpenFailureMessage(outcome, "project"),
+          };
+        return {
+          kind: "opened",
+          href: DesktopProjects.href(outcome.destination),
+          requiresFullLoad: outcome.destination.kind === "film",
+        };
+      },
+      home,
+      () => ({ kind: "cancelled" })
+    );
+  });
+
+  guarded(IPC_CHANNELS.VIDEO_PROJECTS, (event, ...args: unknown[]) => {
+    const video = options.video_projects;
+    const parent = admittedWindow(event.sender);
+    if (!projects || !video || !parent)
+      throw new Error("Video projects are unavailable.");
+    const [action, id, frame] = args;
+    const projectUrl = (
+      outcome: LocalOpenOutcome<DesktopProjects.Destination>
+    ): LocalOpenOutcome<string> =>
+      outcome.kind === "opened"
+        ? {
+            kind: "opened",
+            destination: DesktopProjects.href(outcome.destination),
+          }
+        : outcome;
+    return windowRequest<unknown>(
+      event,
+      "Video projects are unavailable outside the Videos tab.",
+      async (signal, check) => {
+        if (action === "list" && args.length === 1) {
+          const rows = await projects.list();
+          check();
+          return Promise.all(
+            rows
+              .filter((entry) => entry.kind === "film")
+              .map(async ({ id, name, path }) => ({
+                id,
+                name,
+                path,
+                hasCover: await video.covers.hasCover(id),
+              }))
+          );
+        }
+        if ((action === "create" || action === "open") && args.length === 1)
+          return projectUrl(
+            await projects.select(parent, action, check, "film")
+          );
+        if (typeof id === "string" && /^[a-f0-9]{64}$/.test(id)) {
+          if (args.length === 2) {
+            if (action === "open-recent")
+              return projectUrl(
+                await projects.open(parent, { recentId: id }, check, "film")
+              );
+            if (action === "remove-recent") {
+              const rows = await projects.list();
+              check();
+              if (
+                rows.some((entry) => entry.id === id && entry.kind === "film")
+              )
+                return projects.removeRecent(id, check);
+              return { removed: false };
+            }
+            if (action === "load-cover")
+              return video.covers.load(event.sender, id, signal, check);
+            if (action === "cancel-cover-frame")
+              return video.covers.cancel(event.sender, id);
+          }
+          if (
+            action === "cover-frame" &&
+            args.length === 3 &&
+            typeof frame === "number" &&
+            Number.isSafeInteger(frame) &&
+            frame >= 0 &&
+            frame <= 0xffffffff
+          )
+            return video.covers.frame(event.sender, id, frame, signal, check);
+        }
+        throw new Error("Invalid video project request.");
+      },
+      (window, href) =>
+        video.admits(window) && isVideoProjectsPage(new URL(href)),
+      action === "load-cover" || action === "cover-frame"
+        ? () => null
+        : action === "create" || action === "open" || action === "open-recent"
+          ? () => ({ kind: "cancelled" })
+          : undefined
+    );
+  });
+
   guarded(
     IPC_CHANNELS.WINDOW_COMPLETE_ONBOARDING,
     async (event, workspaceId?: string) => {
@@ -2203,20 +2368,24 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
     return value;
   }
-  guardedRecent(IPC_CHANNELS.RECENT_LIST, () => recentFiles.list());
+  function recentFiles() {
+    if (!options.recent_files) throw new Error("recent_files_unavailable");
+    return options.recent_files;
+  }
+  guardedRecent(IPC_CHANNELS.RECENT_LIST, () => recentFiles().list());
   guardedRecent(IPC_CHANNELS.RECENT_TOUCH, (filePath: unknown) =>
-    recentFiles.touch(recentPath(filePath))
+    recentFiles().touch(recentPath(filePath))
   );
   guardedRecent(
     IPC_CHANNELS.RECENT_PIN,
     (filePath: unknown, pinned: unknown) => {
       if (typeof pinned !== "boolean")
         throw new Error("recent_file_pin_invalid");
-      return recentFiles.pin(recentPath(filePath), pinned);
+      return recentFiles().pin(recentPath(filePath), pinned);
     }
   );
   guardedRecent(IPC_CHANNELS.RECENT_FORGET, (filePath: unknown) =>
-    recentFiles.forget(recentPath(filePath))
+    recentFiles().forget(recentPath(filePath))
   );
 
   // GRIDA-SEC-004 — durable media operations are path-free and admitted only

@@ -6,8 +6,8 @@ Desktop requires macOS 13 (Ventura) or later.
 
 The desktop app is the Electron host for the Grida editor. It exposes a
 path-scoped preload bridge and supervises the native Rust chat host over
-private ACP pipes. A retained service sidecar keeps files, workspaces, recents,
-provider settings and media.
+private ACP pipes. Main owns file and Film Recents. A retained service sidecar
+keeps files, workspaces, provider settings and media.
 
 Workspace content tabs also host an isolated built-in browser. Browser pages
 use DOM `<webview>` presentation under Main-owned admission and browser policy,

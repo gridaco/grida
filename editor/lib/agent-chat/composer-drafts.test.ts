@@ -55,6 +55,67 @@ const doc = (text: string) => ({
 });
 
 describe("ComposerDrafts", () => {
+  it("checkpoints text, ordered attachments, and composer modes across both windows", async () => {
+    const storage = new MemoryStorage();
+    const blobs = new MemoryBlobs();
+    const source = new ComposerDrafts(storage, blobs);
+    const popup = new ComposerDrafts(storage, blobs);
+    const key = "workspace:draft/opened";
+    const attachments = ["first.txt", "second.txt"].map((name) =>
+      AttachmentBatch.entry({ kind: "file", name, bytes: new ArrayBuffer(3) })
+    );
+    await source.writeAttachmentBatch(key, attachments);
+    source.writeModes(key, { plan: true });
+    const checkpoint = await source.checkpointWindow(
+      key,
+      doc("before pop-out")
+    );
+    expect(await popup.matchesWindowCheckpoint(key, checkpoint)).toBe(true);
+    expect(popup.read(key)).toEqual(doc("before pop-out"));
+    expect(popup.readModes(key)).toEqual({ plan: true });
+    expect(await popup.readAttachmentBatch(key)).toEqual(attachments);
+
+    await popup.writeAttachmentBatch(key, [...attachments].reverse());
+    const returned = await popup.checkpointWindow(key, doc("edited in popup"));
+    source.forgetWindowDraft(key);
+    expect(await source.matchesWindowCheckpoint(key, checkpoint)).toBe(false);
+    expect(await source.matchesWindowCheckpoint(key, returned)).toBe(true);
+    expect(source.read(key)).toEqual(doc("edited in popup"));
+    expect(await source.readAttachmentBatch(key)).toEqual(
+      [...attachments].reverse()
+    );
+  });
+
+  it("keeps the source draft when a checkpoint cannot commit it", async () => {
+    const storage = new MemoryStorage();
+    const drafts = new ComposerDrafts(storage, new MemoryBlobs());
+    const document = doc("keep editing here");
+    drafts.write("workspace:draft/opened", document);
+    storage.failWrites = true;
+    await expect(
+      drafts.checkpointWindow("workspace:draft/opened", document)
+    ).rejects.toThrow("quota exceeded");
+    expect(drafts.read("workspace:draft/opened")).toEqual(document);
+  });
+
+  it("refuses a window handoff when an attachment needs its original File", async () => {
+    const drafts = new ComposerDrafts(new MemoryStorage(), new MemoryBlobs());
+    const key = "workspace:draft/opened";
+    const file = new File(["notes"], "notes.txt");
+    await drafts.writeAttachment(key, {
+      kind: "reference",
+      name: file.name,
+      file,
+    });
+    await expect(
+      drafts.checkpointWindow(key, doc("keep the file"))
+    ).rejects.toThrow("attachment that can’t move");
+    expect(await drafts.readAttachment(key)).toMatchObject({
+      kind: "reference",
+      file,
+    });
+  });
+
   it("recovers only the captured draft revision when staging crosses a restart", async () => {
     const storage = new MemoryStorage();
     const blobs = new MemoryBlobs();

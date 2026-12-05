@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { resolveFilmPackage } from "../film-extension.mjs";
 import { resolveBundledProgramSource } from "./bundled-programs.mjs";
 import { buildNativeAgentArtifacts } from "./native-agent-package.mjs";
 
@@ -58,6 +59,7 @@ function buildDesktop(command, args) {
   if (!invocation.target) return runForge(invocation.args);
   const { platform, arch } = invocation.target;
   resolveBundledProgramSource(platform, arch);
+  resolveFilmPackage(platform, arch);
   const override = process.env.GRIDA_DESKTOP_NATIVE_ARTIFACTS;
   if (override) {
     assert(

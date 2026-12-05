@@ -15,16 +15,16 @@ import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
  *      (Win/Linux).
  *   2. Main process calls `servicesSidecarClient.registerPath(path)` → agent server
  *      returns a `docId`.
- *   3. Main records the path through its selected recent-file owner.
- *   4. Main process spawns a BrowserWindow loading
+ *   3. Main process spawns a BrowserWindow loading
  *      `${EDITOR_BASE_URL}/desktop/file?docId=${docId}` (or similar).
- *   5. The renderer reads the docId from the URL and calls
+ *   4. The renderer reads the docId from the URL and calls
  *      `bridge.files.read(docId)` to load content.
+ *   5. Main records the selection after its initial read succeeds.
  *
  * Why this exists separately from the preload bridge: the main process
  * isn't a renderer — it's plain Node, no `window`, no `contextBridge`,
- * no preload closure. It needs to call the same `/files/register` and
- * `/recent/touch` endpoints, but with its own auth-and-origin
+ * no preload closure. It needs to call the `/files/register`
+ * endpoint with its own auth-and-origin
  * machinery. We deliberately pin to `127.0.0.1` and forge the
  * `Origin`/`Referer` headers to satisfy the agent server's `originGuard` —
  * the guard exists to keep browsers out, but it doesn't know that the
@@ -40,7 +40,10 @@ import {
   nativeAgentEndpointNetwork,
   type ServicesSidecarInfo,
 } from "./services-sidecar-supervisor";
-import type { ProtectedRoots } from "@grida/daemon/server";
+import type {
+  ProtectedRoots,
+  WorkspaceDirectoryIdentity,
+} from "@grida/daemon/server";
 import { NativeProviderSelection } from "./native-provider-selection";
 import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
 import { NativeWorkspaceReads } from "./native-workspace-reads";
@@ -48,7 +51,7 @@ import { NativeWorkspaceWrites } from "./native-workspace-writes";
 import type { WorkspaceFileWorkers } from "./workspace-file-worker";
 import { EDITOR_BASE_URL } from "../env";
 import { MediaTransport } from "@grida/ai-host/media-transport";
-import type { Workspace } from "@grida/daemon";
+import type { FileRegistrationIdentity, Workspace } from "@grida/daemon";
 import type {
   EndpointProviderConfig,
   ProbedEndpointModel,
@@ -107,46 +110,50 @@ export namespace servicesSidecarClient {
   }
 
   /**
-   * Registers `path` with the agent server. Same path → same `docId` (the
-   * server's normalized-path reverse map guarantees this), so calling
-   * twice from a Finder re-open is safe and returns the existing docId
-   * — main-process code can then look up the corresponding window and
-   * focus it instead of opening a new one.
+   * Registers the exact file Main selected. Reopening the same live
+   * selection returns its existing window's document id.
    */
-  export async function registerPath(filePath: string): Promise<string> {
+  export async function registerPath(
+    filePath: string,
+    expected: FileRegistrationIdentity
+  ): Promise<string> {
     if (workspaceProtectedRoots?.overlaps(filePath))
       throw new Error("file-overlaps-protected-root");
-    const data = await client().files.register(filePath);
+    const data = await client().files.register(filePath, {
+      requireExisting: true,
+      expected,
+    });
     return data.doc_id;
   }
 
-  export const recent = {
-    list: () => client().recent.list(),
-    touch: (filePath: string) => client().recent.touch(filePath),
-    pin: (filePath: string, pinned: boolean) =>
-      client().recent.pin(filePath, pinned),
-    forget: (filePath: string) => client().recent.forget(filePath),
-  };
-
-  /**
-   * Register an opened directory as a workspace. Used by the "Open
-   * Folder…" menu (main process drives the native folder picker, then
-   * calls this) so the welcome window can `bridge.workspaces.list()` and
-   * surface it without re-doing the dialog dance.
-   *
-   * The native profile captures the exact directory selected by Main.
-   */
   let workspaceMembershipChanged: (() => Promise<void>) | undefined;
   export function onWorkspaceMembershipChange(listener: () => Promise<void>) {
     workspaceMembershipChanged = listener;
   }
 
-  export async function openWorkspace(rootPath: string): Promise<Workspace> {
-    const workspace = catalog
-      ? await catalog.openSelected(rootPath)
-      : await client().workspaces.open(rootPath);
+  async function workspaceOpened(opening: Promise<Workspace>) {
+    const workspace = await opening;
     await workspaceMembershipChanged?.();
     return workspace;
+  }
+
+  export const workspaces = {
+    openSelected(root: string, identity?: WorkspaceDirectoryIdentity) {
+      return workspaceOpened(
+        catalog
+          ? catalog.openSelected(root, identity)
+          : client().workspaces.open(root)
+      );
+    },
+    reopen(root: string) {
+      return workspaceOpened(
+        catalog ? catalog.reopen(root) : client().workspaces.open(root, true)
+      );
+    },
+  };
+
+  export function openWorkspace(root: string) {
+    return workspaces.openSelected(root);
   }
 
   export async function listWorkspaces(): Promise<Workspace[]> {
@@ -159,11 +166,8 @@ export namespace servicesSidecarClient {
       : ((await listWorkspaces()).find((entry) => entry.id === id) ?? null);
   }
 
-  export async function reopenWorkspace(root: string): Promise<Workspace> {
-    if (!catalog) return openWorkspace(root);
-    const workspace = await catalog.reopen(root);
-    await workspaceMembershipChanged?.();
-    return workspace;
+  export function reopenWorkspace(root: string) {
+    return workspaces.reopen(root);
   }
 
   export async function createWorkspace(name?: string): Promise<Workspace> {

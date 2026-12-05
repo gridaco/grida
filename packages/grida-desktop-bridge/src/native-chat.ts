@@ -1306,7 +1306,22 @@ export type NativeChatNotificationFocus = Readonly<{
 export type NativeChatWindowState = {
   poppedOut: boolean;
   canReturn: boolean;
+  /** Private renderer channel for editor inputs during this window handoff. */
+  capturedInputChannel?: string;
+  draftClosing?: true;
+  draftReturned?: { id: string; draftId: string; scope?: string };
 };
+
+export type NativeChatDraftCheckpoint = Readonly<{
+  document: string | null;
+  attachment: string | null;
+}>;
+
+export type NativeChatWindowDraft = Readonly<{
+  id: string;
+  checkpoint: NativeChatDraftCheckpoint;
+  scope?: string;
+}>;
 
 export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** This launch cannot provide native chat for an independently opened file. */
@@ -1465,6 +1480,11 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   load(sessionId: string): Promise<NativeChatAttachment>;
   /** Open a saved workspace chat from its current top-level attachment. */
   openWindow?(attachmentId: string): Promise<void>;
+  openDraftWindow?(
+    draftId: string,
+    checkpoint: NativeChatDraftCheckpoint
+  ): Promise<void>;
+  draftWindowStatus?(status: "ready" | "returned" | "refused"): Promise<void>;
   getWindowState?(): Promise<NativeChatWindowState>;
   onWindowStateChange?(
     listener: (state: NativeChatWindowState) => void

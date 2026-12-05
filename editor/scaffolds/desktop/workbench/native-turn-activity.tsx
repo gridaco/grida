@@ -291,13 +291,10 @@ function SubagentEventRow({
   event: NativeSubagentLifecycleEvent;
   onOpen?: (childId: string, inputId: string) => void;
 }) {
-  return (
-    <button
-      type="button"
-      className="group/subagent flex w-full items-center gap-2 rounded-md py-1 text-left text-xs text-[color-mix(in_oklab,var(--color-muted-foreground)_80%,var(--color-foreground))]"
-      onClick={() => onOpen?.(event.childId, event.inputId)}
-      disabled={!onOpen}
-    >
+  const className =
+    "flex w-full items-center gap-2 rounded-md py-1 text-left text-xs text-[color-mix(in_oklab,var(--color-muted-foreground)_80%,var(--color-foreground))]";
+  const content = (
+    <>
       <NativeSubagentIdentity childId={event.childId} className="size-5" />
       <span className="min-w-0 flex-1">
         <span className="font-medium transition-colors group-hover/subagent:text-foreground group-focus-visible/subagent:text-foreground">
@@ -313,7 +310,18 @@ function SubagentEventRow({
                 ? "finished · result uncertain"
                 : "finished"}
       </span>
+    </>
+  );
+  return onOpen ? (
+    <button
+      type="button"
+      className={`group/subagent ${className}`}
+      onClick={() => onOpen(event.childId, event.inputId)}
+    >
+      {content}
     </button>
+  ) : (
+    <div className={className}>{content}</div>
   );
 }
 

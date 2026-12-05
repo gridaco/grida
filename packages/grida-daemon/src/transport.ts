@@ -12,6 +12,7 @@
 
 import type { DaemonHandshakeResponse } from "./protocol/handshake";
 import type {
+  FileRegistrationIdentity,
   FileReadResult,
   FileRegisterResult,
   FileWriteResult,
@@ -242,8 +243,15 @@ export namespace DaemonTransport {
     }
 
     readonly files = {
-      register: async (path: string): Promise<FileRegisterResult> =>
-        await this.postJson<FileRegisterResult>("/files/register", { path }),
+      register: async (
+        path: string,
+        options?: { requireExisting: true; expected?: FileRegistrationIdentity }
+      ): Promise<FileRegisterResult> =>
+        await this.postJson<FileRegisterResult>("/files/register", {
+          path,
+          ...(options?.requireExisting && { require_existing: true }),
+          ...(options?.expected && { expected: options.expected }),
+        }),
       read: async (docId: string): Promise<FileReadResult> =>
         await this.postJson<FileReadResult>("/files/read", { doc_id: docId }),
       write: async (docId: string, content: string): Promise<FileWriteResult> =>
@@ -270,8 +278,14 @@ export namespace DaemonTransport {
     readonly workspaces = {
       list: async (): Promise<Workspace[]> =>
         await this.postJson<Workspace[]>("/workspaces/list"),
-      open: async (rootPath: string): Promise<Workspace> =>
-        await this.postJson<Workspace>("/workspaces/open", { path: rootPath }),
+      open: async (
+        rootPath: string,
+        registeredOnly?: boolean
+      ): Promise<Workspace> =>
+        await this.postJson<Workspace>("/workspaces/open", {
+          path: rootPath,
+          registered_only: registeredOnly,
+        }),
       // Auto-create a fresh project (managed root, seeded `.canvas` board) and
       // register it. Powers the desktop home's "auto-create, ask nothing" flow.
       create: async (input: WorkspaceCreateInput): Promise<Workspace> =>

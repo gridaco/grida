@@ -85,6 +85,28 @@ reach only the files within the deck.
 [Edit selected text](#edit-selected-text-in-an-svg-or-slide)
 [Work with an SVG selection](#work-with-an-svg-selection)
 
+## Send a Film comment
+
+Open a project from **Videos**. When you send the first message in a new Film
+chat, Grida includes the active project’s entry filename and guidance for
+working on the film. You can start with a message in Chat or a comment from
+the editor.
+
+1. Select **Comment** in the Film toolbar. Click the preview to mark a
+   point, drag across it to select a region, or click a timeline clip,
+   timeline frame, or Media item. Skim a Media item to pick a source frame.
+2. Add text if you like, then select **Send to Chat**. The comment box closes
+   while Grida sends the capture. The target chip appears beside the sent
+   message. A preview comment can include a still of the frame or selected
+   region.
+
+If Grida can’t confirm the send, look for the notice above the editor while
+the project is open. Use **Retry** when the original chat is available, or
+**Dismiss** to clear the notice.
+
+The comment goes to the conversation you have open in Film’s Chat pane or
+its pop-out. [Open a chat in its own window](./history.md#open-a-chat-in-its-own-window)
+
 ## Continue from a suggested prompt
 
 With **Settings → Personalization → Suggested prompts** enabled, a follow-up may appear in faint text in your empty composer after a reply. Press **Tab** to accept it, edit the draft, and send it when ready. If you clear the draft before sending, the same suggestion reappears while it still applies to the chat. You can start typing immediately, including while Grida is generating a suggestion. [Costs and configuration](./desktop-settings.md#suggest-the-next-prompt)

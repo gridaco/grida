@@ -37,7 +37,7 @@ export type AtomicWriteOptions = {
    * takes no precondition — but that residual sub-syscall window is the
    * accepted cost of mtime-based optimistic concurrency.
    */
-  before_commit?: () => void | Promise<void>;
+  before_commit?: (temporaryPath: string) => void | Promise<void>;
 };
 
 export async function atomicWrite(
@@ -60,11 +60,14 @@ export async function atomicWrite(
 
   let tmpCreated = false;
   try {
-    await fs.writeFile(tmpPath, content, { mode: opts.mode ?? 0o600 });
+    await fs.writeFile(tmpPath, content, {
+      mode: opts.mode ?? 0o600,
+      flag: "wx",
+    });
     tmpCreated = true;
     // Enforce the optimistic-concurrency precondition as late as possible —
     // a throw here aborts the publish and the catch below removes the tmp.
-    if (opts.before_commit) await opts.before_commit();
+    if (opts.before_commit) await opts.before_commit(tmpPath);
     await fs.rename(tmpPath, filePath);
     tmpCreated = false;
   } catch (err) {

@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "@grida/desktop-bridge";
-import { IPC_CHANNELS } from "./bridge/contract";
+import { IPC_CHANNELS, N4_EDITOR_ARGUMENT } from "./bridge/contract";
+import {
+  VIDEO_PROJECTS_PATH,
+  type VideoProjectsBridge,
+} from "./bridge/video-comment";
 
 const ipc = vi.hoisted(() => ({
   expose: vi.fn<(name: string, bridge: DesktopBridge) => void>(),
@@ -14,7 +18,57 @@ vi.mock("electron", () => ({
     invoke: ipc.invoke,
   },
 }));
-afterEach(() => vi.unstubAllGlobals());
+vi.mock("@nothing-sdk/n4-editor/electron-preload", () => ({
+  exposeViewer: vi.fn<() => void>(),
+}));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetModules();
+  ipc.expose.mockClear();
+  ipc.invoke.mockReset();
+});
+
+it("forwards Film recent outcomes and limits removal to the Videos route", async () => {
+  vi.resetModules();
+  ipc.expose.mockClear();
+  ipc.invoke.mockClear();
+  const location = new URL(`grida-app://desktop${VIDEO_PROJECTS_PATH}`);
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("window", {
+    location,
+    history: { pushState() {}, replaceState() {} },
+    addEventListener() {},
+  });
+  const originalArgv = process.argv;
+  process.argv = [...originalArgv, `--${N4_EDITOR_ARGUMENT}=1`];
+  try {
+    await import("./preload");
+    const projects = ipc.expose.mock.calls.find(
+      ([name]) => name === "gridaVideoProjects"
+    )?.[1] as unknown as VideoProjectsBridge;
+    const id = "a".repeat(64);
+    const missing = { kind: "missing", name: "Film" };
+    ipc.invoke
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce({ removed: true });
+    await expect(projects.openRecentProject(id)).resolves.toEqual(missing);
+    await expect(projects.removeRecentProject(id)).resolves.toEqual({
+      removed: true,
+    });
+    expect(ipc.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.VIDEO_PROJECTS,
+      "remove-recent",
+      id
+    );
+    location.search = "";
+    await expect(projects.removeRecentProject(id)).rejects.toThrow(
+      "Videos tab"
+    );
+    expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    process.argv = originalArgv;
+  }
+});
 
 it("scopes catalog actions and workspace cleanup to the current route", async () => {
   const location = new URL("grida-app://desktop/desktop/welcome");

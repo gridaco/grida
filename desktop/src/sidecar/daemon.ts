@@ -49,6 +49,11 @@ export namespace DesktopDaemon {
       projects_root: opts.projects_root,
       workspace_catalog: opts.workspace_catalog,
       protected_file_roots: opts.protected_file_roots,
+      capabilities: {
+        // Main owns the retained recent-files list for every Desktop profile.
+        recent: false,
+        ...(opts.workspace_catalog ? { workspaces: false } : undefined),
+      },
       http_access: {
         allowed_origins: [new URL(opts.editor_base_url).origin],
         allowed_referer_paths: ["/desktop"],
@@ -59,14 +64,7 @@ export namespace DesktopDaemon {
     const { createMediaDaemon } = await import("@grida/ai-host/media-server");
     return createMediaDaemon(
       opts.agent === "native-chat"
-        ? {
-            ...shared,
-            endpoint_settings: true,
-            capabilities: {
-              recent: opts.ordinary_native_chat_services === true,
-              ...(opts.workspace_catalog ? { workspaces: false } : undefined),
-            },
-          }
+        ? { ...shared, endpoint_settings: true }
         : shared
     );
   }

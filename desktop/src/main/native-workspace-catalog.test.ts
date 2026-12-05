@@ -5,6 +5,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { createMediaDaemon } from "@grida/ai-host/media-server";
 import { NativeWorkspaceCatalog } from "./native-workspace-catalog";
+import { RecentTarget } from "./recent-target";
 import { WorkspaceWriteUnverified } from "./workspace-file-worker";
 
 it.runIf(process.platform !== "win32")(
@@ -411,6 +412,11 @@ it.runIf(process.platform !== "win32")(
       await expect(restarted.reopen(workspace)).rejects.toThrow(
         "workspace_not_registered"
       );
+      const selection = await RecentTarget.select(renamed);
+      if (selection.kind !== "available") throw new Error(selection.kind);
+      await expect(
+        restarted.openSelected(workspace, selection.target.identity)
+      ).rejects.toThrow("workspace_directory_changed");
       const rebound = await restarted.openSelected(workspace);
       expect(rebound.id).toBe(selected.id);
       expect(rebound).not.toHaveProperty("directory_identity");

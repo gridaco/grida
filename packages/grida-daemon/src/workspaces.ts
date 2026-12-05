@@ -68,7 +68,13 @@ type StoredWorkspace = Workspace & {
 
 function workspaceView(entry: StoredWorkspace): Workspace {
   const { id, root, name, opened_at, pinned } = entry;
-  return { id, root, name, opened_at, pinned };
+  return {
+    id,
+    root,
+    name,
+    opened_at,
+    pinned,
+  };
 }
 
 export class WorkspaceRegistry {
@@ -145,9 +151,14 @@ export class WorkspaceRegistry {
    */
   async open(
     rootPath: string,
-    expectedIdentity?: WorkspaceDirectoryIdentity
+    options: {
+      expectedIdentity?: WorkspaceDirectoryIdentity;
+      registeredOnly?: boolean;
+    } = {}
   ): Promise<Workspace> {
     const real = await fs.realpath(rootPath);
+    if (options.registeredOnly && real !== rootPath)
+      throw new Error("workspace_not_registered");
     this.assertAllowed(real);
     const stat = await fs.lstat(real, { bigint: true });
     if (!stat.isDirectory()) {
@@ -157,8 +168,8 @@ export class WorkspaceRegistry {
       ? directoryIdentity(stat)
       : undefined;
     if (
-      expectedIdentity &&
-      (!identity || !sameDirectoryIdentity(expectedIdentity, identity))
+      options.expectedIdentity &&
+      (!identity || !sameDirectoryIdentity(options.expectedIdentity, identity))
     )
       throw new Error("workspace_directory_changed");
     // The workspace root is exactly what the user opened — never expand to a
@@ -173,6 +184,8 @@ export class WorkspaceRegistry {
     await this.ensureLoaded();
     const now = Date.now();
     const idx = this.entries.findIndex((e) => e.id === id);
+    if (options.registeredOnly && idx < 0)
+      throw new Error("workspace_not_registered");
     let entry: StoredWorkspace;
     if (idx >= 0) {
       entry = { ...this.entries[idx], opened_at: now };

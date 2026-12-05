@@ -14,6 +14,8 @@ import * as dotenv from "dotenv";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { filmExtension, supportsFilm } from "./film-extension.mjs";
+import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 // cli flags
@@ -50,6 +52,15 @@ const entitlementsPath = path.join(
 const osxSign = signingIdentity
   ? {
       identity: signingIdentity,
+      // These are license and source archives, outside the executable closure.
+      ignore: (file: string) =>
+        file.includes(
+          path.join(
+            "Resources",
+            filmExtension.resourceDirectory,
+            "third-party"
+          ) + path.sep
+        ),
       optionsForFile: () => ({
         hardenedRuntime: true,
         entitlements: entitlementsPath,
@@ -253,6 +264,7 @@ const config: ForgeConfig = {
         ],
         { stdio: "inherit" }
       );
+      stageBundledFilm(path.dirname(appPath), platform, arch);
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the
@@ -305,7 +317,7 @@ const config: ForgeConfig = {
         background: "./images/dmg-background.png",
       };
     }, ["darwin"]),
-    new MakerRpm({
+    new MakerRpm((arch) => ({
       options: {
         productName: productName,
         name: productName,
@@ -318,10 +330,13 @@ const config: ForgeConfig = {
         ],
         // GRIDA-SEC-004 — native retained-service filesystem/PID/network
         // namespaces and inherited seccomp use the system bubblewrap binary.
-        requires: ["bubblewrap"],
+        requires: [
+          "bubblewrap",
+          ...(supportsFilm("linux", arch) ? ["vulkan-loader"] : []),
+        ],
       },
-    }),
-    new MakerDeb({
+    })),
+    new MakerDeb((arch) => ({
       options: {
         productName: productName,
         name: productName,
@@ -331,9 +346,12 @@ const config: ForgeConfig = {
           `x-scheme-handler/${deepLinkScheme}`,
         ],
         // GRIDA-SEC-004 — see MakerRpm comment above.
-        depends: ["bubblewrap"],
+        depends: [
+          "bubblewrap",
+          ...(supportsFilm("linux", arch) ? ["libvulkan1"] : []),
+        ],
       },
-    }),
+    })),
   ],
   plugins: [
     new VitePlugin({

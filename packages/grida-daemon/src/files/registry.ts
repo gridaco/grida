@@ -10,12 +10,9 @@
  * capability.
  *
  * Same path opened twice → same docId. We use a normalized-path
- * reverse map for this so a host re-open of a file the user already
- * has loaded resolves to the existing document id instead of spawning
- * duplicate state. Normalization tries `fs.realpathSync.native`
- * first (resolves symlinks + case-normalizes on case-insensitive FS),
- * falling back to `path.resolve` when the file doesn't exist yet
- * (a fresh host-created target before write).
+ * reverse map for the admitted file identity so reopening a live document
+ * focuses its window. An explicit selection of a replacement at the same
+ * path gets a new id; a previously open buffer keeps its original grant.
  *
  * The registry is purely in-memory and per-launch — the client is
  * already responsible for its own document state, and any "user
@@ -29,45 +26,28 @@
  */
 
 import crypto from "node:crypto";
-import fs from "node:fs";
+import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { ProtectedRoots } from "../protected-roots";
+import type { FileRegistrationIdentity } from "../protocol/resources";
+import {
+  directoryIdentity,
+  sameDirectoryIdentity,
+  type WorkspaceDirectoryIdentity,
+} from "../workspaces/directory-identity";
 
-export type RegistryEntry = {
-  /** Absolute filesystem path, normalized on first sight. */
+export type RegistryEntry = Readonly<{
   path: string;
-  /** Last observed `mtimeMs` (epoch ms). 0 until the first read/write. */
-  mtime: number;
-};
-
-type RegistryState = {
-  by_doc_id: Map<string, RegistryEntry>;
-  /** Reverse map: normalized path → docId. Lets the same path resolve to the same doc. */
-  by_path: Map<string, string>;
-};
-
-/**
- * Normalize a path so two strings that point to the same file resolve
- * to the same key. We prefer `fs.realpathSync.native` because:
- *
- *   - On macOS (HFS+/APFS case-insensitive by default), it lowercases.
- *   - On any platform, it resolves symlinks — opening a symlink and
- *     its target should be one document, not two.
- *
- * `realpath` throws if the file doesn't exist (typical for a new
- * host-created file before the first write); in that case we fall back to
- * `path.resolve` which still gives us a canonical absolute form.
- */
-function normalize(filePath: string): string {
-  try {
-    return fs.realpathSync.native(filePath);
-  } catch {
-    return path.resolve(filePath);
-  }
-}
+  parent: WorkspaceDirectoryIdentity;
+  /** Null is reserved for an explicitly admitted new target before its first write. */
+  version: BigIntStats | null;
+}>;
 
 export class FileRegistry {
   private readonly protectedRoots: ProtectedRoots;
+  private readonly byId = new Map<string, RegistryEntry>();
+  private readonly byPath = new Map<string, Set<string>>();
+  private readonly pending = new Map<string, Promise<unknown>>();
 
   constructor(
     protectedRoots: readonly string[] = [],
@@ -76,38 +56,138 @@ export class FileRegistry {
     this.protectedRoots = new ProtectedRoots(protectedRoots);
   }
 
-  private state: RegistryState = {
-    by_doc_id: new Map(),
-    by_path: new Map(),
-  };
+  /** Register a Main selection, or admit an absent target for a host create. */
+  registerPath(
+    filePath: string,
+    {
+      requireExisting = false,
+      expected,
+    }: { requireExisting?: boolean; expected?: FileRegistrationIdentity } = {}
+  ): string {
+    const absolute = path.resolve(filePath);
+    if (this.denied(absolute)) throw new Error("file-overlaps-protected-root");
+    let selected = absolute;
+    try {
+      selected = fs.realpathSync.native(absolute);
+    } catch (error) {
+      if (!isMissing(error)) throw new FileRegistry.Error("file-unavailable");
+    }
+    const parentPath = this.canonicalParent(selected);
+    const filename = path.join(parentPath, path.basename(selected));
+    const parent = this.parentIdentity(parentPath);
+    const version = this.observe({ path: filename, parent, version: null });
+    if ((requireExisting || expected) && !version)
+      throw new FileRegistry.Error("file-missing");
+    if (
+      expected &&
+      (!version ||
+        !sameDirectoryIdentity(directoryIdentity(version), expected.identity) ||
+        !sameDirectoryIdentity(parent, expected.parentIdentity))
+    )
+      throw new FileRegistry.Error("file-changed");
 
-  /**
-   * Register a path. If the path is already known, returns the
-   * existing docId (no duplicate entry). This is the property that
-   * makes "open the same file twice" return the existing document id.
-   */
-  registerPath(filePath: string): string {
-    const normalized = normalize(filePath);
-    if (this.denied(normalized))
-      throw new Error("file-overlaps-protected-root");
-    const existing = this.state.by_path.get(normalized);
-    if (existing) return existing;
+    const ids = this.byPath.get(filename) ?? new Set<string>();
+    for (const id of ids) {
+      const previous = this.byId.get(id);
+      if (
+        previous &&
+        sameDirectoryIdentity(previous.parent, parent) &&
+        (version && previous.version
+          ? FileRegistry.sameFile(version, previous.version)
+          : version === previous.version)
+      )
+        return id;
+    }
+
+    // An atomic save can install a new inode before it advances the current
+    // window's receipt. Wait for that owner to settle before admitting a change.
+    if (this.pending.has(filename))
+      throw new FileRegistry.Error("file-unavailable");
+
     const docId = crypto.randomUUID();
-    this.state.by_doc_id.set(docId, { path: normalized, mtime: 0 });
-    this.state.by_path.set(normalized, docId);
+    this.byId.set(docId, { path: filename, parent, version });
+    ids.add(docId);
+    this.byPath.set(filename, ids);
     return docId;
   }
 
   getEntry(docId: string): RegistryEntry | undefined {
-    const entry = this.state.by_doc_id.get(docId);
+    const entry = this.byId.get(docId);
     if (!entry) return undefined;
-    // Saved docIds do not preserve authority after a directory or target changes.
     try {
       if (this.denied(entry.path)) return undefined;
     } catch {
       return undefined;
     }
-    return { ...entry };
+    return entry;
+  }
+
+  /** Revalidate path authority and its parent before inspecting the selected name. */
+  observe(entry: RegistryEntry): BigIntStats | null {
+    try {
+      const parent = path.dirname(entry.path);
+      if (this.denied(entry.path))
+        throw new FileRegistry.Error("file-unavailable");
+      if (
+        this.canonicalParent(entry.path) !== parent ||
+        !sameDirectoryIdentity(this.parentIdentity(parent), entry.parent)
+      )
+        throw new FileRegistry.Error("file-changed");
+      const current = fs.lstatSync(entry.path, { bigint: true });
+      if (!current.isFile()) throw new FileRegistry.Error("file-invalid");
+      return current;
+    } catch (error) {
+      if (isMissing(error)) return null;
+      if (error instanceof FileRegistry.Error) throw error;
+      throw new FileRegistry.Error("file-unavailable");
+    }
+  }
+
+  /** Keep read and write receipts for the same name in operation order. */
+  async serialize<T>(filename: string, run: () => Promise<T>): Promise<T> {
+    const result = (this.pending.get(filename) ?? Promise.resolve()).then(run);
+    const settled = result.then(
+      () => undefined,
+      () => undefined
+    );
+    this.pending.set(filename, settled);
+    try {
+      return await result;
+    } finally {
+      if (this.pending.get(filename) === settled) this.pending.delete(filename);
+    }
+  }
+
+  remember(docId: string, entry: RegistryEntry, version: BigIntStats): boolean {
+    if (this.getEntry(docId) !== entry) return false;
+    this.byId.set(docId, { ...entry, version });
+    return true;
+  }
+
+  removeEntry(docId: string): void {
+    const entry = this.byId.get(docId);
+    if (!entry) return;
+    this.byId.delete(docId);
+    const ids = this.byPath.get(entry.path);
+    if (ids?.delete(docId) && ids.size === 0) this.byPath.delete(entry.path);
+  }
+
+  private canonicalParent(filename: string): string {
+    try {
+      return fs.realpathSync.native(path.dirname(filename));
+    } catch {
+      throw new FileRegistry.Error("file-unavailable");
+    }
+  }
+
+  private parentIdentity(parent: string): WorkspaceDirectoryIdentity {
+    try {
+      const stat = fs.lstatSync(parent, { bigint: true });
+      if (!stat.isDirectory()) throw new FileRegistry.Error("file-unavailable");
+      return directoryIdentity(stat);
+    } catch {
+      throw new FileRegistry.Error("file-unavailable");
+    }
   }
 
   private denied(filePath: string): boolean {
@@ -117,25 +197,45 @@ export class FileRegistry {
       const current = fs.statSync(filePath);
       return current.isFile() && current.nlink > 1;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (isMissing(error)) return false;
       throw error;
     }
   }
+}
 
-  removeEntry(docId: string): void {
-    const entry = this.state.by_doc_id.get(docId);
-    if (!entry) return;
-    this.state.by_doc_id.delete(docId);
-    this.state.by_path.delete(entry.path);
+export namespace FileRegistry {
+  const messages = {
+    "file-missing":
+      "The selected document is no longer at its original location.",
+    "file-invalid": "The selected item is not a regular file.",
+    "file-changed": "The document changed on disk. Your edits are still open.",
+    "file-unavailable": "The selected document is unavailable.",
+    "save-unverified":
+      "The save could not be verified. Your edits are still open.",
+  };
+
+  export class Error extends globalThis.Error {
+    constructor(readonly code: keyof typeof messages) {
+      super(messages[code]);
+    }
   }
 
-  /**
-   * Internal — used by `io.ts` to keep the cached mtime fresh after a
-   * read or write. Not part of the public surface; the client
-   * doesn't get to set mtime.
-   */
-  _setMtime(docId: string, mtime: number): void {
-    const entry = this.state.by_doc_id.get(docId);
-    if (entry) entry.mtime = mtime;
+  export function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+    return (
+      a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs
+    );
   }
+
+  export function sameVersion(a: BigIntStats, b: BigIntStats): boolean {
+    return (
+      sameFile(a, b) &&
+      a.size === b.size &&
+      a.mtimeNs === b.mtimeNs &&
+      a.ctimeNs === b.ctimeNs
+    );
+  }
+}
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }

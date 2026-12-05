@@ -37,6 +37,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -53,7 +54,6 @@ import {
 import { welcome_message } from "@/lib/desktop/welcome-message";
 import { imagesMessageContext } from "@/lib/desktop/images-message-context";
 import { workflowMessageContext } from "@/lib/desktop/workflow-message-context";
-import { dotcanvas } from "dotcanvas";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentComposer } from "@/scaffolds/desktop/shared/agent-composer";
 import { AgentPermissionConfirmation } from "@/scaffolds/desktop/shared/agent-permission-confirmation";
@@ -99,25 +99,41 @@ import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 
 const NOOP = () => {};
 const WELCOME_LIBRARY_SOURCE = { kind: "browse" } as const;
+type WelcomeDropHandler = (event: ComposerTransfer.Event) => void;
 
 /**
  * The native host adds `?startup=restore-last-workspace` only to the cold-start
  * welcome window. Explicit Home navigation, File → New Window, auth callback,
  * and macOS re-activation all use plain `/desktop/welcome` and stay here.
  */
-export default function DesktopHomePage() {
+export default function DesktopHomePage({
+  videoPage,
+}: {
+  videoPage?: ReactNode;
+}) {
   return (
     <Suspense fallback={<StartupRestoreScreen />}>
-      <DesktopWelcomeRoute />
+      <DesktopWelcomeRoute videoPage={videoPage} />
     </Suspense>
   );
 }
 
-function DesktopWelcomeRoute() {
+function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
   const router = useRouter();
   const params = useSearchParams();
   const shouldRestore = params.get("startup") === "restore-last-workspace";
   const onboardingWorkspaceId = params.get("onboardingWorkspace");
+  const videoAvailable = Boolean(videoPage);
+  const preset = ApplicationPreset.fromParam(
+    params.get("preset"),
+    videoAvailable
+  );
+  const showingVideos = preset === "video";
+  const [visitedWelcome, setVisitedWelcome] = useState(!showingVideos);
+  const welcomeDrop = useRef<WelcomeDropHandler>(null);
+  useEffect(() => {
+    if (!shouldRestore && !showingVideos) setVisitedWelcome(true);
+  }, [shouldRestore, showingVideos]);
 
   useEffect(() => {
     if (!shouldRestore) return;
@@ -151,22 +167,42 @@ function DesktopWelcomeRoute() {
 
   function selectPreset(next: ApplicationPresetId) {
     const url = new URL(window.location.href);
-    if (ApplicationPreset.fromParam(url.searchParams.get("preset")) === next) {
-      return;
-    }
+    if (preset === next) return;
     if (next === ApplicationPreset.DEFAULT) url.searchParams.delete("preset");
     else url.searchParams.set("preset", next);
     window.history.pushState(null, "", url);
   }
 
-  return shouldRestore ? (
-    <StartupRestoreScreen />
-  ) : (
-    <WelcomeSurface
-      initialWorkspaceId={onboardingWorkspaceId}
-      preset={ApplicationPreset.fromParam(params.get("preset"))}
-      onPresetChange={selectPreset}
-    />
+  if (shouldRestore) return <StartupRestoreScreen />;
+
+  return (
+    <ComposerDropArea
+      onTransfer={
+        showingVideos ? undefined : (event) => welcomeDrop.current?.(event)
+      }
+      className="flex h-svh w-full flex-col bg-background"
+    >
+      <WindowContentMarker surface="home" />
+      <TitleBar />
+      <div className="flex min-h-0 flex-1">
+        <PresetRail
+          value={preset}
+          onChange={selectPreset}
+          videoAvailable={videoAvailable}
+        />
+        {/* Keep the live draft and workspace selection when visiting Videos. */}
+        {(!showingVideos || visitedWelcome) && (
+          <WelcomeSurface
+            initialWorkspaceId={onboardingWorkspaceId}
+            preset={preset}
+            onPresetChange={selectPreset}
+            dropHandler={welcomeDrop}
+            hidden={showingVideos}
+          />
+        )}
+        {showingVideos && videoPage}
+      </div>
+    </ComposerDropArea>
   );
 }
 
@@ -236,10 +272,14 @@ function WelcomeSurface({
   initialWorkspaceId,
   preset,
   onPresetChange,
+  dropHandler,
+  hidden,
 }: {
   initialWorkspaceId: string | null;
   preset: ApplicationPresetId;
   onPresetChange: (preset: ApplicationPresetId) => void;
+  dropHandler: RefObject<WelcomeDropHandler | null>;
+  hidden: boolean;
 }) {
   const router = useRouter();
   const bridge = useDesktopBridge();
@@ -461,6 +501,7 @@ function WelcomeSurface({
   // ⌃R toggles the recent-projects palette (Ctrl, NOT Cmd — Cmd+R reloads the
   // window in Electron). preventDefault so no reload accelerator fires.
   useEffect(() => {
+    if (hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.metaKey && (e.key === "r" || e.key === "R")) {
         e.preventDefault();
@@ -470,7 +511,7 @@ function WelcomeSurface({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [hidden]);
 
   // Track the composer's natural (in-flow) height so the spacer can reserve it
   // when the composer detaches to float — otherwise the flow collapses and the
@@ -515,39 +556,6 @@ function WelcomeSurface({
     io.observe(slot);
     return () => io.disconnect();
   }, []);
-
-  // Auto-detect `.canvas` decks/boards among the recents: a folder containing
-  // `.canvas.json` opens the board file window (`/desktop/file?id=`) instead of
-  // the file workbench. Probed via the bridge once per list.
-  const [canvasIds, setCanvasIds] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const ids = new Set<string>();
-      // The native reader has finite workers. Leave room for open editors
-      // while checking every remembered workspace.
-      for (let index = 0; index < workspaces.length; index += 2) {
-        if (cancelled) return;
-        await Promise.all(
-          workspaces.slice(index, index + 2).map(async (w) => {
-            try {
-              const entries = await workspacesNs.readdir(w.id);
-              if (
-                entries.some((e) => e.rel_path === dotcanvas.MANIFEST_FILENAME)
-              )
-                ids.add(w.id);
-            } catch {
-              // Unavailable folders remain available as ordinary workspace rows.
-            }
-          })
-        );
-      }
-      if (!cancelled) setCanvasIds(ids);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaces]);
 
   // Native connection choices for the first chat. Only choices that do not
   // depend on a workspace are offered here; the opened workspace selects the
@@ -809,37 +817,39 @@ function WelcomeSurface({
     }
   }, [refreshWorkspaces]);
 
-  // The whole Home window accepts external files/folders through the same
-  // intake as the editor. The shared drop zone consumes each gesture once.
-  const transferAttachment = (
-    event: Pick<ComposerTransfer.Event, "resources">
-  ) => {
-    if (!busy)
-      composer.transfer(event, supportsAttachmentBatches ? undefined : 1);
-  };
+  const transferAttachment = useCallback(
+    (event: Pick<ComposerTransfer.Event, "resources">) => {
+      if (!busy)
+        composer.transfer(event, supportsAttachmentBatches ? undefined : 1);
+    },
+    [busy, composer, supportsAttachmentBatches]
+  );
+  useLayoutEffect(() => {
+    dropHandler.current = transferAttachment;
+    return () => {
+      dropHandler.current = null;
+    };
+  }, [dropHandler, transferAttachment]);
 
   return (
-    <ComposerDropArea
-      onTransfer={transferAttachment}
+    <div
       data-testid="desktop-welcome"
+      inert={hidden}
       // The desktop shell locks <body> to h-svh/overflow-hidden, so the home
       // owns its layout: one scroll pane with the composer hero on top and the
       // reference gallery below. Once the hero scrolls out of view the composer
       // detaches into a floating bottom bar (see `docked`) so you can keep
       // writing while browsing.
-      className="flex h-svh w-full flex-col bg-background"
+      className={cn(
+        "min-h-0 min-w-0 flex-1 flex-col",
+        hidden ? "hidden" : "flex"
+      )}
     >
-      <WindowContentMarker surface="home" />
       <AgentPermissionConfirmation
-        review={staged.permissionReview}
+        review={hidden ? null : staged.permissionReview}
         onAnswer={composer.answerPermissionReview}
       />
-      {/* Bare drag region — Settings moved to the rail footer below. */}
-      <TitleBar />
-
       <div className="flex min-h-0 flex-1">
-        <PresetRail value={preset} onChange={onPresetChange} />
-
         {/* One page-scroll container — composer hero then gallery scroll
             together (no nested scroll); the gallery virtualizes against this. */}
         <div
@@ -1310,12 +1320,10 @@ function WelcomeSurface({
       </div>
 
       <RecentProjectsCommand
-        open={commandOpen}
+        open={commandOpen && !hidden}
         onOpenChange={setCommandOpen}
-        workspaces={workspaces}
-        canvasIds={canvasIds}
         onOpenFolder={onOpen}
       />
-    </ComposerDropArea>
+    </div>
   );
 }

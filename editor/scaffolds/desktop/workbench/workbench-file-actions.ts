@@ -4,8 +4,8 @@
  * context menu (right-click on a tab), and from the workspace-level
  * keyboard shortcuts.
  *
- * Each action takes the workspace and a workspace-relative path. The
- * absolute path is built by joining `workspace.root` with `relPath`
+ * Each path action takes a filesystem root and a root-relative path. The
+ * absolute path is built by joining the root with `relPath`
  * using a forward slash — this matches the services sidecar's path emission
  * (workspace fs surface always speaks POSIX `relPath`, regardless of
  * host platform). For macOS / Linux the resulting string is a plain
@@ -28,14 +28,19 @@ import {
  * `/` because the services sidecar's fs surface emits POSIX relpaths and
  * Electron's native APIs accept mixed separators on Windows.
  */
-export function absolutePathFor(workspace: Workspace, relPath: string): string {
+export function absolutePathFor(
+  workspace: Pick<Workspace, "root">,
+  relPath: string
+): string {
   if (relPath.length === 0) return workspace.root;
   // Strip any accidental leading slash on relPath so the join doesn't
   // produce `/Users/x/Documents//foo`.
   const rp = relPath.startsWith("/") ? relPath.slice(1) : relPath;
   // Workspace roots are absolute and never end with a separator
   // (`registry.open` normalises via `realpath`).
-  return `${workspace.root}/${rp}`;
+  const root = workspace.root;
+  const separator = root.endsWith("/") ? "" : "/";
+  return `${root}${separator}${rp}`;
 }
 
 /**
@@ -44,7 +49,7 @@ export function absolutePathFor(workspace: Workspace, relPath: string): string {
  * mounted (e.g. SSR / non-Electron preview).
  */
 export async function revealInFinder(
-  workspace: Workspace,
+  workspace: Pick<Workspace, "root">,
   relPath: string
 ): Promise<void> {
   const bridge = getDesktopBridge();
@@ -58,7 +63,7 @@ export async function revealInFinder(
 
 /** Copy the file's absolute path to the system clipboard. */
 export async function copyAbsolutePath(
-  workspace: Workspace,
+  workspace: Pick<Workspace, "root">,
   relPath: string
 ): Promise<void> {
   await writeClipboard(absolutePathFor(workspace, relPath));

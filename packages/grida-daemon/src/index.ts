@@ -10,6 +10,7 @@ export {
   type DaemonHandshakeResponse,
 } from "./protocol/handshake";
 export type {
+  FileRegistrationIdentity,
   FileRegisterResult,
   FileReadResult,
   FileWriteResult,

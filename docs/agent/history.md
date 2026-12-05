@@ -112,11 +112,18 @@ Open a saved chat and select **Pop out chat** in its header or in **Chat
 options**. The chat opens in a separate window. Once that window connects to
 the chat, the main workspace content fills the space freed by the sidebar.
 
+For a new chat, open **Chat options** (the three-dot button) and select
+**Pop out chat**. You can continue editing the same draft in the new window.
+If an attachment or an unfinished send prevents the draft from moving, the
+draft stays in the current window.
+
 Select **Return to main window** in the chat window to bring the sidebar back
 and focus the original window. Closing the chat window also restores the
-sidebar with its selected chat and draft. Each window keeps its own unsent
-draft. Temporary side chats that are open in the workbench stay there. To
-open a workspace file mentioned in a reply, use the link in the docked chat.
+sidebar. A new chat returns with its latest draft, or as the saved chat if you
+sent its first message from the pop-out. Saved chats opened in a pop-out keep
+a separate unsent draft in each window. Temporary side chats that are open in
+the workbench stay there. To open a workspace file mentioned in a reply, use
+the link in the docked chat.
 
 ## Reopen chats after an update
 

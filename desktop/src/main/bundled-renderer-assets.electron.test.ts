@@ -14,7 +14,7 @@ const source = (relative: string) =>
   fileURLToPath(new URL(relative, import.meta.url));
 
 it.skipIf(process.env.GRIDA_DESKTOP_TEST_ELECTRON !== "1")(
-  "decodes bundled artwork and Canvas cursors and loads the UI font in Chromium",
+  "decodes bundled artwork and Canvas cursors and loads the UI fonts in Chromium",
   async () => {
     const directory = await mkdtemp(
       path.join(os.tmpdir(), "grida-renderer-assets-")

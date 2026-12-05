@@ -15,15 +15,19 @@ import {
   type Workspace,
 } from "@/lib/desktop/bridge";
 import { reply_images } from "@/kits/agent-chat/reply-images";
-import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
+import type {
+  NativeChatController,
+  NativeChatEditorSurfaces,
+} from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
-import type { SubagentPlacement } from "./subagent-placement";
 import {
   NativeAgentPaneGate,
   type NativeFirstMessage,
+  type NativeSubagentPlacement,
 } from "./native-agent-pane";
 import { NativeExternalAgentPanel } from "./native-external-agent-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 
 export type AgentPaneProps = {
   workspace: Workspace;
@@ -31,22 +35,26 @@ export type AgentPaneProps = {
   initialProfileId?: string;
   onInitialSessionOpened?: () => void;
   firstMessage?: NativeFirstMessage;
+  firstRequestGuidance?: string;
   /** Offers the native window action for an attached saved chat. */
   allowChatWindow?: boolean;
   /** Keeps this presentation's selection and composer drafts independent. */
   persistenceScope?: string;
+  windowDraft?: NativeChatWindowDraft & { applied: boolean };
   /** Shows the native chat without the external-agent panel. */
   nativeOnly?: boolean;
   /** Whether to mount the primary chat presentation owned by this pane. */
   showMainChat?: boolean;
   /** The workspace Processes panel uses the chat's live process controls. */
   showBackgroundProcesses?: boolean;
+  /** Connects an optional host-owned input source to this pane's chat. */
+  bindCapturedInput?: (controller: NativeChatController) => () => void;
   /** Artifact presentation supplied by the host. */
   surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
   /** Where the chat's side chat is shown in this workbench. */
   sideChatPlacement: SideChatPlacement;
-  subagentPlacement?: SubagentPlacement;
+  subagentPlacement?: NativeSubagentPlacement;
   onProcessesChange?: (
     processes: NativeBackgroundProcessController | null
   ) => void;
@@ -59,11 +67,14 @@ export function AgentPane({
   initialProfileId,
   onInitialSessionOpened,
   firstMessage,
+  firstRequestGuidance,
   allowChatWindow,
   persistenceScope,
+  windowDraft,
   nativeOnly,
   showMainChat,
   showBackgroundProcesses,
+  bindCapturedInput,
   surfaceHost,
   onProjectOnly,
   sideChatPlacement,
@@ -117,7 +128,14 @@ export function AgentPane({
             key={workspaceId}
             bridge={chat}
             selectionKey={persistenceKey}
-            draftScope={persistenceKey}
+            draftScope={
+              windowDraft
+                ? windowDraft.scope
+                  ? `${workspaceId}/${windowDraft.scope}`
+                  : workspaceId
+                : persistenceKey
+            }
+            windowDraft={windowDraft}
             workspaceId={workspaceId}
             workingDirectory={workspaceRoot}
             initialSession={initialSession}
@@ -127,9 +145,11 @@ export function AgentPane({
             sideChatPlacement={sideChatPlacement}
             subagentPlacement={subagentPlacement}
             firstMessage={firstMessage}
+            firstRequestGuidance={firstRequestGuidance}
             allowChatWindow={allowChatWindow}
             showMainChat={showMainChat}
             showBackgroundProcesses={showBackgroundProcesses}
+            bindCapturedInput={bindCapturedInput}
             onProjectOnly={onProjectOnly}
             onProcessesChange={onProcessesChange}
           />

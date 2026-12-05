@@ -1,23 +1,11 @@
 @import "../../editor/app/editor.css";
+@import "./fonts.css";
 
 @source "./";
 @source "../../editor/app/desktop";
 @source "../../editor/scaffolds";
 @source "../../editor/components";
 @source "../../editor/kits";
-
-@font-face {
-  font-family: Inter;
-  src: url("../../fixtures/fonts/Inter/Inter-VariableFont_opsz,wght.ttf")
-    format("truetype");
-  font-weight: 100 900;
-  font-display: swap;
-}
-
-@theme inline {
-  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: ui-monospace, monospace;
-}
 
 body {
   @apply font-sans;

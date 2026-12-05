@@ -27,32 +27,36 @@ import { HomeAccountMenu } from "./home-account-menu";
 export function PresetRail({
   value,
   onChange,
+  videoAvailable,
   className,
 }: {
   value: ApplicationPresetId;
   onChange: (id: ApplicationPresetId) => void;
+  videoAvailable: boolean;
   className?: string;
 }) {
   const renderItem = (p: ApplicationPresetSpec) => {
     const Icon = p.icon;
     const active = p.id === value;
-    const soon = !!p.comingSoon;
-    // Coming-soon modes stay hoverable (so the card/tooltip can explain the
-    // status) but are non-actionable: no `onChange`, `aria-disabled`, dimmed —
-    // NOT the `disabled` attribute, which would kill the hover that reveals it.
+    const isBeta = p.id === "video";
+    const label = isBeta ? `${p.label} beta` : p.label;
+    const unavailable = !ApplicationPreset.isAvailable(p, videoAvailable);
+    const status = p.comingSoon ? "Coming soon" : "Unavailable on this device";
+    // Keep unavailable modes hoverable so the tooltip can explain their status.
     const button = (
       <Button
         type="button"
         variant="ghost"
         size="icon-sm"
-        onClick={soon ? undefined : () => onChange(p.id)}
-        aria-label={soon ? `${p.label} (coming soon)` : p.label}
+        data-preset={p.id}
+        onClick={unavailable ? undefined : () => onChange(p.id)}
+        aria-label={unavailable ? `${label} (${status})` : label}
         aria-current={active ? "page" : undefined}
-        aria-disabled={soon || undefined}
+        aria-disabled={unavailable || undefined}
         className={cn(
           "text-muted-foreground",
           active && "bg-accent text-accent-foreground",
-          soon &&
+          unavailable &&
             "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground"
         )}
       >
@@ -64,7 +68,7 @@ export function PresetRail({
         <Tooltip key={p.id}>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="right">
-            {soon ? `${p.label} — coming soon` : p.label}
+            {unavailable ? `${p.label} — ${status}` : p.label}
           </TooltipContent>
         </Tooltip>
       );
@@ -76,6 +80,18 @@ export function PresetRail({
           side="right"
           align="start"
           sideOffset={10}
+          onPointerDownOutside={(event) => {
+            const target = event.detail.originalEvent.target;
+            // The trigger is outside the portaled card, but still part of the preview.
+            if (
+              target instanceof Element &&
+              target
+                .closest("button[data-preset]")
+                ?.getAttribute("data-preset") === p.id
+            ) {
+              event.preventDefault();
+            }
+          }}
           className="relative aspect-8/5 w-64 overflow-hidden p-0"
         >
           <picture>
@@ -102,9 +118,14 @@ export function PresetRail({
           >
             <div className="flex items-center gap-1.5">
               <div className="text-xs font-semibold">{p.label}</div>
-              {soon && (
+              {isBeta && (
+                <span className="font-handwritten text-lg leading-none font-semibold">
+                  Beta
+                </span>
+              )}
+              {unavailable && (
                 <span className="rounded-full bg-current/15 px-1.5 text-[10px] leading-4 font-medium">
-                  Coming soon
+                  {status}
                 </span>
               )}
             </div>

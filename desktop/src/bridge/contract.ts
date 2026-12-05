@@ -38,6 +38,12 @@ export type {
 export const NATIVE_DOCUMENT_ARGUMENT = "grida-native-document";
 export const NATIVE_DOCUMENT_CHAT_ARGUMENT = "grida-native-document-chat";
 export const NATIVE_WORKSPACE_CHAT_ARGUMENT = "grida-native-workspace-chat";
+export const N4_EDITOR_ARGUMENT = "grida-n4-editor";
+export const N4_EDITOR_CHAT_ARGUMENT = "grida-n4-editor-chat";
+
+export function isDesktopHomePath(pathname: string): boolean {
+  return pathname === "/desktop/welcome" || pathname === "/desktop";
+}
 
 export const IPC_CHANNELS = {
   BROWSER_ATTACH: "grida:browser:attach",
@@ -87,6 +93,8 @@ export const IPC_CHANNELS = {
   WINDOW_CLOSE: "grida:window:close",
   WINDOW_OPEN_SETTINGS: "grida:window:open-settings",
   WINDOW_OPEN_TOOLS: "grida:window:open-tools",
+  PROJECTS: "grida:projects",
+  VIDEO_PROJECTS: "grida:n4:projects",
   VOICE_SETTINGS_GET: "grida:voice:settings-get",
   VOICE_SETTINGS_UPDATE: "grida:voice:settings-update",
   VOICE_SETTINGS_CHANGED: "grida:voice:settings-changed",
@@ -199,11 +207,12 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_CREATE_FROM_DRAFT: "grida:native-chat:create-from-draft",
   NATIVE_CHAT_LOAD: "grida:native-chat:load",
   NATIVE_CHAT_OPEN_WINDOW: "grida:native-chat:open-window",
-  NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",
-  NATIVE_CHAT_CLOSE_SIDE: "grida:native-chat:close-side",
   NATIVE_CHAT_WINDOW_STATE: "grida:native-chat:window-state",
+  NATIVE_CHAT_DRAFT_WINDOW_STATUS: "grida:native-chat:draft-window-status",
   NATIVE_CHAT_WINDOW_STATE_CHANGED: "grida:native-chat:window-state-changed",
   NATIVE_CHAT_RETURN_TO_MAIN_WINDOW: "grida:native-chat:return-to-main-window",
+  NATIVE_CHAT_OPEN_SIDE: "grida:native-chat:open-side",
+  NATIVE_CHAT_CLOSE_SIDE: "grida:native-chat:close-side",
   NATIVE_CHAT_DETACH: "grida:native-chat:detach",
   NATIVE_CHAT_PUBLISH_EDITOR_SURFACES:
     "grida:native-chat:publish-editor-surfaces",

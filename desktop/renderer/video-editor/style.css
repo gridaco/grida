@@ -1,0 +1,330 @@
+@reference "../app.css";
+
+/* The clicked control can sit in Chat, outside the editor scope. */
+@media (forced-colors: none) {
+  :root [data-hide-playback-focus-ring]:focus {
+    outline-color: transparent;
+    --tw-ring-color: transparent;
+    --tw-ring-offset-color: transparent;
+    --tw-inset-ring-color: transparent;
+  }
+}
+
+@scope (#video-editor) {
+  :scope {
+    --app-accent: var(--primary);
+    --n4-media-accent: var(--primary);
+  }
+
+  .comment-actions button:disabled {
+    @apply pointer-events-none opacity-50;
+  }
+
+  .status {
+    @apply text-xs text-destructive;
+  }
+
+  .status:empty {
+    display: none;
+  }
+
+  .editor-shell {
+    position: relative;
+    /* Blank editor surfaces leave shortcut focus on the shell. */
+    outline: none;
+    font:
+      14px system-ui,
+      sans-serif;
+    display: grid;
+    height: 100%;
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .project-action-icon svg,
+  .stage-controls svg {
+    @apply pointer-events-none size-3.5 shrink-0;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2;
+  }
+
+  .editor-frame {
+    @apply min-h-0 overflow-hidden bg-background;
+  }
+
+  .editor-shell:not([data-presented]) .editor-frame {
+    /* The viewer measures this layout before drawing its first frame. */
+    visibility: hidden;
+  }
+
+  .editor-shell:is([data-presented], :has(.editor-status[data-error]))
+    .editor-loading {
+    display: none;
+  }
+
+  .media-pane {
+    height: 100%;
+    background: var(--sidebar);
+  }
+
+  .video-media-skimmer {
+    position: absolute;
+    inset-block: 0;
+    z-index: 10;
+    width: 1px;
+    background: var(--destructive);
+    pointer-events: none;
+  }
+
+  .editor-stage {
+    position: relative;
+    height: 100%;
+    background: var(--muted);
+  }
+
+  .viewport {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    overflow: hidden;
+    outline: none;
+  }
+
+  .viewport [data-role="preview"] {
+    box-shadow:
+      0 0 0 1px var(--border),
+      0 6px 20px rgb(0 0 0 / 15%);
+  }
+
+  .viewport .n4-resize-interval {
+    margin-top: 6px;
+  }
+
+  .stage-controls {
+    position: absolute;
+    z-index: 1;
+    bottom: 12px;
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    transform: translateX(-50%);
+    padding: 8px 16px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--background);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+    user-select: none;
+  }
+
+  .stage-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .stage-controls:not(:has(> :not([hidden]))) {
+    display: none;
+  }
+
+  .stage-tools:has(~ button:not([hidden]))::after {
+    width: 1px;
+    height: 20px;
+    margin-inline: 4px;
+    background: var(--border);
+    content: "";
+  }
+
+  .stage-controls button {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted-foreground);
+    cursor: pointer;
+  }
+
+  .stage-controls button:hover:enabled,
+  .stage-controls button[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .stage-controls button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  .stage-controls button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .stage-controls svg,
+  .timeline-transport svg {
+    @apply size-4;
+  }
+
+  [data-role="playback"]:not([data-playing]) .pause-icon,
+  [data-role="playback"][data-playing] .play-icon {
+    display: none;
+  }
+
+  .editor-timeline {
+    position: relative;
+    height: 100%;
+    overflow: clip;
+  }
+
+  .editor-timeline .n4-timeline-surface {
+    /* Preserve the kit's internal ruler and hit-test coordinates. */
+    position: absolute;
+    inset: calc(-1 * var(--n4-timeline-header, 28px)) 0 0;
+    width: auto;
+    height: auto;
+    --n4-timeline-accent: var(--primary);
+    --n4-timeline-background: var(--background);
+    --n4-timeline-panel: var(--sidebar);
+    --n4-timeline-text: var(--foreground);
+    --n4-timeline-muted: var(--muted-foreground);
+    --n4-timeline-line: var(--border);
+    --n4-timeline-lane-line: var(--border);
+    --n4-timeline-control: var(--secondary);
+    --n4-timeline-control-hover: var(--accent);
+    --n4-timeline-tick: var(--ring);
+    --n4-timeline-tick-text: var(--muted-foreground);
+    --n4-timeline-shot: color-mix(
+      in oklab,
+      var(--color-blue-500) 35%,
+      var(--background)
+    );
+    --n4-timeline-overlay: color-mix(
+      in oklab,
+      var(--color-indigo-500) 35%,
+      var(--background)
+    );
+    --n4-timeline-composition: color-mix(
+      in oklab,
+      var(--color-cyan-500) 35%,
+      var(--background)
+    );
+    --n4-timeline-sound: color-mix(
+      in oklab,
+      var(--color-teal-500) 35%,
+      var(--background)
+    );
+    --n4-timeline-wave: var(--color-teal-500);
+    --n4-timeline-clip-text: var(--foreground);
+    --n4-timeline-selection: var(--primary);
+    --n4-timeline-skimmer: var(--color-purple-500);
+    --n4-timeline-key: var(--muted-foreground);
+    --n4-timeline-range: var(--muted);
+  }
+
+  .editor-timeline .n4-timeline-surface > .n4-timeline-header {
+    display: none;
+  }
+
+  .timeline-transport {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-inline: 4px;
+  }
+
+  .hud {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .editor-status {
+    @apply text-muted-foreground;
+    position: absolute;
+    z-index: 1;
+    visibility: visible;
+    top: 44px;
+    left: 12px;
+    max-width: calc(100% - 24px);
+    margin: 0;
+    padding: 6px 9px;
+    border-radius: 4px;
+    background: var(--popover);
+  }
+
+  .editor-status[data-error] {
+    @apply text-destructive;
+  }
+
+  .editor-shell[data-commenting] .viewport canvas,
+  .editor-shell[data-commenting]
+    [data-role="timeline"]
+    :is(.n4-timeline-labels, .n4-timeline-plot)
+    *,
+  .editor-shell[data-commenting] [data-role="media"] * {
+    cursor: crosshair !important;
+  }
+
+  .comment-overlay {
+    --comment-accent: var(--color-blue-500);
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .comment-composer {
+    position: absolute;
+    pointer-events: auto;
+  }
+
+  .comment-region {
+    position: absolute;
+    border: 2px dashed var(--comment-accent);
+    background: color-mix(in oklch, var(--comment-accent) 10%, transparent);
+  }
+
+  .comment-region-origin {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: var(--comment-accent);
+  }
+}
+
+.video-preview-zoom-menu .n4-resize-mode {
+  @apply h-7 w-full cursor-pointer truncate rounded-md border border-input bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50;
+}
+
+.video-timeline-options .n4-timeline-header {
+  position: static;
+  height: auto;
+  flex-wrap: wrap;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.video-timeline-options .n4-timeline-actions {
+  @apply w-full flex-wrap gap-1;
+}
+
+.video-timeline-options .n4-timeline-action {
+  @apply h-5 rounded-md bg-transparent px-1.5 text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset;
+}

@@ -32,7 +32,7 @@ describe("Desktop daemon composition", () => {
     mocks.media.mockClear();
   });
 
-  it("selects media before importing chat and preserves the host perimeter", async () => {
+  it("selects media before importing chat and leaves recent files to Main", async () => {
     const server = {} as DaemonServer;
     mocks.media.mockReturnValueOnce(server);
     expect(await DesktopDaemon.create({ ...common, agent: false })).toBe(
@@ -46,6 +46,7 @@ describe("Desktop daemon composition", () => {
       projects_root: common.projects_root,
       gg_base_url: common.editor_base_url,
       provider_http: transport,
+      capabilities: { recent: false },
       http_access: {
         allowed_origins: [common.editor_base_url],
         allowed_referer_paths: ["/desktop"],
@@ -81,11 +82,27 @@ describe("Desktop daemon composition", () => {
     expect(mocks.media).not.toHaveBeenCalled();
   });
 
-  it("leaves recents to Main only when native chat owns the profile", async () => {
+  it("leaves recent files to Main while enabling native endpoint settings", async () => {
     await DesktopDaemon.create({ ...common, agent: "native-chat" });
     expect(mocks.media).toHaveBeenCalledWith(
       expect.objectContaining({
         capabilities: { recent: false },
+        endpoint_settings: true,
+      })
+    );
+  });
+
+  it("leaves workspace routes to Main when a native catalog is present", async () => {
+    const workspace_catalog = "/synthetic/new-catalog";
+    await DesktopDaemon.create({
+      ...common,
+      agent: "native-chat",
+      workspace_catalog,
+    });
+    expect(mocks.media).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspace_catalog,
+        capabilities: { recent: false, workspaces: false },
         endpoint_settings: true,
       })
     );
@@ -108,7 +125,7 @@ describe("Desktop daemon composition", () => {
         provider_home: common.provider_home,
         media_root: common.media_root,
         projects_root: common.projects_root,
-        capabilities: { recent: true },
+        capabilities: { recent: false },
         endpoint_settings: true,
         protected_file_roots,
       })

@@ -281,6 +281,185 @@ async fn supplied_message_context_separates_model_text_and_display_on_cold_repla
 }
 
 #[tokio::test]
+async fn revising_authored_text_preserves_passive_context_and_its_receipt() {
+    const REVISION_TARGET: &str = "co.grida/session/revision-target";
+    const ORIGINAL: &str = "Use the first draft.";
+    const REVISED: &str = "Use the second draft.";
+    const GUIDANCE: &str = "Captured workflow guidance.";
+    const LABEL: &str = "Captured draft label";
+    let workspace = TempDir::new().unwrap();
+    let directory = TempDir::new().unwrap();
+    let state = directory.path().join("state");
+    let mut endpoint = Endpoint::start_protocol(
+        ProviderProtocol::Responses,
+        vec![
+            Reply::Finished("First reply."),
+            Reply::Finished("Follow-up reply."),
+            Reply::Finished("Revised follow-up reply."),
+            Reply::Finished("Revised first reply."),
+        ],
+        Some(TEST_CREDENTIAL),
+    )
+    .await;
+    let mut capabilities = initialize();
+    capabilities["clientCapabilities"]["_meta"][REVISION_TARGET] = 1.into();
+    let mut client = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    let ready = client.request("initialize", capabilities.clone()).await;
+    assert_eq!(
+        ready["result"]["agentCapabilities"]["_meta"][REVISION_TARGET],
+        1
+    );
+    let created = client
+        .request(
+            "session/new",
+            json!({"cwd":workspace.path(),"mcpServers":[]}),
+        )
+        .await;
+    let session = created["result"]["sessionId"].as_str().unwrap();
+    let display = json!([{"kind":"example.note","version":1,"data":{"label":LABEL}}]);
+    let mut first = super::super::lifecycle::prompt_request(session, "first", ORIGINAL);
+    first["messageContext"] = json!({"modelText":GUIDANCE,"displayParts":display});
+    for prompt in [
+        first,
+        super::super::lifecycle::prompt_request(session, "follow-up", "Check it again."),
+    ] {
+        let accepted = client.request("_co.grida/session/submit", prompt).await;
+        assert!(accepted["result"].is_object(), "{accepted}");
+        endpoint.request().await;
+        settled(&mut client, session).await;
+    }
+
+    let session_params = json!({"sessionId":session});
+    let target_request = |history: &Value, index: usize| {
+        json!({"sessionId":session,"expectedSessionRevision":history["sessionRevision"],
+            "messageId":history["messages"][index]["anchor"]["message"]})
+    };
+    let revision_request = |target: &Value, request: &str, input: &str, text: &str| {
+        json!({"sessionId":session,"requestId":request,"replacementInputId":input,
+            "expectedSessionRevision":target["sessionRevision"],"expectedHistory":target["basis"],
+            "anchor":target["anchor"],"prompt":[{"type":"text","text":text}]})
+    };
+
+    let history = client
+        .request("_co.grida/session/history", session_params.clone())
+        .await;
+    let first_target = client
+        .request(
+            "_co.grida/session/revision-target",
+            target_request(&history["result"], 0),
+        )
+        .await;
+    assert_eq!(first_target["result"]["text"], ORIGINAL, "{first_target}");
+    let later = client
+        .request(
+            "_co.grida/session/revision-target",
+            target_request(&history["result"], 2),
+        )
+        .await;
+    let revised_later = client
+        .request(
+            "_co.grida/session/revise",
+            revision_request(
+                &later["result"],
+                "edit-later",
+                "revised-later",
+                "Check it carefully.",
+            ),
+        )
+        .await;
+    assert!(revised_later["result"].is_object(), "{revised_later}");
+    endpoint.request().await;
+    settled(&mut client, session).await;
+
+    // The earlier message now has an inherited anchor in this same session.
+    let stale = client
+        .request(
+            "_co.grida/session/revise",
+            revision_request(
+                &first_target["result"],
+                "stale-edit",
+                "stale-input",
+                REVISED,
+            ),
+        )
+        .await;
+    assert_eq!(stale["error"]["data"], "stale_session_revision", "{stale}");
+    let history = client
+        .request("_co.grida/session/history", session_params)
+        .await;
+    let target = client
+        .request(
+            "_co.grida/session/revision-target",
+            target_request(&history["result"], 0),
+        )
+        .await;
+    assert_eq!(target["result"]["anchor"]["kind"], "inherited", "{target}");
+    assert_eq!(target["result"]["text"], ORIGINAL);
+    let revision = revision_request(&target["result"], "edit-first", "revised-first", REVISED);
+    let accepted = client
+        .request("_co.grida/session/revise", revision.clone())
+        .await;
+    assert_eq!(accepted["result"]["inputId"], "revised-first", "{accepted}");
+    let inference = endpoint.request().await;
+    let authored: Vec<_> = inference["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .filter_map(|item| item["content"].as_str())
+        .collect();
+    assert_eq!(authored.len(), 2, "{inference}");
+    assert_eq!(authored[0], REVISED);
+    assert_eq!(authored[1].matches(GUIDANCE).count(), 1, "{inference}");
+    assert!(!inference.to_string().contains(LABEL));
+    settled(&mut client, session).await;
+    client.close().await;
+
+    let mut client = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    client.request("initialize", capabilities).await;
+    let load = json!({"sessionId":session,"cwd":workspace.path(),"mcpServers":[]});
+    let opened = client.request("session/load", load.clone()).await;
+    assert!(opened["result"].is_object(), "{opened}");
+    let retried = client
+        .request("_co.grida/session/revise", revision.clone())
+        .await;
+    assert_eq!(retried["result"], accepted["result"]);
+    let mut changed = revision;
+    changed["prompt"][0]["text"] = "Different replacement.".into();
+    let conflict = client.request("_co.grida/session/revise", changed).await;
+    assert_eq!(
+        conflict["error"]["data"], "submission_input_changed",
+        "{conflict}"
+    );
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let mut read = load;
+    read["_meta"] = json!({TRANSCRIPT_WINDOW:{"kind":"read","requestId":"revised-context"}});
+    let request = client.send("session/load", read).await;
+    let mut projected = Vec::new();
+    loop {
+        let frame = client.read_frame().await;
+        if frame["id"] == request {
+            assert!(frame["result"].is_object(), "{frame}");
+            break;
+        }
+        assert!(!frame.to_string().contains(GUIDANCE), "{frame}");
+        let params = &frame["params"];
+        let update = &params["update"];
+        if update["sessionUpdate"] == "user_message_chunk" {
+            assert_eq!(
+                params["_meta"][TRANSCRIPT_WINDOW]["displayParts"], display,
+                "{frame}"
+            );
+            projected.push(update["content"]["text"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(projected, [REVISED]);
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn editor_context_keeps_the_accepted_sample_through_retry_edit_and_restart() {
     let workspace = TempDir::new().unwrap();
     let directory = TempDir::new().unwrap();

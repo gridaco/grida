@@ -79,6 +79,11 @@ enum RevisionOrigin<'a> {
     Turn(&'a TurnId),
 }
 
+struct RetainedRevisionTarget {
+    target: RevisionTarget,
+    context: Option<PromptPart>,
+}
+
 pub struct ConversationDerivation {
     pub request: ChangeId,
     pub basis: HistoryBasis,
@@ -550,8 +555,20 @@ impl Host {
         if expected_revision != retained.session_revision {
             return Err(problem(ErrorKind::Conflict, "stale_session_revision"));
         }
+        Ok(self
+            .retained_revision_target(&session, retained, &message_id)
+            .await?
+            .target)
+    }
+
+    async fn retained_revision_target(
+        &self,
+        session: &SessionId,
+        retained: RetainedHistory,
+        message_id: &MessageId,
+    ) -> Result<RetainedRevisionTarget> {
         let hidden = self
-            .hidden_seed_records(&session, retained.seed.as_ref())
+            .hidden_seed_records(session, retained.seed.as_ref())
             .await?;
         let inherited = decode_seed(retained.seed)?;
         let inherited_messages = inherited.iter().flat_map(|seed| {
@@ -575,7 +592,7 @@ impl Host {
             if !visible_message(message) {
                 continue;
             }
-            if message.id == message_id {
+            if &message.id == message_id {
                 if selected.replace((message, origin)).is_some() {
                     return Err(problem(ErrorKind::Conflict, "history_anchor_ambiguous"));
                 }
@@ -585,13 +602,13 @@ impl Host {
         }
         let (message, origin) =
             selected.ok_or_else(|| problem(ErrorKind::Unavailable, "history_anchor_missing"))?;
-        if !is_editable_user(message) || message_context::has_context(message) {
+        if !is_editable_user(message) {
             return Err(revision_target_unavailable());
         }
         let (anchor, turn, original) = match origin {
             RevisionOrigin::Inherited(entry)
                 if entry.editable
-                    && entry.origin.session == session
+                    && &entry.origin.session == session
                     && entry.omissions.is_empty() =>
             {
                 (
@@ -612,65 +629,56 @@ impl Host {
                 &message.id,
             ),
         };
-        let (text, effort, reasoning) = self
+        let input = self
             .original_input(session, turn.clone(), original, message)
             .await?;
-        Ok(RevisionTarget {
-            session_revision: retained.session_revision,
-            basis: retained.basis,
-            anchor,
-            text,
-            effort,
-            reasoning,
-            subsequent_messages,
+        Ok(RetainedRevisionTarget {
+            target: RevisionTarget {
+                session_revision: retained.session_revision,
+                basis: retained.basis,
+                anchor,
+                text: revision_text(&input.parts),
+                effort: input.effort.map(|policy| policy.preset()),
+                reasoning: input.reasoning,
+                subsequent_messages,
+            },
+            context: revision_context(&input.parts),
         })
     }
 
     async fn original_input(
         &self,
-        session: SessionId,
+        session: &SessionId,
         turn: TurnId,
         original: &MessageId,
         visible: &Message,
-    ) -> Result<(
-        String,
-        Option<EffortPreset>,
-        Option<agent_kit_core::inference::ReasoningEffort>,
-    )> {
-        for input in self.store.turn_submissions(session, turn).await? {
+    ) -> Result<StoredPrompt> {
+        for input in self.store.turn_submissions(session.clone(), turn).await? {
             if !is_stored_input(&input.payload) {
                 continue;
             }
             let stored: StoredPrompt = decode_input(&input)?;
             if stored.goal.is_some()
                 || stored.subagent.is_some()
-                || !stored
-                    .parts
-                    .iter()
-                    .all(|part| matches!(part, PromptPart::Text { .. }))
+                || !stored.parts.iter().all(|part| {
+                    matches!(
+                        part,
+                        PromptPart::Text { .. } | PromptPart::MessageContext { .. }
+                    )
+                })
+                || (message_context::context(&stored.parts).is_some()
+                    && (stored.editor_svg_target.is_some()
+                        || stored.editor_tool_context_id.is_some()))
             {
                 continue;
             }
             let messages =
                 prompt_input_with_predecessor(&input.id, &stored.parts, stored.preceding_turn)?;
-            if !matches!(messages.as_slice(), [message] if &message.id == original && message.content == visible.content)
+            if messages.first().is_some_and(|message| {
+                &message.id == original && message.content == visible.content
+            }) && !revision_text(&stored.parts).trim().is_empty()
             {
-                continue;
-            }
-            let text: String = stored
-                .parts
-                .into_iter()
-                .filter_map(|part| match part {
-                    PromptPart::Text { text } => Some(text),
-                    _ => None,
-                })
-                .collect();
-            if !text.trim().is_empty() {
-                return Ok((
-                    text,
-                    stored.effort.map(|policy| policy.preset()),
-                    stored.reasoning,
-                ));
+                return Ok(stored);
             }
         }
         Err(revision_target_unavailable())
@@ -756,9 +764,20 @@ impl Host {
         &self,
         derivation: ConversationDerivation,
         expected_revision: SessionRevision,
-        replacement: PromptRequest,
+        mut replacement: PromptRequest,
     ) -> Result<HistoryRevised> {
         self.owned_control(move |host| async move {
+            if !replacement
+                .parts
+                .iter()
+                .all(|part| matches!(part, PromptPart::Text { .. }))
+                || revision_text(&replacement.parts).trim().is_empty()
+            {
+                return Err(problem(
+                    ErrorKind::InvalidInput,
+                    "history_revision_requires_text",
+                ));
+            }
             prompt_input(&replacement.id, &replacement.parts)?;
             let session = replacement.session.clone();
             // Wait out a settled turn's worker before admission, which that
@@ -776,7 +795,7 @@ impl Host {
                 (host, None)
             };
             let _admission = host.configuration_admission.lock().await;
-            let cut = ConversationCut::BeforeEditableUser(derivation.anchor);
+            let cut = ConversationCut::BeforeEditableUser(derivation.anchor.clone());
             // Read and question capabilities are captured settings of the
             // original acceptance.
             let base = (&cut, &replacement.parts);
@@ -795,6 +814,10 @@ impl Host {
                 .await?;
             let new_input = previous.is_none();
             let input = if let Some(previous) = previous {
+                // A committed edit removed its original anchor from the current view.
+                // Rebuild the exact replacement from its accepted context on retry.
+                let stored: StoredPrompt = decode_input(&previous.input)?;
+                replacement.parts.extend(revision_context(&stored.parts));
                 lifecycle::check_input(&previous.input, &replacement.parts)?;
                 let settings = InputSettings::for_input(&previous.input)?;
                 if settings.allow_library_selection {
@@ -827,6 +850,27 @@ impl Host {
                 if !view.admission_paused {
                     host.check_ready_capacity(&session).await?;
                 }
+                let retained = host
+                    .store
+                    .retained_history_with(session.clone(), HistorySelection::Current, project)
+                    .await?;
+                if retained.session_revision != expected_revision {
+                    return Err(problem(ErrorKind::Conflict, "stale_session_revision"));
+                }
+                if retained.basis != derivation.basis {
+                    return Err(problem(ErrorKind::Conflict, "history_basis_changed"));
+                }
+                let message_id = match &derivation.anchor {
+                    ConversationAnchor::Inherited { message }
+                    | ConversationAnchor::Turn { message, .. } => message,
+                };
+                let selected = host
+                    .retained_revision_target(&session, retained, message_id)
+                    .await?;
+                if selected.target.anchor != derivation.anchor {
+                    return Err(revision_target_unavailable());
+                }
+                replacement.parts.extend(selected.context);
                 let policy = host.submission_policy(&replacement, false)?;
                 // The edit replaces history through the anchor. The old tip cannot
                 // identify what preceded the replacement in the revised conversation.
@@ -1053,9 +1097,29 @@ fn history_message(
     Some(HistoryMessage {
         anchor,
         role: message.role,
-        editable: editable && !message_context::has_context(message),
+        editable: editable
+            && message
+                .content
+                .iter()
+                .all(|part| matches!(part, Content::Text(_))),
         preview,
     })
+}
+
+fn revision_text(parts: &[PromptPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            PromptPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn revision_context(parts: &[PromptPart]) -> Option<PromptPart> {
+    message_context::context(parts)
+        .cloned()
+        .map(|context| PromptPart::MessageContext { context })
 }
 
 fn visible_message(message: &Message) -> bool {

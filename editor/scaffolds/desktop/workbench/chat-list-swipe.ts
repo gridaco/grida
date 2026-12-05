@@ -1,4 +1,3 @@
-const COMMIT_DISTANCE = 72;
 const AXIS_RATIO = 1.5;
 const POINTER_SLOP = 6;
 
@@ -197,9 +196,7 @@ export class ChatListSwipe {
       (this.caughtPosition === undefined ||
         this.caughtPosition - position < CATCH_REVERSAL_DISTANCE) &&
       position > 0 &&
-      (position === width ||
-        position + velocity * PROJECTION_MS >=
-          Math.min(COMMIT_DISTANCE, width));
+      (position === width || position + velocity * PROJECTION_MS >= width / 2);
     if (!commit && position === 0) return;
     const remaining = (commit ? width : 0) - position;
     this.motion = {

@@ -954,14 +954,16 @@ operation. Model context assembly uses its own request limits.
 
 An attached client that negotiates `revision-target` can open an edit from an
 exact visible message ID in the current view. The reply binds the complete
-original text to that revision and history basis. It requires an ordinary
-retained text-only submission. Structured inputs and material inherited from
-another chat have no editable target through this operation.
+original text to that revision and history basis. Eligible input is retained
+authored text, optionally with passive `messageContext`. An inherited message
+can be edited within the session that accepted it.
 
 A fork leaves source ownership unchanged and starts with no active work. Load
 its returned ID with the same workspace to attach it. An earlier-message revision
 cuts strictly before the chosen editable user message and atomically accepts the
-replacement in the same session. It requires idle work and an empty queue.
+replacement in the same session. Send only the revised text in `prompt`. The
+host copies the original accepted `messageContext`, including its display parts,
+to the replacement. It requires idle work and an empty queue.
 Stop a running or input-required turn before revising. Existing admission
 pause still applies. Prior turns and input receipts remain
 retained. Portable seeds expose categorized omission counts and carry no source
