@@ -176,8 +176,11 @@ describe("Desktop native agent package", () => {
   }
 
   it("allows installers only after staging and verifying this package", async () => {
-    const platform = "linux";
-    const arch = process.arch === "x64" ? "arm64" : "x64";
+    const platform =
+      process.platform === "linux" && process.arch === "arm64"
+        ? "darwin"
+        : "linux";
+    const arch = platform === "linux" ? "arm64" : "x64";
     const fixture = stage(platform, arch);
     const { prePackage, packageAfterCopy, postPackage, preMake } =
       config.hooks ?? {};
@@ -207,7 +210,7 @@ describe("Desktop native agent package", () => {
       const packages = path.join(root, "node_modules");
       const fx = "@grida/fx";
       const version = manifest.devDependencies?.[fx];
-      const fxTarget = `${fx}-${platform}-${arch}-gnu`;
+      const fxTarget = `${fx}-${platform}-${arch}${platform === "linux" ? "-gnu" : ""}`;
       const engine = path.join(packages, fxTarget);
       fs.mkdirSync(path.join(packages, fx), { recursive: true });
       fs.mkdirSync(path.join(engine, "bin"), { recursive: true });

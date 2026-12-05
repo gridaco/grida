@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — stage the fixed Film runtime outside app.asar.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { filmExtension, resolveFilmPackage } from "../film-extension.mjs";
@@ -86,6 +87,16 @@ export function verifyBundledFilm(resources, platform, arch) {
     } else {
       readExecutable(target, platform, arch, true);
     }
+  }
+  if (platform === process.platform && arch === process.arch) {
+    const executable = path.join(directory, filmExtension.hostExecutable);
+    const titles = execFileSync(executable, ["--timeline-names"], {
+      encoding: "utf8",
+      env: {},
+      maxBuffer: 4096,
+      timeout: 5000,
+    });
+    assert.deepEqual(JSON.parse(titles), [], "Packaged N4 host did not start");
   }
   return true;
 }
