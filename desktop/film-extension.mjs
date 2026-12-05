@@ -24,6 +24,22 @@ export function supportsFilm(platform, arch) {
   return Object.hasOwn(filmExtension.platformPackages, `${platform}-${arch}`);
 }
 
+export function supportsFilmGlibc(runtime, minimum) {
+  const version = /^\d+\.\d+$/;
+  if (
+    typeof runtime !== "string" ||
+    typeof minimum !== "string" ||
+    !version.test(runtime) ||
+    !version.test(minimum)
+  )
+    return false;
+  const [major, minor] = runtime.split(".").map(Number);
+  const [minimumMajor, minimumMinor] = minimum.split(".").map(Number);
+  return (
+    major > minimumMajor || (major === minimumMajor && minor >= minimumMinor)
+  );
+}
+
 export function resolveFilmPackage(platform, arch) {
   if (!supportsFilm(platform, arch)) return;
   // Forge emits Main as CommonJS, where import.meta.url is unavailable.
@@ -60,9 +76,27 @@ async function executable(file) {
   return file;
 }
 
+async function publishedFilmExecutable(file) {
+  await executable(file);
+  if (process.platform === "linux") {
+    const { minimumGlibc } = JSON.parse(
+      await readFile(path.join(path.dirname(file), "n4-runtime.json"), "utf8")
+    );
+    const installedGlibc =
+      process.report.getReport().header.glibcVersionRuntime;
+    if (!supportsFilmGlibc(installedGlibc, minimumGlibc))
+      throw new Error(
+        `The published N4 runtime requires glibc ${minimumGlibc}`
+      );
+  }
+  return file;
+}
+
 async function resolveFilmCheckout(checkout) {
   if (!supportsFilm(process.platform, process.arch))
-    throw new Error("The N4 checkout override requires Apple Silicon macOS");
+    throw new Error(
+      `The N4 checkout override is unavailable on ${process.platform}-${process.arch}`
+    );
   if (!path.isAbsolute(checkout))
     throw new Error("GRIDA_N4_CHECKOUT must be an absolute N4 checkout path");
 
@@ -114,7 +148,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
   if (!supportsFilm(process.platform, process.arch)) return;
   try {
     if (isPackaged)
-      return await executable(
+      return await publishedFilmExecutable(
         path.join(
           resourcesPath,
           filmExtension.resourceDirectory,
@@ -126,7 +160,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
     if (checkout) return (await resolveFilmCheckout(checkout)).host;
 
     const installed = resolveFilmPackage(process.platform, process.arch);
-    return await executable(
+    return await publishedFilmExecutable(
       path.join(installed.directory, filmExtension.hostExecutable)
     );
   } catch (error) {

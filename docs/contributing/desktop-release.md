@@ -150,18 +150,21 @@ fix and keep published installers available.
 When first shipping Film or changing its runtime or supported targets, verify
 the published N4 editor SDK, runtime selector, and each platform package at the
 exact versions used by Desktop. The Film extension declaration lists the
-supported targets, currently Apple Silicon macOS. Update the Desktop pins,
-lockfile, and exact-version `minimumReleaseAgeExclude` entries together when
-adopting an N4 release.
+supported targets. Film ships on Apple Silicon macOS and Linux x64 with glibc
+2.35 or newer and a Vulkan driver. Update the Desktop pins, lockfile, and
+exact-version `minimumReleaseAgeExclude` entries together when adopting an N4
+release.
 [Film extension declaration](https://github.com/gridaco/grida/blob/main/extensions/desktop-film/extension.json)
 
-For a local candidate, run `pnpm make --arch=arm64` from `desktop/`. Forge
-verifies the staged Film runtime and its native dependencies outside `app.asar`.
-Install the signed and notarized candidate on a Mac without a `gridaco/nothing`
-checkout or Homebrew. Open **Videos**, create a project, and play a film with audio.
-Make an edit and verify it after reopening the film from Recents. Check that
-**Videos** is unavailable on targets outside the declaration. Packaged builds
-use the published artifacts. `GRIDA_N4_CHECKOUT` is available for source launches.
+For a local candidate, run `pnpm make --arch=arm64` on Apple Silicon or
+`pnpm make --arch=x64` on Linux x64 from `desktop/`. Forge verifies the staged
+Film runtime and its native dependencies outside `app.asar`. Install the
+signed and notarized macOS candidate on a clean Mac and try the Linux package
+on a supported distribution. Open **Videos**, create a project, and play a
+film with audio. Make an edit and verify it after reopening from Recents.
+Check that **Videos** is unavailable on targets outside the declaration.
+Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
+for source launches.
 [Local video development](./desktop-video.md)
 
 ## What lives where
