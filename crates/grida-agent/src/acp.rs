@@ -511,8 +511,12 @@ async fn serve_connection(
                 let result = async {
                     validate_session_setup(&request.mcp_servers, &request.additional_directories)?;
                     new_sessions.lock().unwrap().ensure_capacity(None)?;
+                    let extension_id = extensions::extension_system_instructions_id(
+                        &new_sessions,
+                        request.meta.as_ref(),
+                    )?;
                     let id = new_host
-                        .new_session(request.cwd)
+                        .new_session_with_extension_system_instructions(request.cwd, extension_id)
                         .await
                         .map_err(host_error)?;
                     let response = NewSessionResponse::new(id.as_str().to_owned());

@@ -850,6 +850,8 @@ struct SessionConfiguration {
     /// A child or side chat inherits the choice made when it was opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inherited_route: Option<execution_routes::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension_id: Option<String>,
     cwd: PathBuf,
     execution: Fingerprint,
     /// Credential-owner provenance at creation; accepted work captures its own authority.
@@ -861,6 +863,30 @@ struct SessionConfiguration {
     /// Present on a temporary side chat (see `side_chats`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side: Option<side_chats::SideSession>,
+}
+
+impl SessionConfiguration {
+    fn ordinary(cwd: PathBuf, execution: &Execution, extension_id: Option<String>) -> Result<Self> {
+        if extension_id
+            .as_deref()
+            .is_some_and(|id| crate::builtin_extensions::system_instructions(id).is_none())
+        {
+            return Err(problem(
+                ErrorKind::InvalidInput,
+                "extension_system_instructions_unknown",
+            ));
+        }
+        Ok(Self {
+            inherited_route: None,
+            extension_id,
+            cwd,
+            execution: execution.configuration,
+            owner: execution.owner,
+            subagent: None,
+            worker: None,
+            side: None,
+        })
+    }
 }
 
 /// The selected model and explicit output allowance for the scoped GG host.
@@ -1092,19 +1118,21 @@ impl Host {
     }
 
     pub async fn new_session(&self, cwd: PathBuf) -> Result<SessionId> {
+        self.new_session_with_extension_system_instructions(cwd, None)
+            .await
+    }
+
+    pub(crate) async fn new_session_with_extension_system_instructions(
+        &self,
+        cwd: PathBuf,
+        extension_id: Option<String>,
+    ) -> Result<SessionId> {
         if self.work.lock().await.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
         let execution = self.execution()?;
-        let configuration = SessionConfiguration {
-            inherited_route: None,
-            cwd: canonical_workspace(&cwd)?,
-            execution: execution.configuration,
-            owner: execution.owner,
-            subagent: None,
-            worker: None,
-            side: None,
-        };
+        let configuration =
+            SessionConfiguration::ordinary(canonical_workspace(&cwd)?, execution, extension_id)?;
         let session = SessionId::new(uuid())?;
         self.store
             .create(CreateSession {
@@ -2991,7 +3019,21 @@ impl Host {
             return Err(problem(ErrorKind::Unsupported, "plan_wakeups_unavailable"));
         }
         validate_prompt_parts(&parts)?;
-        let cwd = session_configuration(session)?.cwd;
+        let session_config = session_configuration(session)?;
+        let extension_id = session_config.extension_id.as_deref();
+        let mut initial_instructions = grida_agent_master::CORE_INSTRUCTIONS.to_owned();
+        if let Some(id) = extension_id {
+            let instructions =
+                crate::builtin_extensions::system_instructions(id).ok_or_else(|| {
+                    problem(
+                        ErrorKind::Unavailable,
+                        "extension_system_instructions_unavailable",
+                    )
+                })?;
+            initial_instructions.push_str("\n\n");
+            initial_instructions.push_str(instructions);
+        }
+        let cwd = session_config.cwd;
         self.check_attachment_paths(&parts, &cwd)?;
         let execution = self.execution()?;
         let selection = self.capture_chat_selection(
@@ -3015,7 +3057,7 @@ impl Host {
             ));
         }
         let allow_library_selection = allow_library_selection && execution.tool_result_images;
-        if session_configuration(session)?.side.is_some() {
+        if session_config.side.is_some() {
             if allow_wakeups {
                 return Err(side_chats::Refusal::Wakeups.error());
             }
@@ -3023,7 +3065,7 @@ impl Host {
                 return Err(side_chats::Refusal::Delegation.error());
             }
         }
-        if child_work != session_configuration(session)?.subagent.is_some() {
+        if child_work != session_config.subagent.is_some() {
             return Err(problem(
                 ErrorKind::Unsupported,
                 "subagent_assignment_required",
@@ -3073,7 +3115,7 @@ impl Host {
             _ => None,
         };
         let workbench_tools = editor_tool_catalog.is_some();
-        let mut optional_skills = self.optional_bundled_skills();
+        let mut optional_skills = self.session_bundled_skills(extension_id);
         if editor_tool_catalog
             .as_ref()
             .is_some_and(crate::editor_surfaces::DesktopToolCatalog::has_browser_tools)
@@ -3087,7 +3129,6 @@ impl Host {
                 .desktop_image_generation
                 .as_ref()
                 .is_some_and(image_generation::DesktopImageGeneration::references);
-        let mut initial_instructions = grida_agent_master::CORE_INSTRUCTIONS.to_owned();
         let guidance = if child_work || self.inference_only {
             None
         } else {
@@ -3142,7 +3183,7 @@ impl Host {
             operating_regime,
             child_work,
             selection_goal,
-            session_configuration(session)?.side.is_some(),
+            session_config.side.is_some(),
         )?;
         Ok(Submission {
             id,

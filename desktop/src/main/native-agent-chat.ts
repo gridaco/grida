@@ -113,6 +113,7 @@ import {
 } from "./native-agent-side-chats";
 import {
   COMPACTION_ITEMS,
+  EXTENSION_SYSTEM_INSTRUCTIONS,
   NativeAgentProcess,
   PREDICT_PROMPT,
   QUESTION_BATCHES,
@@ -482,15 +483,20 @@ export class NativeAgentChat {
     sessionId: string;
     requestId: string;
     selection: NativeChatSelections.Selection;
+    extensionId?: string;
   }): Promise<NativeChatSession> {
     this.requireOpen();
     if (!this.acceptsSelection)
       throw new Error("native_chat_selection_unsupported");
+    this.requireExtensionSystemInstructions(input.extensionId);
     const result = object(
       await this.process.request("_co.grida/session/selection/create", {
         cwd: this.cwd,
         sessionId: input.sessionId,
         requestId: input.requestId,
+        ...(input.extensionId !== undefined && {
+          extensionId: input.extensionId,
+        }),
         selection: {
           connectionId: input.selection.connectionId,
           model: input.selection.model,
@@ -1006,15 +1012,29 @@ export class NativeAgentChat {
     return saved;
   }
 
-  async create(): Promise<NativeChatSession> {
+  async create(extensionId?: string): Promise<NativeChatSession> {
     this.requireOpen();
+    this.requireExtensionSystemInstructions(extensionId);
     const result = object(
       await this.process.request("session/new", {
         cwd: this.cwd,
         mcpServers: [],
+        ...(extensionId !== undefined && {
+          _meta: { [EXTENSION_SYSTEM_INSTRUCTIONS]: extensionId },
+        }),
       })
     );
     return this.attach(identity(result.sessionId));
+  }
+
+  private requireExtensionSystemInstructions(
+    extensionId: string | undefined
+  ): void {
+    if (
+      extensionId !== undefined &&
+      !this.process.acceptsExtensionSystemInstructions
+    )
+      throw new Error("native_chat_extension_system_instructions_unsupported");
   }
 
   async load(sessionId: string): Promise<NativeChatSession> {

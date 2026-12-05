@@ -519,7 +519,11 @@ export class NativeChatIpc {
     },
     private readonly skillCatalog?: (
       workspaceId?: string
-    ) => Promise<readonly NativeChatSkill[]>
+    ) => Promise<readonly NativeChatSkill[]>,
+    private readonly resolveChatExtension?: (
+      event: IpcMainInvokeEvent,
+      workspaceId: string
+    ) => string | undefined
   ) {}
 
   async documentRequest<T>(
@@ -1572,7 +1576,26 @@ export class NativeChatIpc {
   }
 
   create(event: IpcMainInvokeEvent): Promise<NativeChatAttachment> {
-    return this.attach(event, (chat) => chat.create());
+    return this.attach(event, async (chat, checkOwner) => {
+      const workspaceId = this.workspaceId(event.sender, event.senderFrame);
+      if (!workspaceId) throw new Error("native_chat_scope_changed");
+      const extension = this.chatExtensionScope(event, workspaceId);
+      const session = await chat.create(extension.id);
+      checkOwner();
+      extension.check();
+      return session;
+    });
+  }
+
+  private chatExtensionScope(event: IpcMainInvokeEvent, workspaceId: string) {
+    const id = this.resolveChatExtension?.(event, workspaceId);
+    return {
+      id,
+      check: () => {
+        if (this.resolveChatExtension?.(event, workspaceId) !== id)
+          throw new Error("native_chat_extension_scope_changed");
+      },
+    };
   }
 
   acceptsPermissionMode(event: IpcMainInvokeEvent): boolean {
@@ -1871,12 +1894,17 @@ export class NativeChatIpc {
     draftId: unknown,
     manualApproval?: unknown
   ) {
-    const { workspaceId, check } = this.selectionScope(event);
+    const { workspaceId, check: checkScope } = this.selectionScope(event);
     if (
       !token(draftId) ||
       (manualApproval !== undefined && manualApproval !== true)
     )
       throw new Error("native_chat_selection_invalid");
+    const extension = this.chatExtensionScope(event, workspaceId);
+    const check = () => {
+      checkScope();
+      extension.check();
+    };
     const project =
       ipc_sender.pathname(event.senderFrame?.url) === "/desktop/workspace" &&
       !this.nestedDeckFrame(event.sender, event.senderFrame) &&
@@ -1885,7 +1913,8 @@ export class NativeChatIpc {
       workspaceId,
       draftId,
       check,
-      project ? (manualApproval ? "manual" : "automatic") : undefined
+      project ? (manualApproval ? "manual" : "automatic") : undefined,
+      extension.id
     );
     check();
     const active = this.scope(event.sender, event.senderFrame);
@@ -1902,21 +1931,26 @@ export class NativeChatIpc {
     const attached = await this.attach(event, async (chat, checkOwner) => {
       if (!chat.createSelected)
         throw new Error("native_chat_selection_unsupported");
+      const checkCurrent = () => {
+        checkOwner();
+        check();
+      };
+      checkCurrent();
       const session = await chat.createSelected(creation);
-      checkOwner();
+      checkCurrent();
       if (project && creation.initialPermissionMode)
         await this.applyInitialPermissionMode(
           chat,
           session,
           creation.requestId,
           creation.initialPermissionMode,
-          checkOwner
+          checkCurrent
         );
       if (project && creation.verifyManualApproval) {
         const state = chat.acceptsPermissionMode
           ? await chat.permissionMode?.(session)
           : undefined;
-        checkOwner();
+        checkCurrent();
         if (state?.sessionId !== session.id || state.mode !== "restricted")
           throw new Error("native_chat_permission_mode_initial_choice_changed");
       }

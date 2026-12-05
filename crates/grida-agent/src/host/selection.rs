@@ -525,6 +525,7 @@ impl Host {
         session: SessionId,
         request: ChangeId,
         selection: ChatSelection,
+        extension_id: Option<String>,
     ) -> Result<SelectionReceipt> {
         let _admission = self.configuration_admission.lock().await;
         selection.validate()?;
@@ -535,6 +536,12 @@ impl Host {
         let configuration = match self.store.inspect(session.clone()).await {
             Ok(view) => {
                 self.selection_scope(&session, &cwd).await?;
+                if session_configuration(&view)?.extension_id != extension_id {
+                    return Err(problem(
+                        ErrorKind::Conflict,
+                        "session_extension_system_instructions_changed",
+                    ));
+                }
                 view.configuration
             }
             Err(error) if error.code == "session_missing" => {
@@ -545,15 +552,7 @@ impl Host {
                 encode(
                     SESSION_SCHEMA,
                     SESSION_VERSION,
-                    &SessionConfiguration {
-                        inherited_route: None,
-                        cwd: cwd.clone(),
-                        execution: execution.configuration,
-                        owner: execution.owner,
-                        subagent: None,
-                        worker: None,
-                        side: None,
-                    },
+                    &SessionConfiguration::ordinary(cwd.clone(), execution, extension_id)?,
                 )?
             }
             Err(error) => return Err(error),
@@ -1191,22 +1190,41 @@ mod tests {
         let session = SessionId::new("durable-draft").unwrap();
         let request = ChangeId::new("create-draft").unwrap();
         let selected = pair("future-model", SelectionEffort::High);
+        let extension_id = Some("example-extension".to_owned());
         let first = host
             .create_chat_with_selection(
                 cwd.clone(),
                 session.clone(),
                 request.clone(),
                 selected.clone(),
+                extension_id.clone(),
             )
             .await
             .unwrap();
         assert_eq!(
-            host.create_chat_with_selection(cwd.clone(), session.clone(), request, selected)
-                .await
-                .unwrap(),
+            host.create_chat_with_selection(
+                cwd.clone(),
+                session.clone(),
+                request.clone(),
+                selected.clone(),
+                extension_id.clone(),
+            )
+            .await
+            .unwrap(),
             first
         );
+        assert_eq!(
+            host.create_chat_with_selection(cwd.clone(), session.clone(), request, selected, None)
+                .await
+                .unwrap_err()
+                .code,
+            "session_extension_system_instructions_changed"
+        );
         let view = host.inspect(session).await.unwrap();
+        assert_eq!(
+            session_configuration(&view).unwrap().extension_id,
+            extension_id
+        );
         assert!(view.current.is_none() && view.latest.is_none() && view.queued.is_empty());
         assert_eq!(
             host.store.session_page(None).await.unwrap().entries.len(),

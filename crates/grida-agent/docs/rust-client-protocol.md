@@ -465,6 +465,36 @@ and acknowledgment supply `{operationId}` with optional matching `cwd` and
 `sessionId`. A live store must use its existing owner's protocol rather than
 opening a second writer. The command never reads model credentials.
 
+### Built-in extension system instructions
+
+An optional `agent.systemInstructions` path in a reviewed built-in extension
+manifest names an extension-relative file containing nonempty UTF-8 system
+instructions of at most 16 KiB. The build checks the path and embeds the text
+without interpreting its format. Extension skills are independent resources.
+
+The private stdio connection can negotiate
+`co.grida/session/extension-system-instructions: 1`. To bind one built-in
+extension at creation, send its ID in either of these places:
+
+- Standard `session/new` uses
+  `_meta: {"co.grida/session/extension-system-instructions": "<extension-id>"}`.
+- Private `_co.grida/session/selection/create` uses `extensionId` alongside
+  `selection`. An exact retry repeats the original binding. A changed binding
+  fails before it can modify the session.
+
+Omit the binding for ordinary chats. A client must negotiate support before
+including the ID. Only built-ins declaring system instructions can be selected.
+Loading a session uses the retained binding. Forks and side chats inherit it.
+The bound extension's skills can be discovered through the session and selected
+separately. The ID grants no permissions or tools.
+
+The host appends the extension text to its system-role instructions at input
+acceptance and uses that capture to start or resume the work. First-message
+project details can still use `messageContext`, which contributes supplemental
+text in the user role. Newly accepted inputs use the installed system
+instructions. If those instructions are unavailable, new input is refused and
+previously accepted work retains its capture.
+
 ### Available durable session operations
 
 The agent advertises each supported capability with value `1` in

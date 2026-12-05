@@ -63,6 +63,7 @@ const IMAGE_INTAKE: &str = "co.grida/session/selected-image";
 const FILE_REFERENCE: &str = "co.grida/session/file-reference";
 const EDITOR_CONTEXT: &str = "co.grida/session/editor-context";
 pub(super) const MESSAGE_CONTEXT: &str = "co.grida/session/message-context";
+const EXTENSION_SYSTEM_INSTRUCTIONS: &str = "co.grida/session/extension-system-instructions";
 pub(super) const QUESTION_BATCH_LIST: &str = "co.grida/session/questions-v2";
 const SNAPSHOT: &str = "co.grida/session/snapshot";
 const STOP: &str = "co.grida/session/stop";
@@ -134,6 +135,59 @@ pub(super) fn prompt_initial_title(
         .as_str()
         .ok_or_else(|| Error::invalid_params().data("invalid_initial_title"))?;
     initial_title(sessions, Some(title.to_owned()))
+}
+
+pub(super) fn extension_system_instructions_id(
+    sessions: &Mutex<ConnectionSessions>,
+    meta: Option<&Meta>,
+) -> Result<Option<String>> {
+    let Some(value) = meta.and_then(|meta| meta.get(EXTENSION_SYSTEM_INSTRUCTIONS)) else {
+        return Ok(None);
+    };
+    require(sessions, EXTENSION_SYSTEM_INSTRUCTIONS, None)?;
+    let id = value
+        .as_str()
+        .ok_or_else(|| Error::invalid_params().data("invalid_extension_system_instructions"))?;
+    Ok(Some(id.to_owned()))
+}
+
+#[cfg(test)]
+#[test]
+fn extension_system_instructions_require_private_negotiation() {
+    let advertised_by_client = [(EXTENSION_SYSTEM_INSTRUCTIONS.into(), Value::from(1))]
+        .into_iter()
+        .collect();
+    let meta = [(
+        EXTENSION_SYSTEM_INSTRUCTIONS.into(),
+        Value::from("example-extension"),
+    )]
+    .into_iter()
+    .collect();
+    for private in [false, true] {
+        let sessions = Mutex::new(ConnectionSessions {
+            negotiated: negotiated(
+                Some(&advertised_by_client),
+                private,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            ..ConnectionSessions::default()
+        });
+        assert!(
+            extension_system_instructions_id(&sessions, None)
+                .unwrap()
+                .is_none()
+        );
+        let explicit = extension_system_instructions_id(&sessions, Some(&meta));
+        if private {
+            assert_eq!(explicit.unwrap().as_deref(), Some("example-extension"));
+        } else {
+            assert!(explicit.is_err());
+        }
+    }
 }
 
 pub(super) fn catalog_order(
@@ -222,6 +276,7 @@ fn capability_keys(
         .chain(reviewer.then_some(FILE_REFERENCE))
         .chain(reviewer.then_some(EDITOR_CONTEXT))
         .chain(reviewer.then_some(MESSAGE_CONTEXT))
+        .chain(reviewer.then_some(EXTENSION_SYSTEM_INSTRUCTIONS))
         .chain(reviewer.then_some(super::projection::TRANSCRIPT_WINDOW))
         .chain(reviewer.then_some(super::projection::ACTIVITY_ORDER))
         .chain(reviewer.then_some(compaction::ITEMS))

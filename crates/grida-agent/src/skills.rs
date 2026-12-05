@@ -2,10 +2,10 @@
 //! GRIDA-SEC-007 keeps discovery and capture inside their declared sources.
 
 mod catalog;
-mod extensions;
 #[cfg(unix)]
 mod native;
 mod project;
+use crate::builtin_extensions as extensions;
 use catalog::Catalog;
 #[cfg(unix)]
 pub(crate) use native::{PersonalSkills, Root as ProjectRoot};

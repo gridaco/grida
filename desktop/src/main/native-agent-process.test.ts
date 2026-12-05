@@ -8,6 +8,7 @@ import { NativeCommandProfiles } from "./native-agent-command-profile";
 import { NativeAgentGoals } from "./native-agent-goals";
 import {
   COMPACTION_ITEMS,
+  EXTENSION_SYSTEM_INSTRUCTIONS,
   NativeAgentProcess,
   PREDICT_PROMPT,
   QUESTION_BATCHES,
@@ -97,6 +98,71 @@ lines.on('close', () => fs.writeFileSync(${JSON.stringify(receipt)}, 'eof'));
 }
 
 describe.skipIf(process.platform === "win32")("Native agent process", () => {
+  it.each([true, false])(
+    "selects a built-in extension only after negotiation (%s)",
+    async (supported) => {
+      const extensionId = "example-extension";
+      const test = fixture(
+        `
+      const success = result => send({id:request.id,result});
+      const extension = ${JSON.stringify(extensionId)};
+      const capability = ${JSON.stringify(EXTENSION_SYSTEM_INSTRUCTIONS)};
+      if (request.method === 'session/new') {
+        const id = request.params._meta?.[capability];
+        success({sessionId: requested?.[capability] === 1 && id === extension ? 'bound' : 'ordinary'});
+      }
+      if (request.method === '_co.grida/session/selection/create') {
+        const {sessionId,requestId,extensionId} = request.params;
+        success({sessionId,operationId:requestId,revision:requested?.[capability] === 1 && extensionId === extension ? 1 : 0});
+      }
+      if (request.method === 'session/load') success({});
+      `,
+        1,
+        {
+          [EXTENSION_SYSTEM_INSTRUCTIONS]: supported ? 1 : null,
+          "co.grida/session/selection": 1,
+        }
+      );
+      const chat = await NativeAgentChat.start({
+        ...test.options,
+        cwd: fs.realpathSync(test.root),
+      });
+      try {
+        const selected = {
+          sessionId: "selected",
+          requestId: "create",
+          selection: {
+            connectionId: null,
+            model: "fixture",
+            effort: "medium" as const,
+          },
+          extensionId,
+        };
+        await expect(chat.create()).resolves.toEqual({ id: "ordinary" });
+        const unsupported = {
+          status: "rejected",
+          reason: new Error(
+            "native_chat_extension_system_instructions_unsupported"
+          ),
+        };
+        const expected = supported
+          ? [
+              { status: "fulfilled", value: { id: "bound" } },
+              { status: "fulfilled", value: { id: "selected" } },
+            ]
+          : [unsupported, unsupported];
+        const results = await Promise.allSettled([
+          chat.create(extensionId),
+          chat.createSelected(selected),
+        ]);
+        expect(results).toEqual(expected);
+      } finally {
+        await chat.close();
+        test.close();
+      }
+    }
+  );
+
   it("queries skill metadata without starting ACP, storage, or a provider", async () => {
     const revision = "a".repeat(64);
     const skill = {

@@ -2,6 +2,7 @@
 
 pub mod acp;
 mod browser_tools;
+mod builtin_extensions;
 mod chatgpt_subscription;
 pub mod command;
 pub mod configuration;

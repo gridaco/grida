@@ -839,6 +839,7 @@ mod tests {
                 SESSION_VERSION,
                 &SessionConfiguration {
                     inherited_route: None,
+                    extension_id: None,
                     cwd: PathBuf::from("/workspace"),
                     execution: Fingerprint::of(&"execution").unwrap(),
                     owner: Fingerprint::of(&"owner").unwrap(),

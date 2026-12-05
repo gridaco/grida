@@ -166,18 +166,27 @@ impl Host {
         Ok(None)
     }
 
-    pub(super) fn optional_bundled_skills(&self) -> Vec<String> {
-        self.permissions
+    pub(super) fn session_bundled_skills(&self, extension_id: Option<&str>) -> Vec<String> {
+        let mut skills = self
+            .permissions
             .as_ref()
             .map(|profile| profile.bundled_skills().to_vec())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(id) = extension_id
+            && crate::builtin_extensions::system_instructions(id).is_some()
+            && !skills.iter().any(|skill| skill == id)
+        {
+            skills.push(id.to_owned());
+        }
+        skills
     }
 
     pub async fn skill_catalog(&self, session: SessionId) -> Result<Vec<SkillDescription>> {
         self.owned_control(move |host| async move {
             let view = host.store.inspect(session).await?;
             let root = host.guidance_scope(&view)?;
-            let optional = host.optional_bundled_skills();
+            let config = session_configuration(&view)?;
+            let optional = host.session_bundled_skills(config.extension_id.as_deref());
             tokio::task::spawn_blocking(move || catalog(root.as_ref(), &optional))
                 .await
                 .map_err(|_| problem(ErrorKind::Unavailable, "skill_discovery_interrupted"))?

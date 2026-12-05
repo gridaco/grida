@@ -749,7 +749,8 @@ function setup(
   selections?: ConstructorParameters<typeof NativeChatIpc>[11],
   browserTools?: ConstructorParameters<typeof NativeChatIpc>[12],
   predictions?: ConstructorParameters<typeof NativeChatIpc>[14],
-  skillCatalog?: ConstructorParameters<typeof NativeChatIpc>[15]
+  skillCatalog?: ConstructorParameters<typeof NativeChatIpc>[15],
+  resolveChatExtension?: ConstructorParameters<typeof NativeChatIpc>[16]
 ) {
   const first = windowAt();
   const second = windowAt();
@@ -987,7 +988,8 @@ function setup(
       browserTools,
       undefined,
       predictions,
-      skillCatalog
+      skillCatalog,
+      resolveChatExtension
     ),
     emit: (sessionId: string, update: NativeChatStreamUpdate) => {
       for (const listener of listeners.get(sessionId) ?? []) listener(update);
@@ -996,6 +998,35 @@ function setup(
 }
 
 describe("native chat IPC", () => {
+  it("rechecks the trusted extension launch before attaching a newly created chat", async () => {
+    const extensionId = "example-extension";
+    let admitted: string | undefined = extensionId;
+    const f = setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => admitted
+    );
+    const reply = Promise.withResolvers<NativeChatSession>();
+    const create = vi
+      .spyOn(f.chat, "create")
+      .mockReturnValueOnce(reply.promise);
+    const opening = f.ipc.create(f.first.event);
+    expect(create).toHaveBeenCalledWith(extensionId);
+    admitted = undefined;
+    reply.resolve({ id: "new-chat" });
+    await expect(opening).rejects.toThrow(
+      "native_chat_extension_scope_changed"
+    );
+    await expect(f.ipc.create(f.second.event)).resolves.toBeDefined();
+    expect(create).toHaveBeenLastCalledWith(undefined);
+  });
+
   it("opens only the current top-level attachment owned by the requesting workspace frame", async () => {
     const { first, second, chat, ipc } = setup();
     const opened = await ipc.load(first.event, "saved-chat");

@@ -214,6 +214,7 @@ impl Host {
                     SESSION_VERSION,
                     &SessionConfiguration {
                         inherited_route: host.selected_route.clone(),
+                        extension_id: configuration.extension_id,
                         cwd: canonical_workspace(&configuration.cwd)?,
                         execution: execution.configuration,
                         owner: execution.owner,

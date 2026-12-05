@@ -1,0 +1,6 @@
+{
+  "id": "example-extension",
+  "description": "Example workbench for system instruction tests.",
+  "agent": { "systemInstructions": "system-instructions.txt" },
+  "skills": ["inspect-example"]
+}

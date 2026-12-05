@@ -658,10 +658,12 @@ impl Host {
                 Ok(existing) => existing.configuration,
                 Err(error) if error.code == "session_missing" => {
                     let source_view = host.store.inspect(source.clone()).await?;
+                    let source_config = session_configuration(&source_view)?;
                     let execution = host.execution()?;
                     let configuration = SessionConfiguration {
                         inherited_route: None,
-                        cwd: canonical_workspace(&session_configuration(&source_view)?.cwd)?,
+                        extension_id: source_config.extension_id,
+                        cwd: canonical_workspace(&source_config.cwd)?,
                         execution: execution.configuration,
                         owner: execution.owner,
                         subagent: None,

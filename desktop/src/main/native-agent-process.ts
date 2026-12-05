@@ -89,6 +89,8 @@ const QUESTION_ADMISSION_METHODS = new Set([
   "_co.grida/goal/start",
 ]);
 export const TRANSCRIPT_WINDOW = "co.grida/session/transcript-window";
+export const EXTENSION_SYSTEM_INSTRUCTIONS =
+  "co.grida/session/extension-system-instructions";
 export const COMPACTION_ITEMS = "co.grida/session/compaction-items";
 export const PREDICT_PROMPT = "co.grida/session/predict-prompt";
 const MODEL_CHANGE = "co.grida/session/model-change";
@@ -283,6 +285,7 @@ export class NativeAgentProcess {
   private editorContext = false;
   private editorToolContext = false;
   private messageContext = false;
+  private extensionSystemInstructions = false;
   private initialTitle = false;
   private promptPrediction = false;
   private readonly editorRequests = new Map<string | number, EditorRequest>();
@@ -417,6 +420,10 @@ export class NativeAgentProcess {
 
   get acceptsMessageContext(): boolean {
     return this.connected && this.messageContext;
+  }
+
+  get acceptsExtensionSystemInstructions(): boolean {
+    return this.connected && this.extensionSystemInstructions;
   }
 
   get acceptsPromptPrediction(): boolean {
@@ -978,6 +985,7 @@ export class NativeAgentProcess {
                 [NativeEditorSurfaceEndpoints.capability]: 1,
                 ...(options.workspace && { [EDITOR_CONTEXT]: 1 }),
                 [MESSAGE_CONTEXT]: 1,
+                [EXTENSION_SYSTEM_INSTRUCTIONS]: 1,
                 [NativeChatTitle.capability]: 1,
                 ...((predictionRoutes || directLocalPrediction) && {
                   [PREDICT_PROMPT]: 1,
@@ -1204,6 +1212,8 @@ export class NativeAgentProcess {
         options.workspace !== undefined && advertised?.[EDITOR_CONTEXT] === 1;
       processOwner.messageContext =
         processOwner.transcriptWindow && advertised?.[MESSAGE_CONTEXT] === 1;
+      processOwner.extensionSystemInstructions =
+        advertised?.[EXTENSION_SYSTEM_INSTRUCTIONS] === 1;
       processOwner.promptPrediction =
         (processOwner.predictionRoutes || directLocalPrediction) &&
         advertised?.[PREDICT_PROMPT] === 1;

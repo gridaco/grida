@@ -1267,6 +1267,12 @@ pixels through this reader, with no additional filesystem or model grant.
   Retirement, fork inheritance and promotion cannot resurrect retired session
   identities. [Native process cases](crates/grida-agent/tests/process/selection.rs)
   cover negotiation, providerless access, sole ownership and admission.
+  Main resolves the built-in extension ID from the admitted launch context
+  and rechecks that context during creation. The renderer supplies neither
+  the ID nor the system instructions. The native host resolves the ID against
+  its compiled catalog and retains it with the chat. The binding grants no
+  access or tools.
+  [Private protocol](crates/grida-agent/docs/rust-client-protocol.md#built-in-extension-system-instructions)
 - **Explicit raster source custody.** The [selected-image request gate](desktop/src/bridge/selected-image-request.ts),
   [Main source owner](desktop/src/main/native-selected-images.ts),
   [native image owner](crates/grida-agent/src/host/images.rs) and
