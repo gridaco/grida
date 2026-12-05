@@ -112,6 +112,12 @@ jobs:
           DEBUG: ${{ runner.os == 'Windows' && 'electron-packager' || '' }}
         run: pnpm run make --arch="${{ matrix.arch }}"
 
+      - name: Smoke-test Film in packaged Windows Desktop
+        if: runner.os == 'Windows' && matrix.arch == 'x64'
+        shell: bash
+        timeout-minutes: 4
+        run: node scripts/smoke-packaged-film.mjs out/Grida-win32-x64/desktop.exe
+
       - name: Verify chat recovery and tool bindings with the packaged native host
         if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
         shell: bash

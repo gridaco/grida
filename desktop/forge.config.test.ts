@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import os from "node:os";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { ResolvedForgeConfig } from "@electron-forge/shared-types";
@@ -202,8 +203,11 @@ describe("Desktop native agent package", () => {
     const { createPackage } = createRequire(import.meta.url)(
       "@electron/asar"
     ) as {
-      createPackage(source: string, target: string): Promise<void>;
+      createPackage(source: string, target: string): Promise<fs.WriteStream>;
     };
+    // The ASAR writer returns its ended stream before the writes finish.
+    const pack = async () =>
+      finished(await createPackage(app, path.join(resources, "app.asar")));
     try {
       // The installer guard uses a foreign target, whose optional npm
       // package is intentionally absent from the host's normal install.
@@ -291,7 +295,7 @@ describe("Desktop native agent package", () => {
         path.join(build, "main.js"),
         `${bundledPage}\nrequire("missing-runtime-fixture");`
       );
-      await createPackage(app, path.join(resources, "app.asar"));
+      await pack();
       await packageAfterCopy(
         forge,
         path.join(resources, "app"),
@@ -310,7 +314,7 @@ describe("Desktop native agent package", () => {
         "Desktop installers require a fresh verified package"
       );
       fs.writeFileSync(path.join(build, "main.js"), "void 0;");
-      await createPackage(app, path.join(resources, "app.asar"));
+      await pack();
       await expect(postPackage(forge, packaged)).rejects.toThrow(
         /verify-packaged-bundle/
       );
@@ -351,12 +355,12 @@ describe("Desktop native agent package", () => {
       writeRendererFile(manifestPath, originalManifest);
       const lazyChunk = path.join(renderer, "assets/lazy.js");
       fs.renameSync(lazyChunk, `${lazyChunk}.missing`);
-      await createPackage(app, path.join(resources, "app.asar"));
+      await pack();
       await expect(postPackage(forge, packaged)).rejects.toThrow(
         /verify-packaged-bundle/
       );
       fs.renameSync(`${lazyChunk}.missing`, lazyChunk);
-      await createPackage(app, path.join(resources, "app.asar"));
+      await pack();
       await postPackage(forge, packaged);
       await expect(preMake(forge)).resolves.toBeUndefined();
       await expect(preMake(forge)).rejects.toThrow(
