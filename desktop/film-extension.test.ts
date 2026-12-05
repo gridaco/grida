@@ -46,8 +46,40 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
   }
 );
 
+test("an explicit N4 host requires a source checkout during development", async () => {
+  vi.stubEnv("GRIDA_N4_CHECKOUT", undefined);
+  vi.stubEnv("N4_HOST_BIN", "/n4-host");
+  await expect(filmEditorAliases("development")).rejects.toThrow(
+    /N4_HOST_BIN requires GRIDA_N4_CHECKOUT/
+  );
+});
+
+test.skipIf(!supportsFilm(process.platform, process.arch))(
+  "the local Film host accepts an explicit executable without a debug build",
+  async () => {
+    const checkout = await mkdtemp(path.join(tmpdir(), "grida-film-"));
+    try {
+      const host = path.join(checkout, "custom-profile", "n4-host");
+      await mkdir(path.dirname(host), { recursive: true });
+      await writeFile(host, "", { mode: 0o700 });
+      vi.stubEnv("GRIDA_N4_CHECKOUT", checkout);
+      vi.stubEnv("N4_HOST_BIN", host);
+      await expect(
+        resolveFilmHost({ isPackaged: false, resourcesPath: checkout })
+      ).resolves.toBe(host);
+      vi.stubEnv("N4_HOST_BIN", "relative");
+      await expect(filmEditorAliases("development")).rejects.toThrow(
+        /N4_HOST_BIN must be an absolute path/
+      );
+    } finally {
+      await rm(checkout, { recursive: true, force: true });
+    }
+  }
+);
+
 test("the production SDK build ignores the source checkout override", async () => {
   vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
+  vi.stubEnv("N4_HOST_BIN", "relative-host");
   await expect(filmEditorAliases("production")).resolves.toEqual({});
   await expect(filmEditorAliases("development")).rejects.toThrow(/N4 checkout/);
 });
@@ -70,6 +102,7 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
           JSON.stringify({ minimumGlibc: "2.35" })
         );
       vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
+      vi.stubEnv("N4_HOST_BIN", "relative-host");
       await expect(
         resolveFilmHost({ isPackaged: true, resourcesPath })
       ).resolves.toBe(host);

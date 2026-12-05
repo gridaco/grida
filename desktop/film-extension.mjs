@@ -92,6 +92,15 @@ async function publishedFilmExecutable(file) {
   return file;
 }
 
+function filmCheckoutOverride() {
+  const checkout = process.env.GRIDA_N4_CHECKOUT;
+  if (!checkout && process.env.N4_HOST_BIN !== undefined)
+    throw new Error(
+      "N4_HOST_BIN requires GRIDA_N4_CHECKOUT for local Desktop launches"
+    );
+  return checkout;
+}
+
 async function resolveFilmCheckout(checkout) {
   if (!supportsFilm(process.platform, process.arch))
     throw new Error(
@@ -100,18 +109,30 @@ async function resolveFilmCheckout(checkout) {
   if (!path.isAbsolute(checkout))
     throw new Error("GRIDA_N4_CHECKOUT must be an absolute N4 checkout path");
 
-  try {
-    const root = await realpath(checkout);
-    const host = await executable(
-      path.join(root, filmExtension.checkoutHostExecutable)
-    );
-    return { root, host };
-  } catch (cause) {
+  const hostOverride = process.env.N4_HOST_BIN;
+  if (hostOverride !== undefined && !path.isAbsolute(hostOverride))
     throw new Error(
-      `N4 checkout is unavailable at ${checkout}. Set GRIDA_N4_CHECKOUT to the n4 directory in your gridaco/nothing checkout and run just host-native there.`,
-      { cause }
+      "N4_HOST_BIN must be an absolute path to the N4 executable"
     );
-  }
+
+  const root = await realpath(checkout).catch((cause) => {
+    throw new Error(`N4 checkout is unavailable at ${checkout}.`, { cause });
+  });
+  const hostPath =
+    hostOverride ?? path.join(root, filmExtension.checkoutHostExecutable);
+  const host = await executable(hostPath).catch((cause) => {
+    const buildHelp =
+      hostOverride === undefined
+        ? "Run just host-native in that checkout."
+        : "Set N4_HOST_BIN to the executable printed by just host-bin.";
+    throw new Error(
+      `N4 executable is unavailable at ${hostPath}. ${buildHelp}`,
+      {
+        cause,
+      }
+    );
+  });
+  return { root, host };
 }
 
 /**
@@ -119,8 +140,9 @@ async function resolveFilmCheckout(checkout) {
  * @returns {Promise<Record<string, string>>}
  */
 export async function filmEditorAliases(mode) {
-  const checkout = process.env.GRIDA_N4_CHECKOUT;
-  if (mode !== "development" || !checkout) return {};
+  if (mode !== "development") return {};
+  const checkout = filmCheckoutOverride();
+  if (!checkout) return {};
 
   const { root } = await resolveFilmCheckout(checkout);
   const sdk = path.join(root, "web", "editor-kit");
@@ -156,7 +178,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
         )
       );
 
-    const checkout = process.env.GRIDA_N4_CHECKOUT;
+    const checkout = filmCheckoutOverride();
     if (checkout) return (await resolveFilmCheckout(checkout)).host;
 
     const installed = resolveFilmPackage(process.platform, process.arch);

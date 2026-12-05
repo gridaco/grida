@@ -871,7 +871,14 @@ app.on("ready", async () => {
     ])
   );
   if (!isPrimary) {
-    app.quit();
+    if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+      console.error(
+        "[grida] Grida Dev is already running. Quit it before launching with N4_HOST_BIN."
+      );
+      app.exit(1);
+    } else {
+      app.quit();
+    }
     return;
   }
 
@@ -885,6 +892,14 @@ app.on("ready", async () => {
     dialog.showErrorBox("Grida couldn’t start", diagnostic);
     app.quit();
     return;
+  }
+  const filmHost = await resolveFilmHost(profile);
+  if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+    if (!filmHost) {
+      app.exit(1);
+      return;
+    }
+    console.info("[grida] N4 host", filmHost);
   }
   const nativeProfile = profile.nativeChat === "preview";
   // Match the instance-lock boundary. Standard profiles can adopt their
@@ -1211,7 +1226,6 @@ app.on("ready", async () => {
   const authenticatedEntryReady = new Promise<void>((resolve) => {
     markAuthenticatedEntryReady = resolve;
   });
-  const filmHost = await resolveFilmHost(profile);
   const filmChatAvailable = !!nativeDesktopAgent;
   const projectHistory = new ProjectHistory(
     profile.userData,

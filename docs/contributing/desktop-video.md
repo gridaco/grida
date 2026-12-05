@@ -19,6 +19,16 @@ To develop against unreleased SDK or engine changes, install the N4 native prere
 GRIDA_N4_CHECKOUT="$(cd ../nothing/n4 && pwd -P)" just desktop hot
 ```
 
-Set `GRIDA_N4_CHECKOUT` to the absolute path to the `n4` directory in your `gridaco/nothing` checkout. Grida uses that checkout's SDK and `target/debug/n4-host` for local Desktop launches. Packaged builds use the pinned releases.
+Set `GRIDA_N4_CHECKOUT` to the absolute path to the `n4` directory in your `gridaco/nothing` checkout. Grida uses that checkout's SDK and defaults to `target/debug/n4-host` for local Desktop launches. Packaged builds use the pinned releases.
 
-`hot` reloads the Desktop renderer on save. After changing Rust code, rerun `just host-native` and relaunch Desktop. Relaunch Desktop after changes to Main or preload code.
+For a release-engine run, fully quit Grida Dev. Then build the release executable and launch Desktop with its path.
+
+```sh
+n4_checkout="$(cd ../nothing/n4 && pwd -P)" &&
+  n4_host="$(cd "$n4_checkout" && just host-bin release)" &&
+  GRIDA_N4_CHECKOUT="$n4_checkout" N4_HOST_BIN="$n4_host" just desktop hot
+```
+
+The terminal prints the selected N4 executable. The N4 Electron harness can use the same executable via `N4_HOST_BIN`.
+
+`hot` reloads the Desktop renderer on save. After changing Rust code, rerun the native build and relaunch Desktop. Relaunch Desktop after changes to Main or preload code.
