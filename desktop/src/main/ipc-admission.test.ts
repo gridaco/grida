@@ -70,6 +70,21 @@ describe("ipc_admission", () => {
     expect(allowedFor("onboarding", "/desktop/auth/sign-in")).toEqual([]);
   });
 
+  it.each([IPC_CHANNELS.PROJECTS, IPC_CHANNELS.VIDEO_PROJECTS])(
+    "admits %s only from Home",
+    (channel) => {
+      expect(allowedFor("main", "/desktop/welcome")).toContain(channel);
+      expect(allowedFor("main", "/desktop")).toContain(channel);
+      expect(allowedFor("main", "/desktop/workspace")).not.toContain(channel);
+      expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
+        channel
+      );
+      expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
+        channel
+      );
+    }
+  );
+
   it("admits the Tools route with its separate native media capabilities", () => {
     expect(allowedFor("main", "/desktop/tools")).toEqual(
       allChannels.filter(
@@ -85,6 +100,8 @@ describe("ipc_admission", () => {
           !nativeChat.includes(channel) &&
           !nativeExternal.includes(channel) &&
           channel !== IPC_CHANNELS.WINDOW_OPEN_TOOLS &&
+          channel !== IPC_CHANNELS.PROJECTS &&
+          channel !== IPC_CHANNELS.VIDEO_PROJECTS &&
           channel !== IPC_CHANNELS.ACCOUNT_OPEN &&
           channel !== IPC_CHANNELS.ACCOUNT_START_SIGN_IN &&
           channel !== IPC_CHANNELS.ACCOUNT_PROFILE &&
@@ -94,6 +111,7 @@ describe("ipc_admission", () => {
           channel !== IPC_CHANNELS.SERVICE_SET_KEY &&
           channel !== IPC_CHANNELS.SERVICE_DELETE_KEY &&
           channel !== IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION &&
+          channel !== IPC_CHANNELS.WORKSPACE_CURRENT &&
           channel !== IPC_CHANNELS.WORKSPACE_SEARCH_PATHS &&
           !workbenchPublication.includes(channel) &&
           !channel.startsWith("grida:welcome:chat-") &&
@@ -443,6 +461,7 @@ describe("ipc_admission", () => {
   it.each([
     IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW,
     IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE,
+    IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS,
     IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW,
   ])("admits %s only in the authenticated workspace", (channel) => {
     expect(allowedFor("main", "/desktop/workspace")).toContain(channel);

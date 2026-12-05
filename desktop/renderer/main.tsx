@@ -1,12 +1,22 @@
 import { lazy, Suspense, type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@app/ui/components/button";
 import { Toaster } from "@app/ui/components/sonner";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import type { DesktopBridge } from "@grida/desktop-bridge";
+import { NATIVE_CHAT_WINDOW_PARAM } from "../src/bridge/native-chat-window";
+import {
+  isVideoWorkspaceUrl,
+  VIDEO_WORKSPACE_PARAM,
+  type VideoHostBridge,
+  type VideoProjectsBridge,
+} from "../src/bridge/video-comment";
 import logo from "../../editor/public/brand/grida-symbol-240.png";
+import { DockedWorkspaceRoute } from "./docked-workspace-route";
+import { NativeChatWindowRoute } from "./native-chat-window-route";
+import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
 import "./app.css";
 
 const Workbench = lazy(() => import("./workbench"));
@@ -85,20 +95,44 @@ function SignIn({ start }: { start?: () => Promise<void> }) {
   );
 }
 
-function App({ bridge }: { bridge: DesktopBridge | undefined }) {
+function App({
+  bridge,
+  videoHost,
+  videoProjects,
+}: {
+  bridge: DesktopBridge | undefined;
+  videoHost?: VideoHostBridge;
+  videoProjects?: VideoProjectsBridge;
+}) {
   const pathname = usePathname();
+  const params = useSearchParams();
   if (bridge) {
     switch (pathname) {
       case "/desktop/auth/sign-in":
         return <SignIn start={bridge.account?.start_sign_in} />;
       case "/desktop":
       case "/desktop/welcome":
+        return <Workbench route={pathname} videoProjects={videoProjects} />;
       case "/desktop/onboarding":
       case "/desktop/file":
       case "/desktop/settings":
       case "/desktop/tools":
-      case "/desktop/workspace":
         return <Workbench route={pathname} />;
+      case "/desktop/workspace":
+        if (params.get(VIDEO_WORKSPACE_PARAM) === "1") {
+          return <Workbench route={pathname} videoHost={videoHost} />;
+        }
+        if (params.get(NATIVE_CHAT_WINDOW_PARAM) === "1") {
+          return (
+            <NativeChatWindowRoute key={params.get("launch")} params={params} />
+          );
+        }
+        return (
+          <DockedWorkspaceRoute
+            workspaceId={params.get("id")}
+            initialActiveRelPath={params.get("path") ?? undefined}
+          />
+        );
     }
   }
 
@@ -113,20 +147,34 @@ function App({ bridge }: { bridge: DesktopBridge | undefined }) {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Desktop renderer root is missing");
-const bridge = (window as Window & { grida?: DesktopBridge }).grida;
+const desktop = window as Window & {
+  grida?: DesktopBridge;
+  gridaVideoHost?: VideoHostBridge;
+  gridaVideoProjects?: VideoProjectsBridge;
+};
 createRoot(root).render(
   <ThemeProvider disableTransitionOnChange={false}>
     <TooltipProvider>
       <Suspense
         fallback={
-          <DesktopPage>
-            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-              Loading…
-            </div>
-          </DesktopPage>
+          isVideoWorkspaceUrl(new URL(location.href)) ? (
+            <VideoWorkspaceLoading
+              showChat={desktop.gridaVideoHost?.chatAvailable}
+            />
+          ) : (
+            <DesktopPage>
+              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                Loading…
+              </div>
+            </DesktopPage>
+          )
         }
       >
-        <App bridge={bridge} />
+        <App
+          bridge={desktop.grida}
+          videoHost={desktop.gridaVideoHost}
+          videoProjects={desktop.gridaVideoProjects}
+        />
       </Suspense>
       <Toaster />
     </TooltipProvider>

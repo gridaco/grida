@@ -110,6 +110,9 @@ Both use the global agent configuration at `~/.grida/config.toml` by default.
 With local services already running, `pnpm --dir desktop dev` provides
 Forge's interactive `rs` restart shortcut.
 
+For the Videos editor on Apple Silicon, see
+[local video development](./docs/contributing/desktop-video.md).
+
 [`supabase/README.md`](./supabase/README.md) is the local-backend runbook.
 [`supabase/seed.md`](./supabase/seed.md) documents the other seeded personas
 for multi-tenant and no-organization testing.

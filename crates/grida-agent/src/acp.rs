@@ -216,19 +216,31 @@ async fn serve_connection(
                 let deletion = reviewer && initialized_host.deletion_available();
                 let effort = initialized_host.sponsorship_available();
                 let goal_effort = initialized_host.goal_sponsorship_available();
-                let mut advertised =
-                    extensions::advertised(reviewer, subagents, deletion, effort, goal_effort, files);
-                let routed = reviewer && provider.is_some() && offered(crate::supervised_provider::ROUTES);
-                let library_selection = reviewer && (routed || initialized_host.accepts_library_selection());
+                let mut advertised = extensions::advertised(
+                    reviewer,
+                    subagents,
+                    deletion,
+                    effort,
+                    goal_effort,
+                    files,
+                );
+                let routed =
+                    reviewer && provider.is_some() && offered(crate::supervised_provider::ROUTES);
+                let library_selection =
+                    reviewer && (routed || initialized_host.accepts_library_selection());
                 let spending = reviewer && (routed || initialized_host.supports_goal_spending());
                 let spending_negotiated = spending && offered(extensions::GOAL_SPENDING);
                 if spending {
                     advertised.insert(extensions::GOAL_SPENDING.into(), 1.into());
                 }
                 let library_negotiated = library_selection
-                    && extensions::library::CAPABILITIES.iter().all(|key| offered(key));
+                    && extensions::library::CAPABILITIES
+                        .iter()
+                        .all(|key| offered(key));
                 if library_selection {
-                    advertised.extend(extensions::library::CAPABILITIES.map(|key| (key.into(), 1.into())));
+                    advertised.extend(
+                        extensions::library::CAPABILITIES.map(|key| (key.into(), 1.into())),
+                    );
                 }
                 if reviewer {
                     advertised.insert(live::CAPABILITY.into(), 1.into());
@@ -247,12 +259,22 @@ async fn serve_connection(
                     let routes = crate::supervised_provider::ROUTES;
                     let prediction_route = crate::supervised_provider::PREDICTION_ROUTE;
                     let predictions = reviewer && offered(prediction_route);
-                    let turn_capabilities = routed && offered(crate::supervised_provider::TURN_CAPABILITIES);
+                    let turn_capabilities =
+                        routed && offered(crate::supervised_provider::TURN_CAPABILITIES);
                     if turn_capabilities {
-                        advertised.insert(crate::supervised_provider::TURN_CAPABILITIES.into(), 1.into());
+                        advertised.insert(
+                            crate::supervised_provider::TURN_CAPABILITIES.into(),
+                            1.into(),
+                        );
                     }
                     if (routed || predictions)
-                        && let Err(error) = initialized_host.attach_routes(provider.clone(), routed, predictions, turn_capabilities) {
+                        && let Err(error) = initialized_host.attach_routes(
+                            provider.clone(),
+                            routed,
+                            predictions,
+                            turn_capabilities,
+                        )
+                    {
                         return responder.respond_with_error(host_error(error));
                     }
                     if routed {
@@ -282,12 +304,21 @@ async fn serve_connection(
                         let placement = crate::host::image_generation::PLACE_CAPABILITY;
                         let place = offered(placement);
                         let attachment = crate::host::image_generation::ATTACHMENT_CAPABILITY;
-                        let attachments = (routed || initialized_host.supports_attachment_reference())
+                        let attachments = (routed
+                            || initialized_host.supports_attachment_reference())
                             && offered(attachment);
-                        let workspace_reference = crate::host::image_generation::WORKSPACE_CAPABILITY;
-                        let workspace_references = (routed || initialized_host.supports_workspace_image_reference())
+                        let workspace_reference =
+                            crate::host::image_generation::WORKSPACE_CAPABILITY;
+                        let workspace_references = (routed
+                            || initialized_host.supports_workspace_image_reference())
                             && offered(workspace_reference);
-                        generation.attach(connection.clone(), references, place, attachments, workspace_references);
+                        generation.attach(
+                            connection.clone(),
+                            references,
+                            place,
+                            attachments,
+                            workspace_references,
+                        );
                         advertised.insert(capability.into(), 1.into());
                         if references {
                             advertised.insert(reference.into(), 1.into());
@@ -303,10 +334,7 @@ async fn serve_connection(
                         }
                     }
                     let capability = crate::editor_surfaces::CAPABILITY;
-                    if reviewer
-                        && initialized_host.supports_editor_tools()
-                        && offered(capability)
-                    {
+                    if reviewer && initialized_host.supports_editor_tools() && offered(capability) {
                         let open = crate::editor_surfaces::OPEN_CAPABILITY;
                         let svg_text = crate::editor_surfaces::SVG_TEXT_CAPABILITY;
                         let presentation = offered(open);
@@ -316,11 +344,14 @@ async fn serve_connection(
                         let desktop_tools = crate::editor_surfaces::DESKTOP_TOOLS_CAPABILITY;
                         let desktop_tools_offered = offered(desktop_tools);
                         let browser_mcp = crate::editor_surfaces::mcp::BROWSER_CAPABILITY;
-                        let browser_mcp_offered = desktop_tools_offered && browser_offered && offered(browser_mcp);
+                        let browser_mcp_offered =
+                            desktop_tools_offered && browser_offered && offered(browser_mcp);
                         let tool_sources = crate::editor_surfaces::mcp::TOOL_SOURCES_CAPABILITY;
                         let tool_sources_offered = desktop_tools_offered && offered(tool_sources);
-                        let workbench_paths = crate::editor_surfaces::mcp::WORKBENCH_PATHS_CAPABILITY;
-                        let workbench_paths_offered = tool_sources_offered && offered(workbench_paths);
+                        let workbench_paths =
+                            crate::editor_surfaces::mcp::WORKBENCH_PATHS_CAPABILITY;
+                        let workbench_paths_offered =
+                            tool_sources_offered && offered(workbench_paths);
                         if let Err(error) = initialized_host.editor_surfaces.attach(
                             connection.clone(),
                             crate::editor_surfaces::DesktopCapabilities {
@@ -367,13 +398,22 @@ async fn serve_connection(
                     let mut sessions = initialized_sessions.lock().unwrap();
                     sessions.initialized = true;
                     let meta = request.client_capabilities.meta.as_ref();
-                    sessions.negotiated =
-                        extensions::negotiated(meta, reviewer, subagents, deletion, effort, goal_effort, files);
+                    sessions.negotiated = extensions::negotiated(
+                        meta,
+                        reviewer,
+                        subagents,
+                        deletion,
+                        effort,
+                        goal_effort,
+                        files,
+                    );
                     if spending_negotiated {
                         sessions.negotiated.insert(extensions::GOAL_SPENDING);
                     }
                     if library_negotiated {
-                        sessions.negotiated.extend(extensions::library::CAPABILITIES);
+                        sessions
+                            .negotiated
+                            .extend(extensions::library::CAPABILITIES);
                     }
                     sessions.negotiated.extend(
                         [
@@ -395,7 +435,8 @@ async fn serve_connection(
                     );
                     let text = reviewer && offered(live::CAPABILITY);
                     let lifecycle = reviewer && offered(live::LIFECYCLE);
-                    let compaction_items = sessions.negotiated.contains(extensions::compaction::ITEMS);
+                    let compaction_items =
+                        sessions.negotiated.contains(extensions::compaction::ITEMS);
                     let processes = sessions
                         .negotiated
                         .contains(extensions::PROCESSES)
@@ -457,7 +498,8 @@ async fn serve_connection(
                     }
                     let order = extensions::catalog_order(&list_sessions, &request)?;
                     list_chats(&list_host, request.cwd, order, request.cursor.as_deref())
-                        .await.map_err(host_error)
+                        .await
+                        .map_err(host_error)
                 }
                 .await;
                 responder.respond_with_result(result)
@@ -469,8 +511,12 @@ async fn serve_connection(
                 let result = async {
                     validate_session_setup(&request.mcp_servers, &request.additional_directories)?;
                     new_sessions.lock().unwrap().ensure_capacity(None)?;
+                    let extension_id = extensions::extension_system_instructions_id(
+                        &new_sessions,
+                        request.meta.as_ref(),
+                    )?;
                     let id = new_host
-                        .new_session(request.cwd)
+                        .new_session_with_extension_system_instructions(request.cwd, extension_id)
                         .await
                         .map_err(host_error)?;
                     let response = NewSessionResponse::new(id.as_str().to_owned());
@@ -501,7 +547,9 @@ async fn serve_connection(
                 };
                 let result = async {
                     validate_session_setup(&request.mcp_servers, &request.additional_directories)?;
-                    let mode = request.meta.as_ref()
+                    let mode = request
+                        .meta
+                        .as_ref()
                         .and_then(|meta| meta.get(projection::TRANSCRIPT_WINDOW))
                         .cloned()
                         .map(serde_json::from_value::<projection::ReplayRequest>)
@@ -509,73 +557,97 @@ async fn serve_connection(
                         .map_err(|_| Error::invalid_params().data("invalid_transcript_window"))?;
                     // A side chat is reachable only on the connection that opened it.
                     if !load_sessions.lock().unwrap().attached.contains(&id)
-                        && load_host.side_parent(&id).await.map_err(host_error)?.is_some()
+                        && load_host
+                            .side_parent(&id)
+                            .await
+                            .map_err(host_error)?
+                            .is_some()
                     {
                         return Err(unavailable("side_chat_unavailable"));
                     }
                     if mode.is_some() {
-                        if !load_sessions.lock().unwrap().negotiated.contains(projection::TRANSCRIPT_WINDOW) {
+                        if !load_sessions
+                            .lock()
+                            .unwrap()
+                            .negotiated
+                            .contains(projection::TRANSCRIPT_WINDOW)
+                        {
                             return Err(unavailable("transcript_window_capability_required"));
                         }
-                        load_host.validate_session_workspace(id.clone(), request.cwd).await.map_err(host_error)?;
+                        load_host
+                            .validate_session_workspace(id.clone(), request.cwd)
+                            .await
+                            .map_err(host_error)?;
                         if let Some(projection::ReplayRequest::Read { request_id, before }) = mode {
                             load_sessions.lock().unwrap().ensure_attached(&id)?;
-                            let window = load_host.transcript_window(id.clone(), before, projection::visible_record_bytes).await.map_err(host_error)?;
-                            let turn_ids = window.turns.iter().map(|turn| turn.id.clone()).collect::<Vec<_>>();
-                            let compaction_items = load_sessions.lock().unwrap().negotiated
-                                .contains(extensions::compaction::ITEMS);
-                            let running_standalone = if compaction_items && window.turns.iter().any(|turn|
-                                turn.status.is_none() && crate::host::compaction::is_compaction_turn(&turn.id))
-                            {
-                                load_host.running_standalone_compaction(&id).await
-                            } else {
-                                None
-                            };
-                            let mut input_facts = load_host
-                                .transcript_input_facts(id, &turn_ids)
+                            let page = load_host
+                                .transcript_page(
+                                    id.clone(),
+                                    before,
+                                    projection::visible_record_bytes,
+                                )
                                 .await
                                 .map_err(host_error)?;
-                            if !load_sessions.lock().unwrap().negotiated.contains(crate::editor_surfaces::mcp::TOOL_CONTEXT_CAPABILITY) {
-                                input_facts.editor_tool_contexts.clear();
-                            }
-                            let mut projection = Projection::new(request.session_id).with_tool_images(
-                                { let state = load_sessions.lock().unwrap(); state.negotiated.contains(extensions::tool_images::CAPABILITY) }
-                            ).with_activity_order(
-                                load_sessions.lock().unwrap().negotiated.contains(projection::ACTIVITY_ORDER)
-                                    .then(|| load_host.activity_order.clone()));
-                            projection.correlate_replay(request_id.clone());
-                            let message_context = load_sessions.lock().unwrap().negotiated.contains(extensions::MESSAGE_CONTEXT);
-                            projection.replay_window(&connection, &load_delivery, window.records, &window.turns, &input_facts, message_context).await?;
-                            let turns: Vec<_> = window
-                                .turns
-                                .iter()
-                                .map(|turn| {
-                                    let mut facts = projection::turn_facts(turn, &input_facts);
-                                    if compaction_items
-                                        && let Some(items) = projection::compaction_item_facts(
-                                            turn, &input_facts, running_standalone.as_ref()
-                                        )
-                                    {
-                                        facts["compactions"] = items;
-                                    }
-                                    facts
+                            let mut options = {
+                                let sessions = load_sessions.lock().unwrap();
+                                let has = |key| sessions.negotiated.contains(key);
+                                projection::TranscriptOptions {
+                                    tool_images: has(extensions::tool_images::CAPABILITY),
+                                    order: has(projection::ACTIVITY_ORDER)
+                                        .then(|| load_host.activity_order.clone()),
+                                    message_context: has(extensions::MESSAGE_CONTEXT),
+                                    editor_tool_context: has(
+                                        crate::editor_surfaces::mcp::TOOL_CONTEXT_CAPABILITY,
+                                    ),
+                                    compaction_items: has(extensions::compaction::ITEMS),
+                                    running_standalone: None,
+                                }
+                            };
+                            if options.compaction_items
+                                && page.window.turns.iter().any(|turn| {
+                                    turn.status.is_none()
+                                        && crate::host::compaction::is_compaction_turn(&turn.id)
                                 })
-                                .collect();
-                            return Ok(LoadSessionResponse::new().meta(serde_json::Map::from_iter([(
-                                projection::TRANSCRIPT_WINDOW.into(),
-                                serde_json::json!({"requestId": request_id, "view": window.view, "older": window.older, "turns": turns}),
-                            )])));
+                            {
+                                options.running_standalone =
+                                    load_host.running_standalone_compaction(&id).await;
+                            }
+                            let payload = projection::send_transcript_page(
+                                page,
+                                request.session_id,
+                                request_id,
+                                options,
+                                &connection,
+                                &load_delivery,
+                            )
+                            .await?;
+                            return Ok(LoadSessionResponse::new().meta(
+                                serde_json::Map::from_iter([(
+                                    projection::TRANSCRIPT_WINDOW.into(),
+                                    payload,
+                                )]),
+                            ));
                         }
                     } else {
                         let mut replay = load_host
                             .open_history_replay(id.clone(), request.cwd)
                             .await
                             .map_err(host_error)?;
-                        let mut projection = Projection::new(request.session_id).with_tool_images(
-                                { let state = load_sessions.lock().unwrap(); state.negotiated.contains(extensions::tool_images::CAPABILITY) }
-                            ).with_activity_order(
-                                load_sessions.lock().unwrap().negotiated.contains(projection::ACTIVITY_ORDER)
-                                    .then(|| load_host.activity_order.clone()));
+                        let mut projection = Projection::new(request.session_id)
+                            .with_tool_images({
+                                let state = load_sessions.lock().unwrap();
+                                state
+                                    .negotiated
+                                    .contains(extensions::tool_images::CAPABILITY)
+                            })
+                            .with_activity_order(
+                                load_sessions
+                                    .lock()
+                                    .unwrap()
+                                    .negotiated
+                                    .contains(projection::ACTIVITY_ORDER)
+                                    .then(|| load_host.activity_order.clone()),
+                            );
                         while let Some(records) = replay.next().await.map_err(host_error)? {
                             let messages = records
                                 .into_iter()
@@ -645,10 +717,8 @@ async fn serve_connection(
                     // ACP JSON-RPC IDs correlate requests on one connection. A
                     // distinct host-generated ID identifies each durable input.
                     let id = ChangeId::new(uuid::Uuid::new_v4().to_string()).map_err(host_error)?;
-                    let initial_title = extensions::prompt_initial_title(
-                        &prompt_sessions,
-                        request.meta.as_ref(),
-                    )?;
+                    let initial_title =
+                        extensions::prompt_initial_title(&prompt_sessions, request.meta.as_ref())?;
                     let prompt = PromptRequest {
                         id,
                         session,
@@ -683,11 +753,21 @@ async fn serve_connection(
                         let _observation = observation;
                         let cancellation = responder.cancellation();
                         let session = run.session.clone();
-                        let mut projection = Projection::new(request.session_id).with_tool_images(
-                            { let state = sessions.lock().unwrap(); state.negotiated.contains(extensions::tool_images::CAPABILITY) }
-                        ).with_activity_order(
-                            sessions.lock().unwrap().negotiated.contains(projection::ACTIVITY_ORDER)
-                                .then(|| host.activity_order.clone()));
+                        let mut projection = Projection::new(request.session_id)
+                            .with_tool_images({
+                                let state = sessions.lock().unwrap();
+                                state
+                                    .negotiated
+                                    .contains(extensions::tool_images::CAPABILITY)
+                            })
+                            .with_activity_order(
+                                sessions
+                                    .lock()
+                                    .unwrap()
+                                    .negotiated
+                                    .contains(projection::ACTIVITY_ORDER)
+                                    .then(|| host.activity_order.clone()),
+                            );
                         let result = project_run(
                             &host,
                             &connection,

@@ -48,10 +48,18 @@
   scrollbar-width: none;
 }
 
-/* The horizontal scroll range is exactly one panel wide in either direction. */
-.chatList::after,
-.chatListSwipeSurface[data-swipe-enabled]::after {
+.chatList::after {
   content: "";
+}
+
+.chatListSwipeSpacer {
+  display: none;
+}
+
+/* Each gesture travels the width of the content column. */
+.chatList::after,
+.chatListSwipeSurface[data-swipe-enabled] > .chatListSwipeSpacer {
+  display: block;
   position: absolute;
   inset-inline-start: 100%;
   inset-block-start: 0;

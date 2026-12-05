@@ -510,6 +510,128 @@ async fn selected_jpeg_supplies_pixels_and_verified_path_then_reopens_exact_orig
 }
 
 #[tokio::test]
+async fn selected_raster_and_supplemental_context_share_one_retained_input() {
+    const CAPTION: &str = "Look at this detail.";
+    const MODEL_TEXT: &str = "The selected region is the lower-right corner.";
+    const DISPLAY_LABEL: &str = "Region selection";
+    const MESSAGE_CONTEXT: &str = "co.grida/session/message-context";
+    const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
+
+    let directory = TempDir::new().unwrap();
+    let state = directory.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let path = workspace.path().join("region.jpg");
+    let original = source(ImageFormat::Jpeg);
+    std::fs::write(&path, &original).unwrap();
+    let mut endpoint = Endpoint::start_protocol(
+        ProviderProtocol::Responses,
+        vec![Reply::Finished("Observed the region.")],
+        Some(TEST_CREDENTIAL),
+    )
+    .await;
+    let mut capabilities = initialize();
+    capabilities["clientCapabilities"]["_meta"][MESSAGE_CONTEXT] = 1.into();
+    capabilities["clientCapabilities"]["_meta"][TRANSCRIPT_WINDOW] = 1.into();
+    let mut client = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    client.request("initialize", capabilities.clone()).await;
+    let created = client
+        .request(
+            "session/new",
+            json!({"cwd":workspace.path(),"mcpServers":[]}),
+        )
+        .await;
+    let session = created["result"]["sessionId"].as_str().unwrap();
+    let display = json!([{"kind":"example.selection","version":1,"data":{"label":DISPLAY_LABEL}}]);
+    let mut submitted = request(session, "region", &path, &original, "disk");
+    submitted["prompt"][0]["text"] = CAPTION.into();
+    submitted["messageContext"] = json!({"modelText":MODEL_TEXT,"displayParts":display});
+    let accepted = client.request("_co.grida/session/submit", submitted).await;
+    assert!(accepted["result"].is_object(), "{accepted}");
+    let inference = endpoint.request().await;
+    let authored = inference["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user" && message["content"][0]["text"] == CAPTION)
+        .expect("authored caption and its image");
+    assert!(image_pixels(authored).is_some(), "{authored}");
+    assert!(
+        inference["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "user"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with(MODEL_TEXT))
+            })
+    );
+    assert!(!inference.to_string().contains(DISPLAY_LABEL));
+    assert_eq!(
+        settled(&mut client, session).await["latest"]["status"],
+        "succeeded"
+    );
+    client.close().await;
+    std::fs::remove_file(&path).unwrap();
+
+    let mut reopened = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    reopened.request("initialize", capabilities).await;
+    let load_session = json!({"sessionId":session,"cwd":workspace.path(),"mcpServers":[]});
+    let attached = reopened.request("session/load", load_session.clone()).await;
+    assert!(attached["result"].is_object(), "{attached}");
+    let mut read_window = load_session;
+    read_window["_meta"] = json!({TRANSCRIPT_WINDOW:{"kind":"read","requestId":"reopen-region"}});
+    let load = reopened.send("session/load", read_window).await;
+    let mut authored_message = None;
+    let mut attachment = None;
+    loop {
+        let frame = reopened.read_frame().await;
+        if frame["id"] == load {
+            assert!(frame["result"].is_object(), "{frame}");
+            break;
+        }
+        assert!(!frame.to_string().contains(MODEL_TEXT), "{frame}");
+        let params = &frame["params"];
+        let update = &params["update"];
+        if update["sessionUpdate"] != "user_message_chunk" {
+            continue;
+        }
+        if update["content"]["text"] == CAPTION {
+            assert_eq!(params["_meta"][TRANSCRIPT_WINDOW]["displayParts"], display);
+            authored_message = Some(update["messageId"].clone());
+        } else if update["content"]["mimeType"] == "image/jpeg" {
+            assert_eq!(update["content"]["type"], "resource_link");
+            attachment = Some((
+                update["messageId"].clone(),
+                update["content"]["uri"].clone(),
+            ));
+        }
+    }
+    let (message, uri) = attachment.expect("retained image link");
+    assert_eq!(
+        authored_message.expect("caption with retained display parts"),
+        message
+    );
+    let read = reopened
+        .request(
+            "_co.grida/session/read-input-image-chunk",
+            json!({"sessionId":session,"messageId":message,"attachmentUri":uri,"offset":0}),
+        )
+        .await;
+    assert_eq!(read["result"]["mimeType"], "image/jpeg", "{read}");
+    assert_eq!(
+        STANDARD
+            .decode(read["result"]["data"].as_str().unwrap())
+            .unwrap(),
+        original
+    );
+    assert!(endpoint.requests.try_recv().is_err());
+    reopened.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn selected_image_refusals_keep_text_and_resources_unaccepted() {
     let workspace = TempDir::new().unwrap();
     let directory = TempDir::new().unwrap();

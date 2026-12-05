@@ -93,7 +93,7 @@ export function NativeSubagentActivityPanel({
               close();
             }
           }}
-          className="absolute inset-0 z-20 flex min-h-0 flex-col bg-background"
+          className="absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background"
         >
           <header className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
             <BotIcon className="size-3.5" />
@@ -122,6 +122,8 @@ export function NativeSubagentActivityPanel({
     </>
   );
 }
+
+export const inlineSubagentPlacement = { overlay: NativeSubagentActivityPanel };
 
 /** Read-only child activity; assignments and execution stay with the parent agent. */
 export function NativeSubagentActivity({

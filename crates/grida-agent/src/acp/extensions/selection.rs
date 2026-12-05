@@ -79,6 +79,7 @@ struct Create {
     session_id: SessionId,
     request_id: ChangeId,
     selection: ChatSelection,
+    extension_id: Option<String>,
 }
 
 fn value(value: impl Serialize) -> Result<Value> {
@@ -169,12 +170,16 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
             async move |request: Create, responder, _| {
                 let result = async {
                     require(&sessions, CAPABILITY, None)?;
+                    if request.extension_id.is_some() {
+                        require(&sessions, EXTENSION_SYSTEM_INSTRUCTIONS, None)?;
+                    }
                     value(
                         host.create_chat_with_selection(
                             request.cwd,
                             request.session_id,
                             request.request_id,
                             request.selection,
+                            request.extension_id,
                         )
                         .await
                         .map_err(host_error)?,

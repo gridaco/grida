@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { realpath } from "node:fs/promises";
-import type { IpcMainInvokeEvent } from "electron";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   NativeAgentChat,
@@ -13,6 +13,8 @@ import { NativeAgentProcess } from "./native-agent-process";
 import {
   confirmNativeChatWindowPresentation,
   focusNativeChat,
+  nativeChatDraftWindowStatus,
+  nativeChatWindowExtension,
   notifyNativeChat,
   openNativeChatWindow,
   readNativeChatWindowState,
@@ -20,6 +22,8 @@ import {
   takeNativeNotificationFocus,
 } from "./agent-notifications";
 import { IPC_CHANNELS } from "../bridge/contract";
+import { CHAT_WINDOW_FILM_ENTRY } from "../bridge/native-chat-window";
+import { VideoChatHost, videoWorkspaceUrl } from "./video-chat-host";
 
 const host = vi.hoisted(() => ({
   focus: vi.fn<() => void>(),
@@ -96,9 +100,17 @@ function workspaceWindow() {
     isDestroyed: () => state.destroyed,
     isLoadingMainFrame: () => state.loading,
     mainFrame: frame,
+    ipc: { handle: vi.fn<() => void>() },
   });
   const events = new EventEmitter();
   const close = vi.fn<() => void>(() => {
+    let prevented = false;
+    events.emit("close", {
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    if (prevented) return;
     state.destroyed = true;
     events.emit("closed");
   });
@@ -304,6 +316,246 @@ const originDetached = { ...standalone, poppedOut: true };
 const popupPaired = { ...standalone, canReturn: true };
 const firstChat = { session: { id: "first-chat" }, profileId: "b".repeat(64) };
 const secondChat = { session: { id: "second-chat" } };
+
+it("pairs a Film pop-out to its admitted project and shares the comment channel only with the pair", async () => {
+  const origin = workspaceWindow();
+  const ordinary = workspaceWindow();
+  const popup = detachedWindow();
+  const entry = "selected.nothing";
+  const target = `/desktop/workspace?chat-window=1&id=${workspaceId}#${CHAT_WINDOW_FILM_ENTRY}=${entry}`;
+  const project = {
+    projectId: "film-one",
+    projectTitle: "Film",
+    projectRoot: "/film",
+    chatScope: "video/film-one",
+    chatProjectEntry: entry,
+  };
+  origin.state.url = videoWorkspaceUrl(project.projectId, workspaceId);
+  host.windows.mockReturnValue([origin.window, ordinary.window, popup.window]);
+  host.path.mockReturnValue(target);
+
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, navigation(), origin.invoke())
+  ).resolves.toBe(false);
+  const film = new VideoChatHost(
+    origin.window as unknown as BrowserWindow,
+    () => true,
+    async () => {}
+  );
+  const scope = {
+    workspace: {
+      id: workspaceId,
+      name: "Film",
+      root: "/film",
+      opened_at: 0,
+      pinned: false,
+    },
+  };
+  film.activate(project, scope, true);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, navigation(), origin.invoke())
+  ).resolves.toBe(true);
+  expect(host.path).toHaveBeenCalledWith(
+    expect.objectContaining({ chat_film_entry: entry })
+  );
+  const state = readNativeChatWindowState(origin.invoke());
+  expect(state).toMatchObject({
+    ...originDetached,
+    capturedInputChannel: expect.any(String),
+  });
+  expect(readNativeChatWindowState(popup.invoke())).toEqual({
+    ...popupPaired,
+    capturedInputChannel: state.capturedInputChannel,
+  });
+  expect(readNativeChatWindowState(ordinary.invoke())).toEqual(standalone);
+  expect(nativeChatWindowExtension(popup.invoke(), workspaceId)).toBe(
+    "desktop-film"
+  );
+  expect(
+    nativeChatWindowExtension(ordinary.invoke(), workspaceId)
+  ).toBeUndefined();
+  expect(() =>
+    nativeChatWindowExtension(popup.invoke(), "ffffffffffffffff")
+  ).toThrow("native_chat_extension_scope_changed");
+  ordinary.state.url = new URL(target, ordinary.href).href;
+  expect(() =>
+    nativeChatWindowExtension(ordinary.invoke(), workspaceId)
+  ).toThrow("native_chat_extension_scope_changed");
+  expect(readNativeChatWindowState(popup.invoke(origin.frame))).toEqual(
+    standalone
+  );
+
+  const navigatingPopup = { isMainFrame: true, url: popup.state.url };
+  popup.sender.emit("did-start-navigation", {
+    ...navigatingPopup,
+    isSameDocument: true,
+  });
+  expect(readNativeChatWindowState(origin.invoke())).toEqual(state);
+  popup.sender.emit("did-start-navigation", {
+    ...navigatingPopup,
+    isSameDocument: false,
+  });
+  const reloaded = readNativeChatWindowState(origin.invoke());
+  expect(reloaded.poppedOut).toBe(true);
+  expect(reloaded.capturedInputChannel).not.toBe(state.capturedInputChannel);
+  expect(origin.send).toHaveBeenLastCalledWith(handoffStateChannel, reloaded);
+  const reloadedPopup = {
+    ...popupPaired,
+    capturedInputChannel: reloaded.capturedInputChannel,
+  };
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(reloadedPopup);
+  popup.sender.emit("did-finish-load");
+  expect(popup.send).toHaveBeenLastCalledWith(
+    handoffStateChannel,
+    reloadedPopup
+  );
+
+  origin.state.url = videoWorkspaceUrl("film-two", workspaceId);
+  film.activate({ ...project, projectId: "film-two" }, scope, true);
+  origin.sender.emit("did-start-navigation", {
+    isMainFrame: true,
+    url: origin.state.url,
+  });
+  expect(readNativeChatWindowState(origin.invoke())).toEqual(standalone);
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(standalone);
+  expect(() => nativeChatWindowExtension(popup.invoke(), workspaceId)).toThrow(
+    "native_chat_extension_scope_changed"
+  );
+  popup.window.close();
+});
+
+it("binds Film instructions before a draft popup confirms its presentation", async () => {
+  const origin = workspaceWindow();
+  const popup = detachedWindow();
+  const projectId = "film-draft";
+  const entry = "selected.nothing";
+  origin.state.url = videoWorkspaceUrl(projectId, workspaceId);
+  host.windows.mockReturnValue([origin.window, popup.window]);
+  host.path.mockReturnValue(
+    `/desktop/workspace?chat-window=1&id=${workspaceId}#${CHAT_WINDOW_FILM_ENTRY}=${entry}`
+  );
+  const film = new VideoChatHost(
+    origin.window as unknown as BrowserWindow,
+    () => true,
+    async () => {}
+  );
+  film.activate(
+    {
+      projectId,
+      projectTitle: "Film",
+      projectRoot: "/film",
+      chatScope: "video/film-draft",
+      chatProjectEntry: entry,
+    },
+    {
+      workspace: {
+        id: workspaceId,
+        name: "Film",
+        root: "/film",
+        opened_at: 0,
+        pinned: false,
+      },
+    },
+    true
+  );
+  const opening = openNativeChatWindow(
+    workspaceId,
+    {
+      draftId: "film-draft",
+      checkpoint: { document: "revision", attachment: null },
+    },
+    navigation(),
+    origin.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  expect(nativeChatWindowExtension(popup.invoke(), workspaceId)).toBe(
+    "desktop-film"
+  );
+  film.reset();
+  expect(() => nativeChatWindowExtension(popup.invoke(), workspaceId)).toThrow(
+    "native_chat_extension_scope_changed"
+  );
+  nativeChatDraftWindowStatus(popup.invoke(), "ready");
+  await expect(opening).resolves.toBe(false);
+  expect(popup.state.destroyed).toBe(true);
+});
+
+it("keeps both ends of a draft handoff until the paired popup confirms them", async () => {
+  const workspace = workspaceWindow();
+  const popup = detachedWindow();
+  const nav = navigation();
+  host.windows.mockReturnValue([workspace.window, popup.window]);
+  const draft = {
+    draftId: "draft-id",
+    checkpoint: { document: "revision", attachment: null },
+  };
+  const open = openNativeChatWindow(
+    workspaceId,
+    draft,
+    nav,
+    workspace.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  confirmNativeChatWindowPresentation(popup.invoke());
+  expect(() =>
+    nativeChatDraftWindowStatus(popup.invoke(workspace.frame), "ready")
+  ).toThrow("native_chat_window_unavailable");
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+  nativeChatDraftWindowStatus(popup.invoke(), "ready");
+  await expect(open).resolves.toBe(true);
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  await expect(
+    openNativeChatWindow(workspaceId, firstChat, nav, workspace.invoke())
+  ).resolves.toBe(false);
+  expect(popup.window.destroy).not.toHaveBeenCalled();
+
+  const other = workspaceWindow();
+  host.open.mockReturnValueOnce(other.window);
+  expect(
+    focusNativeChat(workspaceId, { sessionId: firstChat.session.id }, nav)
+  ).toBe(true);
+  expect(nav.register).toHaveBeenLastCalledWith(other.window);
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
+
+  popup.window.close();
+  expect(popup.state.destroyed).toBe(false);
+  expect(readNativeChatWindowState(popup.invoke())).toEqual({
+    ...popupPaired,
+    draftClosing: true,
+  });
+  nativeChatDraftWindowStatus(popup.invoke(), "refused");
+  expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
+  returnNativeChatToMainWindow(popup.invoke());
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
+  nativeChatDraftWindowStatus(popup.invoke(), "returned");
+  await vi.waitFor(() => expect(popup.state.destroyed).toBe(true));
+  expect(workspace.window.focus).toHaveBeenCalledOnce();
+  expect(readNativeChatWindowState(workspace.invoke())).toMatchObject({
+    ...standalone,
+    draftReturned: { draftId: draft.draftId },
+  });
+});
+
+it("keeps the source docked when the popup cannot restore the draft", async () => {
+  const workspace = workspaceWindow();
+  const popup = detachedWindow();
+  host.windows.mockReturnValue([workspace.window, popup.window]);
+  const open = openNativeChatWindow(
+    workspaceId,
+    {
+      draftId: "unavailable-draft",
+      checkpoint: { document: "revision", attachment: null },
+    },
+    navigation(),
+    workspace.invoke()
+  );
+  await vi.waitFor(() => expect(popup.state.url).toContain("chat-window=1"));
+  nativeChatDraftWindowStatus(popup.invoke(), "refused");
+  await expect(open).resolves.toBe(false);
+  expect(popup.window.show).not.toHaveBeenCalled();
+  expect(readNativeChatWindowState(workspace.invoke())).toEqual(standalone);
+});
 
 it("collapses the source only after the popup presents the requested chat and restores it on Return", async () => {
   const workspace = workspaceWindow();
@@ -645,6 +897,21 @@ it("routes a completion to the detached window showing its chat", async () => {
   host.click!();
   expect(workspace.window.focus).not.toHaveBeenCalled();
   expect(detached.take()).toEqual({ sessionId: event.sessionId });
+});
+
+it("restores an ordinary Workbench chat when the same workspace is open in Videos", () => {
+  const nav = navigation();
+  const video = workspaceWindow();
+  video.state.url = `grida-app://desktop/desktop/workspace?video=1&id=${workspaceId}`;
+  const workspace = workspaceWindow();
+  host.windows.mockReturnValue([video.window, workspace.window]);
+
+  expect(focusNativeChat(workspaceId, { sessionId: "restored" }, nav)).toBe(
+    true
+  );
+  expect(video.window.focus).not.toHaveBeenCalled();
+  expect(workspace.window.focus).toHaveBeenCalledOnce();
+  expect(workspace.take()).toEqual({ sessionId: "restored" });
 });
 
 it.each(["docked", "popped out"])(

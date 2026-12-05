@@ -27,6 +27,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
         Extension {
             id: "pages",
             description: "Inspect pages and history.",
+            system_instructions: None,
             skills: &[
                 (
                     "inspect",
@@ -41,6 +42,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
         Extension {
             id: "runs",
             description: "Inspect saved runs.",
+            system_instructions: None,
             skills: &[(
                 "inspect",
                 "---\nname: inspect\ndescription: Inspect runs.\n---\nRun body",
@@ -146,6 +148,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
     let changed = [Extension {
         id: "pages",
         description: "Inspect pages.",
+        system_instructions: None,
         skills: &[(
             "inspect",
             "---\nname: inspect\ndescription: Inspect pages.\n---\nNew page body",
@@ -211,11 +214,13 @@ fn a_pinned_legacy_name_cannot_switch_to_another_package_with_identical_text() {
         extensions::Extension {
             id: "browser",
             description: "Original browser.",
+            system_instructions: None,
             skills: members,
         },
         extensions::Extension {
             id: "other",
             description: "Another browser.",
+            system_instructions: None,
             skills: members,
         },
     ];

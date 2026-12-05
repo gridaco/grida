@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import { expect, it, vi } from "vitest";
 import { DesktopChatCatalogIpc, listDesktopChats } from "./chat-catalog-ipc";
+import type { LiveChatCatalog } from "./live-chat-catalog";
 
 type ListChats = NonNullable<Parameters<typeof listDesktopChats>[2]>["list"];
 
@@ -119,4 +120,35 @@ it("derives write scope from the focused workbench route and rejects renderer-su
     ipc.read(event, "chat", { kind: "acknowledge", revision: 5 })
   ).rejects.toThrow("chat_catalog_query_invalid");
   expect(setReadState).toHaveBeenCalledOnce();
+});
+
+it("only returns a retained transcript to its originating workspace document", async () => {
+  const { event, sender } = workspaceEvent();
+  const page = { view: 2, messages: [], older: null };
+  const transcriptPage = vi.fn<LiveChatCatalog["transcriptPage"]>();
+  transcriptPage.mockResolvedValueOnce(page);
+  transcriptPage.mockImplementationOnce(async () => {
+    sender.emit("did-start-navigation", { isMainFrame: true });
+    return page;
+  });
+  const catalog = {
+    live: { transcriptPage },
+  } as unknown as ConstructorParameters<typeof DesktopChatCatalogIpc>[0];
+  const ipc = new DesktopChatCatalogIpc(catalog, () => true);
+  await expect(ipc.transcriptPage(event, "chat", undefined)).resolves.toEqual(
+    page
+  );
+  expect(transcriptPage).toHaveBeenCalledWith(
+    "abcd1234abcd1234",
+    "chat",
+    undefined,
+    expect.any(Function)
+  );
+  await expect(
+    ipc.transcriptPage(event, "chat", { cwd: "/tmp" })
+  ).rejects.toThrow("chat_catalog_query_invalid");
+  await expect(ipc.transcriptPage(event, "chat", undefined)).rejects.toThrow(
+    "chat_catalog_unavailable"
+  );
+  expect(sender.listenerCount("did-start-navigation")).toBe(0);
 });

@@ -5,7 +5,9 @@ import type { DesktopPersonalization } from "./desktop-personalization";
 import type { NativeAgentHooks } from "./native-agent-hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "../bridge/contract";
+import { VIDEO_PROJECTS_PATH } from "../bridge/video-comment";
 import type { DesktopIpcRole } from "./ipc-admission";
+import { VideoProjectCovers } from "./video-project-covers";
 
 const fixture = vi.hoisted(() => ({
   handlers: new Map<
@@ -19,6 +21,10 @@ const fixture = vi.hoisted(() => ({
       (window: unknown, options: unknown) => Promise<{ response: number }>
     >(),
   openPath: vi.fn<(file: string) => Promise<string>>(),
+  findWorkspace:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.findWorkspace
+    >(),
   endpoints: {
     set: vi.fn<(input: unknown, check: () => void) => Promise<void>>(),
     remove: vi.fn<(id: string, check: () => void) => Promise<void>>(),
@@ -47,7 +53,9 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../window", () => ({ isSafeExternalUrl: vi.fn<() => boolean>() }));
-vi.mock("./services-sidecar-client", () => ({ servicesSidecarClient: {} }));
+vi.mock("./services-sidecar-client", () => ({
+  servicesSidecarClient: { findWorkspace: fixture.findWorkspace },
+}));
 vi.mock("./services-sidecar-supervisor", () => ({
   nativeAgentGatewayApiKeySettings:
     vi.fn<
@@ -77,6 +85,7 @@ beforeEach(() => {
   fixture.windows = [];
   fixture.confirm.mockReset().mockResolvedValue({ response: 0 });
   fixture.openPath.mockReset().mockResolvedValue("");
+  fixture.findWorkspace.mockReset().mockResolvedValue(null);
   fixture.endpoints.set.mockReset().mockResolvedValue();
   fixture.endpoints.remove.mockReset().mockResolvedValue();
   fixture.endpoints.probe
@@ -183,10 +192,66 @@ it("revokes an endpoint Save request after navigation or role loss during native
   expect(fixture.confirm).not.toHaveBeenCalled();
 });
 
+it("reads only the workspace named by the admitted route", async () => {
+  const f = setup();
+  const channel = IPC_CHANNELS.WORKSPACE_CURRENT;
+  const workspace = {
+    id: "0123456789abcdef",
+    name: "Project",
+    root: "/fixture/project",
+    opened_at: 0,
+    pinned: false,
+  };
+  const route = "grida-app://desktop/desktop/workspace";
+  f.mainFrame.url = `${route}?id=${workspace.id}&chat-window=1&launch=1#draft=x`;
+  fixture.findWorkspace.mockResolvedValueOnce(workspace);
+  await expect(f.hook(channel, "fedcba9876543210")).resolves.toBe(workspace);
+  expect(fixture.findWorkspace).toHaveBeenCalledExactlyOnceWith(workspace.id);
+  fixture.findWorkspace.mockClear();
+
+  for (const suffix of [
+    "",
+    "?id=invalid",
+    `?id=${workspace.id}&id=${workspace.id}`,
+    `?id=${workspace.id}&video=1`,
+  ]) {
+    f.mainFrame.url = route + suffix;
+    expect(f.hook(channel)).toBeNull();
+  }
+  f.mainFrame.url = `${route}?id=${workspace.id}`;
+  f.event.senderFrame = { url: f.mainFrame.url };
+  expect(() => f.hook(channel)).toThrow("denied");
+  f.event.senderFrame = f.mainFrame;
+  f.role("sign-in");
+  expect(() => f.hook(channel)).toThrow("denied");
+  expect(fixture.findWorkspace).not.toHaveBeenCalled();
+});
+
+it("revokes an in-flight workspace lookup on navigation", async () => {
+  const f = setup();
+  const id = "0123456789abcdef";
+  f.mainFrame.url = `grida-app://desktop/desktop/workspace?id=${id}`;
+  fixture.findWorkspace.mockImplementationOnce(async () => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    return {
+      id,
+      name: "Project",
+      root: "/fixture/project",
+      opened_at: 0,
+      pinned: false,
+    };
+  });
+  await expect(f.hook(IPC_CHANNELS.WORKSPACE_CURRENT)).rejects.toThrow(
+    "workspace_lookup_unavailable"
+  );
+});
+
 function setup(
   hooks?: NativeAgentHooks,
   preferences?: DesktopPersonalization,
-  voice?: Parameters<typeof registerIpcHandlers>[0]["voice"]
+  voice?: Parameters<typeof registerIpcHandlers>[0]["voice"],
+  videoProjects?: Parameters<typeof registerIpcHandlers>[0]["video_projects"],
+  projects?: NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
@@ -203,6 +268,8 @@ function setup(
     global_hooks: hooks,
     personalization: preferences,
     voice,
+    video_projects: videoProjects,
+    projects,
   });
   const mainFrame = {
     url: "grida-app://desktop/desktop/workspace?id=project",
@@ -236,6 +303,200 @@ function setup(
     },
   };
 }
+
+it("admits recent video covers only from the canonical entry window", async () => {
+  const recentId = "a".repeat(64);
+  const covers = new VideoProjectCovers(
+    "/fixture/n4-host",
+    async () => "/fixture/recent-video"
+  );
+  const hasCover = vi.spyOn(covers, "hasCover").mockResolvedValue(true);
+  const load = vi.spyOn(covers, "load").mockResolvedValue(null);
+  const frame = vi.spyOn(covers, "frame").mockResolvedValue(null);
+  const cancel = vi.spyOn(covers, "cancel");
+  const f = setup(
+    undefined,
+    undefined,
+    undefined,
+    { admits: (window) => window === fixture.window, covers },
+    {
+      list: async () => [
+        {
+          id: recentId,
+          name: "Film",
+          path: "/fixture/recent-video",
+          kind: "film",
+          pinned: false,
+          opened_at: 0,
+        },
+        {
+          id: "b".repeat(64),
+          name: "Workspace",
+          path: "/fixture/workspace",
+          kind: "workspace",
+          pinned: false,
+          opened_at: 0,
+        },
+      ],
+      open: async () => ({ kind: "cancelled" }),
+      select: async () => ({ kind: "cancelled" }),
+      removeRecent: async () => ({ removed: false }),
+      rememberWorkspace: async () => {},
+    }
+  );
+  f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
+  const secondaryFrame = { url: f.mainFrame.url };
+  const secondary = Object.assign(new EventEmitter(), {
+    mainFrame: secondaryFrame,
+    isDestroyed: () => false,
+  });
+  fixture.windows.push({ webContents: secondary });
+  const invoke = fixture.handlers.get(IPC_CHANNELS.VIDEO_PROJECTS)!;
+  const secondaryEvent = {
+    sender: secondary,
+    senderFrame: secondaryFrame,
+  } as unknown as IpcMainInvokeEvent;
+
+  for (const args of [
+    ["list"],
+    ["load-cover", recentId],
+    ["cover-frame", recentId, 1],
+    ["cancel-cover-frame", recentId],
+  ]) {
+    await expect(invoke(secondaryEvent, ...args)).rejects.toThrow(
+      "Video projects are unavailable"
+    );
+  }
+  expect(load).not.toHaveBeenCalled();
+  expect(frame).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(hasCover).not.toHaveBeenCalled();
+
+  await expect(f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "list")).resolves.toEqual([
+    {
+      id: recentId,
+      name: "Film",
+      path: "/fixture/recent-video",
+      hasCover: true,
+    },
+  ]);
+  expect(hasCover).toHaveBeenCalledExactlyOnceWith(recentId);
+
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "load-cover", recentId)
+  ).resolves.toBeNull();
+  expect(load).toHaveBeenCalledExactlyOnceWith(
+    f.event.sender,
+    recentId,
+    expect.any(AbortSignal),
+    expect.any(Function)
+  );
+});
+
+it("returns local open outcomes and drops a late Video open after navigation", async () => {
+  const recentId = "a".repeat(64);
+  const open =
+    vi.fn<
+      NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>["open"]
+    >();
+  const removeRecent = vi.fn<(id: string) => Promise<{ removed: boolean }>>(
+    async () => ({ removed: true })
+  );
+  const covers = new VideoProjectCovers(
+    "/fixture/n4-host",
+    async () => undefined
+  );
+  const f = setup(
+    undefined,
+    undefined,
+    undefined,
+    { admits: (window) => window === fixture.window, covers },
+    {
+      list: async () => [
+        {
+          id: recentId,
+          name: "Film",
+          path: "/fixture/recent-video",
+          kind: "film",
+          pinned: false,
+          opened_at: 0,
+        },
+      ],
+      open,
+      select: async () => ({ kind: "cancelled" }),
+      removeRecent,
+      rememberWorkspace: async () => {},
+    }
+  );
+  f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
+  open.mockResolvedValueOnce({
+    kind: "missing",
+    name: "Film",
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "open-recent", recentId)
+  ).resolves.toEqual({ kind: "missing", name: "Film" });
+  expect(open).toHaveBeenCalledWith(
+    fixture.window,
+    { recentId },
+    expect.any(Function),
+    "film"
+  );
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "remove-recent", recentId)
+  ).resolves.toEqual({ removed: true });
+  expect(removeRecent).toHaveBeenCalledWith(recentId, expect.any(Function));
+
+  open.mockImplementationOnce(async () => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    return {
+      kind: "opened",
+      destination: { kind: "film", href: "/unreachable" },
+    };
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "open-recent", recentId)
+  ).resolves.toEqual({ kind: "cancelled" });
+});
+
+it("opens a Home recent by id and preserves the editor presentation mode", async () => {
+  const recentId = "a".repeat(64);
+  const open = vi
+    .fn<
+      NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>["open"]
+    >()
+    .mockResolvedValue({
+      kind: "opened",
+      destination: {
+        kind: "film",
+        href: "/desktop/workspace?video=1&project=fixture",
+      },
+    });
+  const f = setup(undefined, undefined, undefined, undefined, {
+    list: async () => [],
+    open,
+    select: async () => ({ kind: "cancelled" }),
+    removeRecent: async () => ({ removed: false }),
+    rememberWorkspace: async () => {},
+  });
+  f.mainFrame.url = "grida-app://desktop/desktop/welcome";
+  expect(() =>
+    f.hook(IPC_CHANNELS.PROJECTS, "open-recent", "/arbitrary")
+  ).toThrow("Invalid project request");
+  expect(open).not.toHaveBeenCalled();
+  await expect(
+    f.hook(IPC_CHANNELS.PROJECTS, "open-recent", recentId)
+  ).resolves.toEqual({
+    kind: "opened",
+    href: "/desktop/workspace?video=1&project=fixture",
+    requiresFullLoad: true,
+  });
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    fixture.window,
+    { recentId },
+    expect.any(Function)
+  );
+});
 
 it("keeps Voice writes in Settings and aborts the composer upload when paused", async () => {
   const state = {

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecentStore } from "./recent";
 
 describe("RecentStore", () => {
@@ -56,6 +56,155 @@ describe("RecentStore", () => {
       { ...prior[0], pinned: true },
       prior[1],
     ]);
+  });
+
+  it("imports a legacy snapshot once and leaves the legacy file untouched", async () => {
+    const directory = path.join(root, "browser");
+    const current = path.join(directory, "recent.json");
+    const original = await fs.readFile(file, "utf8");
+    const open = () => new RecentStore(directory, { legacyDirectory: root });
+    const store = open();
+
+    await expect(store.list()).resolves.toEqual(prior);
+    await expect(fs.readFile(current, "utf8")).resolves.toBe(original);
+    await store.forget(prior[0]!.path);
+    await store.forget(prior[1]!.path);
+    await expect(fs.readFile(current, "utf8")).resolves.toBe("[]");
+    await expect(fs.readFile(file, "utf8")).resolves.toBe(original);
+    await expect(open().list()).resolves.toEqual([]);
+  });
+
+  it.skipIf(!process.geteuid)(
+    "ignores a legacy file that does not satisfy private storage checks",
+    async () => {
+      const directory = path.join(root, "browser");
+      const current = path.join(directory, "recent.json");
+      const open = () =>
+        new RecentStore(directory, {
+          privateFile: true,
+          legacyDirectory: root,
+        });
+      await fs.chmod(file, 0o644);
+      await expect(open().list()).resolves.toEqual([]);
+      await expect(fs.stat(current)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await fs.chmod(file, 0o600);
+      await expect(open().list()).resolves.toEqual(prior);
+      await expect(fs.readFile(current, "utf8")).resolves.toBe(
+        JSON.stringify(prior)
+      );
+      await expect(open().list()).resolves.toEqual(prior);
+    }
+  );
+
+  it("forgets only the unchanged entry observed from the same store", async () => {
+    const store = new RecentStore(root);
+    const [original, retired] = await store.observe();
+    expect(original).toEqual(prior[0]);
+    await expect(new RecentStore(root).forgetObserved(retired!)).resolves.toBe(
+      false
+    );
+    await expect(store.forgetObserved({ ...retired! })).resolves.toBe(false);
+
+    const pin = store.pin(original!.path, true);
+    await expect(store.forgetObserved(original!)).resolves.toBe(false);
+    await pin;
+    await expect(store.forgetObserved(retired!)).resolves.toBe(true);
+    await expect(store.forgetObserved(retired!)).resolves.toBe(false);
+    await expect(new RecentStore(root).list()).resolves.toEqual([
+      { ...prior[0], pinned: true },
+    ]);
+  });
+
+  it("preserves a fresh touch even when it publishes the same timestamp", async () => {
+    const store = new RecentStore(root);
+    const [original] = await store.observe();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(original!.opened_at);
+    try {
+      const touch = store.touch(original!.path);
+      await expect(store.forgetObserved(original!)).resolves.toBe(false);
+      await touch;
+      await expect(store.list()).resolves.toEqual(prior);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("updates recency from a current observation without reviving a removed entry", async () => {
+    const store = new RecentStore(root);
+    const [original] = await store.observe();
+    const parent = { device: "1", inode: "4", birthTimeNs: "23" };
+    await expect(
+      store.touchObserved(original!, { parentIdentity: parent })
+    ).resolves.toBe(true);
+    await expect(store.touchObserved(original!)).resolves.toBe(false);
+    const [current] = await store.observe();
+    expect(current?.parent_identity).toEqual(parent);
+
+    const forget = store.forgetObserved(current!);
+    await expect(store.touchObserved(current!)).resolves.toBe(false);
+    await expect(forget).resolves.toBe(true);
+    await expect(new RecentStore(root).list()).resolves.toEqual([prior[1]]);
+  });
+
+  it("keeps the observation current if conditional removal could not persist", async () => {
+    const store = new RecentStore(root);
+    const [original] = await store.observe();
+    const retained = path.join(root, "prior.json");
+    await fs.rename(file, retained);
+    await fs.mkdir(file);
+    await expect(store.forgetObserved(original!)).rejects.toMatchObject({
+      syscall: "rename",
+    });
+    await expect(store.list()).resolves.toEqual(prior);
+
+    await fs.rmdir(file);
+    await fs.rename(retained, file);
+    await expect(store.forgetObserved(original!)).resolves.toBe(true);
+    await expect(new RecentStore(root).list()).resolves.toEqual([prior[1]]);
+  });
+
+  it("persists native reference metadata without returning it in the public list", async () => {
+    const store = new RecentStore(root);
+    const filename = prior[0]!.path;
+    const parent = { device: "1", inode: "4", birthTimeNs: "23" };
+    await store.touch(filename, {
+      parentIdentity: parent,
+      kind: "example",
+    });
+    await store.touch(filename);
+    const reopened = new RecentStore(root);
+    const expected = {
+      path: filename,
+      pinned: false,
+      opened_at: expect.any(Number),
+    };
+    await expect(reopened.observe()).resolves.toEqual([
+      {
+        ...expected,
+        kind: "example",
+        parent_identity: parent,
+      },
+      prior[1],
+    ]);
+    await expect(reopened.list()).resolves.toEqual([expected, prior[1]]);
+
+    await reopened.touch(filename, {});
+    await expect(new RecentStore(root).observe()).resolves.toEqual([
+      { ...expected, kind: "example" },
+      prior[1],
+    ]);
+  });
+
+  it("does not treat a malformed native receipt as a path-only entry", async () => {
+    await fs.writeFile(
+      file,
+      JSON.stringify([
+        { ...prior[0], parent_identity: { device: "1", inode: "4" } },
+        prior[1],
+      ])
+    );
+    await expect(new RecentStore(root).observe()).resolves.toEqual([prior[1]]);
   });
 
   it.skipIf(!process.geteuid)(

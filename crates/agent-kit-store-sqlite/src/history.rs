@@ -4,7 +4,8 @@ use super::{
     Inner, MAX_HISTORY_BYTES, MAX_HISTORY_RECORDS, MAX_HISTORY_SCAN_BYTES, MAX_HISTORY_TURNS,
     SqliteStore, bump_revision, commit, database_error, decode, decode_turn, encode, error,
     execute, has_live_session_owner, insert_input, insert_session, load_session, load_turn,
-    lookup_request, require_revision, save_request, save_session, sql_number, unsigned,
+    lookup_request, require_revision, save_request, save_session, sql_number, turn_inputs,
+    unsigned,
 };
 use agent_kit_core::history::{History, HistoryPosition, HistoryRecord};
 use agent_kit_core::messages::OutcomeStatus;
@@ -15,7 +16,7 @@ use agent_kit_core::{
 use agent_kit_sessions::{Acceptance, CreateSession, SessionCreated, SessionRevision, Submission};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Which history view of a session a read selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +144,34 @@ pub struct ReplayWindow {
     pub older: Option<ReplayCursor>,
 }
 
+/// Reads for one turn participating in a transcript page. Every read sees the
+/// same committed snapshot as the turn and the page cursor.
+pub struct ReplayTurnSource<'a> {
+    connection: &'a Connection,
+    session: &'a SessionId,
+    turn: &'a TurnId,
+}
+
+impl ReplayTurnSource<'_> {
+    /// Submissions originally selected by the turn, in claim order.
+    pub fn submissions(&self) -> Result<Vec<Submission>> {
+        turn_inputs(self.connection, self.session, self.turn)
+    }
+
+    /// Inputs transferred to the turn after its claim.
+    pub fn transferred_input_ids(&self) -> Result<Vec<ChangeId>> {
+        super::queue_actions::transferred_input_ids(self.connection, self.session, self.turn)
+    }
+
+    /// Selected annotation receipts from the current view of this session.
+    pub fn context_annotation_receipts(
+        &self,
+        ids: &[ChangeId],
+    ) -> Result<BTreeMap<ChangeId, Fingerprint>> {
+        super::annotation::context_annotation_receipts(self.connection, self.session, ids)
+    }
+}
+
 /// A replayed record and the turn that committed it. Inherited seed records
 /// belong to no turn of this session.
 #[derive(Clone, Debug, PartialEq)]
@@ -221,117 +250,46 @@ impl SqliteStore {
         measure: fn(&HistoryRecord) -> usize,
         seed_start: impl Fn(&HistorySeed) -> Result<usize> + Send + 'static,
     ) -> Result<ReplayWindow> {
+        self.history_replay_window_with(
+            session,
+            cursor,
+            project,
+            measure,
+            seed_start,
+            (),
+            |_, _, _| Ok(()),
+        )
+        .await
+        .map(|(window, ())| window)
+    }
+
+    /// Replay a window and derive additional facts for its contributing turns
+    /// (visited newest first) from the same snapshot. The callback borrows the
+    /// assembled turn so it can reuse the decode used by the replay.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn history_replay_window_with<T: Send + 'static>(
+        &self,
+        session: SessionId,
+        cursor: Option<ReplayCursor>,
+        project: fn(&TurnState) -> Vec<HistoryRecord>,
+        measure: fn(&HistoryRecord) -> usize,
+        seed_start: impl Fn(&HistorySeed) -> Result<usize> + Send + 'static,
+        mut value: T,
+        mut enrich: impl FnMut(&mut T, &TurnState, ReplayTurnSource<'_>) -> Result<()> + Send + 'static,
+    ) -> Result<(ReplayWindow, T)> {
         execute(Arc::clone(&self.inner), move |_, connection| {
-            load_session(connection, &session)?;
-            let (view, _) = select_view(connection, &session, HistorySelection::Current)?;
-            if cursor.as_ref().is_some_and(|cursor| cursor.view != view.id) {
-                return Err(replay_changed());
-            }
-            let mut window = ReverseWindow::default();
-            let boundary = cursor.map(|cursor| cursor.boundary);
-            if !matches!(&boundary, Some(ReplayBoundary::Seed { .. })) {
-                let end = view.end.unwrap_or(i64::MAX);
-                let (upper, mut cut) = match &boundary {
-                    Some(ReplayBoundary::Turn { ordinal, cut })
-                        if *ordinal > view.after && *ordinal <= end =>
-                    {
-                        (*ordinal, cut.clone())
-                    }
-                    Some(ReplayBoundary::Turn { .. }) => return Err(replay_changed()),
-                    _ => (end, None),
-                };
-                let mut query = connection
-                    .prepare(
-                        "SELECT ordinal,id,head,started_ms,settled_ms,stored_bytes,
-                                EXISTS(SELECT 1 FROM context_replacements WHERE turn_ordinal=turns.ordinal)
-                         FROM turns WHERE session=?1 AND ordinal>?2 AND ordinal<=?3
-                         ORDER BY ordinal DESC LIMIT ?4",
-                    )
-                    .map_err(database_error)?;
-                let mut rows = query
-                    .query(params![
-                        session.as_str(),
-                        view.after,
-                        upper,
-                        REPLAY_PAGE_TURNS + 1
-                    ])
-                    .map_err(database_error)?;
-                let mut scanned_turns = 0;
-                let mut scanned_bytes = 0;
-                while let Some(row) = rows.next().map_err(database_error)? {
-                    let ordinal: i64 = row.get(0).map_err(database_error)?;
-                    let head = row
-                        .get_ref(2)
-                        .map_err(database_error)?
-                        .as_blob()
-                        .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-                    let stored = stored_bytes(row.get(5).map_err(database_error)?)?;
-                    if scanned_turns == REPLAY_PAGE_TURNS
-                        || (scanned_turns > 0 && scanned_bytes + stored > MAX_HISTORY_BYTES)
-                    {
-                        return Ok(window
-                            .finish(view.id, Some(ReplayBoundary::Turn { ordinal, cut: None })));
-                    }
-                    let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
-                    let state = decode_turn(connection, head, &session, &turn)?;
-                    let position = state.position();
-                    let records = project(&state);
-                    let silent_account = records
-                        .is_empty()
-                        .then(|| state.outcome().and_then(|outcome| outcome.account.clone()))
-                        .flatten();
-                    let before = match cut.take() {
-                        Some(cut) if ordinal == upper && cut.position == position => {
-                            Some(cut.before)
-                        }
-                        Some(_) => return Err(replay_changed()),
-                        None => None,
-                    };
-                    let started_ms = unsigned(row.get(3).map_err(database_error)?)?;
-                    let settled_ms = row
-                        .get::<_, Option<i64>>(4)
-                        .map_err(database_error)?
-                        .map(unsigned)
-                        .transpose()?;
-                    let facts = ReplayTurn {
-                        id: turn.clone(),
-                        status: state.outcome().map(|outcome| outcome.status),
-                        started_ms,
-                        settled_ms,
-                        context_tokens: context_tokens(&state),
-                        silent_account,
-                        context_replaced: row.get(6).map_err(database_error)?,
-                        tail: before.is_none(),
-                    };
-                    if let Some(before) = window.collect(Some(facts), records, before, measure)? {
-                        return Ok(window.finish(
-                            view.id,
-                            Some(ReplayBoundary::Turn {
-                                ordinal,
-                                cut: Some(ReplayCut { before, position }),
-                            }),
-                        ));
-                    }
-                    scanned_turns += 1;
-                    scanned_bytes += stored;
-                }
-                if cut.is_some() {
-                    return Err(replay_changed());
-                }
-            }
-            let before = match boundary {
-                Some(ReplayBoundary::Seed { before }) => Some(before),
-                _ => None,
-            };
-            let seed = view
-                .seed
-                .map(|seed| replayed_seed(seed, &seed_start))
-                .transpose()?
-                .unwrap_or_default();
-            let older = window
-                .collect(None, seed, before, measure)?
-                .map(|before| ReplayBoundary::Seed { before });
-            Ok(window.finish(view.id, older))
+            let tx = connection.transaction().map_err(database_error)?;
+            let window = read_replay_window(
+                &tx,
+                &session,
+                cursor,
+                project,
+                measure,
+                seed_start,
+                |state, source| enrich(&mut value, state, source),
+            )?;
+            tx.commit().map_err(database_error)?;
+            Ok((window, value))
         })
         .await
     }
@@ -545,6 +503,138 @@ impl SqliteStore {
         })
         .await
     }
+}
+
+pub(super) fn read_replay_window(
+    connection: &Connection,
+    session: &SessionId,
+    cursor: Option<ReplayCursor>,
+    project: fn(&TurnState) -> Vec<HistoryRecord>,
+    measure: fn(&HistoryRecord) -> usize,
+    seed_start: impl Fn(&HistorySeed) -> Result<usize>,
+    mut enrich: impl FnMut(&TurnState, ReplayTurnSource<'_>) -> Result<()>,
+) -> Result<ReplayWindow> {
+    load_session(connection, session)?;
+    let (view, _) = select_view(connection, session, HistorySelection::Current)?;
+    if cursor.as_ref().is_some_and(|cursor| cursor.view != view.id) {
+        return Err(replay_changed());
+    }
+    let mut window = ReverseWindow::default();
+    let boundary = cursor.map(|cursor| cursor.boundary);
+    if !matches!(&boundary, Some(ReplayBoundary::Seed { .. })) {
+        let end = view.end.unwrap_or(i64::MAX);
+        let (upper, mut cut) = match &boundary {
+            Some(ReplayBoundary::Turn { ordinal, cut })
+                if *ordinal > view.after && *ordinal <= end =>
+            {
+                (*ordinal, cut.clone())
+            }
+            Some(ReplayBoundary::Turn { .. }) => return Err(replay_changed()),
+            _ => (end, None),
+        };
+        let mut query = connection
+            .prepare(
+                "SELECT ordinal,id,head,started_ms,settled_ms,stored_bytes,
+                        EXISTS(SELECT 1 FROM context_replacements WHERE turn_ordinal=turns.ordinal)
+                 FROM turns WHERE session=?1 AND ordinal>?2 AND ordinal<=?3
+                 ORDER BY ordinal DESC LIMIT ?4",
+            )
+            .map_err(database_error)?;
+        let mut rows = query
+            .query(params![
+                session.as_str(),
+                view.after,
+                upper,
+                REPLAY_PAGE_TURNS + 1
+            ])
+            .map_err(database_error)?;
+        let mut scanned_turns = 0;
+        let mut scanned_bytes = 0;
+        while let Some(row) = rows.next().map_err(database_error)? {
+            let ordinal: i64 = row.get(0).map_err(database_error)?;
+            let head = row
+                .get_ref(2)
+                .map_err(database_error)?
+                .as_blob()
+                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
+            let stored = stored_bytes(row.get(5).map_err(database_error)?)?;
+            if scanned_turns == REPLAY_PAGE_TURNS
+                || (scanned_turns > 0 && scanned_bytes + stored > MAX_HISTORY_BYTES)
+            {
+                return Ok(
+                    window.finish(view.id, Some(ReplayBoundary::Turn { ordinal, cut: None }))
+                );
+            }
+            let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
+            let state = decode_turn(connection, head, session, &turn)?;
+            let position = state.position();
+            let records = project(&state);
+            let silent_account = records
+                .is_empty()
+                .then(|| state.outcome().and_then(|outcome| outcome.account.clone()))
+                .flatten();
+            let before = match cut.take() {
+                Some(cut) if ordinal == upper && cut.position == position => Some(cut.before),
+                Some(_) => return Err(replay_changed()),
+                None => None,
+            };
+            let started_ms = unsigned(row.get(3).map_err(database_error)?)?;
+            let settled_ms = row
+                .get::<_, Option<i64>>(4)
+                .map_err(database_error)?
+                .map(unsigned)
+                .transpose()?;
+            let facts = ReplayTurn {
+                id: turn.clone(),
+                status: state.outcome().map(|outcome| outcome.status),
+                started_ms,
+                settled_ms,
+                context_tokens: context_tokens(&state),
+                silent_account,
+                context_replaced: row.get(6).map_err(database_error)?,
+                tail: before.is_none(),
+            };
+            let previous_count = window.turns.len();
+            let remaining = window.collect(Some(facts), records, before, measure)?;
+            if window.turns.len() != previous_count {
+                enrich(
+                    &state,
+                    ReplayTurnSource {
+                        connection,
+                        session,
+                        turn: &turn,
+                    },
+                )?;
+            }
+            if let Some(before) = remaining {
+                return Ok(window.finish(
+                    view.id,
+                    Some(ReplayBoundary::Turn {
+                        ordinal,
+                        cut: Some(ReplayCut { before, position }),
+                    }),
+                ));
+            }
+            scanned_turns += 1;
+            scanned_bytes += stored;
+        }
+        if cut.is_some() {
+            return Err(replay_changed());
+        }
+    }
+    let before = match boundary {
+        Some(ReplayBoundary::Seed { before }) => Some(before),
+        _ => None,
+    };
+    let seed = view
+        .seed
+        .map(|seed| replayed_seed(seed, &seed_start))
+        .transpose()?
+        .unwrap_or_default();
+    let older = window
+        .collect(None, seed, before, measure)?
+        .map(|before| ReplayBoundary::Seed { before });
+    Ok(window.finish(view.id, older))
 }
 
 #[derive(Default)]

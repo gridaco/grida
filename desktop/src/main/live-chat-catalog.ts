@@ -6,34 +6,47 @@ import type {
   DesktopChatCatalogPage,
   DesktopChatCatalogQuery,
   NativeChatReadChange,
+  NativeChatRetainedTranscriptPage,
 } from "@grida/desktop-bridge";
-import { readNativeSessionList } from "./native-agent-chat";
+import {
+  readNativeSessionList,
+  RetainedTranscriptReplay,
+} from "./native-agent-chat";
 import { NativeAgentProcess } from "./native-agent-process";
+import { ChatStartupTiming } from "./chat-startup-timing";
 
 type Location = { id: string; cwd: string; stateDir: string };
 type Connection = Pick<
   NativeAgentProcess,
   "connected" | "request" | "close" | "terminated"
->;
+> &
+  Partial<Pick<NativeAgentProcess, "acceptsCatalogTranscript">>;
 type Options = {
   directory: string;
   locations(): Promise<Location[]>;
+  location(id: string): Promise<Location>;
   resolve(id: string): Promise<{ root: string }>;
   start(
     registry: string,
-    changed: (detail: unknown) => void
+    changed: (detail: unknown) => void,
+    sessionUpdate: (detail: unknown) => void
   ): Promise<Connection | null>;
 };
 type Observer = { workspaceId?: string; changed: () => void };
 
-/** One metadata-only ACP connection for this Desktop profile, shared by its windows. */
+/** One catalog connection per Desktop profile, shared by its windows. */
 export class LiveChatCatalog {
+  static readonly workspaceLimit = 256;
+
   private readonly manifest: string;
   private readonly observers = new Set<Observer>();
   private generation = 0;
-  private published = -1;
+  private fullGeneration = -1;
+  private manifestGeneration = -1;
   private locations = new Map<string, Location>();
-  private registryWrite?: Promise<void>;
+  private registryWrite = Promise.resolve();
+  private fullSync?: Promise<void>;
+  private readonly transcripts = new Map<string, RetainedTranscriptReplay>();
   private connection?: Connection;
   private subscribed?: Connection;
   private observation = Promise.resolve();
@@ -51,9 +64,17 @@ export class LiveChatCatalog {
 
   async membershipChanged() {
     this.generation++;
-    if (this.published < 0 && !this.registryWrite) return;
     try {
-      await this.sync();
+      if (this.fullGeneration >= 0 || this.fullSync) await this.sync();
+      else
+        await this.writeManifest(async () => {
+          if (
+            !this.closed &&
+            this.manifestGeneration >= 0 &&
+            this.manifestGeneration !== this.generation
+          )
+            await this.replaceLocations([], this.generation);
+        });
     } catch {
       // A failed admission lookup revokes the manifest until a later verified read.
       this.invalidate();
@@ -79,36 +100,89 @@ export class LiveChatCatalog {
 
   private async sync() {
     if (this.closed) throw new Error("chat_catalog_unavailable");
-    if (this.published === this.generation) return;
-    if (!this.registryWrite) {
-      this.registryWrite = this.writeRegistry().finally(() => {
-        this.registryWrite = undefined;
+    if (this.fullGeneration === this.generation) return;
+    if (!this.fullSync) {
+      this.fullSync = this.writeRegistry().finally(() => {
+        this.fullSync = undefined;
       });
     }
-    await this.registryWrite;
+    await this.fullSync;
     if (this.closed) throw new Error("chat_catalog_unavailable");
-    if (this.published !== this.generation) await this.sync();
+    if (this.fullGeneration !== this.generation) await this.sync();
   }
 
   private async writeRegistry() {
-    while (!this.closed && this.published !== this.generation) {
+    while (!this.closed && this.fullGeneration !== this.generation) {
       const generation = this.generation;
       try {
         const locations = await this.options.locations();
-        if (generation !== this.generation || this.closed) continue;
-        await this.publish(locations);
-        this.locations = new Map(
-          locations.map((location) => [location.cwd, location])
-        );
-        this.published = generation;
+        await this.writeManifest(async () => {
+          if (generation !== this.generation || this.closed) return;
+          await this.replaceLocations(locations, generation);
+          this.fullGeneration = generation;
+        });
       } catch (error) {
-        this.locations.clear();
-        await this.publish([]).catch(() =>
-          fs.rm(this.manifest, { force: true })
-        );
+        if (generation !== this.generation) continue;
+        await this.writeManifest(async () => {
+          if (
+            this.closed ||
+            this.generation !== generation ||
+            (this.manifestGeneration === generation &&
+              this.fullGeneration !== generation)
+          )
+            return;
+          this.locations.clear();
+          this.manifestGeneration = -1;
+          await this.publish([]).catch(() =>
+            fs.rm(this.manifest, { force: true })
+          );
+        });
         throw error;
       }
     }
+  }
+
+  private writeManifest(write: () => Promise<void>) {
+    const pending = this.registryWrite.then(write);
+    this.registryWrite = pending.catch(() => {});
+    return pending;
+  }
+
+  private async replaceLocations(locations: Location[], generation: number) {
+    await this.publish(locations);
+    this.locations = new Map(
+      locations.map((location) => [location.cwd, location])
+    );
+    this.manifestGeneration = generation;
+  }
+
+  private async admitTranscript(workspaceId: string) {
+    if (this.closed) throw new Error("chat_catalog_unavailable");
+    const generation = this.generation;
+    const location = await this.options.location(workspaceId);
+    await this.writeManifest(async () => {
+      if (this.closed || generation !== this.generation)
+        throw new Error("chat_catalog_unavailable");
+      const current = this.locations.get(location.cwd);
+      if (
+        this.manifestGeneration === generation &&
+        current?.id === workspaceId &&
+        current.stateDir === location.stateDir
+      )
+        return;
+      // Queue only publication so the requested workspace can be read even
+      // while a different caller is still verifying a full catalog.
+      const locations =
+        this.manifestGeneration === generation
+          ? [...this.locations.values()].filter(
+              (entry) => entry.id !== workspaceId && entry.cwd !== location.cwd
+            )
+          : [];
+      if (locations.length >= LiveChatCatalog.workspaceLimit)
+        throw new Error("native_chat_catalog_workspace_limit");
+      await this.replaceLocations([...locations, location], generation);
+    });
+    return { cwd: location.cwd, generation };
   }
 
   private invalidate(detail?: unknown) {
@@ -133,9 +207,13 @@ export class LiveChatCatalog {
   }
 
   private async open() {
-    await this.sync();
-    const child = await this.options.start(this.manifest, (detail) =>
-      this.invalidate(detail)
+    const child = await this.options.start(
+      this.manifest,
+      (detail) => this.invalidate(detail),
+      (detail) => {
+        const id = RetainedTranscriptReplay.requestId(detail);
+        if (id) this.transcripts.get(id)?.receive(detail);
+      }
     );
     if (!child) {
       this.unsupported = true;
@@ -144,7 +222,6 @@ export class LiveChatCatalog {
     try {
       if (this.closed) throw new Error("chat_catalog_unavailable");
       this.connection = child;
-      await this.updateObservation(child);
       this.retryMs = 100;
       void child.terminated.then(() => {
         if (this.connection !== child) return;
@@ -180,10 +257,15 @@ export class LiveChatCatalog {
     this.recovery = setTimeout(() => {
       this.recovery = undefined;
       if (!this.observers.size) return;
-      void this.connect().then(
-        () => this.invalidate(),
-        () => this.reconnect()
-      );
+      void this.sync()
+        .then(() => this.connect())
+        .then(async (child) => {
+          if (child) await this.updateObservation(child);
+        })
+        .then(
+          () => this.invalidate(),
+          () => this.reconnect()
+        );
     }, this.retryMs);
     this.recovery.unref();
     this.retryMs = Math.min(this.retryMs * 2, 5000);
@@ -191,10 +273,12 @@ export class LiveChatCatalog {
 
   async observe(workspaceId: string | undefined, changed: () => void) {
     if (workspaceId) await this.options.resolve(workspaceId);
+    if (this.unsupported) return null;
     if (this.observers.size >= 64) throw new Error("native_chat_catalog_busy");
     const observer = { workspaceId, changed };
     this.observers.add(observer);
     try {
+      await this.sync();
       const child = await this.connect();
       if (child) {
         await this.updateObservation(child);
@@ -224,9 +308,10 @@ export class LiveChatCatalog {
     check: () => void,
     refreshMembership: boolean
   ): Promise<DesktopChatCatalogPage | null> {
+    if (this.unsupported) return null;
+    await this.sync();
     const connection = await this.connect();
     if (!connection) return null;
-    await this.sync();
     const cwd = query.workspaceId
       ? (await this.options.resolve(query.workspaceId)).root
       : undefined;
@@ -311,9 +396,11 @@ export class LiveChatCatalog {
     change: NativeChatReadChange,
     check: () => void
   ) {
+    if (this.unsupported)
+      throw new Error("native_chat_catalog_query_unavailable");
+    await this.sync();
     const child = await this.connect();
     if (!child) throw new Error("native_chat_catalog_query_unavailable");
-    await this.sync();
     const { root: cwd } = await this.options.resolve(workspaceId);
     if (this.locations.get(cwd)?.id !== workspaceId)
       throw new Error("chat_catalog_unavailable");
@@ -326,6 +413,47 @@ export class LiveChatCatalog {
       ...basis,
     });
     check();
+  }
+
+  async transcriptPage(
+    workspaceId: string,
+    sessionId: string,
+    before: string | undefined,
+    check: () => void
+  ): Promise<NativeChatRetainedTranscriptPage | null> {
+    if (this.unsupported) return null;
+    const { cwd, generation } = await ChatStartupTiming.measure(
+      "catalog-admission",
+      () => this.admitTranscript(workspaceId)
+    );
+    check();
+    const child = await ChatStartupTiming.measure("catalog-connect", () =>
+      this.connect()
+    );
+    if (!child?.acceptsCatalogTranscript) return null;
+    if (this.closed || generation !== this.generation)
+      throw new Error("chat_catalog_unavailable");
+    check();
+    if (this.transcripts.size >= 16) return null;
+    const replay = new RetainedTranscriptReplay(sessionId);
+    const request = replay.request(cwd, before);
+    this.transcripts.set(replay.requestId, replay);
+    try {
+      const raw = await ChatStartupTiming.measure("catalog-transcript", () =>
+        child.request("_co.grida/catalog/transcript", request)
+      );
+      if (
+        this.closed ||
+        this.connection !== child ||
+        (await this.options.resolve(workspaceId)).root !== cwd ||
+        generation !== this.generation
+      )
+        throw new Error("chat_catalog_unavailable");
+      check();
+      return replay.finish(raw);
+    } finally {
+      this.transcripts.delete(replay.requestId);
+    }
   }
 
   reset(shutdown = false) {
@@ -344,14 +472,16 @@ export class LiveChatCatalog {
   private async closeConnection() {
     clearTimeout(this.recovery);
     this.recovery = undefined;
-    await this.registryWrite?.catch(() => {});
+    await this.fullSync?.catch(() => {});
+    await this.registryWrite;
     await this.opening?.catch(() => {});
     const child = this.connection;
     this.connection = undefined;
     await child?.close();
     this.subscribed = undefined;
     this.locations.clear();
-    this.published = -1;
+    this.fullGeneration = -1;
+    this.manifestGeneration = -1;
     this.generation++;
     await fs.rm(this.manifest, { force: true });
   }

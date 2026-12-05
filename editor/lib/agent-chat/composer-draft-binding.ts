@@ -7,7 +7,11 @@ export class ComposerDraftBinding {
   private returnedFirstMessage?: ComposerDraftReturnedMessage;
 
   owns(target: ComposerDraftBinding.Target): boolean {
-    return this.held?.key === target.key && this.held.store === target.store;
+    return (
+      this.held?.key === target.key &&
+      this.held.store === target.store &&
+      this.held.bindingRevision === target.bindingRevision
+    );
   }
 
   /** Retain the mounted editor across promotion when it already shows that draft. */
@@ -129,6 +133,8 @@ export namespace ComposerDraftBinding {
         key: string
       ): ComposerDraftReturnedMessage | undefined;
     }>;
+    /** Changes when another window returns the draft under the same key. */
+    bindingRevision?: symbol;
     promotedFrom?: string;
     onWrite?(document: unknown | null, persistedRevision?: string): void;
   }>;

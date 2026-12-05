@@ -803,8 +803,28 @@ mod tests {
             .unwrap()
             .revision;
         let turn = TurnId::new("legacy-turn").unwrap();
-        let claim = new_claim(session.clone(), turn.clone(), revision, vec![id]).unwrap();
-        let owner = original.store.claim(claim).await.unwrap();
+        let claim = new_claim(session.clone(), turn.clone(), revision, vec![id.clone()]).unwrap();
+        let ClaimOutcome::Acquired(owner) = original.store.claim(claim).await.unwrap() else {
+            panic!("expected legacy turn lease")
+        };
+        let journal = owner.lease.journal();
+        let state = journal.load().await.unwrap();
+        let authored = prompt_input_with_predecessor(&id, &stored.parts, None).unwrap();
+        journal
+            .commit(
+                JournalChange::new(
+                    change_id().unwrap(),
+                    state.binding().clone(),
+                    state.position(),
+                    state.controls().revision,
+                    vec![JournalAction::AppendHistory(
+                        authored.into_iter().map(HistoryRecord::Message).collect(),
+                    )],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
         assert!(
             original
                 .captured_turn_model(&session, &turn)
@@ -812,14 +832,17 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            original
-                .transcript_input_facts(session, &[turn])
-                .await
-                .unwrap()
-                .models
-                .is_empty()
+        let page = original
+            .transcript_page(session, None, |_| 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.input_facts
+                .authored_inputs
+                .get(&prompt_message_id(&id).unwrap()),
+            Some(&(turn, id)),
         );
+        assert!(page.input_facts.models.is_empty());
         drop(owner);
         original.shutdown().await.unwrap();
         selected.shutdown().await.unwrap();

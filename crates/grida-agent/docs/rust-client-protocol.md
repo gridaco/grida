@@ -139,6 +139,31 @@ retrying the query.
   wake subscribers even when another process is the writer. No transcript
   attachment or per-chat execution worker is required.
 
+### Read a saved transcript without a provider
+
+On the catalog's private stdio connection, negotiate
+`co.grida/catalog/transcript` version 1 and call
+`_co.grida/catalog/transcript` with `{cwd, sessionId, requestId, before?}`.
+Use the canonical workspace `cwd` from the launcher's registry and a session
+listed for that workspace. Archived conversations in scope remain readable.
+
+The host reads one bounded page from the existing store and revalidates the
+registry before publishing it. The same store can be open in an execution
+worker. Reading requires only retained history and leaves the reply read position
+and execution state alone. Older schemas return `catalog_migration_required`
+until the normal writer upgrades the store.
+
+The reply and replay notifications use the
+`co.grida/session/transcript-window` metadata described below. The catalog reply
+includes `archived` from the same committed SQLite snapshot as the page. Older
+hosts may omit this field. Pass the returned `older` cursor as `before` for the
+page preceding it. This operation provides
+the base transcript projection. Live updates, optional presentation
+capabilities, and attachment resource reads use the execution connection.
+The history `view` identifies a paging basis. On connection to live updates,
+use the existing transcript refresh to reconcile messages published since
+the read.
+
 ### Shared reply read state
 
 A public catalog row carries `_meta["co.grida/readState"]`, with `unread`,
@@ -439,6 +464,36 @@ Update supplies the complete update object through `--request-json`; receipt
 and acknowledgment supply `{operationId}` with optional matching `cwd` and
 `sessionId`. A live store must use its existing owner's protocol rather than
 opening a second writer. The command never reads model credentials.
+
+### Built-in extension system instructions
+
+An optional `agent.systemInstructions` path in a reviewed built-in extension
+manifest names an extension-relative file containing nonempty UTF-8 system
+instructions of at most 16 KiB. The build checks the path and embeds the text
+without interpreting its format. Extension skills are independent resources.
+
+The private stdio connection can negotiate
+`co.grida/session/extension-system-instructions: 1`. To bind one built-in
+extension at creation, send its ID in either of these places:
+
+- Standard `session/new` uses
+  `_meta: {"co.grida/session/extension-system-instructions": "<extension-id>"}`.
+- Private `_co.grida/session/selection/create` uses `extensionId` alongside
+  `selection`. An exact retry repeats the original binding. A changed binding
+  fails before it can modify the session.
+
+Omit the binding for ordinary chats. A client must negotiate support before
+including the ID. Only built-ins declaring system instructions can be selected.
+Loading a session uses the retained binding. Forks and side chats inherit it.
+The bound extension's skills can be discovered through the session and selected
+separately. The ID grants no permissions or tools.
+
+The host appends the extension text to its system-role instructions at input
+acceptance and uses that capture to start or resume the work. First-message
+project details can still use `messageContext`, which contributes supplemental
+text in the user role. Newly accepted inputs use the installed system
+instructions. If those instructions are unavailable, new input is refused and
+previously accepted work retains its capture.
 
 ### Available durable session operations
 
@@ -954,14 +1009,16 @@ operation. Model context assembly uses its own request limits.
 
 An attached client that negotiates `revision-target` can open an edit from an
 exact visible message ID in the current view. The reply binds the complete
-original text to that revision and history basis. It requires an ordinary
-retained text-only submission. Structured inputs and material inherited from
-another chat have no editable target through this operation.
+original text to that revision and history basis. Eligible input is retained
+authored text, optionally with passive `messageContext`. An inherited message
+can be edited within the session that accepted it.
 
 A fork leaves source ownership unchanged and starts with no active work. Load
 its returned ID with the same workspace to attach it. An earlier-message revision
 cuts strictly before the chosen editable user message and atomically accepts the
-replacement in the same session. It requires idle work and an empty queue.
+replacement in the same session. Send only the revised text in `prompt`. The
+host copies the original accepted `messageContext`, including its display parts,
+to the replacement. It requires idle work and an empty queue.
 Stop a running or input-required turn before revising. Existing admission
 pause still applies. Prior turns and input receipts remain
 retained. Portable seeds expose categorized omission counts and carry no source

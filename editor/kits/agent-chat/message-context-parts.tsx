@@ -12,13 +12,16 @@ import {
   readImageReferencePreviews,
 } from "@/lib/desktop/images-message-context";
 import { SkillMentions } from "@/lib/agent-chat/skill-mentions";
+import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import { SLIDES_TEMPLATE_PART } from "@/lib/desktop/slides-message-context";
 import {
   readWorkflowReferencePreviews,
   WORKFLOW_REFERENCE_PART,
 } from "@/lib/desktop/workflow-message-context";
+import { EditorSelectionIndicator } from "./editor-selection-indicator";
 
 type ContextChip =
+  | { group: "film"; title: string }
   | { group: "slides"; title: string }
   | { group: "skills"; title: string; source?: string }
   | { group: "images"; title: string; href: string; thumbnail: string }
@@ -31,6 +34,7 @@ type ContextChip =
     };
 
 const labels = {
+  film: "Film comment targets",
   slides: "Slides templates",
   skills: "Selected skills",
   images: "Image references",
@@ -39,7 +43,10 @@ const labels = {
 
 function readChips(part: unknown): ContextChip[] {
   if (!part || typeof part !== "object") return [];
-  const { kind, version, data } = part as Record<string, unknown>;
+  const record = part as Record<string, unknown>;
+  const filmLabel = FilmChatContext.commentLabel(record);
+  if (filmLabel) return [{ group: "film", title: filmLabel }];
+  const { kind, version, data } = record;
   if (
     kind === "skill" &&
     version === 1 &&
@@ -121,7 +128,9 @@ export function MessageContextParts({
     <ul aria-label={label} className={cn("flex flex-wrap gap-1.5", className)}>
       {chips.map((chip, index) => (
         <li key={index} className="max-w-full min-w-0">
-          {chip.group === "slides" || chip.group === "skills" ? (
+          {chip.group === "film" ? (
+            <EditorSelectionIndicator label={chip.title} />
+          ) : chip.group === "slides" || chip.group === "skills" ? (
             <span
               title={chip.group === "skills" ? chip.source : undefined}
               className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-background px-2 py-1 text-xs"

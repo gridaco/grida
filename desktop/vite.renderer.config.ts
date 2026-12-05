@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin, type UserConfig } from "vite";
 import { slideTemplateAssets } from "../public/slides-templates/build.mjs";
+import { filmEditorAliases } from "./film-extension.mjs";
 import {
   bundledLibraryOrigin,
   bundledLibraryOriginFile,
@@ -22,6 +23,7 @@ const source = (relative: string) =>
 const editor = createRequire(
   new URL("../editor/package.json", import.meta.url)
 );
+const desktop = createRequire(import.meta.url);
 
 function workbenchAssets(libraryOrigin: string | undefined): Plugin {
   return {
@@ -52,10 +54,16 @@ function workbenchAssets(libraryOrigin: string | undefined): Plugin {
         );
       }
 
+      for (const family of ["Inter", "Inconsolata", "Caveat"]) {
+        const license = desktop.resolve(
+          `@fontsource-variable/${family.toLowerCase()}/LICENSE`
+        );
+        emitAsset(`licenses/${family}-OFL.txt`, await readFile(license));
+      }
+
       const canvasPackage = editor.resolve("@grida/canvas-wasm/package.json");
       const pdf = createRequire(editor.resolve("react-pdf"));
       for (const [fileName, asset] of [
-        ["licenses/Inter-OFL.txt", source("../fixtures/fonts/Inter/OFL.txt")],
         [
           "assets/grida_canvas_wasm.wasm",
           join(dirname(canvasPackage), "dist", "grida_canvas_wasm.wasm"),
@@ -79,7 +87,8 @@ function workbenchAssets(libraryOrigin: string | undefined): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode }): Promise<UserConfig> => {
+  const filmAliases = await filmEditorAliases(mode);
   const env = loadEnv(mode, source("../editor"), "NEXT_PUBLIC_");
   const local = process.env.INSIDERS === "1" || mode === "development";
   const configuredLibraryOrigin = env.NEXT_PUBLIC_GRIDA_LIBRARY_ASSET_ORIGIN;
@@ -111,17 +120,25 @@ export default defineConfig(({ mode }) => {
     resolve: {
       preserveSymlinks: false,
       dedupe: ["react", "react-dom"],
-      alias: {
-        "@": source("../editor"),
-        "@app/ui/components": source("../packages/ui/src/components"),
-        "@app/ui/hooks": source("../packages/ui/src/hooks"),
-        "@app/ui/lib": source("../packages/ui/src/lib"),
-        "@app/ui/ai-elements": source("../packages/ui/src/ai-elements"),
-        "@app/ui/globals.css": ui.resolve("@app/ui/globals.css"),
-        "next/navigation": source("./renderer/framework/navigation.ts"),
-        "next/link": source("./renderer/framework/link.tsx"),
-        assert: source("./renderer/framework/assert.ts"),
-      },
+      alias: [
+        {
+          find: /^@grida\/react-icons$/,
+          replacement: source("../packages/grida-react-icons/index.ts"),
+        },
+        ...Object.entries({
+          ...filmAliases,
+          "@": source("../editor"),
+          "@app/ui/components": source("../packages/ui/src/components"),
+          "@app/ui/hooks": source("../packages/ui/src/hooks"),
+          "@app/ui/lib": source("../packages/ui/src/lib"),
+          "@app/ui/ai-elements": source("../packages/ui/src/ai-elements"),
+          "@app/ui/globals.css": ui.resolve("@app/ui/globals.css"),
+          "lucide-react": dirname(editor.resolve("lucide-react/package.json")),
+          "next/navigation": source("./renderer/framework/navigation.ts"),
+          "next/link": source("./renderer/framework/link.tsx"),
+          assert: source("./renderer/framework/assert.ts"),
+        }).map(([find, replacement]) => ({ find, replacement })),
+      ],
     },
     build: {
       manifest: true,
@@ -130,6 +147,15 @@ export default defineConfig(({ mode }) => {
       ),
       emptyOutDir: true,
       assetsInlineLimit: 0,
+      rolldownOptions: {
+        output: {
+          // The bundled renderer serves flat assets with alphanumeric starts.
+          chunkFileNames: ({ name }) =>
+            /^[a-z\d]/i.test(name)
+              ? "assets/[name]-[hash].js"
+              : "assets/chunk-[name]-[hash].js",
+        },
+      },
     },
   };
 });

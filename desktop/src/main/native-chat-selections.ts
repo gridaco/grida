@@ -12,6 +12,7 @@ const MAX_ACKNOWLEDGMENTS = 256;
 const fileQueues = new Map<string, Promise<void>>();
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const PROFILE = /^[a-f0-9]{64}$/;
+const BUILTIN_EXTENSION_ID = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MODEL = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "ultra"]);
 
@@ -81,12 +82,18 @@ export namespace NativeChatSelections {
 }
 
 type Selection = NativeChatSelections.Selection;
+type Promotion = {
+  sessionId: string;
+  requestId: string;
+  firstInputId: string;
+  extensionId?: string;
+};
 type Draft = {
   workspaceId: string;
   revision: number;
   selection: Selection;
   operationId?: string;
-  promotion?: { sessionId: string; requestId: string; firstInputId: string };
+  promotion?: Promotion;
   welcome?: true;
 };
 type Intent = {
@@ -427,15 +434,15 @@ export class NativeChatSelections {
     workspaceId: string,
     draftId: string,
     check: () => void = () => {},
-    initialApproval?: "automatic" | "manual"
-  ): Promise<{
-    sessionId: string;
-    requestId: string;
-    firstInputId: string;
-    selection: Selection;
-    initialPermissionMode?: "approve_for_me" | "restricted";
-    verifyManualApproval?: true;
-  }> {
+    initialApproval?: "automatic" | "manual",
+    extensionId?: string
+  ): Promise<
+    Promotion & {
+      selection: Selection;
+      initialPermissionMode?: "approve_for_me" | "restricted";
+      verifyManualApproval?: true;
+    }
+  > {
     return this.exclusive(async () => {
       check();
       workspace(workspaceId);
@@ -443,6 +450,15 @@ export class NativeChatSelections {
       const draft = this.state.drafts[draftId];
       if (!draft || draft.workspaceId !== workspaceId || draft.welcome)
         throw invalid();
+      if (extensionId !== undefined && !BUILTIN_EXTENSION_ID.test(extensionId))
+        throw invalid();
+      // Resume ordinary promotions with their original binding, including
+      // promotions saved before built-in instructions were supported.
+      if (
+        draft.promotion?.extensionId !== undefined &&
+        draft.promotion.extensionId !== extensionId
+      )
+        throw new Error("native_chat_extension_scope_changed");
       if (!draft.promotion) {
         await this.recoverPending();
         this.requireReceiptCapacity();
@@ -455,10 +471,10 @@ export class NativeChatSelections {
           current.model !== draft.selection.model
         )
           throw new Error("native_chat_selection_unavailable");
-        const promotion = chatCreation(
-          draftId,
-          initialApproval === "automatic"
-        );
+        const promotion: Promotion = {
+          ...chatCreation(draftId, initialApproval === "automatic"),
+          ...(extensionId !== undefined && { extensionId }),
+        };
         check();
         await this.save({
           ...this.state,
@@ -920,10 +936,20 @@ function parseState(value: unknown): State {
     if (draft.operationId !== undefined) identity(draft.operationId);
     if (draft.promotion !== undefined) {
       const promotion = record(draft.promotion);
-      keys(promotion, ["sessionId", "requestId", "firstInputId"]);
+      keys(
+        promotion,
+        ["sessionId", "requestId", "firstInputId"],
+        ["extensionId"]
+      );
       sessionIdentity(promotion.sessionId);
       identity(promotion.requestId);
       identity(promotion.firstInputId);
+      if (
+        promotion.extensionId !== undefined &&
+        (typeof promotion.extensionId !== "string" ||
+          !BUILTIN_EXTENSION_ID.test(promotion.extensionId))
+      )
+        throw invalid();
     }
   }
   for (const id of completed) {

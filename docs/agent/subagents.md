@@ -62,11 +62,11 @@ without acquiring an additional general-worker allowance.
 
 ## Open subagent activity
 
-In a supported Grida Desktop build on macOS or Linux, click the subagent
-indicator in the parent transcript or a named start/finish event. In a
-workspace, this opens **Subagents** in the main content tabs, beside your
-documents. Requesting it again brings the same tab forward. A standalone file
-window shows it within the chat instead.
+In a supported Grida Desktop build on macOS or Linux, click a named start or
+finish event in the parent transcript. The workspace workbench opens
+**Subagents** in the main content tabs beside your documents. Requesting it
+again brings the same tab forward. Film, popped-out Chat, and standalone file
+windows show the viewer inside Chat.
 
 The view belongs to the selected parent chat. **Active** includes ready,
 queued, running, paused and uncertain work; **Done** keeps completed, failed
@@ -77,8 +77,9 @@ creation, assignment, steering and other execution controls belong to the main
 agent. Give further instructions in the parent chat.
 
 Select a child to read its conversation and activity. **Back** returns to the
-list in the same tab. The parent chat and composer remain visible and usable,
-with the unsent draft intact. The child's name
+list. In the workbench, the parent chat and composer remain visible while you
+read. When the viewer opens inside Chat, close it to return to the parent transcript.
+Your unsent draft stays intact. The child's name
 and visual identity match its links in the parent's activity. Start and finish
 events belong to the parent turn that sponsored the assignment. On compatible
 native builds, they appear between the parent's commentary and tool activity

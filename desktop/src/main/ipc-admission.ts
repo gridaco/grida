@@ -1,5 +1,9 @@
 // GRIDA-SEC-004 / GRIDA-SEC-005 — native role-scoped IPC capability policy.
-import { IPC_CHANNELS, type IpcChannel } from "../bridge/contract";
+import {
+  IPC_CHANNELS,
+  isDesktopHomePath,
+  type IpcChannel,
+} from "../bridge/contract";
 
 export type DesktopIpcRole = "sign-in" | "onboarding" | "main";
 
@@ -105,6 +109,11 @@ export namespace ipc_admission {
         if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
           return pathname === "/desktop/welcome";
         if (
+          channel === IPC_CHANNELS.PROJECTS ||
+          channel === IPC_CHANNELS.VIDEO_PROJECTS
+        )
+          return isDesktopHomePath(pathname);
+        if (
           channel === IPC_CHANNELS.VOICE_TRANSCRIBE ||
           channel === IPC_CHANNELS.VOICE_CANCEL
         )
@@ -120,6 +129,8 @@ export namespace ipc_admission {
           return (
             pathname === "/desktop/welcome" || pathname === "/desktop/workspace"
           );
+        if (channel === IPC_CHANNELS.WORKSPACE_CURRENT)
+          return pathname === "/desktop/workspace";
         if (channel === IPC_CHANNELS.WORKSPACE_SEARCH_PATHS)
           return (
             pathname === "/desktop/welcome" ||
@@ -128,7 +139,9 @@ export namespace ipc_admission {
           );
         if (
           channel === IPC_CHANNELS.NATIVE_CHAT_TURN_CAPABILITIES ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE ||
           channel === IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS ||
           channel === IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE ||
           channel === IPC_CHANNELS.NATIVE_CHAT_RETURN_TO_MAIN_WINDOW
         )

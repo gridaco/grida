@@ -33,7 +33,6 @@ vi.mock("./editor-pane", () => ({
       <div>Workspace document</div>
     </div>
   ),
-  WorkspaceExplorerToggleButton: () => <div>File tree controls</div>,
 }));
 
 vi.mock("./agent-pane", () => ({
@@ -76,7 +75,7 @@ it("lets the composer claim Bold before the workspace toggles the file tree", as
       "[data-composer-editor]"
     )!;
     const bold = /Mac/.test(navigator.platform) ? "Meta" : "Control";
-    const tree = page.getByText("File tree controls", { exact: true });
+    const tree = page.getByRole("button", { name: "Hide file tree pane" });
     await expect.element(tree).not.toBeInTheDocument();
 
     await act(async () => {

@@ -1,61 +1,22 @@
 import { lazy, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-images";
-import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
-import { NATIVE_CHAT_WINDOW_PARAM } from "../src/bridge/native-chat-window";
-
-const imageSources = DesktopImagePolicy.sources([
-  process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
-  "https://library.grida.co",
-  ...(process.env.NEXT_PUBLIC_GRIDA_LIBRARY_STORAGE_PROVIDER === "tigris"
-    ? [process.env.NEXT_PUBLIC_GRIDA_LIBRARY_ASSET_ORIGIN ?? ""]
-    : []),
-]);
-
-const WorkspacePage = lazy(() =>
-  import("@/scaffolds/desktop/workbench/workspace-page").then((module) => ({
-    default: module.WorkspacePage,
-  }))
-);
-const NativeChatWindow = lazy(() => import("./native-chat-window"));
-
-function WorkspaceRoute() {
-  const params = useSearchParams();
-  if (params.get(NATIVE_CHAT_WINDOW_PARAM) === "1") {
-    const session = params.get("session");
-    const profile = session
-      ? new URLSearchParams(location.hash.slice(1)).get("chat-profile")
-      : null;
-    return (
-      <WorkspacePage
-        workspaceId={params.get("id")}
-        renderWorkspace={(workspace) => (
-          <NativeChatWindow
-            workspace={workspace}
-            initialSession={session}
-            initialProfileId={profile ?? undefined}
-          />
-        )}
-      />
-    );
-  }
-  return (
-    <WorkspacePage
-      workspaceId={params.get("id")}
-      initialActiveRelPath={params.get("path") ?? undefined}
-    />
-  );
-}
+import {
+  VIDEO_PROJECT_PARAM,
+  VIDEO_PROJECTS_PATH,
+  type VideoHostBridge,
+  type VideoProjectsBridge,
+} from "../src/bridge/video-comment";
+import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
+import { VideoProjects } from "./video-projects";
+import { DesktopReplyImages } from "./reply-images";
 
 const Home = lazy(() => import("@/scaffolds/desktop/home/home-page"));
+const VideoWorkspace = lazy(() => import("./video-workspace"));
 
 const pages = {
-  "/desktop": Home,
-  "/desktop/welcome": Home,
   "/desktop/onboarding": lazy(
     () => import("@/scaffolds/desktop/onboarding/onboarding-page")
   ),
-  "/desktop/workspace": WorkspaceRoute,
   "/desktop/file": lazy(() => import("@/scaffolds/desktop/file/file-page")),
   "/desktop/settings": lazy(
     () => import("@/scaffolds/desktop/settings/settings-page")
@@ -65,23 +26,63 @@ const pages = {
 
 export default function BundledWorkbench({
   route,
+  videoHost,
+  videoProjects,
 }: {
-  route: keyof typeof pages;
+  route:
+    | keyof typeof pages
+    | "/desktop"
+    | "/desktop/welcome"
+    | "/desktop/workspace";
+  videoHost?: VideoHostBridge;
+  videoProjects?: VideoProjectsBridge;
 }) {
-  const Page = pages[route];
+  const isHome = route === "/desktop" || route === "/desktop/welcome";
+  const isVideo = route === "/desktop/workspace";
+  const Page = isHome || isVideo ? null : pages[route];
+  const params = useSearchParams();
   return (
-    <ReplyImageSourceProvider sources={imageSources}>
+    <DesktopReplyImages>
       <Suspense
         fallback={
-          <div className="flex h-svh items-center justify-center text-xs text-muted-foreground">
-            Loading…
-          </div>
+          isVideo ? (
+            <VideoWorkspaceLoading showChat={videoHost?.chatAvailable} />
+          ) : (
+            <div className="flex h-svh items-center justify-center text-xs text-muted-foreground">
+              Loading…
+            </div>
+          )
         }
       >
         <div className="h-svh overflow-hidden bg-background">
-          <Page />
+          {isVideo ? (
+            videoHost ? (
+              <VideoWorkspace
+                key={params.get(VIDEO_PROJECT_PARAM)}
+                bridge={videoHost}
+              />
+            ) : (
+              <main className="px-6 pt-16 text-sm">
+                <p role="alert">This video project couldn’t be opened.</p>
+                <a
+                  href={VIDEO_PROJECTS_PATH}
+                  className="mt-2 inline-block underline"
+                >
+                  Back to Videos
+                </a>
+              </main>
+            )
+          ) : Page ? (
+            <Page />
+          ) : (
+            <Home
+              videoPage={
+                videoProjects && <VideoProjects bridge={videoProjects} />
+              }
+            />
+          )}
         </div>
       </Suspense>
-    </ReplyImageSourceProvider>
+    </DesktopReplyImages>
   );
 }

@@ -42,6 +42,105 @@ fn conversation_store(filename: &std::path::Path) -> SqliteStore {
 }
 
 #[tokio::test]
+async fn catalog_replay_reads_the_same_scoped_page_and_submissions_as_the_writer() {
+    use agent_kit_core::MessageId;
+    use agent_kit_core::history::HistoryRecord;
+    use agent_kit_core::messages::{Content, Message, Provenance, ProvenanceKind, Role};
+    use agent_kit_core::turn::TurnState;
+    use agent_kit_store_sqlite::catalog_reader::CatalogReader;
+    use agent_kit_store_sqlite::history::ReplayTurnSource;
+
+    let directory = private_directory();
+    let filename = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let store = conversation_store(&filename);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let private = create("hidden", "private");
+    let hidden = private.id.clone();
+    store.create(private).await.unwrap();
+    let input = submission("input", "message");
+    store.submit(session.clone(), input.clone()).await.unwrap();
+    let claimed = support::claim(&store, "claim", vec![input.id.clone()]).await;
+    support::commit(
+        &claimed,
+        "publish",
+        vec![JournalAction::AppendHistory(vec![HistoryRecord::Message(
+            Message {
+                id: MessageId::new("reply").unwrap(),
+                role: Role::Assistant,
+                phase: None,
+                content: vec![Content::Text("visible".into())],
+                provenance: Provenance {
+                    source: "fixture".into(),
+                    kind: ProvenanceKind::Generated,
+                    fingerprint: None,
+                },
+            },
+        )])],
+    )
+    .await;
+
+    let project = |state: &TurnState| state.history().records().to_vec();
+    let measure = |_: &HistoryRecord| 1;
+    let enrich = |inputs: &mut Vec<_>, turn: &TurnState, source: ReplayTurnSource<'_>| {
+        assert_eq!(turn.binding().turn, support::turn());
+        inputs.extend(source.submissions()?);
+        assert!(source.transferred_input_ids()?.is_empty());
+        Ok(())
+    };
+    let mut reader = CatalogReader::open(&filename, false).unwrap().unwrap();
+    let revision = store.inspect(session.clone()).await.unwrap().revision;
+    let (expected, submitted) = store
+        .history_replay_window_with(
+            session.clone(),
+            None,
+            project,
+            measure,
+            |_| Ok(0),
+            Vec::new(),
+            enrich,
+        )
+        .await
+        .unwrap();
+    let read = |reader: &mut CatalogReader, group, session| {
+        reader.history_replay_window_with(
+            group,
+            session,
+            None,
+            project,
+            measure,
+            |_| Ok(0),
+            Vec::new(),
+            enrich,
+        )
+    };
+    let (observed, retained, bucket) = read(&mut reader, "a", session.clone()).unwrap();
+    assert_eq!(bucket, 0);
+    assert_eq!(observed.records, expected.records);
+    assert_eq!(observed.turns, expected.turns);
+    assert_eq!(observed.older, expected.older);
+    assert_eq!(retained, submitted);
+    assert_eq!(retained, [input]);
+    assert_eq!(
+        store.inspect(session.clone()).await.unwrap().revision,
+        revision
+    );
+    for (group, refused) in [("b", session.clone()), ("a", hidden)] {
+        let denied = read(&mut reader, group, refused).err().unwrap();
+        assert_eq!(denied.code, "session_catalog_scope_mismatch");
+    }
+    drop(claimed);
+    drop(store);
+    let (closed, _, bucket) = read(&mut reader, "a", session).unwrap();
+    assert_eq!(bucket, 0);
+    assert_eq!(closed.records, expected.records);
+}
+
+#[tokio::test]
 async fn catalog_wakes_on_public_activity_and_skips_private_turns_and_checkpoints() {
     use agent_kit_core::turn::{ResponseContract, WaitRecord};
     use agent_kit_core::{SchemaId, WaitId};

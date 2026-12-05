@@ -7,6 +7,13 @@ description: Plan, prepare, or verify releases of the Grida CLI and Grida Deskto
 
 Keep the npm `grida` CLI and Grida Desktop on the same version by default. An urgent release for one product may advance its patch version independently. Keep the same major and minor versions. When the two next ship together, use a common version higher than both published versions. Check the published npm version and Desktop GitHub tag when choosing a version. FX has its own version. Use [externals](../externals/SKILL.md) for shared dependency pins.
 
+When a Desktop release introduces Film or changes its runtime, start with the
+published N4 SDK, runtime selector, and platform artifacts from
+`gridaco/nothing`.
+Use [externals](../externals/SKILL.md#tracked-externals) to update the pins and
+follow the [Film package checks](../../../docs/contributing/desktop-release.md#verify-film-packaging)
+before publishing the Desktop draft.
+
 For Models seed or discovery bridge changes, follow the catalogue check in the
 [Desktop release runbook](../../../docs/contributing/desktop-release.md#verify-compatibility).
 Compatible Models V2 data updates reach installed Desktop in the background.

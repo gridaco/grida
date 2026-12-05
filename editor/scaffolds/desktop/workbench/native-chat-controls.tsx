@@ -295,6 +295,7 @@ export function NativeChatHeader({
   disabled = false,
   onChatSelected,
   onOpenWindow,
+  onOpenDraftWindow,
 }: {
   controller: NativeChatController;
   state: NativeChatView;
@@ -302,6 +303,7 @@ export function NativeChatHeader({
   disabled?: boolean;
   onChatSelected?: () => void;
   onOpenWindow?: (attachmentId: string) => Promise<void>;
+  onOpenDraftWindow?: () => Promise<void>;
 }) {
   const [presentation, setPresentation] = useState<
     "closed" | "preview" | "open" | "swipe"
@@ -334,6 +336,15 @@ export function NativeChatHeader({
     !state.loading &&
     state.selected !== null &&
     !!controller.presentedAttachmentId;
+  const canOpenDraftWindow =
+    !!onOpenDraftWindow &&
+    !disabled &&
+    !state.loading &&
+    state.selected === null &&
+    !!controller.windowDraftId;
+  const showOptions =
+    state.selected !== null &&
+    (entry || state.catalogEntryError || canOpenWindow);
   useEffect(() => {
     if (disabled) return;
     const visible = () => pickerOpen.current && !document.hidden;
@@ -371,9 +382,13 @@ export function NativeChatHeader({
       const surface = header?.closest<HTMLDivElement>(
         "[data-chat-list-swipe-surface]"
       );
-      if (!surface || disabled) return;
+      const spacer = surface?.querySelector<HTMLElement>(
+        `:scope > .${layout.chatListSwipeSpacer}`
+      );
+      if (!surface || !spacer || disabled) return;
       return bindChatListOpening(
         surface,
+        spacer,
         () => !pickerOpen.current && !header?.closest("[inert]"),
         () => {
           pickerPreview.current = true;
@@ -420,23 +435,33 @@ export function NativeChatHeader({
   async function openChatWindow() {
     const { scope, selected, loading } = controller.read();
     const attachmentId = controller.presentedAttachmentId;
+    const open =
+      selected && attachmentId && onOpenWindow
+        ? () => onOpenWindow(attachmentId)
+        : canOpenDraftWindow
+          ? onOpenDraftWindow
+          : undefined;
     if (
-      !onOpenWindow ||
+      !open ||
       disabled ||
       openingWindow ||
       loading ||
       scope !== state.scope ||
-      selected !== state.selected ||
-      !selected ||
-      !attachmentId
+      selected !== state.selected
     )
       return;
     setOpeningWindow(true);
     try {
-      await onOpenWindow(attachmentId);
+      await open();
       setOptionsMenu((menu) => (menu === currentOptions ? null : menu));
-    } catch {
-      toast.error("Couldn't pop out this chat.");
+    } catch (error) {
+      if (
+        !selected &&
+        error instanceof Error &&
+        !error.message.startsWith("native_chat_")
+      )
+        toast.error(error.message);
+      else toast.error("Couldn't pop out this chat.");
     } finally {
       setOpeningWindow(false);
     }
@@ -800,7 +825,7 @@ export function NativeChatHeader({
         </span>
       )}
       <ChatActivityIndicators {...chatActivity(state)} running={false} />
-      {canOpenWindow && (
+      {(canOpenWindow || canOpenDraftWindow) && (
         <Button
           type="button"
           variant="ghost"
@@ -814,7 +839,7 @@ export function NativeChatHeader({
           <ExternalLinkIcon aria-hidden className="size-3.5" />
         </Button>
       )}
-      {(entry || state.catalogEntryError || canOpenWindow) && (
+      {showOptions && (
         <DropdownMenu
           open={currentOptions !== null}
           onOpenChange={(open) =>

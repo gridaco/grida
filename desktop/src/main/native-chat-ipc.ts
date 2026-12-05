@@ -28,6 +28,7 @@ import type {
   NativeChatCompactionAdmission,
   NativeChatControlReceipt,
   NativeChatEffort,
+  NativeChatDraftCheckpoint,
   NativeChatGoalObservation,
   NativeChatGoalReceipt,
   NativeChatImageArtifact,
@@ -67,6 +68,7 @@ import { IPC_CHANNELS } from "../bridge/contract";
 import { DesktopGatewayGrantUnavailable } from "./account-session";
 import { ipc_sender } from "./ipc-sender";
 import { KeyedSerialQueue } from "./keyed-serial-queue";
+import { ChatStartupTiming } from "./chat-startup-timing";
 import type {
   NativeAgentChat,
   NativeChatSession,
@@ -116,10 +118,13 @@ const WELCOME_PERMISSION_UNVERIFIED = new Set([
   "control_worker_interrupted",
 ]);
 
-export type NativeChatWindowTarget = Readonly<{
-  session: NativeChatSession;
-  profileId?: string;
-}>;
+export type NativeChatWindowTarget =
+  | Readonly<{ session: NativeChatSession; profileId?: string }>
+  | Readonly<{
+      draftId: string;
+      checkpoint: NativeChatDraftCheckpoint;
+      profileId?: string;
+    }>;
 
 export type NativeWelcomeWorkspace = Readonly<{
   workspaceId: string;
@@ -514,7 +519,11 @@ export class NativeChatIpc {
     },
     private readonly skillCatalog?: (
       workspaceId?: string
-    ) => Promise<readonly NativeChatSkill[]>
+    ) => Promise<readonly NativeChatSkill[]>,
+    private readonly resolveChatExtension?: (
+      event: IpcMainInvokeEvent,
+      workspaceId: string
+    ) => string | undefined
   ) {}
 
   async documentRequest<T>(
@@ -795,10 +804,12 @@ export class NativeChatIpc {
   ): Promise<NativeChatStartupResult> {
     if (ipc_sender.pathname(event.senderFrame?.url) !== "/desktop/workspace")
       throw new Error("native_chat_scope_changed");
-    return this.readiness(
-      event,
-      true,
-      preferred === undefined ? undefined : chatProfileSelection(preferred)
+    return ChatStartupTiming.measure("workspace-readiness", () =>
+      this.readiness(
+        event,
+        true,
+        preferred === undefined ? undefined : chatProfileSelection(preferred)
+      )
     );
   }
 
@@ -1565,7 +1576,26 @@ export class NativeChatIpc {
   }
 
   create(event: IpcMainInvokeEvent): Promise<NativeChatAttachment> {
-    return this.attach(event, (chat) => chat.create());
+    return this.attach(event, async (chat, checkOwner) => {
+      const workspaceId = this.workspaceId(event.sender, event.senderFrame);
+      if (!workspaceId) throw new Error("native_chat_scope_changed");
+      const extension = this.chatExtensionScope(event, workspaceId);
+      const session = await chat.create(extension.id);
+      checkOwner();
+      extension.check();
+      return session;
+    });
+  }
+
+  private chatExtensionScope(event: IpcMainInvokeEvent, workspaceId: string) {
+    const id = this.resolveChatExtension?.(event, workspaceId);
+    return {
+      id,
+      check: () => {
+        if (this.resolveChatExtension?.(event, workspaceId) !== id)
+          throw new Error("native_chat_extension_scope_changed");
+      },
+    };
   }
 
   acceptsPermissionMode(event: IpcMainInvokeEvent): boolean {
@@ -1778,11 +1808,13 @@ export class NativeChatIpc {
   async selection(event: IpcMainInvokeEvent, value: unknown) {
     const { workspaceId, check } = this.selectionScope(event);
     const target = selectionTarget(value);
-    const result = await this.selections!.read(
-      workspaceId,
-      "sessionId" in target ? target.sessionId : null,
-      "draftId" in target ? target.draftId : undefined,
-      check
+    const result = await ChatStartupTiming.measure("saved-selection", () =>
+      this.selections!.read(
+        workspaceId,
+        "sessionId" in target ? target.sessionId : null,
+        "draftId" in target ? target.draftId : undefined,
+        check
+      )
     );
     check();
     this.presentedSelections.set(event.sender, {
@@ -1862,12 +1894,17 @@ export class NativeChatIpc {
     draftId: unknown,
     manualApproval?: unknown
   ) {
-    const { workspaceId, check } = this.selectionScope(event);
+    const { workspaceId, check: checkScope } = this.selectionScope(event);
     if (
       !token(draftId) ||
       (manualApproval !== undefined && manualApproval !== true)
     )
       throw new Error("native_chat_selection_invalid");
+    const extension = this.chatExtensionScope(event, workspaceId);
+    const check = () => {
+      checkScope();
+      extension.check();
+    };
     const project =
       ipc_sender.pathname(event.senderFrame?.url) === "/desktop/workspace" &&
       !this.nestedDeckFrame(event.sender, event.senderFrame) &&
@@ -1876,7 +1913,8 @@ export class NativeChatIpc {
       workspaceId,
       draftId,
       check,
-      project ? (manualApproval ? "manual" : "automatic") : undefined
+      project ? (manualApproval ? "manual" : "automatic") : undefined,
+      extension.id
     );
     check();
     const active = this.scope(event.sender, event.senderFrame);
@@ -1893,21 +1931,26 @@ export class NativeChatIpc {
     const attached = await this.attach(event, async (chat, checkOwner) => {
       if (!chat.createSelected)
         throw new Error("native_chat_selection_unsupported");
+      const checkCurrent = () => {
+        checkOwner();
+        check();
+      };
+      checkCurrent();
       const session = await chat.createSelected(creation);
-      checkOwner();
+      checkCurrent();
       if (project && creation.initialPermissionMode)
         await this.applyInitialPermissionMode(
           chat,
           session,
           creation.requestId,
           creation.initialPermissionMode,
-          checkOwner
+          checkCurrent
         );
       if (project && creation.verifyManualApproval) {
         const state = chat.acceptsPermissionMode
           ? await chat.permissionMode?.(session)
           : undefined;
-        checkOwner();
+        checkCurrent();
         if (state?.sessionId !== session.id || state.mode !== "restricted")
           throw new Error("native_chat_permission_mode_initial_choice_changed");
       }
@@ -2102,7 +2145,9 @@ export class NativeChatIpc {
     event: IpcMainInvokeEvent,
     sessionId: string
   ): Promise<NativeChatAttachment> {
-    return this.attach(event, (chat) => chat.load(sessionId));
+    return ChatStartupTiming.measure("session-attach", () =>
+      this.attach(event, (chat) => chat.load(sessionId))
+    );
   }
 
   async openWindow(
@@ -2117,13 +2162,53 @@ export class NativeChatIpc {
     ...args: unknown[]
   ): Promise<void> {
     const [id] = args;
-    if (args.length !== 1 || !token(id))
+    if (args.length !== 1)
       throw new Error("native_chat_window_request_invalid");
     if (
       !open ||
       ipc_sender.pathname(event.senderFrame?.url) !== "/desktop/workspace"
     )
       throw new Error("native_chat_window_unavailable");
+    const draft = record(id);
+    const checkpoint = record(draft?.checkpoint);
+    if (
+      draft &&
+      token(draft.draftId) &&
+      checkpoint &&
+      (checkpoint.document === null || token(checkpoint.document)) &&
+      (checkpoint.attachment === null || token(checkpoint.attachment))
+    ) {
+      const { workspaceId, check } = this.selectionScope(event);
+      const draftId = draft.draftId;
+      const profileId = this.selectedSettings(event)?.selection?.profileId;
+      const current = () => {
+        try {
+          check();
+          const target = this.selectedSettings(event)?.target;
+          return !!target && "draftId" in target && target.draftId === draftId;
+        } catch {
+          return false;
+        }
+      };
+      if (
+        !current() ||
+        !(await open(
+          workspaceId,
+          {
+            draftId,
+            ...(profileId && { profileId }),
+            checkpoint: {
+              document: checkpoint.document,
+              attachment: checkpoint.attachment,
+            },
+          },
+          current
+        ))
+      )
+        throw new Error("native_chat_window_unavailable");
+      return;
+    }
+    if (!token(id)) throw new Error("native_chat_window_request_invalid");
     const { owner, attachment } = this.requireAttachment(event, id);
     if (attachment.sideOf) throw new Error("native_chat_window_unavailable");
 
@@ -3651,7 +3736,9 @@ export class NativeChatIpc {
     attachmentId: string
   ): Promise<NativeChatObservation> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const snapshot = await owner.active.chat.observe(attachment.session);
+    const snapshot = await ChatStartupTiming.measure("session-snapshot", () =>
+      owner.active.chat.observe(attachment.session)
+    );
     this.revalidate(owner, attachment);
     if (
       !attachment.latestObservation ||
@@ -3924,9 +4011,8 @@ export class NativeChatIpc {
     before?: unknown
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const page = await owner.active.chat.transcriptPage(
-      attachment.session,
-      before
+    const page = await ChatStartupTiming.measure("session-transcript", () =>
+      owner.active.chat.transcriptPage(attachment.session, before)
     );
     this.revalidate(owner, attachment);
     return page;

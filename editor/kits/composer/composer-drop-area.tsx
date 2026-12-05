@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
   type HTMLAttributes,
+  type ReactNode,
 } from "react";
 import { cn } from "@app/ui/lib/utils";
 import { ComposerDropZone } from "./composer-drop-zone";
@@ -23,31 +24,42 @@ export function ComposerDropArea({
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLDivElement> & {
-  /** Receives the same envelope the composer editor forwards for a drop. */
-  onTransfer: (event: ComposerTransfer.Event) => void;
+}: Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
+  /** Receives dropped resources. Omit when this surface does not accept drops. */
+  onTransfer?: (event: ComposerTransfer.Event) => void;
   label?: string;
+  /** A render function can place the overlay inside a positioned descendant. */
+  children?: ReactNode | ((overlay: ReactNode) => ReactNode);
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const onTransferRef = useRef(onTransfer);
   onTransferRef.current = onTransfer;
+  const acceptsDrops = onTransfer !== undefined;
   const [zone] = useState(
-    () => new ComposerDropZone((event) => onTransferRef.current(event))
+    () => new ComposerDropZone((event) => onTransferRef.current?.(event))
   );
   useEffect(() => {
     const element = surface.current;
-    if (!element) return;
+    if (!acceptsDrops || !element) return;
     return zone.connect(element, window);
-  }, [zone]);
+  }, [acceptsDrops, zone]);
   const active = useSyncExternalStore(
     zone.subscribe,
     zone.getSnapshot,
     zone.getSnapshot
   );
+  const overlay =
+    acceptsDrops && active ? <ComposerDropOverlay label={label} /> : null;
   return (
     <div ref={surface} className={cn("relative", className)} {...props}>
-      {children}
-      {active && <ComposerDropOverlay label={label} />}
+      {typeof children === "function" ? (
+        children(overlay)
+      ) : (
+        <>
+          {children}
+          {overlay}
+        </>
+      )}
     </div>
   );
 }

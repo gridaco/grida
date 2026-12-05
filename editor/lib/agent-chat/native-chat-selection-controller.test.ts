@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   DesktopNativeChat,
   DesktopPersonalizationSettings,
+  NativeChatDraftCheckpoint,
   NativeChatPermissionMode,
   NativeChatSelectionState,
   NativeChatSelectionTarget,
@@ -49,7 +50,13 @@ function fixture() {
     return value;
   };
   const values = new Map<string, string>();
-  const memory = {
+  const memory: Storage = {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    clear: () => values.clear(),
+    removeItem: (key) => void values.delete(key),
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value);
@@ -201,7 +208,581 @@ function enableAutomaticSearch(controller: NativeChatController) {
   });
 }
 
+async function draftWindowFixture() {
+  const { bridge, memory } = fixture();
+  const rows = new Map<string, ComposerDraftBlob>();
+  const blobs = {
+    get: async (key: string) => rows.get(key) ?? null,
+    put: async (key: string, value: ComposerDraftBlob) => {
+      rows.set(key, value);
+    },
+    delete: async (key: string) => {
+      rows.delete(key);
+    },
+  };
+  function openOrigin() {
+    const origin = new NativeChatController(
+      bridge,
+      memory,
+      "grida.nativeChat.workspace"
+    );
+    const originDrafts = new ComposerDrafts(memory, blobs);
+    origin.keepDrafts(originDrafts, "workspace");
+    origin.connect(null);
+    return { origin, originDrafts };
+  }
+  const { origin, originDrafts } = openOrigin();
+  await vi.waitFor(() => expect(origin.windowDraftId).toBeDefined());
+  const id = origin.windowDraftId!;
+  const key = origin.draftKey()!;
+  function makePopup(reload: boolean) {
+    const popup = new NativeChatController(bridge, memory, "popup");
+    const popupDrafts = new ComposerDrafts(memory, blobs);
+    popup.keepDrafts(popupDrafts, "workspace/chat-window", {
+      sessionId: null,
+      windowDraft: {
+        id,
+        applied: reload,
+        workspace: "workspace",
+      },
+    });
+    return { popup, popupDrafts };
+  }
+  async function openPopup(
+    reload = false,
+    checkpoint?: NativeChatDraftCheckpoint
+  ) {
+    const opening = reload
+      ? undefined
+      : (checkpoint ??
+        (await origin.checkpointWindowDraft(() => originDrafts.read(key))));
+    const result = makePopup(reload);
+    const { popup } = result;
+    if (!opening) {
+      popup.connect(null);
+      await ready(popup);
+      return result;
+    }
+    const report = vi.fn<(restored: boolean) => void>();
+    const stop = popup.watchWindowDraft({ id, checkpoint: opening }, report);
+    popup.connect(null);
+    try {
+      await vi.waitFor(() =>
+        expect(report).toHaveBeenCalledExactlyOnceWith(true)
+      );
+    } finally {
+      stop();
+    }
+    return result;
+  }
+  return {
+    bridge,
+    memory,
+    origin,
+    originDrafts,
+    id,
+    key,
+    openOrigin,
+    makePopup,
+    openPopup,
+  };
+}
+
+const draftDocument = (text: string) => ({
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+});
+
+function failDraftMoveAfterCopyingText(drafts: ComposerDrafts, key: string) {
+  const document = draftDocument("Keep these edits across the popup reload");
+  drafts.write(key, document);
+  drafts.writeModes(key, { plan: true });
+  const writeModes = drafts.writeModes.bind(drafts);
+  vi.spyOn(drafts, "writeModes").mockImplementation(
+    (target, modes, options) => {
+      if (target === "workspace:created")
+        throw new Error("Can't move the mode yet");
+      return writeModes(target, modes, options);
+    }
+  );
+  return document;
+}
+
 describe("durable chat selection controller", () => {
+  it("shows attached history while model and workbench restore keep sending disabled", async () => {
+    const { bridge, states } = fixture();
+    const model = Promise.withResolvers<NativeChatSelectionState>();
+    const workbench = Promise.withResolvers<void>();
+    bridge.selection = vi.fn<NonNullable<DesktopNativeChat["selection"]>>(
+      () => model.promise
+    );
+    bridge.publishEditorSurfaces = vi.fn<
+      NonNullable<DesktopNativeChat["publishEditorSurfaces"]>
+    >(async () => {});
+    bridge.submitImage = vi.fn<NonNullable<DesktopNativeChat["submitImage"]>>();
+    bridge.acceptsPng = vi.fn<NonNullable<DesktopNativeChat["acceptsPng"]>>(
+      async () => true
+    );
+    const saved = {
+      messageId: "message-a",
+      role: "assistant",
+      text: "Saved",
+    } as const;
+    bridge.transcript = async () => [saved];
+    const controller = new NativeChatController(bridge, undefined, undefined, {
+      activateWorkbench: () => workbench.promise,
+      readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+      subscribeToEditorSurfaces: () => () => {},
+    });
+    const opening = controller.select("chat-a");
+    try {
+      await vi.waitFor(() =>
+        expect(controller.read().messages).toEqual([saved])
+      );
+      expect(controller.hasOpenedHistory).toBe(true);
+      expect(controller.canSubmit).toBe(false);
+      expect(bridge.publishEditorSurfaces).not.toHaveBeenCalled();
+      expect(bridge.acceptsPng).not.toHaveBeenCalled();
+      model.resolve(states.get("chat-a")!);
+      await vi.waitFor(() =>
+        expect(controller.modelSelectionRead).toBe("settled")
+      );
+      expect(controller.canSubmit).toBe(false);
+      workbench.resolve();
+      await opening;
+      expect(bridge.publishEditorSurfaces).toHaveBeenCalledOnce();
+      expect(bridge.acceptsPng).toHaveBeenCalledExactlyOnceWith("chat-a");
+      expect(controller.canSubmit).toBe(true);
+    } finally {
+      model.resolve(states.get("chat-a")!);
+      workbench.resolve();
+      await opening;
+      controller.disconnect();
+    }
+  });
+
+  it.each(["same draft", "saved chat"])(
+    "returns the original unsent draft while viewing %s",
+    async (view) => {
+      const { bridge, origin, originDrafts, id, key, openPopup } =
+        await draftWindowFixture();
+      const original = draftDocument("Before pop-out");
+      const edited = draftDocument("Edited in pop-out");
+      const dockedSavedDraft = draftDocument("Already in the workspace");
+      const popupSavedDraft = draftDocument("Keep this in the pop-out");
+      const file = {
+        kind: "file",
+        name: "notes.txt",
+        bytes: new ArrayBuffer(3),
+      } as const;
+      const checkpoint = await origin.checkpointWindowDraft(() => original);
+      originDrafts.write("workspace:chat-b", dockedSavedDraft);
+      const { popup, popupDrafts } = await openPopup(false, checkpoint);
+      try {
+        expect(popup.draftKey()).toBe(key);
+        expect(await popupDrafts.matchesWindowCheckpoint(key, checkpoint)).toBe(
+          true
+        );
+        await popupDrafts.writeAttachment(key, file, {
+          requirePersistence: true,
+        });
+        const browsed = view === "saved chat";
+        const readDocument = vi.fn<() => unknown>(() => edited);
+        if (browsed) {
+          popupDrafts.write(key, edited);
+          await popup.select("chat-b");
+          popupDrafts.write(popup.draftKey()!, popupSavedDraft);
+          readDocument.mockReturnValue(popupSavedDraft);
+        }
+        expect(popup.draftKey()).toBe(
+          browsed ? "workspace/chat-window:chat-b" : key
+        );
+        await popup.saveWindowDraftReturn(readDocument);
+        expect(readDocument.mock.calls).toHaveLength(browsed ? 0 : 1);
+        expect(popupDrafts.read("workspace/chat-window:chat-b")).toEqual(
+          browsed ? popupSavedDraft : null
+        );
+        await origin.resumeWindowDraft(id);
+        await vi.waitFor(() =>
+          expect(origin.read().attachmentDraft?.name).toBe(file.name)
+        );
+        expect(origin.read().selected).toBeNull();
+        expect(origin.draftKey()).toBe(key);
+        expect(originDrafts.read(key)).toEqual(edited);
+        originDrafts.forgetWindowDraft("workspace:chat-b");
+        expect(originDrafts.read("workspace:chat-b")).toEqual(dockedSavedDraft);
+        expect(bridge.createFromDraft).not.toHaveBeenCalled();
+        expect(bridge.submit).not.toHaveBeenCalled();
+      } finally {
+        popup.disconnect();
+        origin.disconnect();
+      }
+    }
+  );
+
+  it("refreshes an already bound workspace composer when an empty draft returns with text", async () => {
+    const { origin, id, key, openPopup } = await draftWindowFixture();
+    const { popup } = await openPopup();
+    let document: unknown = null;
+    const editor: ComposerDraftBinding.Editor = {
+      ready: true,
+      readDocument: () => document,
+      clearForHistory: () => {
+        document = null;
+      },
+      restoreDocument: (saved) => {
+        document = saved;
+        return true;
+      },
+    };
+    const binding = new ComposerDraftBinding();
+    const edited = draftDocument("Typed in the pop-out without sending");
+    try {
+      await popup.saveWindowDraftReturn(() => edited);
+      // The main pane can render before it handles the return notification.
+      const stale = origin.composerDraft()!;
+      binding.restore(stale, editor);
+      expect(editor.readDocument()).toBeNull();
+
+      await origin.resumeWindowDraft(id);
+      const returned = origin.composerDraft()!;
+      expect(returned.key).toBe(key);
+      expect(returned.store.read(key)).toEqual(edited);
+      binding.restore(returned, editor);
+      expect(editor.readDocument()).toEqual(edited);
+      binding.retain(stale, null);
+      expect(returned.store.read(key)).toEqual(edited);
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
+  it("ignores a replayed return after the workspace reloads a completed promotion", async () => {
+    const { bridge, origin, id, openOrigin, openPopup } =
+      await draftWindowFixture();
+    const { popup } = await openPopup();
+    let reloaded: NativeChatController | undefined;
+    try {
+      await popup.submit("First request");
+      await popup.saveWindowDraftReturn(() => null);
+      await origin.resumeWindowDraft(id);
+      expect(origin.read().selected).toBe("created");
+
+      popup.disconnect();
+      origin.disconnect();
+      ({ origin: reloaded } = openOrigin());
+      await ready(reloaded);
+      expect(reloaded.read().selected).toBe("created");
+      await reloaded.resumeWindowDraft(id);
+      expect(reloaded.read().selected).toBe("created");
+      expect(reloaded.draftKey()).toBe("workspace:created");
+      expect(bridge.createFromDraft).toHaveBeenCalledExactlyOnceWith(id);
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+      reloaded?.disconnect();
+    }
+  });
+
+  it.each(["promoted chat", "saved chat", "saved chat after reload"])(
+    "returns the first chat created from the draft while viewing %s",
+    async (view) => {
+      const { bridge, memory, origin, id, openPopup } =
+        await draftWindowFixture();
+      let { popup } = await openPopup();
+      try {
+        await popup.submit("First request");
+        expect(bridge.createFromDraft).toHaveBeenCalledExactlyOnceWith(id);
+        expect(popup.draftKey()).toBe("workspace:created");
+        if (view !== "promoted chat") await popup.select("chat-b");
+        if (view === "saved chat after reload") {
+          popup.disconnect();
+          ({ popup } = await openPopup(true));
+        }
+        expect(popup.read().selected).toBe(
+          view === "promoted chat" ? "created" : "chat-b"
+        );
+        const originSelection = memory.getItem("grida.nativeChat.workspace");
+        await popup.saveWindowDraftReturn(() => null);
+        expect(memory.getItem("grida.nativeChat.workspace")).toBe(
+          originSelection
+        );
+        await origin.resumeWindowDraft(id);
+        await vi.waitFor(() => expect(origin.read().selected).toBe("created"));
+        await ready(origin);
+        expect(origin.draftKey()).toBe("workspace:created");
+        expect(bridge.createFromDraft).toHaveBeenCalledOnce();
+      } finally {
+        popup.disconnect();
+        origin.disconnect();
+      }
+    }
+  );
+
+  it("refuses close promptly while creation is still pending after a chat switch", async () => {
+    const { bridge, origin, id, openPopup } = await draftWindowFixture();
+    const create = vi.mocked(bridge.createFromDraft!);
+    const created = create.getMockImplementation()!;
+    const release = Promise.withResolvers<void>();
+    create.mockImplementation(async (...args) => {
+      await release.promise;
+      return created(...args);
+    });
+    const { popup } = await openPopup();
+    const sending = popup.submit("First request").catch(() => {});
+    try {
+      await vi.waitFor(() => expect(create).toHaveBeenCalledWith(id));
+      const browsing = popup.select("chat-b");
+      expect(popup.read().selected).toBe("chat-b");
+      const readDocument = vi.fn<() => unknown>(() =>
+        draftDocument("Unrelated draft")
+      );
+      const refused = vi.fn<() => void>();
+      const returning = popup
+        .saveWindowDraftReturn(readDocument)
+        .catch(refused);
+      await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+      await returning;
+      expect(readDocument).not.toHaveBeenCalled();
+      expect(popup.read().selected).toBe("chat-b");
+
+      release.resolve();
+      await Promise.all([sending, browsing]);
+      await popup.saveWindowDraftReturn(readDocument);
+      expect(readDocument).not.toHaveBeenCalled();
+      expect(popup.read().selected).toBe("chat-b");
+      await origin.resumeWindowDraft(id);
+      await ready(origin);
+      expect(origin.read().selected).toBe("created");
+    } finally {
+      release.resolve();
+      popup.disconnect();
+      origin.disconnect();
+      await sending;
+    }
+  });
+
+  it("keeps the popup open until an incomplete original draft promotion can commit", async () => {
+    const { memory, origin, id, key, openPopup } = await draftWindowFixture();
+    const { popup, popupDrafts } = await openPopup();
+    vi.spyOn(popupDrafts, "move")
+      .mockRejectedValueOnce(new Error("Can't move draft yet"))
+      .mockRejectedValueOnce(new Error("Can't move draft yet"));
+    const originSelection = memory.getItem("grida.nativeChat.workspace");
+    const edited = draftDocument("Still in the original draft");
+    popupDrafts.write(key, edited);
+    try {
+      await popup.submit("First request").catch(() => {});
+      await popup.select("chat-b");
+      await expect(popup.saveWindowDraftReturn(() => null)).rejects.toThrow(
+        "Can't move draft yet"
+      );
+      expect(memory.getItem("grida.nativeChat.workspace")).toBe(
+        originSelection
+      );
+      await popup.saveWindowDraftReturn(() => null);
+      expect(popupDrafts.read("workspace:created")).toEqual(edited);
+      await origin.resumeWindowDraft(id);
+      await ready(origin);
+      expect(origin.read().selected).toBe("created");
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
+  it("restores the original chat's draft state when reselected during promotion", async () => {
+    const { origin, key, openPopup } = await draftWindowFixture();
+    const { popup, popupDrafts } = await openPopup();
+    const releaseMove = Promise.withResolvers<void>();
+    const moveDraft = popupDrafts.move.bind(popupDrafts);
+    const move = vi
+      .spyOn(popupDrafts, "move")
+      .mockImplementation(async (from, to) => {
+        await releaseMove.promise;
+        await moveDraft(from, to);
+      });
+    popupDrafts.writeModes(key, { plan: true });
+    try {
+      await vi.waitFor(() => expect(popup.canSubmit).toBe(true));
+      expect(
+        popup.submitOptimistically("First request", popup.read().scope)
+      ).toBe(true);
+      const id = popup.read().outgoing[0]!.id;
+      await vi.waitFor(() =>
+        expect(move).toHaveBeenCalledWith(key, "workspace:created")
+      );
+      const browse = popup.select("chat-b");
+      const reopen = popup.select("created");
+      releaseMove.resolve();
+      await Promise.all([browse, reopen]);
+      expect(popup.draftKey()).toBe("workspace:created");
+      expect(popup.read().selected).toBe("created");
+      expect(popup.read().operatingRegime).toBe("plan");
+      expect(popup.read().outgoing).toMatchObject([
+        { id, text: "First request" },
+      ]);
+    } finally {
+      releaseMove.resolve();
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
+  it("resumes a partially moved draft after the popup reloads while browsing another chat", async () => {
+    const { bridge, origin, originDrafts, id, key, openPopup } =
+      await draftWindowFixture();
+    const { popup: initialPopup, popupDrafts } = await openPopup();
+    let popup = initialPopup;
+    const document = failDraftMoveAfterCopyingText(popupDrafts, key);
+    try {
+      await popup.submit("First request").catch(() => {});
+      expect(popupDrafts.read(key)).toBeNull();
+      expect(popupDrafts.read("workspace:created")).toEqual(document);
+      expect(popupDrafts.readModes(key)).toEqual({ plan: true });
+      await popup.select("chat-b");
+
+      popup.disconnect();
+      ({ popup } = await openPopup(true));
+      expect(popup.read().selected).toBe("chat-b");
+      await popup.saveWindowDraftReturn(() => null);
+      await origin.resumeWindowDraft(id);
+      await ready(origin);
+      expect(origin.read().selected).toBe("created");
+      expect(origin.read().operatingRegime).toBe("plan");
+      expect(originDrafts.read("workspace:created")).toEqual(document);
+      expect(bridge.createFromDraft).toHaveBeenCalledExactlyOnceWith(id);
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
+  it("reopens the promoted conversation and restores its draft before enabling the composer after reload", async () => {
+    const { bridge, origin, id, key, makePopup, openPopup } =
+      await draftWindowFixture();
+    const { popup, popupDrafts } = await openPopup();
+    const document = failDraftMoveAfterCopyingText(popupDrafts, key);
+    const releaseMove = Promise.withResolvers<void>();
+    let reloaded: NativeChatController | undefined;
+    try {
+      await popup.submit("First request").catch(() => {});
+      expect(popupDrafts.read(key)).toBeNull();
+      expect(popupDrafts.read("workspace:created")).toEqual(document);
+      expect(popupDrafts.readModes(key)).toEqual({ plan: true });
+      popup.disconnect();
+
+      const { popup: nextPopup, popupDrafts: nextDrafts } = makePopup(true);
+      reloaded = nextPopup;
+      const moveDraft = nextDrafts.move.bind(nextDrafts);
+      const move = vi
+        .spyOn(nextDrafts, "move")
+        .mockImplementation(async (from, to) => {
+          await releaseMove.promise;
+          await moveDraft(from, to);
+        });
+      nextPopup.connect(null);
+      await vi.waitFor(() =>
+        expect(move).toHaveBeenCalledWith(key, "workspace:created")
+      );
+      expect(nextPopup.read().selected).toBe("created");
+      expect(nextPopup.composerDraft()).toBeUndefined();
+      expect(nextPopup.canSubmit).toBe(false);
+
+      releaseMove.resolve();
+      await vi.waitFor(() => expect(nextPopup.canSubmit).toBe(true));
+      expect(nextPopup.composerDraft()?.key).toBe("workspace:created");
+      expect(nextPopup.read().operatingRegime).toBe("plan");
+      expect(nextDrafts.read("workspace:created")).toEqual(document);
+      expect(bridge.createFromDraft).toHaveBeenCalledExactlyOnceWith(id);
+    } finally {
+      releaseMove.resolve();
+      popup.disconnect();
+      reloaded?.disconnect();
+      origin.disconnect();
+    }
+  });
+
+  it.each(["in the popup", "after the popup returns"])(
+    "opens a fresh workspace draft when the promoted chat is deleted %s",
+    async (where) => {
+      const { bridge, origin, originDrafts, id, openPopup } =
+        await draftWindowFixture();
+      const load = vi.mocked(bridge.load);
+      const loadChat = load.getMockImplementation()!;
+      let deleted = false;
+      load.mockImplementation((target) => {
+        if (target === "created" && deleted)
+          return Promise.reject(new Error("session_missing"));
+        return loadChat(target);
+      });
+      bridge.listArchived = async () => ({ sessionIds: [], nextCursor: null });
+      bridge.organize = async (sessionId, change) => ({ sessionId, ...change });
+      bridge.catalogEntry = async (sessionId) => ({
+        sessionId,
+        revision: 1,
+        title: null,
+        archived: false,
+        deletionAvailable: true,
+      });
+      bridge.deleteSavedChat = async () => {
+        deleted = true;
+        return true;
+      };
+      const dockedDraft = draftDocument("Chat B's draft in the workspace");
+      const popupDraft = draftDocument("Chat B's draft in the popup");
+      originDrafts.write("workspace:chat-b", dockedDraft);
+      const { popup, popupDrafts } = await openPopup();
+      try {
+        await popup.submit("First request");
+        await popup.readChatDetails();
+        await vi.waitFor(() => expect(popup.canDeleteSavedChat).toBe(true));
+        if (where === "in the popup") await popup.deleteSavedChat();
+        expect(deleted).toBe(where === "in the popup");
+        await popup.select("chat-b");
+        popupDrafts.write("workspace/chat-window:chat-b", popupDraft);
+        await popup.saveWindowDraftReturn(() => null);
+        deleted = true;
+        await origin.resumeWindowDraft(id);
+        await vi.waitFor(() => expect(origin.windowDraftId).toBeDefined());
+        expect(origin.windowDraftId).not.toBe(id);
+        expect(origin.read()).toMatchObject({ selected: null, error: null });
+        expect(popup.read().selected).toBe("chat-b");
+        expect(popupDrafts.read("workspace/chat-window:chat-b")).toEqual(
+          popupDraft
+        );
+        expect(originDrafts.read("workspace:chat-b")).toEqual(dockedDraft);
+      } finally {
+        popup.disconnect();
+        origin.disconnect();
+      }
+    }
+  );
+
+  it("reopens the original draft in the popup when an attachment blocks return", async () => {
+    const { origin, key, id, openPopup } = await draftWindowFixture();
+    const { popup, popupDrafts } = await openPopup();
+    try {
+      const file = new File(["notes"], "reference.txt");
+      await popupDrafts.writeAttachment(key, {
+        kind: "reference",
+        name: file.name,
+        file,
+      });
+      await popup.select("chat-b");
+      await expect(popup.saveWindowDraftReturn(() => null)).rejects.toThrow(
+        "has an attachment that can’t move between windows"
+      );
+      await vi.waitFor(() => expect(popup.windowDraftId).toBe(id));
+      expect(popup.read().selected).toBeNull();
+      expect(await popupDrafts.readAttachment(key)).toMatchObject({ file });
+    } finally {
+      popup.disconnect();
+      origin.disconnect();
+    }
+  });
+
   it("carries a Home send through a slow workspace opening without consuming the follow-up draft", async () => {
     const f = fixture();
     const controller = f.make();

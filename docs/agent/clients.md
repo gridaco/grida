@@ -910,8 +910,10 @@ replacement. Enter sends the edit; Shift+Enter inserts a new line. Your unsent
 composer draft stays in place.
 
 Editing is available for retained text messages without attachments, in an idle
-chat with an empty queue and a resolved Goal. A message that started a Goal
-cannot be edited. While sending the edit, its text and Cancel action are locked.
+chat with an empty queue and a resolved Goal. When you edit an eligible message,
+any guidance supplied automatically with it stays with the revised request.
+A message that started a Goal cannot be edited. While sending the edit, its text
+and Cancel action are locked.
 If the reply cannot be confirmed, **Retry edit** checks the same request; keep
 using that action until the outcome is known. The host keeps the view an edit
 replaced; ACP history can read it, and Desktop does not show it.

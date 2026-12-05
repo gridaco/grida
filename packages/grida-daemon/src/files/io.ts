@@ -1,11 +1,9 @@
 /**
  * GRIDA-SEC-004 — atomic file I/O behind the agent host's `/files/*` routes.
  *
- * Reads return `{content, mtime}`; the client can compare `mtime` on
- * subsequent reads/writes to detect external changes (the file was
- * edited from outside Grida between two reads). The agent host doesn't
- * own conflict resolution — that's a UI decision — it just gives the
- * client the freshness token it needs to ask.
+ * Reads return a modification time and record the opened file version.
+ * A save checks that version before publishing and only advances it
+ * once the file installed by its own atomic write is verified.
  *
  * Writes are atomic — we write to a sibling temp file in the same
  * directory, then `rename` into place. `rename` is atomic on POSIX
@@ -28,11 +26,12 @@
  * marker.
  */
 
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { atomicWrite } from "../storage/atomic-write";
 import path from "node:path";
-import type { FileRegistry } from "./registry";
+import { FileRegistry, type RegistryEntry } from "./registry";
 import { SvgDocumentRead } from "./svg-document";
 
 export namespace filesIo {
@@ -66,68 +65,129 @@ export namespace filesIo {
   };
   export type WriteResult = { mtime: number };
 
-  /**
-   * Reads the file at the registered path. Updates the registry's
-   * cached `mtime` so subsequent writes can detect a concurrent
-   * external edit (cheap freshness token; not a full lock).
-   */
   export async function readFile(
     registry: FileRegistry,
     docId: string
   ): Promise<ReadResult> {
-    const entry = registry.getEntry(docId);
-    if (!entry) throw new DocIdNotFoundError(docId);
-    const { content, mtime } = await readText(entry.path);
-    registry._setMtime(docId, mtime);
-    return {
-      content,
-      mtime,
-      filename: path.basename(entry.path),
-      display_path: toDisplayPath(entry.path),
-    };
+    return registry.serialize(getEntry(registry, docId).path, async () => {
+      const entry = getEntry(registry, docId);
+      const current = registry.observe(entry);
+      if (!current) throw new FileRegistry.Error("file-missing");
+      if (!entry.version || !FileRegistry.sameFile(entry.version, current))
+        throw new FileRegistry.Error("file-changed");
+      const { content, version } = await readText(entry.path, current);
+      const observed = registry.observe(entry);
+      if (
+        !observed ||
+        !FileRegistry.sameVersion(version, observed) ||
+        !registry.remember(docId, entry, observed)
+      )
+        throw new FileRegistry.Error("file-changed");
+      return {
+        content,
+        mtime: modificationTime(observed),
+        filename: path.basename(entry.path),
+        display_path: toDisplayPath(entry.path),
+      };
+    });
   }
 
-  /**
-   * Writes atomically via temp-file + rename. Sequence:
-   *
-   *   1. write to `<dir>/.<basename>.<randomHex>.tmp` with mode 0o600
-   *      (caller-only readable — partial artifact is never world-visible).
-   *   2. close the handle (rename works without it, but be explicit).
-   *   3. `rename` to the final path. `rename` is atomic on POSIX within
-   *      the same filesystem; we keep the temp in the same directory
-   *      precisely to satisfy that constraint.
-   *   4. stat the final path to get the new mtime.
-   *
-   * On error after the temp file is created, we best-effort unlink it
-   * so we don't leak dot-files into the user's directory.
-   */
   export async function writeFile(
     registry: FileRegistry,
     docId: string,
     content: string
   ): Promise<WriteResult> {
-    const entry = registry.getEntry(docId);
-    if (!entry) throw new DocIdNotFoundError(docId);
-    // 0o600 is the atomicWrite default — owner-only, set at open-time
-    // so a half-written tmp never lands world-readable.
-    await atomicWrite(entry.path, content, { ensure_dir: false });
-    const stat = await fs.stat(entry.path);
-    const mtime = stat.mtimeMs;
-    registry._setMtime(docId, mtime);
-    return { mtime };
+    return registry.serialize(getEntry(registry, docId).path, async () => {
+      const entry = getEntry(registry, docId);
+      const check = () => {
+        if (getEntry(registry, docId) !== entry)
+          throw new FileRegistry.Error("file-changed");
+        const current = registry.observe(entry);
+        if (entry.version && !current)
+          throw new FileRegistry.Error("file-missing");
+        if (
+          entry.version && current
+            ? !FileRegistry.sameVersion(entry.version, current)
+            : entry.version !== current
+        )
+          throw new FileRegistry.Error("file-changed");
+      };
+      check();
+
+      let staged: BigIntStats | undefined;
+      await atomicWrite(entry.path, content, {
+        ensure_dir: false,
+        before_commit(temporaryPath) {
+          staged = lstatSync(temporaryPath, { bigint: true });
+          if (!staged.isFile())
+            throw new FileRegistry.Error("file-unavailable");
+          check();
+        },
+      });
+
+      let committed: BigIntStats | null;
+      try {
+        committed = registry.observe(entry);
+      } catch {
+        throw new FileRegistry.Error("save-unverified");
+      }
+      // Renaming may change ctime. The installed entry must still be the
+      // staged file with the same contents version.
+      if (
+        !staged ||
+        !committed ||
+        !FileRegistry.sameFile(staged, committed) ||
+        staged.size !== committed.size ||
+        staged.mtimeNs !== committed.mtimeNs ||
+        !registry.remember(docId, entry, committed)
+      )
+        throw new FileRegistry.Error("save-unverified");
+      return { mtime: modificationTime(committed) };
+    });
+  }
+
+  function getEntry(registry: FileRegistry, id: string): RegistryEntry {
+    const entry = registry.getEntry(id);
+    if (!entry) throw new DocIdNotFoundError(id);
+    return entry;
   }
 }
 
-async function readText(filename: string) {
-  if (SvgDocumentRead.isPath(filename)) {
-    const { bytes, mtime } = await SvgDocumentRead.read(filename);
-    return { content: bytes.toString("utf8"), mtime };
+async function readText(filename: string, expected: BigIntStats) {
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    handle = await fs.open(
+      filename,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK
+    );
+  } catch (error) {
+    throw new FileRegistry.Error(
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? "file-missing"
+        : "file-unavailable"
+    );
   }
-  const [content, stat] = await Promise.all([
-    fs.readFile(filename, "utf8"),
-    fs.stat(filename),
-  ]);
-  return { content, mtime: stat.mtimeMs };
+  try {
+    const version = await handle.stat({ bigint: true });
+    if (!version.isFile() || !FileRegistry.sameVersion(version, expected))
+      throw new FileRegistry.Error("file-changed");
+    const content = SvgDocumentRead.isPath(filename)
+      ? (await SvgDocumentRead.readHandle(handle, filename)).bytes.toString(
+          "utf8"
+        )
+      : await handle.readFile("utf8");
+    if (!FileRegistry.sameVersion(version, await handle.stat({ bigint: true })))
+      throw new FileRegistry.Error("file-changed");
+    return { content, version };
+  } finally {
+    await handle.close();
+  }
+}
+
+function modificationTime(stat: BigIntStats): number {
+  return (
+    Number(stat.mtimeNs / 1_000_000n) + Number(stat.mtimeNs % 1_000_000n) / 1e6
+  );
 }
 
 /**

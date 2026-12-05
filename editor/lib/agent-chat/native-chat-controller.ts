@@ -58,10 +58,12 @@ import type {
   NativeChatSideAttachment,
   NativeChatSideRefusal,
   NativeChatTextUpdate,
+  NativeChatRetainedTranscriptPage,
   NativeChatTranscriptPage,
   NativeChatTurnRecord,
   NativeChatTurnSummary,
   NativeChatUpdate,
+  NativeChatWindowDraft,
   NativeEditorSurfaceSnapshot,
   NativeEditorSelection,
   NativeSubagentClient,
@@ -69,6 +71,7 @@ import type {
 import {
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
+  parseNativeChatMessageContext,
 } from "@grida/desktop-bridge";
 import { attachedChatActivity } from "./native-chat-activity";
 import { GoalSpending } from "./goal-spending";
@@ -84,6 +87,7 @@ import { NativeComposerPrediction } from "./native-composer-prediction";
 import { NativeSubagentController } from "./native-subagent-controller";
 import { NativeBackgroundProcessController } from "./native-background-process-controller";
 import { NativeChatOutgoing } from "./native-chat-outgoing";
+import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
 import { AttachmentBatch } from "./attachment-batch";
 import { SkillMentions } from "./skill-mentions";
 
@@ -438,12 +442,20 @@ type QueueActionIntent =
 type EditorWorkbench = {
   target: NativeChatWorkbenchTarget;
   ready: Promise<boolean>;
+  active?: true;
   retire(): void;
 };
 
+type SavedChatOpening = {
+  kind: "explicit" | "remembered";
+  sessionId: string;
+};
+
+type ChatOpening = SavedChatOpening | { kind: "draft"; sessionId: null };
+
 type WorkbenchStart = {
   initialWorkbenchPath?: string;
-  remembered?: boolean;
+  origin?: ChatOpening["kind"];
 };
 
 type Scope = {
@@ -466,6 +478,8 @@ type Scope = {
   selectionReady?: Promise<void>;
   selectionChange?: Promise<void>;
   firstInputId?: string;
+  /** A receipt can arrive before the first nonempty native observation. */
+  acceptedUserInput?: true;
   /** The document the person could edit before the host confirmed this draft. */
   startupComposer?: { key: string; original: unknown };
   /** Preserved only when the same send activates a different worker route. */
@@ -489,11 +503,12 @@ type Scope = {
   observationUnavailable?: true;
   recovery?: "queued" | "running" | "exhausted";
   workbench?: EditorWorkbench;
-  remembered?: true;
+  pendingRememberedEntry?: true;
   stopEditorSurfaceUpdates?: () => void;
   stopEditorSurfaceOpen?: () => void;
   stopEditorSelection?: () => void;
   editorSurfacePublication?: Promise<void>;
+  workbenchOpening?: Promise<void>;
   editorPresentationRevision?: number;
   /** Open side chats, in the order they opened. */
   sides: SideChatScope[];
@@ -564,6 +579,7 @@ type Scope = {
     key: string;
     inputId: string;
     selectionRevision?: number;
+    guidedMessageContext?: NativeChatMessageContext;
   };
   pendingGoalControl?: {
     key: string;
@@ -608,6 +624,7 @@ type Scope = {
     editorContextId?: string;
     editorToolContextId?: string | NativeEditorSelection.Capture;
     messageContext?: NativeChatMessageContext;
+    guidedMessageContext?: NativeChatMessageContext;
     skills?: readonly NativeChatSkillReference[];
     outgoing?: ComposerDraftPending["outgoing"];
   };
@@ -645,6 +662,7 @@ type Outgoing = {
   receipt?: NativeChatAcceptance;
   checkedQueueRevision?: number;
   discarding?: true;
+  capturedInputAccepted?: () => void;
 };
 
 const MISSING_DRAFT_ATTACHMENT =
@@ -794,6 +812,12 @@ function pickSessionIndependent(
 export class NativeChatController {
   readonly composerPrediction: NativeComposerPrediction;
   private view = EMPTY;
+  private presentation?: NativeChatView;
+  private retainedHistory?: {
+    opening: SavedChatOpening;
+    attachedActive?: true;
+    page?: NativeChatRetainedTranscriptPage;
+  };
   private personalization?: Pick<DesktopPersonalizationSettings, "webSearch">;
   private personalizationReady?: Promise<void>;
   private readonly listeners = new Set<() => void>();
@@ -829,12 +853,14 @@ export class NativeChatController {
 
   constructor(
     private readonly bridge: DesktopNativeChat,
-    private readonly memory?: Pick<Storage, "getItem" | "setItem">,
+    private readonly memory?: NativeChatDraftHandoff.Storage,
     private readonly memoryKey?: string,
     private readonly editorSurfaces?: NativeChatEditorSurfaces,
     private readonly libraryPicker = false,
     /** Bind this chat to one session it does not choose. */
-    private readonly fixed?: NativeChatController.FixedSession
+    private readonly fixed?: NativeChatController.FixedSession,
+    /** Optional workspace guidance on a newly started chat's first request. */
+    private readonly firstRequestGuidance?: string
   ) {
     this.composerPrediction = new NativeComposerPrediction(bridge);
     if (fixed)
@@ -869,8 +895,211 @@ export class NativeChatController {
     return this.scope?.historyLoaded === true;
   }
 
+  /** Live image handles are scoped to the attached transcript. */
+  get canReadTranscriptPreviews(): boolean {
+    const scope = this.scope;
+    return (
+      !!scope?.attachment && !scope.retiredAttachment && !!scope.historyLoaded
+    );
+  }
+
+  get canOpenTranscriptWorkspaceLinks(): boolean {
+    return !!this.transcriptWorkspaceScope();
+  }
+
+  /** Open a transcript link in the same tab group across path resolution. */
+  async openTranscriptWorkspaceLink(
+    path: string,
+    expectedScope: number
+  ): Promise<void> {
+    const scope = this.transcriptWorkspaceScope();
+    if (scope?.id === expectedScope)
+      await this.editorSurfaces?.open?.(
+        path,
+        () => this.transcriptWorkspaceScope() === scope
+      );
+  }
+
+  private transcriptWorkspaceScope(): Scope | undefined {
+    const scope = this.scope;
+    const surfaces = this.editorSurfaces;
+    if (!scope || !surfaces?.open) return;
+    const sessionId = scope.attachment?.sessionId ?? scope.requested;
+    if (sessionId === null || this.read().selected !== sessionId) return;
+    if (!surfaces.activateWorkbench || this.fixed)
+      return scope.attachment ? scope : undefined;
+    const workbench = scope.workbench;
+    if (
+      workbench?.active &&
+      workbench.target.kind === "chat" &&
+      workbench.target.id === sessionId
+    )
+      return scope;
+  }
+
   get presentedAttachmentId(): string | undefined {
     return this.scope?.attachment?.attachmentId;
+  }
+
+  get windowDraftId(): string | undefined {
+    return this.scope?.draftRestored &&
+      !this.scope.pendingRestoreFailed &&
+      this.scope.selection?.target.draftId
+      ? this.scope.selection.target.draftId
+      : undefined;
+  }
+
+  /** Wait for this window's controller to restore the checkpointed draft. */
+  watchWindowDraft(
+    draft: NativeChatWindowDraft,
+    result: (restored: boolean) => void
+  ) {
+    let active = true;
+    const check = () => {
+      const scope = this.scope;
+      const binding = this.composerDraft();
+      if (!scope?.draftRestored) return;
+      stop();
+      if (this.windowDraftId !== draft.id || !binding) {
+        result(false);
+        return;
+      }
+      void binding.store
+        .matchesWindowCheckpoint(binding.key, draft.checkpoint)
+        .then((matches) => {
+          if (!active) return;
+          const restored = matches && this.owns(scope);
+          if (restored) this.windowDraft?.handoff.start();
+          result(restored);
+        })
+        .catch(() => {
+          if (active) result(false);
+        });
+    };
+    const stop = this.subscribe(check);
+    check();
+    return () => {
+      active = false;
+      stop();
+    };
+  }
+
+  async checkpointWindowDraft(readDocument: () => unknown | null) {
+    const scope = this.scope;
+    const draft = this.composerDraft();
+    if (
+      !scope?.draftRestored ||
+      scope.pendingRestoreFailed ||
+      !draft ||
+      scope.opening ||
+      scope.promotingDraft ||
+      this.view.profileBusy ||
+      this.view.acting ||
+      this.view.attachmentReading ||
+      this.view.submitting ||
+      this.view.queueDraft ||
+      this.view.revisionDraft
+    )
+      throw new Error(
+        "Finish the current draft operation before moving this chat."
+      );
+    const revision = await draft.store.checkpointWindow(
+      draft.key,
+      readDocument()
+    );
+    if (!this.owns(scope) || draft.key !== this.composerDraft()?.key)
+      throw new Error("The selected chat changed while it was being moved.");
+    return revision;
+  }
+
+  /** Restore this handoff, including a promotion interrupted by window loss. */
+  async resumeWindowDraft(originDraftId: string): Promise<void> {
+    const { drafts, memory } = this;
+    if (!drafts || !memory) return;
+    const handoff = new NativeChatDraftHandoff(
+      originDraftId,
+      drafts.workspace,
+      memory,
+      this.moveDraft
+    );
+    if (!handoff.exists) return;
+    const sessionId = handoff.sessionId;
+    drafts.store.forgetWindowDraft(handoff.key);
+    if (sessionId)
+      drafts.store.forgetWindowDraft(handoff.sessionKey(sessionId));
+    await handoff.finishPromotion();
+    this.returnedComposer =
+      handoff.target.kind === "fresh"
+        ? undefined
+        : {
+            key: sessionId ? handoff.sessionKey(sessionId) : handoff.key,
+            bindingRevision: Symbol(),
+          };
+    this.recents = this.restore().sessions;
+    this.restoredDraftId = undefined;
+    if (sessionId)
+      this.editorSurfaces?.promoteWorkbench?.(originDraftId, sessionId);
+    let missing = false;
+    await this.bind(sessionId ?? null, {
+      reattach: handoff.target.kind !== "fresh",
+      preferredDraftId:
+        handoff.target.kind === "draft" ? originDraftId : undefined,
+      onMissing: () => {
+        missing = true;
+      },
+    });
+    if (missing && sessionId) handoff.forgetSession(sessionId);
+    const saved = this.restore();
+    const target = handoff.target;
+    const restored =
+      target.kind === "chat"
+        ? saved.selected === target.sessionId
+        : saved.selected === null &&
+          !!saved.draftId &&
+          (target.kind === "draft"
+            ? saved.draftId === originDraftId
+            : saved.draftId !== originDraftId);
+    if (restored) handoff.consume();
+  }
+
+  /** Return the draft this window opened, even while browsing another chat. */
+  async saveWindowDraftReturn(
+    readDocument: () => unknown | null
+  ): Promise<void> {
+    const handoff = this.windowDraft?.handoff;
+    const drafts = this.drafts;
+    if (!handoff || !drafts)
+      throw new Error("Couldn't restore this chat in the main window.");
+    if (handoff.busy)
+      throw new Error(
+        "Finish the current draft operation before moving this chat."
+      );
+    if (handoff.target.kind === "fresh") {
+      handoff.commitReturn();
+      return;
+    }
+    await handoff.finishPromotion();
+    const selected = handoff.sessionId ?? null;
+    const draftKey = selected ? handoff.sessionKey(selected) : handoff.key;
+    if (this.composerDraft()?.key === draftKey) {
+      await this.checkpointWindowDraft(readDocument);
+    } else {
+      try {
+        await drafts.store.checkpointWindow(
+          draftKey,
+          drafts.store.read(draftKey)
+        );
+      } catch (error) {
+        // Bring a blocked draft back into view so the person can resolve it.
+        void this.bind(selected, {
+          reattach: true,
+          preferredDraftId: selected ? undefined : handoff.id,
+        });
+        throw error;
+      }
+    }
+
+    handoff.commitReturn();
   }
 
   get supportsPermissionModeRead(): boolean {
@@ -897,7 +1126,9 @@ export class NativeChatController {
   }
 
   private drafts?: { store: ComposerDrafts; workspace: string };
+  private windowDraft?: { handoff: NativeChatDraftHandoff; applied: boolean };
   private startupComposer?: Scope["startupComposer"];
+  private returnedComposer?: { key: string; bindingRevision: symbol };
 
   /**
    * Keep Plan, Goal and an attachment with each chat's unsent draft. The
@@ -906,10 +1137,31 @@ export class NativeChatController {
   keepDrafts(
     store: ComposerDrafts,
     workspace: string,
-    opening?: { sessionId: string | null; home?: NativeChatInitialComposer }
+    opening?: {
+      sessionId: string | null;
+      home?: NativeChatInitialComposer;
+      windowDraft?: {
+        id: string;
+        applied: boolean;
+        workspace: string;
+      };
+    }
   ): void {
     this.drafts = { store, workspace };
+    if (opening?.windowDraft && this.memory) {
+      const draft = opening.windowDraft;
+      this.windowDraft = {
+        applied: draft.applied,
+        handoff: new NativeChatDraftHandoff(
+          draft.id,
+          draft.workspace,
+          this.memory,
+          this.moveDraft
+        ),
+      };
+    }
     if (opening && this.remembersSelection) {
+      const initialDraft = this.initialWindowDraftId;
       const saved = this.restore();
       const remembered =
         saved.selected ?? (saved.draftId && `draft/${saved.draftId}`);
@@ -917,21 +1169,41 @@ export class NativeChatController {
         ? `draft/${opening.home.requestId}`
         : "new";
       const target =
-        opening.sessionId ?? (opening.home ? newChat : (remembered ?? "new"));
-      const key = `${workspace}:${target}`;
+        opening.sessionId ??
+        this.recoveredWindowSession(saved) ??
+        (initialDraft ? `draft/${initialDraft}` : undefined) ??
+        (opening.home ? newChat : (remembered ?? "new"));
+      const key = this.draftKeyFor(target)!;
       this.startupComposer = { key, original: store.read(key) };
     }
   }
 
+  private get initialWindowDraftId(): string | undefined {
+    return this.windowDraft?.applied === false
+      ? this.windowDraft.handoff.id
+      : undefined;
+  }
+
+  private recoveredWindowSession(saved: {
+    selected: string | null;
+    draftId?: string;
+  }): string | undefined {
+    const window = this.windowDraft;
+    if (
+      window?.applied &&
+      !saved.selected &&
+      (!saved.draftId || saved.draftId === window.handoff.id)
+    )
+      return window.handoff.sessionId;
+  }
+
   /** Where the composer keeps the selected chat's unsent draft. */
   composerDraft():
-    | { key: string; store: ComposerDrafts; promotedFrom?: string }
+    | (ComposerDraftBinding.Target & { store: ComposerDrafts })
     | undefined {
-    const key =
-      this.startupComposer?.key ??
-      this.scope?.startupComposer?.key ??
-      this.draftKey();
+    const key = this.composerKey();
     if (!key || !this.drafts) return undefined;
+    if (this.blocksHandoffComposer(key)) return undefined;
     if (
       !this.scope?.draftRestored &&
       this.drafts.store.isRecoveringRotation(key)
@@ -941,16 +1213,41 @@ export class NativeChatController {
       key,
       store: this.drafts.store,
       promotedFrom: this.scope?.promotedDraftFrom,
+      bindingRevision:
+        this.returnedComposer?.key === key
+          ? this.returnedComposer.bindingRevision
+          : undefined,
     };
+  }
+
+  get composerHandoffBlocked(): boolean {
+    const key = this.composerKey();
+    return key !== null && this.blocksHandoffComposer(key);
+  }
+
+  private composerKey(): string | null {
+    return (
+      this.startupComposer?.key ??
+      this.scope?.startupComposer?.key ??
+      this.draftKey()
+    );
+  }
+
+  private blocksHandoffComposer(key: string): boolean {
+    const scope = this.scope;
+    // The live source stays editable until its active move commits.
+    if (scope?.promotingDraft && scope.opening) return false;
+    return (
+      this.windowDraft?.handoff.blocksComposer(key, scope?.requested ?? null) ??
+      false
+    );
   }
 
   /** The draft key the composer uses for the selected chat. */
   draftKey(): string | null {
     return this.scope
       ? this.scopeDraftKey(this.scope)
-      : this.drafts
-        ? `${this.drafts.workspace}:${this.view.selected ?? "new"}`
-        : null;
+      : this.draftKeyFor(this.view.selected ?? "new");
   }
 
   /** The draft key of a chat's scope, whichever chat is selected now. */
@@ -961,9 +1258,14 @@ export class NativeChatController {
       scope.selection && "draftId" in scope.selection.target
         ? scope.selection.target.draftId
         : undefined;
-    return this.drafts
-      ? `${this.drafts.workspace}:${session ?? (draftId ? `draft/${draftId}` : "new")}`
-      : null;
+    return this.draftKeyFor(session ?? (draftId ? `draft/${draftId}` : "new"));
+  }
+
+  private draftKeyFor(target: string): string | null {
+    const draft = this.windowDraft?.handoff;
+    if (draft && target === `draft/${draft.id}`) return draft.key;
+    if (draft && target === draft.sessionId) return draft.sessionKey(target);
+    return this.drafts ? `${this.drafts.workspace}:${target}` : null;
   }
 
   private saveDraftModes(key = this.draftKey()): void {
@@ -1061,13 +1363,18 @@ export class NativeChatController {
     scope: Scope,
     attachmentReady?: Promise<unknown>
   ): Promise<void> {
-    const drafts = this.drafts,
-      key = this.draftKey();
-    if (!drafts || !key || !this.owns(scope) || scope.startsWithMessage) return;
+    const drafts = this.drafts;
+    if (!drafts || !this.owns(scope) || scope.startsWithMessage) return;
+    const handoff = this.windowDraft?.handoff;
+    if (handoff && scope.requested !== null)
+      await handoff.prepareSession(scope.requested);
+    const key = this.scopeDraftKey(scope);
+    if (!key || !this.owns(scope)) return;
     if (
       !scope.requested &&
       scope.selection &&
-      "draftId" in scope.selection.target
+      "draftId" in scope.selection.target &&
+      key !== handoff?.key
     )
       await drafts.store.initializeDraft(`${drafts.workspace}:new`, key);
     if (!this.owns(scope)) return;
@@ -1367,18 +1674,13 @@ export class NativeChatController {
         if (watching) publish(null);
       }
     };
-    // Electron rejects chat attachment while its main frame is loading.
-    if (typeof document !== "undefined" && document.readyState !== "complete")
-      window.addEventListener("load", probe, { once: true });
-    else void probe();
+    void probe();
     return () => {
       watching = false;
-      if (typeof window !== "undefined")
-        window.removeEventListener("load", probe);
     };
   }
 
-  readonly read = () => this.view;
+  readonly read = () => this.presentation ?? this.view;
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -1386,6 +1688,58 @@ export class NativeChatController {
       this.listeners.delete(listener);
     };
   };
+
+  /** Begin reading a saved chat without creating an execution scope. */
+  prepareSavedHistory(initial: string | null, skip: boolean): void {
+    if (this.fixed || (!skip && this.scope)) return;
+    const opening = this.startupOpening(initial, this.restore().selected, skip);
+    if (opening.kind === "draft") {
+      if (this.retainedHistory) {
+        this.retainedHistory = undefined;
+        this.publishView();
+      }
+    } else {
+      this.readRetainedHistory(opening);
+      this.publishView();
+    }
+  }
+
+  private startupOpening(
+    initial: string | null,
+    remembered: string | null,
+    draft: boolean
+  ): ChatOpening {
+    if (!draft) {
+      if (initial !== null) return { kind: "explicit", sessionId: initial };
+      if (remembered !== null)
+        return { kind: "remembered", sessionId: remembered };
+    }
+    return { kind: "draft", sessionId: null };
+  }
+
+  private readRetainedHistory(opening: SavedChatOpening): void {
+    if (!this.bridge.retainedTranscriptPage) return;
+    const current = this.retainedHistory?.opening;
+    if (
+      current?.sessionId === opening.sessionId &&
+      current.kind === opening.kind
+    )
+      return;
+    const read: NonNullable<NativeChatController["retainedHistory"]> = {
+      opening,
+    };
+    this.retainedHistory = read;
+    void this.bridge.retainedTranscriptPage(opening.sessionId).then(
+      (page) => {
+        if (!page || this.retainedHistory !== read) return;
+        read.page = page;
+        this.publishView();
+      },
+      () => {
+        // An earlier runtime or unavailable store still uses the attached read.
+      }
+    );
+  }
 
   connect(
     initial: string | null,
@@ -1396,16 +1750,16 @@ export class NativeChatController {
       this.binding ??= this.bind(null).then(() => undefined);
       return;
     }
+    const initialDraftId = this.initialWindowDraftId;
     const saved = this.beginConnection();
-    const target = initial ?? saved.selected;
-    const workbench = {
-      remembered:
-        initial === null &&
-        target !== null &&
-        !!this.editorSurfaces?.activateWorkbench,
-    };
+    const { kind, sessionId: target } = this.startupOpening(
+      initial ?? this.recoveredWindowSession(saved) ?? null,
+      saved.selected,
+      !!initialDraftId
+    );
+    const workbench = { origin: kind };
     if (this.remembersSelection) {
-      this.restoredDraftId = saved.draftId;
+      this.restoredDraftId = initialDraftId ?? saved.draftId;
       void this.listChats();
       const opening = this.bind(target, workbench);
       if (recovered)
@@ -2000,9 +2354,10 @@ export class NativeChatController {
     void this.bind(sessionId, workbench);
   }
 
-  disconnect(): void {
+  disconnect({ keepSavedHistory = false } = {}): void {
     const previous = this.scope;
     this.scope = undefined;
+    if (!keepSavedHistory) this.retainedHistory = undefined;
     this.chatStart = undefined;
     this.catalogConnection = undefined;
     this.profileRead = undefined;
@@ -2070,7 +2425,7 @@ export class NativeChatController {
                 (row) => row.sessionId === scope.attachment?.sessionId
               ))
           )
-            await this.readCatalogEntry(scope, true);
+            await this.readCatalogEntry(scope, "quiet");
           if (scope?.readReceipt) await this.deliverReadReceipt(scope);
         }
       } finally {
@@ -2185,7 +2540,7 @@ export class NativeChatController {
           page.titles?.find((row) => row.sessionId === selected.sessionId)
             ?.title ?? null;
         if (title !== selected.title)
-          void this.readCatalogEntry(this.scope, true);
+          void this.readCatalogEntry(this.scope, "quiet");
       }
     } catch (error) {
       if (owns()) {
@@ -2511,6 +2866,7 @@ export class NativeChatController {
       workbench: previous.workbench,
       manualApproval: previous.manualApproval,
       firstInputId: previous.firstInputId,
+      acceptedUserInput: previous.acceptedUserInput,
       selectedAttachment: previous.selectedAttachment,
       attachmentBatch: previous.attachmentBatch,
       messageContext: previous.messageContext,
@@ -2773,25 +3129,33 @@ export class NativeChatController {
       prepared,
       manualApproval,
       initialWorkbenchPath,
-      remembered,
+      origin,
       skipWorkbenchGuard = false,
+      preferredDraftId,
+      onMissing,
     }: {
       reattach?: boolean;
       prepared?: { profileId: string | null };
       manualApproval?: true;
       skipWorkbenchGuard?: boolean;
+      preferredDraftId?: string;
+      onMissing?(): void;
     } & WorkbenchStart = {}
   ): Promise<Scope | undefined> {
+    const remembered = sessionId !== null && origin === "remembered";
     const previous = this.scope;
     const current = this.beginWorkbenchChange(previous);
     const sameView =
       previous &&
       (reattach || sessionId !== null) &&
+      (!preferredDraftId ||
+        previous.selection?.target.draftId === preferredDraftId) &&
       (previous.attachment?.sessionId ?? previous.requested) === sessionId;
     if (
       !reattach &&
       !prepared &&
       sameView &&
+      (remembered || !previous.pendingRememberedEntry) &&
       (previous.opening || previous.attachment)
     )
       return previous;
@@ -2800,7 +3164,11 @@ export class NativeChatController {
         ? { kind: "chat", id: sessionId }
         : sameView && previous.workbench
           ? previous.workbench.target
-          : { kind: "draft", id: this.restoredDraftId ?? crypto.randomUUID() };
+          : {
+              kind: "draft",
+              id:
+                preferredDraftId ?? this.restoredDraftId ?? crypto.randomUUID(),
+            };
     if (previous?.workbench && !sameView && !skipWorkbenchGuard) {
       const allowed = this.permitWorkbenchChange(current, target);
       if (
@@ -2838,7 +3206,7 @@ export class NativeChatController {
           ? previous.startupComposer
           : undefined),
       workbench: sameView ? previous.workbench : undefined,
-      ...(remembered && sessionId !== null && { remembered: true as const }),
+      ...(remembered && { pendingRememberedEntry: true as const }),
       ...((this.startingChat || prepared) && {
         startsWithMessage: true as const,
       }),
@@ -2846,7 +3214,14 @@ export class NativeChatController {
     };
     this.startupComposer = undefined;
     this.scope = scope;
-    if (!scope.workbench && !scope.remembered && !this.fixed)
+    if (this.retainedHistory?.opening.sessionId !== sessionId)
+      this.retainedHistory = undefined;
+    if (sessionId !== null && !this.fixed && !prepared && !reattach)
+      this.readRetainedHistory({
+        kind: remembered ? "remembered" : "explicit",
+        sessionId,
+      });
+    if (!scope.workbench && !remembered && !this.fixed)
       this.activateWorkbench(scope, target, initialWorkbenchPath);
     // Every per-chat field starts empty; only what belongs to the workspace
     // carries over to the next chat.
@@ -2868,32 +3243,45 @@ export class NativeChatController {
       sessionId !== null || this.fixed
         ? this.restoreDraft(scope, attachmentReady.promise)
         : undefined;
-    if (this.remembersSelection) {
-      const read = this.restoreSelection(scope, target);
-      scope.selectionReady = read;
-      try {
-        await read;
-      } catch (error) {
-        attachmentReady.resolve();
-        if (this.owns(scope) && scope.remembered && missingChat(error)) {
-          this.forgetDeletedChat(scope);
-          return;
+    const browsing = sessionId !== null && !prepared && !this.fixed;
+    const selectionRead = this.remembersSelection
+      ? this.restoreSelection(scope, target)
+      : undefined;
+    scope.selectionReady = selectionRead;
+    const selection = selectionRead?.then(
+      () => true,
+      (error: unknown) => {
+        if (this.owns(scope)) {
+          if (onMissing && missingChat(error)) {
+            onMissing();
+            return Promise.resolve(this.forgetDeletedChat(scope)).then(
+              () => false
+            );
+          }
+          if (remembered && missingChat(error)) this.forgetDeletedChat(scope);
+          else
+            this.update({
+              profileError: "Couldn't read this chat's saved model and effort.",
+            });
         }
-        if (this.owns(scope))
-          this.update({
-            loading: false,
-            permissionModeLoading: false,
-            profileError: "Couldn't read this chat's saved model and effort.",
-          });
-        await savedDraft;
-        return scope;
+        return false;
       }
-      if (!this.owns(scope)) {
-        attachmentReady.resolve();
-        return;
-      }
+    );
+    if (selection && !browsing && (!(await selection) || !this.owns(scope))) {
+      attachmentReady.resolve();
+      const current = this.owns(scope);
+      if (current)
+        this.update({ loading: false, permissionModeLoading: false });
+      await savedDraft;
+      return current ? scope : undefined;
     }
-    if (!prepared) void this.readEffortCapability(scope);
+    if (!prepared) {
+      if (browsing && selection) {
+        void selection.then((ready) => {
+          if (ready && this.owns(scope)) void this.readEffortCapability(scope);
+        });
+      } else void this.readEffortCapability(scope);
+    }
     if (sessionId === null && !this.fixed) {
       const inputs = this.readInputCapabilities(scope);
       const draft = this.restoreDraft(scope, inputs);
@@ -2934,21 +3322,32 @@ export class NativeChatController {
         void this.readProfiles();
         void this.listChats();
       }
-      const opening = this.open(scope, { deferOptionalSetup: true });
-      const inputs = opening.then(() => {
-        if (this.owns(scope)) return this.readInputCapabilities(scope);
+      const opening = this.open(scope, {
+        deferOptionalSetup: true,
+        deferWorkbench: browsing,
+      });
+      const inputs = opening.then(async () => {
+        // Image input capabilities use the selection installed by Main.
+        if ((await selection) !== false && this.owns(scope))
+          return this.readInputCapabilities(scope);
       });
       scope.initialInputCapabilities = inputs;
       await Promise.all([
         opening.then(() => this.refresh(scope)),
+        selection,
         inputs,
-        opening.then(() => scope.editorSurfacePublication),
+        opening.then(
+          () => scope.workbenchOpening ?? scope.editorSurfacePublication
+        ),
       ]);
     } catch (error) {
       if (this.owns(scope)) {
-        if (
+        if (onMissing && missingChat(error)) {
+          onMissing();
+          await this.forgetDeletedChat(scope);
+        } else if (
           deletedAttachment(error) ||
-          (scope.remembered && missingChat(error))
+          (scope.pendingRememberedEntry && missingChat(error))
         )
           this.forgetDeletedChat(scope);
         else if (!prepared && !this.fixed && observationTransportFailure(error))
@@ -2966,6 +3365,8 @@ export class NativeChatController {
           });
       }
     } finally {
+      await scope.workbenchOpening?.catch(() => {});
+      scope.workbenchOpening = undefined;
       if (this.owns(scope))
         this.update({ loading: false, permissionModeLoading: false });
       scope.initialInputCapabilities = undefined;
@@ -3007,7 +3408,10 @@ export class NativeChatController {
     const workbench: EditorWorkbench = {
       target,
       ready: readiness.promise,
-      retire: () => readiness.resolve(false),
+      retire: () => {
+        workbench.active = undefined;
+        readiness.resolve(false);
+      },
     };
     scope.workbench = workbench;
     try {
@@ -3016,9 +3420,17 @@ export class NativeChatController {
         () => this.scope?.workbench === workbench,
         initialPath
       );
-      if (ready)
-        void ready.then(() => readiness.resolve(true), workbench.retire);
-      else readiness.resolve(true);
+      if (ready) {
+        void ready.then(() => {
+          if (this.scope?.workbench !== workbench) return;
+          workbench.active = true;
+          readiness.resolve(true);
+          this.update({});
+        }, workbench.retire);
+      } else {
+        workbench.active = true;
+        readiness.resolve(true);
+      }
     } catch {
       workbench.retire();
     }
@@ -3067,6 +3479,7 @@ export class NativeChatController {
     return (
       !!this.scope &&
       !this.scope.preparedStart &&
+      !this.scope.workbenchOpening &&
       (!this.scope.pendingCompactionStart || !this.supportsCompactionStart) &&
       (!this.scope.draftReady || this.scope.draftRestored === true) &&
       !this.scope.pendingRestoreFailed &&
@@ -5108,7 +5521,8 @@ export class NativeChatController {
 
   private async startGoalInScope(
     request: Omit<NativeChatGoalStartInput, "operatingRegime">,
-    maximumUsd?: string
+    maximumUsd?: string,
+    guidedMessageContext?: NativeChatMessageContext
   ): Promise<Scope | false> {
     let scope = this.scope;
     if (!scope || !this.canStartGoal || !this.bridge.startGoal) return false;
@@ -5155,6 +5569,7 @@ export class NativeChatController {
     }
     const payload: NativeChatGoalStartInput = {
       ...request,
+      ...(guidedMessageContext && { messageContext: guidedMessageContext }),
       operatingRegime: this.view.operatingRegime,
     };
     const key = JSON.stringify(payload);
@@ -5173,6 +5588,7 @@ export class NativeChatController {
         )
         .catch(() => null);
       if (accepted && this.owns(scope)) {
+        scope.acceptedUserInput = true;
         scope.pendingGoalStart = undefined;
         scope.firstInputId = undefined;
         this.readFirstTitle(scope, accepted);
@@ -5185,7 +5601,11 @@ export class NativeChatController {
     const pending: NonNullable<Scope["pendingGoalStart"]> =
       scope.pendingGoalStart?.key === key
         ? scope.pendingGoalStart
-        : { key, inputId: crypto.randomUUID() };
+        : {
+            key,
+            inputId: crypto.randomUUID(),
+            guidedMessageContext,
+          };
     scope.pendingGoalStart = pending;
     this.update({ acting: true, error: null });
     try {
@@ -5241,6 +5661,7 @@ export class NativeChatController {
         throw new Error("native_chat_goal_start_unavailable");
       }
       scope.pendingGoalStart = undefined;
+      scope.acceptedUserInput = true;
       scope.firstInputId = undefined;
       if (!this.owns(scope)) return false;
       this.readFirstTitle(scope, receipt);
@@ -5817,17 +6238,42 @@ export class NativeChatController {
       document?: unknown;
       turnOptions?: NativeChatInitialComposer["turnOptions"];
       retryBlocked?: true;
+    },
+    captured?: {
+      attachment?: Extract<SelectedAttachment, { kind: "image" }>;
+      accept: () => void;
     }
   ): Outgoing {
     const { text, requestId, turnOptions, document, retryBlocked, skills } =
       input;
     const id = requestId ?? crypto.randomUUID();
-    const attachment = scope.selectedAttachment;
-    const attachments = scope.attachmentBatch;
-    const messageContext = input.messageContext ?? scope.messageContext;
+    const attachment = captured
+      ? captured.attachment
+      : scope.selectedAttachment;
+    const attachments = captured ? undefined : scope.attachmentBatch;
+    const attachmentDraft = captured
+      ? captured.attachment && {
+          kind: "image" as const,
+          name: captured.attachment.name,
+          size: captured.attachment.file.size,
+          mimeType: captured.attachment.mimeType,
+        }
+      : this.view.attachmentDraft;
+    const messageContext = captured
+      ? input.messageContext
+      : (input.messageContext ?? scope.messageContext);
+    const guidedMessageContext = retryBlocked
+      ? undefined
+      : this.prepareFirstRequestContext(scope, {
+          text,
+          attachment,
+          attachments,
+          messageContext,
+        });
+    const hasMessageContext = !!(messageContext || guidedMessageContext);
     const model = scope.selection?.selection;
     const editorToolContextId =
-      !retryBlocked && text.trim() && !messageContext
+      !captured && !retryBlocked && text.trim() && !hasMessageContext
         ? this.captureEditorSelection(scope, this.view.operatingRegime)
         : undefined;
     const mode = this.needsQueue ? "enqueue" : "submit";
@@ -5837,7 +6283,7 @@ export class NativeChatController {
       mode,
       ...(attachment ||
       attachments?.length ||
-      messageContext ||
+      hasMessageContext ||
       this.bridge.submitInRegime
         ? { operatingRegime: this.view.operatingRegime }
         : {}),
@@ -5853,6 +6299,7 @@ export class NativeChatController {
       attachment,
       ...(attachments?.length && { attachments }),
       messageContext,
+      ...(guidedMessageContext && { guidedMessageContext }),
       ...(skills?.length && { skills }),
       ...(editorToolContextId && { editorToolContextId }),
       allowLibrarySelection: false,
@@ -5862,8 +6309,8 @@ export class NativeChatController {
         ...(document !== undefined && { document }),
         ...(retryBlocked && { retryBlocked: true as const }),
         ...(!attachment &&
-          this.view.attachmentDraft && {
-            missingAttachmentName: this.view.attachmentDraft.name.slice(0, 256),
+          attachmentDraft && {
+            missingAttachmentName: attachmentDraft.name.slice(0, 256),
           }),
         ...(model && {
           model: {
@@ -5882,9 +6329,7 @@ export class NativeChatController {
       view: {
         id,
         text,
-        ...(this.view.attachmentDraft && {
-          attachment: this.view.attachmentDraft,
-        }),
+        ...(attachmentDraft && { attachment: attachmentDraft }),
         ...(attachments?.length && {
           attachments: attachments.map(({ card }) => card),
         }),
@@ -5898,8 +6343,15 @@ export class NativeChatController {
       turnOptions,
       homeCommit: input.commit,
       homeRelease: input.release,
+      capturedInputAccepted: captured?.accept,
     };
     this.outgoing.set(id, outgoing);
+    if (captured) {
+      // The source keeps this input until acceptance. Leave the composer's
+      // document, attachments, and pending send slot with their own author.
+      outgoing.stageCommitted = true;
+      return outgoing;
+    }
     outgoing.stage = this.stageOutgoing(outgoing);
     scope.selectedAttachment = undefined;
     scope.attachmentBatch = undefined;
@@ -5911,6 +6363,47 @@ export class NativeChatController {
       draftMessageContext: null,
     });
     return outgoing;
+  }
+
+  private prepareFirstRequestContext(
+    scope: Scope,
+    input: Pick<
+      NonNullable<Scope["pending"]>,
+      "text" | "attachment" | "attachments" | "messageContext"
+    >
+  ): NativeChatMessageContext | undefined {
+    const guidance = this.firstRequestGuidance;
+    const { text, messageContext } = input;
+    if (
+      !guidance ||
+      (!text.trim() && !this.permitsEmptyInput(input)) ||
+      this.fixed ||
+      this.view.steering ||
+      scope.acceptedUserInput
+    )
+      return;
+    if (scope.requested) {
+      const snapshot = scope.observation?.snapshot;
+      if (
+        !scope.historyLoaded ||
+        !snapshot ||
+        snapshot.current ||
+        snapshot.latest ||
+        snapshot.queuedInputs ||
+        snapshot.pendingGoalId ||
+        scope.durable.length ||
+        scope.recentWindow?.older
+      )
+        return;
+    }
+    return (
+      parseNativeChatMessageContext({
+        modelText: messageContext
+          ? `${guidance}\n\n${messageContext.modelText}`
+          : guidance,
+        displayParts: messageContext?.displayParts ?? [],
+      }) ?? undefined
+    );
   }
 
   private async stageOutgoing(outgoing: Outgoing): Promise<void> {
@@ -6050,7 +6543,7 @@ export class NativeChatController {
           // Observing this exact queued or authored input proves admission
           // even when the request reply never reaches the renderer.
           outgoing.observed = true;
-          if (outgoing.key && this.drafts)
+          if (outgoing.key && this.drafts && !outgoing.capturedInputAccepted)
             void this.drafts.store
               .completePending(outgoing.key, nativeInputId)
               .catch(() => {});
@@ -6091,6 +6584,79 @@ export class NativeChatController {
         reject
       );
     });
+  }
+
+  /** The bound scope available to a mounted surface with its own input. */
+  get capturedInputScope(): number | null {
+    const scope = this.scope;
+    return scope?.draftRestored &&
+      !scope.pendingRestoreFailed &&
+      !this.fixed &&
+      !this.view.loading &&
+      !this.view.connectionRecovery
+      ? scope.id
+      : null;
+  }
+
+  /** Admit an authored input from a mounted surface without using its composer. */
+  async submitCapturedInput(
+    input: Readonly<{
+      requestId: string;
+      text: string;
+      messageContext: NativeChatMessageContext;
+      image?: File;
+    }>,
+    scopeId: number
+  ): Promise<void> {
+    const scope = this.scope;
+    if (!scope || scope.id !== scopeId)
+      throw new Error(
+        "The selected chat changed. Open it before sending again."
+      );
+    if (this.capturedInputScope !== scopeId)
+      throw new Error("The selected chat is unavailable. Try again shortly.");
+    const previous = this.outgoing.get(input.requestId);
+    if (
+      previous?.receipt &&
+      previous.capturedInputAccepted &&
+      this.outgoingBelongsTo(previous, scope)
+    )
+      return;
+    if (
+      previous ||
+      this.view.submitting ||
+      this.unsettledOutgoing(scope) ||
+      scope.pending
+    )
+      throw new Error("This chat has a send in progress. Try again shortly.");
+    const { image } = input;
+    if (!input.messageContext)
+      throw new Error("This input is missing its captured message context.");
+    if (image && (!image.size || image.size > 20 * 1024 * 1024))
+      throw new Error("This image is too large or empty.");
+    const acceptance = Promise.withResolvers<void>();
+    const outgoing = this.captureOutgoing(scope, input, {
+      accept: acceptance.resolve,
+      attachment: image && {
+        kind: "image",
+        name: image.name.slice(0, 256),
+        file: image,
+        mimeType: image.type,
+      },
+    });
+    void this.send(input.text, scopeId, { outgoing })
+      .then(() => {
+        if (!outgoing.receipt && !outgoing.observed)
+          throw new Error("Couldn't confirm the send.");
+      })
+      .catch((error: unknown) => {
+        if (outgoing.receipt || outgoing.observed) return;
+        if (this.outgoing.get(input.requestId) === outgoing)
+          this.outgoing.delete(input.requestId);
+        this.update({});
+        acceptance.reject(error);
+      });
+    return acceptance.promise;
   }
 
   submit(
@@ -6320,7 +6886,28 @@ export class NativeChatController {
           : this.canSubmitWithoutText))
     )
       throw new Error("native_chat_not_ready");
-    if (messageContext && !this.bridge.submitMessage) {
+    const retained = outgoing
+      ? original
+      : this.retainedSend(scope, text, skills);
+    const selectedAttachment = outgoing
+      ? outgoing.pending.attachment
+      : scope.selectedAttachment;
+    const attachments = outgoing
+      ? outgoing.pending.attachments
+      : scope.attachmentBatch;
+    const captured = outgoing?.pending ?? retained;
+    const guidedMessageContext = captured
+      ? captured.guidedMessageContext
+      : this.view.goalIntent && scope.pendingGoalStart
+        ? scope.pendingGoalStart.guidedMessageContext
+        : this.prepareFirstRequestContext(scope, {
+            text,
+            attachment: selectedAttachment,
+            attachments,
+            messageContext,
+          });
+    const hasMessageContext = !!(messageContext || guidedMessageContext);
+    if (hasMessageContext && !this.bridge.submitMessage) {
       this.update({ error: MESSAGE_CONTEXT_UNAVAILABLE });
       throw new Error(MESSAGE_CONTEXT_UNAVAILABLE);
     }
@@ -6333,17 +6920,8 @@ export class NativeChatController {
       )
         throw new Error("native_chat_skill_requires_new_turn");
     }
-    if (!outgoing && messageContext && this.view.steering)
+    if (!outgoing && hasMessageContext && this.view.steering)
       throw new Error("Send the message context in a new turn.");
-    const retained = outgoing
-      ? original
-      : this.retainedSend(scope, text, skills);
-    const selectedAttachment = outgoing
-      ? outgoing.pending.attachment
-      : scope.selectedAttachment;
-    const attachments = outgoing
-      ? outgoing.pending.attachments
-      : scope.attachmentBatch;
     if (
       (editorContextId !== undefined ||
         retained?.editorContextId !== undefined) &&
@@ -6352,7 +6930,7 @@ export class NativeChatController {
         attachments?.length ||
         this.view.goalIntent ||
         this.view.steering ||
-        messageContext ||
+        hasMessageContext ||
         (editorContextId !== undefined &&
           retained &&
           retained.editorContextId !== editorContextId))
@@ -6387,10 +6965,14 @@ export class NativeChatController {
       !!this.pausedTurn;
     if (!outgoing && this.view.goalIntent) {
       if (next) await this.endPausedTurn(scope);
-      const started = await this.startGoalInScope({
-        ...this.composerGoal(text),
-        ...(messageContext && { messageContext }),
-      });
+      const started = await this.startGoalInScope(
+        {
+          ...this.composerGoal(text),
+          ...(messageContext && { messageContext }),
+        },
+        undefined,
+        guidedMessageContext
+      );
       if (!started)
         throw new Error(this.view.error ?? "Couldn't start the goal.");
       scope = started;
@@ -6419,7 +7001,7 @@ export class NativeChatController {
       ? outgoing.pending.operatingRegime
       : selectedAttachment ||
           attachments?.length ||
-          messageContext ||
+          hasMessageContext ||
           this.bridge.submitInRegime
         ? this.view.operatingRegime
         : undefined;
@@ -6438,6 +7020,28 @@ export class NativeChatController {
       const attachment = this.attachment(scope);
       if (outgoing) outgoing.key = this.outgoingKey(scope);
       const submissionScope = scope;
+      if (outgoing?.capturedInputAccepted) {
+        // The source may be retrying after the prior reply was lost. Check the
+        // accepted input before applying the chat's current mode or settings.
+        const receipt = await this.bridge
+          .inputReceipt(attachment.attachmentId, outgoing.pending.inputId)
+          .catch((error: unknown) => {
+            if (error instanceof Error && error.message === "input_unavailable")
+              return null;
+            throw error;
+          });
+        if (receipt) {
+          await this.completeSubmission(
+            scope,
+            outgoing.pending,
+            receipt,
+            onAccepted,
+            outgoing
+          );
+          return;
+        }
+        this.attachment(scope);
+      }
       const model = outgoing?.pending.outgoing?.model;
       if (
         model &&
@@ -6488,8 +7092,9 @@ export class NativeChatController {
       const pending: NonNullable<Scope["pending"]> = retained ?? {
         text,
         inputId:
-          scope.firstInputId ??
-          outgoing?.pending.inputId ??
+          (outgoing?.capturedInputAccepted
+            ? outgoing.pending.inputId
+            : (scope.firstInputId ?? outgoing?.pending.inputId)) ??
           crypto.randomUUID(),
         mode,
         operatingRegime,
@@ -6513,13 +7118,14 @@ export class NativeChatController {
           scope.librarySelectionAvailable === true &&
           !selectedAttachment &&
           !attachments?.length &&
-          !messageContext &&
+          !hasMessageContext &&
           !editorSelectionTarget,
         editorContextId,
         ...(editorSelectionTarget && {
           editorToolContextId: editorSelectionTarget,
         }),
         ...(messageContext && { messageContext }),
+        ...(guidedMessageContext && { guidedMessageContext }),
         ...(hasSkills && { skills }),
         ...(outgoing && {
           outgoing: {
@@ -6568,7 +7174,12 @@ export class NativeChatController {
         this.attachment(scope);
         if (!outgoing) scope.pending = pending;
         const draftKey = this.scopeDraftKey(scope);
-        if (draftKey && this.drafts && !this.fixed)
+        if (
+          draftKey &&
+          this.drafts &&
+          !this.fixed &&
+          !outgoing?.capturedInputAccepted
+        )
           await this.drafts.store.writePending(
             draftKey,
             this.pendingRecord(pending)
@@ -6585,11 +7196,11 @@ export class NativeChatController {
         )
           throw new Error("native_chat_editor_context_unavailable");
         if (next) await this.endPausedTurn(scope);
+        const submittedContext =
+          pending.guidedMessageContext ?? pending.messageContext;
         const context = {
           ...(pending.skills?.length && { skills: pending.skills }),
-          ...(pending.messageContext && {
-            messageContext: pending.messageContext,
-          }),
+          ...(submittedContext && { messageContext: submittedContext }),
           ...(pending.webSearch && { webSearch: true as const }),
         };
         if (outgoing) outgoing.dispatched = true;
@@ -6689,7 +7300,7 @@ export class NativeChatController {
               selectionRevision: pending.selectionRevision,
             }),
           });
-        } else if (pending.messageContext) {
+        } else if (submittedContext) {
           if (!this.bridge.submitMessage || !pending.operatingRegime)
             throw new Error("native_chat_message_context_unavailable");
           accepted = await this.bridge.submitMessage(attachment.attachmentId, {
@@ -6697,9 +7308,8 @@ export class NativeChatController {
             inputId: pending.inputId,
             text: pending.text,
             operatingRegime: pending.operatingRegime,
-            ...(pending.webSearch && { webSearch: true }),
-            messageContext: pending.messageContext,
-            ...(pending.skills?.length && { skills: pending.skills }),
+            ...context,
+            messageContext: submittedContext,
             ...(pending.effort && { effort: pending.effort }),
             ...(pending.selectionRevision !== undefined && {
               selectionRevision: pending.selectionRevision,
@@ -8413,6 +9023,13 @@ export class NativeChatController {
     outgoing?: Outgoing
   ): Promise<void> {
     if (outgoing?.observed) return;
+    if (
+      outgoing?.capturedInputAccepted &&
+      (accepted.inputId !== pending.inputId ||
+        accepted.sessionId !== scope.attachment?.sessionId)
+    )
+      throw new Error("Couldn't confirm this input in the selected chat.");
+    scope.acceptedUserInput = true;
     if (accepted.disposition === "queued")
       scope.queuedComposerInputs = [
         accepted,
@@ -8423,7 +9040,7 @@ export class NativeChatController {
         .sort((left, right) => right.inputPosition - left.inputPosition)
         .slice(0, 32);
     const key = this.scopeDraftKey(scope);
-    if (key && this.drafts)
+    if (key && this.drafts && !outgoing?.capturedInputAccepted)
       await this.drafts.store
         .completePending(key, pending.inputId)
         .catch(() => {});
@@ -8436,6 +9053,7 @@ export class NativeChatController {
         status: "accepted",
         placement: accepted.disposition === "queued" ? "queue" : "transcript",
       };
+      outgoing.capturedInputAccepted?.();
     }
     if (scope.pending === pending) scope.pending = undefined;
     if (
@@ -9388,14 +10006,16 @@ export class NativeChatController {
 
   private open(
     scope: Scope,
-    { deferOptionalSetup = false } = {}
+    { deferOptionalSetup = false, deferWorkbench = false } = {}
   ): Promise<void> {
     if (scope.opening) return scope.opening;
     if (scope.attachment) return this.promoteDraft(scope);
+    const newDraft =
+      scope.requested === null ? this.scopeDraftKey(scope) : null;
+    const handoff = this.windowDraft?.handoff;
+    const movingFromHandoff = handoff?.key === newDraft;
     const opening = this.attachments.then(async () => {
       if (!this.owns(scope)) return;
-      const newDraft =
-        scope.requested === null ? this.scopeDraftKey(scope) : null;
       const attachment = this.fixed
         ? await this.fixed.open()
         : scope.requested
@@ -9417,9 +10037,19 @@ export class NativeChatController {
         throw new Error(PREPARED_MESSAGE_NOT_SENT);
       }
       if (newDraft && this.drafts) {
+        if (movingFromHandoff) {
+          try {
+            handoff.beginPromotion(attachment.sessionId);
+          } catch (error) {
+            await this.bridge.detach(attachment.attachmentId).catch(() => {});
+            throw error;
+          }
+        }
         scope.promotingDraft = {
           from: newDraft,
-          to: `${this.drafts.workspace}:${attachment.sessionId}`,
+          to: movingFromHandoff
+            ? handoff.sessionKey(attachment.sessionId)
+            : `${this.drafts.workspace}:${attachment.sessionId}`,
         };
       }
       if (
@@ -9445,66 +10075,40 @@ export class NativeChatController {
       scope.attachment = attachment;
       scope.requested = attachment.sessionId;
       if (!this.owns(scope)) return;
-      if (scope.remembered) {
-        const entry = await this.bridge
-          .catalogEntry?.(attachment.attachmentId)
-          .catch((error: unknown) => {
-            if (missingChat(error)) throw error;
-            return null;
-          });
+      const retained = this.retainedHistory;
+      if (retained && retained.opening.sessionId !== attachment.sessionId)
+        this.retainedHistory = undefined;
+      const restoring = scope.pendingRememberedEntry === true;
+      if (restoring) {
+        const entry = await this.readCatalogEntry(scope, "restore");
         if (!this.owns(scope)) return;
-        if (entry?.sessionId === attachment.sessionId && entry.archived) {
+        if (entry?.archived) {
           void this.bind(null, { skipWorkbenchGuard: true });
           return;
         }
-        scope.remembered = undefined;
+        scope.pendingRememberedEntry = undefined;
+        if (retained && this.retainedHistory === retained && entry) {
+          retained.attachedActive = true;
+          this.publishView();
+        }
         if (!scope.workbench)
           this.activateWorkbench(scope, {
             kind: "chat",
             id: attachment.sessionId,
           });
       }
-      const workbench = scope.workbench;
-      let workbenchReady = !workbench || (await workbench.ready);
-      if (!this.owns(scope)) return;
-      if (workbench?.target.kind === "draft") {
-        if (workbenchReady) {
-          try {
-            this.editorSurfaces?.promoteWorkbench?.(
-              workbench.target.id,
-              attachment.sessionId
-            );
-          } catch {
-            workbenchReady = false;
-          }
-        }
-        workbench.target = { kind: "chat", id: attachment.sessionId };
-      }
-      if (
-        workbenchReady &&
-        this.editorSurfaces &&
-        this.bridge.publishEditorSurfaces
-      ) {
-        this.subscribeToEditorPresentation(scope, attachment);
-        const selection = this.editorSurfaces.editorSelection;
-        if (selection && this.bridge.onEditorSvgSelection) {
-          try {
-            scope.stopEditorSelection = this.bridge.onEditorSvgSelection(
-              attachment.attachmentId,
-              (request) =>
-                this.owns(scope) && scope.attachment === attachment
-                  ? selection.invoke(request)
-                  : { kind: "unavailable" }
-            );
-          } catch {
-            // An older bridge can still serve its existing editor context.
-          }
-        }
-        const publish = () => this.publishEditorSurfaces(scope, attachment);
-        scope.stopEditorSurfaceUpdates =
-          this.editorSurfaces.subscribeToEditorSurfaces(() => void publish());
-        const publication = publish();
-        if (!deferOptionalSetup) await publication;
+      const workbenchOpening = this.openWorkbench(
+        scope,
+        attachment,
+        deferOptionalSetup
+      );
+      if (deferWorkbench) {
+        scope.workbenchOpening = workbenchOpening.then(
+          () => scope.editorSurfacePublication
+        );
+        void scope.workbenchOpening.catch(() => {});
+      } else {
+        await workbenchOpening;
         if (!this.owns(scope)) return;
       }
       this.recents = [
@@ -9515,37 +10119,100 @@ export class NativeChatController {
       // stays in the composer whatever happens to the send that created it.
       if (newDraft && this.drafts) {
         await this.promoteDraft(scope);
+        if (!this.owns(scope)) return;
       }
       this.update({
         selected: attachment.sessionId,
         sessions: this.sessionChoices(),
       });
       this.save();
-      void this.readCatalogEntry(scope);
+      if (!restoring) void this.readCatalogEntry(scope);
       void this.readCommands(scope);
       if (!deferOptionalSetup) await this.readPermissionMode(scope);
       void this.readBackgroundProcesses(scope, attachment);
       await this.renewSubscription(scope);
     });
-    this.attachments = opening.catch(() => {});
-    scope.opening = opening.finally(() => {
+    const settled = movingFromHandoff
+      ? handoff.trackOpening(
+          opening.finally(() => {
+            // Native creation can finish while this window opens another chat.
+            if (!this.owns(scope)) return this.promoteDraft(scope);
+          })
+        )
+      : opening;
+    this.attachments = settled.catch(() => {});
+    scope.opening = settled.finally(() => {
       scope.opening = undefined;
     });
     return scope.opening;
   }
 
+  private async openWorkbench(
+    scope: Scope,
+    attachment: NativeChatAttachment,
+    deferOptionalSetup: boolean
+  ): Promise<void> {
+    const workbench = scope.workbench;
+    let ready = !workbench || (await workbench.ready);
+    if (!this.owns(scope) || scope.attachment !== attachment) return;
+    if (workbench?.target.kind === "draft") {
+      if (ready) {
+        try {
+          this.editorSurfaces?.promoteWorkbench?.(
+            workbench.target.id,
+            attachment.sessionId
+          );
+        } catch {
+          ready = false;
+        }
+      }
+      workbench.target = { kind: "chat", id: attachment.sessionId };
+    }
+    if (!ready || !this.editorSurfaces || !this.bridge.publishEditorSurfaces)
+      return;
+    this.subscribeToEditorPresentation(scope, attachment);
+    const selection = this.editorSurfaces.editorSelection;
+    if (selection && this.bridge.onEditorSvgSelection) {
+      try {
+        scope.stopEditorSelection = this.bridge.onEditorSvgSelection(
+          attachment.attachmentId,
+          (request) =>
+            this.owns(scope) && scope.attachment === attachment
+              ? selection.invoke(request)
+              : { kind: "unavailable" }
+        );
+      } catch {
+        // An older bridge can still serve its existing editor context.
+      }
+    }
+    const publish = () => this.publishEditorSurfaces(scope, attachment);
+    scope.stopEditorSurfaceUpdates =
+      this.editorSurfaces.subscribeToEditorSurfaces(() => void publish());
+    const publication = publish();
+    if (!deferOptionalSetup) await publication;
+  }
+
   private async promoteDraft(scope: Scope): Promise<void> {
     const promotion = scope.promotingDraft;
-    if (!promotion || !this.drafts) return;
-    await this.drafts.store.move(promotion.from, promotion.to);
+    if (!promotion) return;
+    const handoff = this.windowDraft?.handoff;
+    if (handoff?.key === promotion.from) await handoff.finishPromotion();
+    else await this.moveDraft(promotion.from, promotion.to);
     if (scope.promotingDraft === promotion) {
-      for (const item of this.outgoing.values()) {
-        if (item.key === promotion.from) item.key = promotion.to;
-      }
       scope.promotingDraft = undefined;
       scope.promotedDraftFrom = promotion.from;
     }
   }
+
+  private readonly moveDraft = async (
+    from: string,
+    to: string
+  ): Promise<void> => {
+    await this.drafts?.store.move(from, to);
+    for (const item of this.outgoing.values()) {
+      if (item.key === from) item.key = to;
+    }
+  };
 
   private queueRelease(scope: Scope | undefined): void {
     if (!scope) return;
@@ -9643,23 +10310,30 @@ export class NativeChatController {
   /** The native input position identifies a first acceptance, including receipt replay. */
   private readFirstTitle(scope: Scope, receipt: NativeChatAcceptance): void {
     if (receipt.inputPosition !== 0 || this.fixed) return;
-    void this.readCatalogEntry(scope, true);
+    void this.readCatalogEntry(scope, "quiet");
     // A picker navigation already in flight owns the page it requested.
     if (!this.view.catalogLoading) void this.listChats(this.view.catalogCursor);
   }
 
   private async readCatalogEntry(
     scope: Scope,
-    quiet = false
+    purpose: "details" | "quiet" | "restore" = "details"
   ): Promise<NativeChatCatalogEntry | null> {
     const attachment = scope.attachment;
-    if (!attachment || !this.canOrganizeChats || !this.bridge.catalogEntry)
+    const showDetails = this.canOrganizeChats;
+    if (
+      !attachment ||
+      (!showDetails && purpose !== "restore") ||
+      !this.bridge.catalogEntry
+    )
       return null;
     try {
       const entry = await this.bridge.catalogEntry(attachment.attachmentId);
-      if (!this.owns(scope)) return null;
+      if (!this.owns(scope) || scope.attachment !== attachment) return null;
       if (entry.sessionId !== attachment.sessionId)
         throw new Error("native_chat_catalog_entry_mismatch");
+      if (!showDetails || (purpose === "restore" && entry.archived))
+        return entry;
       const previous = this.view.catalogEntry;
       const installed = this.installCatalogEntry(entry);
       if (
@@ -9673,8 +10347,9 @@ export class NativeChatController {
       )
         this.update({ titleArrived: entry.sessionId });
       return installed;
-    } catch {
-      if (!quiet && this.owns(scope))
+    } catch (error) {
+      if (purpose === "restore" && missingChat(error)) throw error;
+      if (showDetails && purpose !== "quiet" && this.owns(scope))
         this.update({ catalogEntryError: "Couldn't load the chat details." });
       return null;
     } finally {
@@ -9685,7 +10360,7 @@ export class NativeChatController {
             this.owns(scope) &&
             this.view.catalogEntry?.titleGenerationPending
           )
-            void this.readCatalogEntry(scope, true);
+            void this.readCatalogEntry(scope, "quiet");
         }, TITLE_RECHECK_MS);
       }
     }
@@ -9785,7 +10460,7 @@ export class NativeChatController {
         this.view.catalogEntry?.title === null &&
         !this.view.catalogDraft
       )
-        void this.readCatalogEntry(scope, true);
+        void this.readCatalogEntry(scope, "quiet");
     };
     check();
     clearTimeout(scope.titleCheck);
@@ -10124,6 +10799,8 @@ export class NativeChatController {
         scope.liveCompactions?.delete(id);
     }
     scope.historyLoaded = true;
+    if (this.retainedHistory?.opening.sessionId === attachment.sessionId)
+      this.retainedHistory = undefined;
     if (
       legacyAccepted.length &&
       messages.some(
@@ -10781,7 +11458,9 @@ export class NativeChatController {
     const wasBlocked = focus && this.focusBlocked();
     const next = { ...this.view, ...change };
     next.outgoing = this.presentOutgoing(next, (outgoing) => {
+      outgoing.capturedInputAccepted?.();
       const scope = this.scope;
+      if (scope) scope.acceptedUserInput = true;
       if (scope?.firstInputId === outgoing.pending.inputId)
         scope.firstInputId = undefined;
       if (
@@ -10805,7 +11484,7 @@ export class NativeChatController {
           !!next.turnCapabilities?.webSearch);
     this.view = next;
     this.composerPrediction.viewChanged(this.presentedAttachmentId, this.view);
-    for (const listener of this.listeners) listener();
+    this.publishView();
     if (focus && wasBlocked && !this.focusBlocked())
       queueMicrotask(() => void this.applyFocus(focus));
     const scope = this.scope;
@@ -10814,6 +11493,25 @@ export class NativeChatController {
         if (scope.recovery === "queued" && !this.recoveryBlocked(scope))
           void this.reconnectObservation(scope);
       });
+  }
+
+  private publishView(): void {
+    const retained = this.retainedHistory;
+    const page = retained?.page;
+    this.presentation =
+      retained &&
+      page &&
+      (retained.opening.kind === "explicit" ||
+        page.archived === false ||
+        (page.archived === undefined && retained.attachedActive))
+        ? {
+            ...this.view,
+            selected: retained.opening.sessionId,
+            messages: page.messages,
+            turnRecords: page.turns ?? EMPTY_TURNS,
+          }
+        : undefined;
+    for (const listener of this.listeners) listener();
   }
 
   private sessionChoices(entry = this.view.catalogEntry): readonly string[] {
@@ -10826,7 +11524,9 @@ export class NativeChatController {
     return [...new Set([...this.recents, ...catalog])];
   }
 
-  private forgetDeletedChat(scope: Scope): void {
+  private forgetDeletedChat(
+    scope: Scope
+  ): Promise<Scope | undefined> | undefined {
     if (this.fixed) {
       // Deleting the chat that opened it discarded this one.
       if (this.owns(scope)) {
@@ -10838,6 +11538,11 @@ export class NativeChatController {
     }
     const session = scope.attachment?.sessionId ?? scope.requested;
     if (!session) return;
+    try {
+      this.windowDraft?.handoff.forgetSession(session);
+    } catch {
+      // The origin can still resolve a missing session on return.
+    }
     this.editorSurfaces?.forgetWorkbench?.(session);
     const selected = this.owns(scope);
     if (
@@ -10856,14 +11561,16 @@ export class NativeChatController {
         ),
       };
     }
+    let replacement;
     if (selected) {
       if (scope.preparedStart)
         this.update({ error: PREPARED_MESSAGE_NOT_SENT });
-      else void this.bind(null, { skipWorkbenchGuard: true });
+      else replacement = this.bind(null, { skipWorkbenchGuard: true });
     }
     this.update({ sessions: this.sessionChoices() });
     this.save();
     void this.listChats();
+    return replacement;
   }
 
   private restore() {

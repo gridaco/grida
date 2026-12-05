@@ -27,7 +27,7 @@
  * side chats opens as its own panel tab through `SideChatTabPlacement`,
  * handed down to the chat like the surface host.
  *
- * The host (`page.tsx`) is responsible for resolving the workspace
+ * The Desktop route is responsible for resolving the workspace
  * from the `?id=` query param; this component renders against an
  * already-resolved `Workspace` so it never needs to deal with the
  * empty-bridge / loading state.
@@ -35,7 +35,10 @@
 "use client";
 
 import {
+  lazy,
+  Suspense,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -45,6 +48,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { HouseIcon } from "lucide-react";
+import { ErrorBoundary } from "react-error-boundary";
 import { usePanelRef } from "react-resizable-panels";
 import { Button } from "@app/ui/components/button";
 import {
@@ -62,6 +66,7 @@ import {
   TitleBar,
 } from "@/scaffolds/desktop/chrome/title-bar";
 import { WindowContentMarker } from "@/scaffolds/desktop/shared/window-content-marker";
+import { useDeferredModule } from "@/scaffolds/desktop/shared/use-deferred-module";
 import {
   getDesktopBridge,
   terminal as bridgeTerminal,
@@ -80,9 +85,8 @@ import {
   WORKSPACE_TERMINAL_TOGGLE_COMMAND,
   WORKSPACE_WORKBENCH_COMMAND_EVENT,
 } from "./workspace-workbench-keybindings";
-import { FileTreePane } from "./file-tree-pane";
-import { EditorPane, WorkspaceExplorerToggleButton } from "./editor-pane";
 import { WorkspaceTitleMenu } from "./workspace-title-menu";
+import { WorkspaceExplorerToggle } from "./workspace-explorer-toggle";
 import { AgentPane } from "./agent-pane";
 import type { NativeFirstMessage } from "./native-agent-pane";
 import { Browser } from "@/lib/desktop/browser";
@@ -92,7 +96,6 @@ import {
 } from "@/lib/desktop/browser-open-context";
 import { welcome_message } from "@/lib/desktop/welcome-message";
 import { WorkspaceUtilities } from "./workspace-utilities";
-import { WorkspaceUtilitiesPanel } from "./workspace-utilities-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 import { WorkspaceChangesProvider } from "./workspace-changes";
 import { WorkspaceChatWorkbench } from "./workspace-chat-workbench";
@@ -104,6 +107,27 @@ import { WorkspaceCanvasCreation } from "./workspace-canvas-creation";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import styles from "./workspace-workbench.module.css";
 import "./browser-guest-mounts.css";
+
+const loadEditorPane = () => import("./editor-pane");
+
+const FileTreePane = lazy(() =>
+  import("./file-tree-pane").then(({ FileTreePane }) => ({
+    default: FileTreePane,
+  }))
+);
+const WorkspaceUtilitiesPanel = lazy(() =>
+  import("./workspace-utilities-panel").then(({ WorkspaceUtilitiesPanel }) => ({
+    default: WorkspaceUtilitiesPanel,
+  }))
+);
+
+function WorkspacePaneError({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="p-4 text-xs text-muted-foreground">
+      {children}
+    </p>
+  );
+}
 
 /**
  * Pane sizing for the agent-first split:
@@ -220,6 +244,10 @@ export function WorkspaceWorkbench({
       )
   );
   useEffect(() => workbench.mount(), [workbench]);
+  const editorPane = useDeferredModule(
+    loadEditorPane,
+    "Couldn’t load the document pane."
+  );
   useLayoutEffect(
     () => workbench.openRoutePath(initialActiveRelPath),
     [workbench, initialActiveRelPath]
@@ -627,39 +655,45 @@ export function WorkspaceWorkbench({
                     <ResizablePanel data-workbench-decorative-overflow>
                       <BrowserOpen value={openWeb}>
                         <BrowserPreview value={previews}>
-                          <EditorPane
-                            workspace={workspace}
-                            surfaceHost={surfaceHost}
-                            panels={panels}
-                            browsers={browsers}
-                            openTabs={openTabs}
-                            activeTab={activeTab}
-                            dirtyPaths={dirtyPaths}
-                            retainedFilePaths={retainedFilePaths}
-                            onTabDirtyChange={onTabDirtyChange}
-                            onSelectTab={activateTab}
-                            onMoveTab={moveTab}
-                            onCloseTab={closeTab}
-                            onReopenClosedTab={reopenClosedTab}
-                            showStart={showStart}
-                            onOpenFileExplorer={openTree}
-                            onCreateCanvas={createCanvas}
-                            treeVisible={showTree}
-                            onToggleTree={toggleTree}
-                            titleBarLeading={
-                              poppedOut ? workspaceTitleBar : undefined
-                            }
-                            edgeToEdge={poppedOut}
-                            hasBottomPane={
-                              utilityView.mounted && utilitiesVisible
-                            }
-                            utilitiesVisible={utilitiesVisible}
-                            onToggleUtilities={toggleUtilities}
-                            onSaved={bumpTreeRefresh}
-                            onFileTrashed={(rp) =>
-                              handleEntryTrashed(rp, false)
-                            }
-                          />
+                          {editorPane === "error" ? (
+                            <WorkspacePaneError>
+                              Couldn’t load the document pane.
+                            </WorkspacePaneError>
+                          ) : editorPane ? (
+                            <editorPane.EditorPane
+                              workspace={workspace}
+                              surfaceHost={surfaceHost}
+                              panels={panels}
+                              browsers={browsers}
+                              openTabs={openTabs}
+                              activeTab={activeTab}
+                              dirtyPaths={dirtyPaths}
+                              retainedFilePaths={retainedFilePaths}
+                              onTabDirtyChange={onTabDirtyChange}
+                              onSelectTab={activateTab}
+                              onMoveTab={moveTab}
+                              onCloseTab={closeTab}
+                              onReopenClosedTab={reopenClosedTab}
+                              showStart={showStart}
+                              onOpenFileExplorer={openTree}
+                              onCreateCanvas={createCanvas}
+                              treeVisible={showTree}
+                              onToggleTree={toggleTree}
+                              titleBarLeading={
+                                poppedOut ? workspaceTitleBar : undefined
+                              }
+                              edgeToEdge={poppedOut}
+                              hasBottomPane={
+                                utilityView.mounted && utilitiesVisible
+                              }
+                              utilitiesVisible={utilitiesVisible}
+                              onToggleUtilities={toggleUtilities}
+                              onSaved={bumpTreeRefresh}
+                              onFileTrashed={(rp) =>
+                                handleEntryTrashed(rp, false)
+                              }
+                            />
+                          ) : null}
                         </BrowserPreview>
                       </BrowserOpen>
                     </ResizablePanel>
@@ -697,13 +731,23 @@ export function WorkspaceWorkbench({
                                   : FLOATING_UTILITY_SURFACE_CLASS
                               }
                             >
-                              <WorkspaceUtilitiesPanel
-                                workspace={workspace}
-                                utilities={utilities}
-                                processes={processes}
-                                supportsTerminal={supportsTerminal}
-                                onClose={closeUtilities}
-                              />
+                              <ErrorBoundary
+                                fallback={
+                                  <WorkspacePaneError>
+                                    Couldn’t load workspace utilities.
+                                  </WorkspacePaneError>
+                                }
+                              >
+                                <Suspense fallback={null}>
+                                  <WorkspaceUtilitiesPanel
+                                    workspace={workspace}
+                                    utilities={utilities}
+                                    processes={processes}
+                                    supportsTerminal={supportsTerminal}
+                                    onClose={closeUtilities}
+                                  />
+                                </Suspense>
+                              </ErrorBoundary>
                             </div>
                           </div>
                         </ResizablePanel>
@@ -733,22 +777,32 @@ export function WorkspaceWorkbench({
                             paddingRight: DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
                           }}
                         >
-                          <WorkspaceExplorerToggleButton
+                          <WorkspaceExplorerToggle
                             open
                             onToggle={toggleTree}
                             className="mr-3"
                           />
                         </div>
                         <div className="min-h-0 flex-1">
-                          <FileTreePane
-                            workspace={workspace}
-                            activeRelPath={activeRelPath}
-                            onOpenFile={(rp) => {
-                              if (rp) openFile(rp);
-                            }}
-                            refreshKey={treeRefreshKey}
-                            onEntryTrashed={handleEntryTrashed}
-                          />
+                          <ErrorBoundary
+                            fallback={
+                              <WorkspacePaneError>
+                                Couldn’t load the file tree.
+                              </WorkspacePaneError>
+                            }
+                          >
+                            <Suspense fallback={null}>
+                              <FileTreePane
+                                workspace={workspace}
+                                activeRelPath={activeRelPath}
+                                onOpenFile={(rp) => {
+                                  if (rp) openFile(rp);
+                                }}
+                                refreshKey={treeRefreshKey}
+                                onEntryTrashed={handleEntryTrashed}
+                              />
+                            </Suspense>
+                          </ErrorBoundary>
                         </div>
                       </div>
                     </ResizablePanel>

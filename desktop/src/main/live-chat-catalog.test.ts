@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, realpath, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { NativeAgentProcess } from "./native-agent-process";
-import { NativeAgentChat } from "./native-agent-chat";
+import { NativeAgentProcess, TRANSCRIPT_WINDOW } from "./native-agent-process";
+import { NativeAgentChat, RetainedTranscriptReplay } from "./native-agent-chat";
 import { LiveChatCatalog } from "./live-chat-catalog";
 
 const roots: string[] = [];
@@ -20,13 +20,27 @@ async function fixture() {
   const a = { id: "aaaaaaaaaaaaaaaa", cwd: "/a", stateDir: "/private/a" };
   const b = { id: "bbbbbbbbbbbbbbbb", cwd: "/b", stateDir: "/private/b" };
   let locations = [a, b];
+  const listLocations = vi.fn<() => Promise<typeof locations>>(
+    async () => locations
+  );
+  const readTranscript = vi.fn<(params: unknown) => Promise<unknown>>();
+  const locate = async (id: string) => {
+    const match = locations.find((l) => l.id === id);
+    if (!match) throw new Error("revoked");
+    return match;
+  };
   const peers: ReturnType<typeof peer>[] = [];
-  function peer(changed: (payload: unknown) => void) {
+  function peer(
+    changed: (payload: unknown) => void,
+    sessionUpdate: (payload: unknown) => void
+  ) {
     const end = Promise.withResolvers<{ code: number | null; signal: null }>();
     return {
       connected: true,
+      acceptsCatalogTranscript: true,
       terminated: end.promise,
       changed,
+      sessionUpdate,
       exit() {
         this.connected = false;
         end.resolve({ code: 1, signal: null });
@@ -58,20 +72,19 @@ async function fixture() {
                   "co.grida/inputNeededSessionIds": [],
                 },
               }
-            : {}
+            : method === "_co.grida/catalog/transcript"
+              ? readTranscript(_params)
+              : {}
       ),
     };
   }
   const catalog = new LiveChatCatalog({
     directory,
-    locations: async () => locations,
-    resolve: async (id) => {
-      const match = locations.find((l) => l.id === id);
-      if (!match) throw new Error("revoked");
-      return { root: match.cwd };
-    },
-    start: async (_file, notify) => {
-      const child = peer(notify);
+    locations: listLocations,
+    location: locate,
+    resolve: async (id) => ({ root: (await locate(id)).cwd }),
+    start: async (_file, notify, sessionUpdate) => {
+      const child = peer(notify, sessionUpdate);
       peers.push(child);
       return child;
     },
@@ -82,11 +95,93 @@ async function fixture() {
     a,
     b,
     directory,
+    listLocations,
+    readTranscript,
+    locations: [a, b],
     revokeA: () => {
       locations = [b];
     },
   };
 }
+
+it("replays the exact admitted transcript while full catalog admission is waiting", async () => {
+  const {
+    catalog,
+    peers,
+    a,
+    directory,
+    listLocations,
+    readTranscript,
+    locations,
+    revokeA,
+  } = await fixture();
+  const delayed = Promise.withResolvers<typeof locations>();
+  listLocations.mockReturnValueOnce(delayed.promise);
+  const global = catalog.list({}, () => {});
+  await vi.waitFor(() => expect(listLocations).toHaveBeenCalled());
+  const held = Promise.withResolvers<unknown>();
+  readTranscript.mockReturnValueOnce(held.promise);
+  const retained = catalog.transcriptPage(a.id, "sess", undefined, () => {});
+  // Wait for the manifest write before delivering native replay and response.
+  await vi.waitFor(() => expect(readTranscript).toHaveBeenCalledOnce());
+  const child = peers[0];
+  const [method, raw] = child.request.mock.calls[0];
+  expect(method).toBe("_co.grida/catalog/transcript");
+  const { requestId } = raw as { requestId: string };
+  const output = { view: 1, older: null, requestId, archived: true };
+  expect(
+    JSON.parse(
+      await readFile(path.join(directory, "catalog-workspaces.json"), "utf8")
+    )
+  ).toEqual({ workspaces: [{ cwd: a.cwd, stateDir: a.stateDir }] });
+  const update = (id: string, sessionId: string, text: string) => ({
+    sessionId,
+    _meta: { [TRANSCRIPT_WINDOW]: { requestId: id } },
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "message",
+      content: { type: "text", text },
+    },
+  });
+  child.sessionUpdate(update(requestId, "other", "unrelated"));
+  child.sessionUpdate(update("other-request", "sess", "completed replay"));
+  child.sessionUpdate(update(requestId, "sess", "saved message"));
+  held.resolve({ _meta: { [TRANSCRIPT_WINDOW]: output } });
+  await expect(retained).resolves.toMatchObject({
+    view: 1,
+    older: null,
+    messages: [{ text: "saved message" }],
+    archived: true,
+  });
+  delayed.resolve(locations);
+  await global;
+  expect(listLocations).toHaveBeenCalledOnce();
+  const pending = Promise.withResolvers<unknown>();
+  readTranscript.mockReturnValueOnce(pending.promise);
+  const revoked = catalog.transcriptPage(a.id, "sess", undefined, () => {});
+  await vi.waitFor(() => expect(readTranscript).toHaveBeenCalledTimes(2));
+  revokeA();
+  await catalog.membershipChanged();
+  pending.resolve({});
+  await expect(revoked).rejects.toThrow("revoked");
+  await catalog.reset(true);
+});
+
+it("preserves unknown archive state from older workers and validates correlated replies", () => {
+  const replay = new RetainedTranscriptReplay("session");
+  const page = { view: 1, older: null, requestId: replay.requestId };
+  const read = (metadata: unknown) =>
+    replay.finish({ _meta: { [TRANSCRIPT_WINDOW]: metadata } });
+
+  expect(read(page)).not.toHaveProperty("archived");
+  expect(read({ ...page, archived: false })).toHaveProperty("archived", false);
+  expect(() => read({ ...page, archived: "false" })).toThrow(
+    "native_chat_invalid_protocol_value"
+  );
+  expect(() =>
+    read({ ...page, requestId: "other-request", archived: true })
+  ).toThrow("native_chat_invalid_protocol_value");
+});
 
 it("shares native observation, filters changes and revalidates the registered roots", async () => {
   const { catalog, peers, a, b, directory, revokeA } = await fixture();
@@ -221,9 +316,19 @@ it.runIf(Boolean(resources))(
     const options = {
       directory: dir,
       locations: async () => [{ id, cwd, stateDir }],
+      location: async () => ({ id, cwd, stateDir }),
       resolve: async () => ({ root: cwd }),
-      start: (manifest: string, changed: (info: unknown) => void) =>
-        NativeAgentProcess.startCatalog(resources!, manifest, changed),
+      start: (
+        manifest: string,
+        changed: (info: unknown) => void,
+        sessionUpdate: (info: unknown) => void
+      ) =>
+        NativeAgentProcess.startCatalog(
+          resources!,
+          manifest,
+          changed,
+          sessionUpdate
+        ),
     };
     const first = new LiveChatCatalog(options);
     const worker = await NativeAgentChat.start({
@@ -237,6 +342,9 @@ it.runIf(Boolean(resources))(
     try {
       const chat = await worker.create();
       const session = chat.id;
+      expect(
+        await first.transcriptPage(id, session, undefined, () => {})
+      ).toEqual({ ...(await worker.transcriptPage(chat)), archived: false });
       const seen = Promise.withResolvers<void>();
       const stop = await first.observe(undefined, () => {
         void first

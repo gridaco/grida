@@ -332,6 +332,18 @@ export type DesktopComposerPredictionSettings = Readonly<{
   revision: number;
 }>;
 
+export type DesktopRecentProject = Readonly<{
+  id: string;
+  name: string;
+  path: string;
+  kind: "workspace" | "canvas" | "film";
+}>;
+
+export type DesktopProjectOpenResult =
+  | Readonly<{ kind: "opened"; href: string; requiresFullLoad: boolean }>
+  | Readonly<{ kind: "cancelled" }>
+  | Readonly<{ kind: "failed"; message: string }>;
+
 export type DesktopBridge = {
   protocol: typeof DESKTOP_BRIDGE_PROTOCOL;
   app: { version: string; platform: string };
@@ -454,6 +466,11 @@ export type DesktopBridge = {
     pin: (path: string, pinned: boolean) => Promise<void>;
     forget: (path: string) => Promise<void>;
   };
+  /** Welcome opens remembered projects by their Main-owned id. */
+  projects?: {
+    list(): Promise<readonly DesktopRecentProject[]>;
+    open_recent(id: string): Promise<DesktopProjectOpenResult>;
+  };
   /**
    * App-managed, durable media library. Optional because protocol-1 Desktop
    * builds predate it. Every operation is purpose-scoped: the renderer names
@@ -468,6 +485,8 @@ export type DesktopBridge = {
   };
   workspaces: {
     list: () => Promise<Workspace[]>;
+    /** Resolve the registered workspace named by the current workspace route. */
+    current: () => Promise<Workspace | null>;
     publish_editor_surfaces?: (
       snapshot: NativeEditorSurfaceSnapshot
     ) => Promise<boolean>;

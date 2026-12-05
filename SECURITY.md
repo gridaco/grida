@@ -973,7 +973,11 @@ pixels through this reader, with no additional filesystem or model grant.
   one exact image origin to the policy. HTTP loopback origins are valid only
   for local builds. The origin grants image loads only.
   Bundled document reads and writes use the exact window and document identifier
-  registered by Main. Media and settings use fixed, route-scoped IPC operations.
+  registered by Main. Standalone opens carry the selected file and parent
+  identity from the [target check](desktop/src/main/recent-target.ts) into
+  registration by the [native file owner](desktop/src/main/native-document-files.ts)
+  or [retained file owner](packages/grida-daemon/src/files/registry.ts).
+  Media and settings use fixed, route-scoped IPC operations.
   Main keeps the sidecar credential and checks sender admission before returning
   a service result. The [hosted Workbench adapter](desktop/src/main/desktop-workbench-services.ts)
   reads fixed account, billing, and Library endpoints using the authenticated
@@ -985,8 +989,9 @@ pixels through this reader, with no additional filesystem or model grant.
   the system browser at the fixed hosted profile URL.
 
 - The [local renderer handler](desktop/src/main/bundled-renderer.ts) sets
-  the bundled Content Security Policy. Its
-  [contract tests](desktop/src/main/bundled-renderer.test.ts) pin the asset
+  the bundled Content Security Policy. The runtime and packaged manifest
+  verifier share the [flat asset path and MIME policy](desktop/bundled-renderer-assets.mjs).
+  The handler's [contract tests](desktop/src/main/bundled-renderer.test.ts) pin the asset
   categories and permitted network destinations.
 
 - [Desktop personalization settings](desktop/src/main/desktop-personalization.ts),
@@ -1071,6 +1076,20 @@ pixels through this reader, with no additional filesystem or model grant.
   The command profile exposes the fixed program directory and verifies the
   projected launcher helper. The bundled FX skill is enabled with the verified
   command projection.
+- The [Film declaration](extensions/desktop-film/extension.json) identifies the
+  supported native packages and fixed host path. The [Film stager](desktop/scripts/bundled-film.mjs)
+  stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)
+  selects that host for packaged launches and permits a checkout override only
+  in source launches. The [video project host](desktop/src/main/video-editor-host.ts)
+  binds the viewer bridge to the selected film and admitted frame. The
+  [Film Chat host](desktop/src/main/video-chat-host.ts) publishes an existing
+  registered workspace to that frame and leaves chat authorization with the
+  Desktop chat bridge. The [Film cover host](desktop/src/main/video-project-covers.ts)
+  resolves recent IDs in Main and verifies that the retained entry still resolves
+  to its stored path and the cover resolves beside it. It uses the selected N4
+  executable for bounded cover frames and releases the scene worker when Videos
+  navigates or closes. The Videos IPC handler checks the exact entry window and
+  rechecks the originating main frame after async work.
 - [Native agent process owner](desktop/src/main/native-agent-process.ts) and
   [its fixtures](desktop/src/main/native-agent-process.test.ts) start the fixed
   resource executable without a shell. They select the child environment,
@@ -1248,6 +1267,12 @@ pixels through this reader, with no additional filesystem or model grant.
   Retirement, fork inheritance and promotion cannot resurrect retired session
   identities. [Native process cases](crates/grida-agent/tests/process/selection.rs)
   cover negotiation, providerless access, sole ownership and admission.
+  Main resolves the built-in extension ID from the admitted launch context
+  and rechecks that context during creation. The renderer supplies neither
+  the ID nor the system instructions. The native host resolves the ID against
+  its compiled catalog and retains it with the chat. The binding grants no
+  access or tools.
+  [Private protocol](crates/grida-agent/docs/rust-client-protocol.md#built-in-extension-system-instructions)
 - **Explicit raster source custody.** The [selected-image request gate](desktop/src/bridge/selected-image-request.ts),
   [Main source owner](desktop/src/main/native-selected-images.ts),
   [native image owner](crates/grida-agent/src/host/images.rs) and
@@ -1514,9 +1539,14 @@ pixels through this reader, with no additional filesystem or model grant.
   those pairs and revalidates the workspace roots represented on a page. The
   [IPC adapter](desktop/src/main/chat-catalog-ipc.ts) admits listing and observation
   from authenticated Home and workspace main frames. It revokes access on
-  navigation. Renderers receive workspace IDs and bounded chat metadata. A read
-  acknowledgement or manual unread mark derives its workspace from the admitted
-  workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
+  navigation. Listing returns workspace IDs and bounded chat metadata. A
+  saved transcript read derives its workspace from the current admitted
+  workspace frame and uses the negotiated private stdio catalog. The catalog
+  checks conversation membership and reads the bounded page and archive status
+  in one read-only snapshot. Main checks the reply belongs to the request and
+  rechecks the workspace root and frame before returning it. A read
+  acknowledgement or manual unread mark also derives its workspace from the
+  admitted workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
   for renaming or archiving still require an attached chat and its observed
   organizer revision. [Native process](crates/grida-agent/tests/process/live_catalog.rs),
   [Main catalog](desktop/src/main/live-chat-catalog.test.ts) and
@@ -2092,9 +2122,15 @@ Today:
 - The isolated native Desktop profile registers workspaces through the
   [Main catalog](desktop/src/main/native-workspace-catalog.ts). The current
   native folder picker or a Main-owned OS open admits a new directory.
-  Reopening from the renderer must match a registered canonical path and
-  directory identity. The catalog lives outside Chromium state under the
-  instance-locked profile. Its [bounded reader](packages/grida-daemon/src/workspaces/catalog-reader.ts)
+  Reopening a raw renderer-supplied path must match a registered canonical
+  path and directory identity. [Project history](desktop/src/main/project-history.ts)
+  remembers locations and seeds existing workspace recents on first use. The
+  [project opener](desktop/src/main/desktop-projects.ts) resolves recent IDs in
+  Main and checks the current target during each open. Only a trusted folder
+  selection can register a workspace. Recents and selected files can reuse an
+  existing registration through the workspace catalog.
+  The catalog lives outside Chromium state under the instance-locked profile.
+  Its [bounded reader](packages/grida-daemon/src/workspaces/catalog-reader.ts)
   validates each committed scope and the [directory identity](packages/grida-daemon/src/workspaces/directory-identity.ts).
   The confined compatibility carrier mounts only its guarded file routes
   for that catalog, and the sandbox denies writes to the catalog directory.
@@ -2282,7 +2318,7 @@ Today:
 - The [retained file exporter](desktop/src/main/retained-file-export.ts) publishes a new file exclusively from bounded retained bytes. A window-owned chooser supplies the destination to Main. The chat caller supplies only its attachment, observation and artifact identities, and the Tools caller supplies only its media item ID. Main rechecks the initiating scope before publication. Existing destination files and the retained result remain available after a failed copy.
 - The native [read-only file adapters](crates/grida-agent/src/file_tools.rs) revalidate the turn's selected directory against current grants and protected roots. [Native path opening](crates/grida-agent/src/file_tools/native.rs) uses pinned directory handles and refuses link traversal. [File tool tests](crates/grida-agent/tests/file_tools.rs) cover grant revocation and protected files.
 - The [settings owner](crates/grida-agent/src/configuration.rs) validates the global config and serializes managed writes. The [Settings writer](desktop/src/main/native-agent-config.ts) rechecks renderer authority before confirming the native write. [Permission admission](crates/grida-agent/src/permissions.rs) gives restricted tools only their current workspace or exact-file grants. [Native configuration tests](crates/grida-agent/tests/process/configuration.rs) and [approval process tests](crates/grida-agent/tests/process/approvals.rs) cover global loading and restricted access. [Settings writer tests](desktop/src/main/native-agent-config.test.ts) cover native confirmation and frame revocation.
-- The native [history extension](crates/grida-agent/src/acp/extensions/history.rs) requires a negotiated operation and an attached source session. The [host](crates/grida-agent/src/host/history.rs) binds a derivation to committed history and keeps a fork in the source workspace. The [portable projection](crates/grida-agent-master/src/conversation_seed.rs) copies visible text with omission evidence and keeps raw tool data, provider state, and grants out of the seed. An edit target resolves the visible anchor to the exact retained text-only submission within the attached chat. Inherited context from another chat cannot authorize a source input read. [Native process tests](crates/grida-agent/tests/process/history.rs) cover attachment, source ownership, and fresh tool permissions.
+- The native [history extension](crates/grida-agent/src/acp/extensions/history.rs) requires a negotiated operation and an attached source session. The [host](crates/grida-agent/src/host/history.rs) binds a derivation to committed history and keeps a fork in the source workspace. The [portable projection](crates/grida-agent-master/src/conversation_seed.rs) copies visible text with omission evidence and keeps raw tool data, provider state, and grants out of the seed. An edit target resolves the visible anchor to the exact retained text submission within the attached chat. The host takes any passive message context for the edit from that same accepted submission. Inherited context from another chat cannot authorize a source input read. [Native process tests](crates/grida-agent/tests/process/history.rs) cover attachment, source ownership, and fresh tool permissions.
 - Desktop's [bounded transcript read](desktop/src/main/native-agent-chat.ts) rechecks the frame's exact attachment through [Main IPC](desktop/src/main/native-chat-ipc.ts), correlates chunks to the current read, and caps buffered text. The [ACP handler](crates/grida-agent/src/acp.rs) requires the negotiated capability, an attached chat, and its workspace. Cursors select only the attached chat's current history view. Reading grants no execution authority.
 - `desktop/src/main/sidecar-sandbox-policy.ts` — binds Desktop's strict sandbox posture for the retained sidecar on the daemon's own policy frame: empty direct external egress (no development baseline and no agent provider hosts), host-routed provider HTTP, no generic local bind/connect authority, and an exact read/write grant for the long-lived sidecar's app-managed media root.
 - `desktop/src/main/services-sidecar-supervisor.ts` — generates the per-spawn password; spawns/supervises the daemon sidecar; captures the native retained-service scope; owns both private channels, forwards the one main-owned media-root fact, and grants no direct provider networking. Windows retains explicitly unconfined non-agent compatibility services with native chat unavailable.
@@ -2291,6 +2327,7 @@ Today:
 - `desktop/src/main/protocol-router.ts` — deep-link protocol guard; the auth callback arm is bound by GRIDA-SEC-005.
 - `desktop/src/main/desktop-profile.ts` and `desktop/src/main/media-host.ts` — one media root resolved by Main for the launch and its purpose-scoped adapter. The renderer can list, read, reveal, or save a copy by opaque item ID, or open the fixed library folder. Paths and filesystem details stay in Main. Whole-file reads are serialized, save-copy admits one active picker, and the recent view is capped at 20 records.
 - `desktop/src/main/ipc-handlers.ts`, `desktop/src/main/ipc-sender.ts`, and `desktop/src/main/ipc-admission.ts` — validate sender frame, window role, pathname and channel before executing OS capabilities. Diagnostics redact URL credentials, query and fragment. Sign-in and onboarding use closed entry-role allowlists. Media library channels require the exact main-role `/desktop/tools` route. Save-copy revokes its admission on main-frame navigation or teardown and rechecks it after the picker and before publication. Custom endpoint changes require the exact Settings main frame; explicit Connect/Save records full-destination consent in protected Main state.
+- `desktop/src/main/desktop-projects.ts` — resolves project locations and keeps registered workspace reopens distinct from explicit folder selections.
 - `packages/grida-daemon/src/daemon-server.ts` — lifecycle owner for the same guarded Hono app in either loopback-listening or socketless host-delivered `fetch(Request)` mode; shutdown cancels and joins active response streams.
 - `packages/grida-daemon/src/http/server.ts` — daemon route registration and the `DaemonTenant` seam behind shared guards; the media tenant from `packages/grida-ai-host/src/media-server.ts` is the only tenant.
 - `packages/grida-ai-host/src/http/routes/secrets.ts` — BYOK key presence/set/delete route group; no key-read route.

@@ -86,6 +86,7 @@ import {
   open_canvas_window,
   open_document_window,
   open_settings_window,
+  open_workspace_window,
   set_desktop_window_presentation,
   workspaceWindowPath,
 } from "./window";
@@ -110,6 +111,23 @@ it("gives repeated pop-outs of the same chat distinct launch URLs", () => {
     expect(url.searchParams.get("session")).toBe("chat");
     expect(url.hash).toBe("#chat-profile=profile");
   }
+});
+
+it("gives the chat pop-out the minimum width of the docked chat pane", () => {
+  const app = { getVersion: () => "1.0.0" } as App;
+  open_workspace_window({
+    app,
+    base_url: BASE,
+    workspace_id: "workspace",
+    chat_window: true,
+    defer_navigation: true,
+  });
+  expect(browserWindowInstances.at(-1)?.options).toMatchObject({
+    width: 720,
+    height: 720,
+    minWidth: 320,
+    minHeight: 600,
+  });
 });
 
 it("selects the dedicated partition for the bundled renderer", () => {

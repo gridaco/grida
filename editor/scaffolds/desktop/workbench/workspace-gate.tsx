@@ -1,105 +1,88 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { FolderXIcon } from "lucide-react";
-import {
-  getDesktopBridge,
-  workspaces as workspacesNs,
-  type Workspace,
-} from "@/lib/desktop/bridge";
+import { getDesktopBridge, type Workspace } from "@/lib/desktop/bridge";
 import { Button } from "@app/ui/components/button";
-import { WorkspaceWorkbench } from "./workspace-workbench";
 import { WorkspaceOpening } from "./workspace-workbench-url";
 
-export function WorkspacePage({
+export function WorkspaceGate({
   workspaceId,
-  initialActiveRelPath,
-  renderWorkspace,
+  reuseOpening = false,
+  children,
 }: {
   workspaceId: string | null;
-  initialActiveRelPath?: string;
-  renderWorkspace?: (workspace: Workspace) => ReactNode;
+  reuseOpening?: boolean;
+  children: (workspace: Workspace) => ReactNode;
 }) {
-  return (
-    <WorkspaceRoute
-      key={workspaceId}
-      workspaceId={workspaceId}
-      initialActiveRelPath={initialActiveRelPath}
-      renderWorkspace={renderWorkspace}
-    />
+  const [opening] = useState(() =>
+    reuseOpening ? WorkspaceOpening.peek(workspaceId) : undefined
   );
-}
-
-function WorkspaceRoute({
-  workspaceId,
-  initialActiveRelPath,
-  renderWorkspace,
-}: {
-  workspaceId: string | null;
-  initialActiveRelPath?: string;
-  renderWorkspace?: (workspace: Workspace) => ReactNode;
-}) {
-  const [opening] = useState(() => WorkspaceOpening.peek(workspaceId));
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<
     | { kind: "loading" }
     | { kind: "ready"; workspace: Workspace }
     | { kind: "not-found" }
-    | { kind: "bridge-missing" }
     | { kind: "error"; message: string }
   >(() =>
     opening ? { kind: "ready", workspace: opening } : { kind: "loading" }
   );
 
-  const resolve = useCallback(async () => {
-    const bridge = getDesktopBridge();
-    if (!bridge) {
-      setState({ kind: "bridge-missing" });
+  useEffect(() => {
+    if (opening) {
+      WorkspaceOpening.arrived(opening);
       return;
     }
     if (!workspaceId) {
       setState({ kind: "not-found" });
       return;
     }
-    try {
-      const list = await workspacesNs.list();
-      const found = list.find((w) => w.id === workspaceId);
-      if (!found) {
-        setState({ kind: "not-found" });
-        return;
+    const workspaces = getDesktopBridge()?.workspaces;
+    if (!workspaces) return;
+    let active = true;
+    const resolve = async () => {
+      try {
+        const workspace = await workspaces.current();
+        if (!active) return;
+        setState(
+          workspace?.id === workspaceId
+            ? { kind: "ready", workspace }
+            : { kind: "not-found" }
+        );
+      } catch (err) {
+        if (!active) return;
+        setState({
+          kind: "error",
+          message:
+            err instanceof Error ? err.message : "Couldn't load workspace.",
+        });
       }
-      setState({ kind: "ready", workspace: found });
-    } catch (err) {
-      setState({
-        kind: "error",
-        message:
-          err instanceof Error ? err.message : "Couldn't load workspaces.",
-      });
-    }
-  }, [workspaceId]);
+    };
+    void resolve();
+    return () => {
+      active = false;
+    };
+  }, [attempt, opening, workspaceId]);
 
-  useEffect(() => {
-    if (opening) WorkspaceOpening.arrived(opening);
-    else void resolve();
-  }, [resolve, opening]);
-
-  if (state.kind === "loading" || state.kind === "bridge-missing") {
+  if (state.kind === "loading") {
     return <WorkspaceLoading />;
   }
   if (state.kind === "not-found") {
     return <NotFoundScreen />;
   }
   if (state.kind === "error") {
-    return <ErrorScreen message={state.message} onRetry={resolve} />;
+    return (
+      <ErrorScreen
+        message={state.message}
+        onRetry={() => {
+          setState({ kind: "loading" });
+          setAttempt((value) => value + 1);
+        }}
+      />
+    );
   }
-  if (renderWorkspace) return renderWorkspace(state.workspace);
-  return (
-    <WorkspaceWorkbench
-      key={state.workspace.id}
-      workspace={state.workspace}
-      initialActiveRelPath={initialActiveRelPath}
-    />
-  );
+  return children(state.workspace);
 }
 
 export function WorkspaceLoading() {

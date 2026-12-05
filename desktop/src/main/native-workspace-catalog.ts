@@ -171,14 +171,18 @@ export class NativeWorkspaceCatalog {
   }
 
   /** A selected folder comes from Main's own picker or OS open event. */
-  openSelected(root: string): Promise<Workspace> {
-    return this.run(() => this.openRoot(root));
+  openSelected(
+    root: string,
+    identity?: WorkspaceDirectoryIdentity
+  ): Promise<Workspace> {
+    return this.run(() => this.openRoot(root, identity));
   }
 
   reopen(root: string): Promise<Workspace> {
     return this.run(async () => {
       const entry = await this.registry.findByRoot(root);
-      const bound = entry && (await this.reader.resolve(entry.id));
+      if (!entry) throw unavailable();
+      const bound = await this.reader.resolve(entry.id);
       if (!bound) throw unavailable();
       return this.openRoot(bound.workspace.root, bound.identity);
     });
@@ -289,7 +293,9 @@ export class NativeWorkspaceCatalog {
     this.requireDrainedWrites();
     return this.scopes.register(root, async (canonical, identity) => {
       const workspace = await this.mutate(() =>
-        this.registry.open(canonical, priorIdentity ?? identity)
+        this.registry.open(canonical, {
+          expectedIdentity: priorIdentity ?? identity,
+        })
       );
       if (!(await this.reader.findById(workspace.id))) throw unavailable();
       return workspace;

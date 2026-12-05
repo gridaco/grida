@@ -21,6 +21,7 @@ import type {
   NativeChatQueueItem,
   NativeChatRevisionInput,
   NativeChatRevisionReceipt,
+  NativeChatRetainedTranscriptPage,
   NativeChatTranscriptPage,
   NativeChatTurn,
   NativeChatTurnSummary,
@@ -316,6 +317,514 @@ function fixture() {
     controller: new NativeChatController(bridge),
   };
 }
+
+describe("captured chat input", () => {
+  const messageContext = {
+    modelText: "Captured at 00:02",
+    displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+  };
+  const message = {
+    requestId: "captured-input",
+    text: "/stop",
+    messageContext,
+  };
+
+  it("queues its own image while keeping the selected chat's composer draft", async () => {
+    const { bridge, controller, running } = fixture();
+    const drafts = durableDrafts();
+    const key = "workspace:chat-a";
+    const document = { type: "doc", content: [{ type: "paragraph" }] };
+    const composerContext = { modelText: "Other context", displayParts: [] };
+    const image = new File(["capture"], "capture.jpg", { type: "image/jpeg" });
+    drafts.write(key, document);
+    drafts.writeMessageContext(key, composerContext);
+    bridge.acceptsFile = async () => true;
+    bridge.submitFile = vi.fn<NonNullable<DesktopNativeChat["submitFile"]>>();
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>(
+      async (sessionId, request) => ({
+        sessionId,
+        inputId: request.inputId,
+        disposition: "queued",
+        inputPosition: 1,
+        turnId: null,
+      })
+    );
+    bridge.submitSelectedImage = submit;
+    controller.keepDrafts(drafts, "workspace");
+    running.add("chat-a");
+
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      await controller.pickAttachment(
+        scope,
+        "file",
+        new File(["draft"], "draft.txt")
+      );
+      await controller.submitCapturedInput({ ...message, image }, scope);
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("chat-a", {
+        action: "enqueue",
+        inputId: message.requestId,
+        text: message.text,
+        file: image,
+        operatingRegime: "act",
+        messageContext,
+      });
+      expect(controller.read().attachmentDraft?.name).toBe("draft.txt");
+      expect(controller.read().draftMessageContext).toEqual(composerContext);
+      expect(drafts.read(key)).toEqual(document);
+      expect(await drafts.readPending(key)).toBeNull();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("promotes the current new-chat draft with the captured request identity", async () => {
+    const { bridge, controller } = fixture();
+    const drafts = durableDrafts();
+    const restore = Promise.withResolvers<null>();
+    vi.spyOn(drafts, "readPending").mockReturnValueOnce(restore.promise);
+    const document = { type: "doc", content: [{ type: "paragraph" }] };
+    const create = vi.fn<DesktopNativeChat["create"]>(async () => ({
+      attachmentId: "chat-new",
+      sessionId: "chat-new",
+      firstInputId: "ordinary-first-input",
+    }));
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, request) => bridge.submit(id, request.inputId, request.text)
+    );
+    bridge.create = create;
+    bridge.submitMessage = submit;
+    controller.keepDrafts(drafts, "workspace");
+    try {
+      const selected = controller.select(null);
+      expect(controller.read().loading).toBe(false);
+      expect(controller.capturedInputScope).toBeNull();
+      restore.resolve(null);
+      await selected;
+      drafts.write(controller.draftKey()!, document);
+      const { scope } = controller.read();
+      expect(controller.capturedInputScope).toBe(scope);
+      await controller.submitCapturedInput(message, scope);
+
+      expect(create).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledExactlyOnceWith("chat-new", {
+        action: "submit",
+        inputId: message.requestId,
+        text: message.text,
+        operatingRegime: "act",
+        messageContext,
+      });
+      expect(controller.read()).toMatchObject({ selected: "chat-new", scope });
+      expect(drafts.read(controller.draftKey()!)).toEqual(document);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("checks the exact native receipt when retrying a lost reply", async () => {
+    const { bridge, controller } = fixture();
+    const submit = vi
+      .fn<NonNullable<DesktopNativeChat["submitMessage"]>>()
+      .mockRejectedValue(new Error("lost reply"));
+    const receipt = vi
+      .spyOn(bridge, "inputReceipt")
+      .mockRejectedValueOnce(new Error("input_unavailable"))
+      .mockRejectedValueOnce(new Error("receipt unavailable"));
+    bridge.submitMessage = submit;
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      await expect(
+        controller.submitCapturedInput(message, scope)
+      ).rejects.toThrow("lost reply");
+      expect(controller.read().outgoing).toEqual([]);
+      receipt.mockResolvedValue({
+        sessionId: "chat-a",
+        inputId: message.requestId,
+        disposition: "claimed",
+        turnId: "turn-chat-a",
+        inputPosition: 1,
+      });
+      await controller.submitCapturedInput(message, scope);
+
+      expect(receipt).toHaveBeenLastCalledWith("chat-a", message.requestId);
+      expect(submit).toHaveBeenCalledOnce();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("refuses dispatch if the target changes while opening the native send", async () => {
+    const { bridge, controller } = fixture();
+    const reading = Promise.withResolvers<NativeChatAcceptance>();
+    const receipt = vi
+      .spyOn(bridge, "inputReceipt")
+      .mockReturnValue(reading.promise);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    bridge.submitMessage = submit;
+    try {
+      await controller.select("chat-a");
+      const { scope } = controller.read();
+      const send = controller.submitCapturedInput(message, scope);
+      await vi.waitFor(() =>
+        expect(receipt).toHaveBeenCalledWith("chat-a", message.requestId)
+      );
+      await controller.select("chat-b");
+      reading.reject(new Error("input_unavailable"));
+      await expect(send).rejects.toThrow("native_chat_selection_changed");
+      await expect(
+        controller.submitCapturedInput(message, scope)
+      ).rejects.toThrow("The selected chat changed");
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
+
+describe("first request guidance", () => {
+  const guidance = "Start from the open project.";
+  const guidedContext = { modelText: guidance, displayParts: [] };
+
+  function guidedController(bridge: DesktopNativeChat, hint = guidance) {
+    return new NativeChatController(
+      bridge,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      hint
+    );
+  }
+
+  it("adds passive context only to the first authored request", async () => {
+    const { bridge, transcripts } = fixture();
+    const runSubmit = bridge.submit.bind(bridge);
+    const submit = vi.spyOn(bridge, "submit");
+    const submitMessage = vi.fn<
+      NonNullable<DesktopNativeChat["submitMessage"]>
+    >(async (id, input) => ({
+      ...(await runSubmit(id, input.inputId, input.text)),
+      disposition: "completed",
+    }));
+    bridge.submitMessage = submitMessage;
+    const controller = guidedController(bridge);
+    try {
+      await controller.select(null);
+      expect(submitMessage).not.toHaveBeenCalled();
+      expect(controller.canSubmitWithoutText).toBe(false);
+      expect(controller.read().draftMessageContext).toBeNull();
+      expect(
+        controller.submitOptimistically("First", controller.read().scope)
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("accepted")
+      );
+      expect(submitMessage).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: expect.any(String),
+        text: "First",
+        operatingRegime: "act",
+        messageContext: guidedContext,
+      });
+      await vi.waitFor(() => expect(controller.canSubmit).toBe(true));
+      await controller.submit("Follow up");
+      expect(submit).toHaveBeenLastCalledWith(
+        "new",
+        expect.any(String),
+        "Follow up"
+      );
+
+      transcripts.set("existing", [
+        { messageId: "m1", role: "user", text: "Earlier" },
+      ]);
+      await controller.select("existing");
+      await controller.submit("Continue the existing chat");
+      expect(submit).toHaveBeenLastCalledWith(
+        "existing",
+        expect.any(String),
+        "Continue the existing chat"
+      );
+      expect(submitMessage).toHaveBeenCalledOnce();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it.each(["current", "earlier"] as const)(
+    "keeps a Plan request's exact prepared context after reloading a %s pending record",
+    async (format) => {
+      const { bridge } = fixture();
+      const blobs = new Map<string, ComposerDraftBlob>();
+      const documents = new Map<string, string>();
+      const drafts = durableDrafts(blobs, documents);
+      bridge.submitInRegime = (_mode, id, inputId, text) =>
+        bridge.submit(id, inputId, text);
+      const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+        (id, input) => bridge.submit(id, input.inputId, input.text)
+      );
+      submit.mockRejectedValueOnce(new Error("lost reply"));
+      bridge.submitMessage = submit;
+      const controller = guidedController(bridge);
+      const reopened = guidedController(bridge, "New guidance after reload.");
+      controller.keepDrafts(drafts, "workspace");
+      const restored = durableDrafts(blobs, documents);
+      reopened.keepDrafts(restored, "workspace");
+      try {
+        await controller.select(null);
+        await controller.submit("/plan");
+        expect(submit).not.toHaveBeenCalled();
+        expect(controller.read().operatingRegime).toBe("plan");
+        await expect(controller.submit("/plan Make a cut")).rejects.toThrow(
+          "lost reply"
+        );
+        const request = submit.mock.calls[0]![1];
+        expect(request).toMatchObject({
+          operatingRegime: "plan",
+          text: "Make a cut",
+          messageContext: guidedContext,
+        });
+
+        controller.disconnect();
+        const key = "\0pending:workspace:new";
+        const row = blobs.get(key);
+        if (row?.kind !== "pending")
+          throw new Error("Missing prepared request");
+        const { guidedMessageContext, ...submission } = row.submission;
+        expect(guidedMessageContext).toEqual(guidedContext);
+        if (format === "earlier") {
+          const earlier = {
+            ...submission,
+            messageContext: guidedMessageContext,
+            composerMessageContext: null,
+          };
+          blobs.set(key, { ...row, submission: earlier });
+        }
+        await reopened.select("new");
+        expect(reopened.read().draftMessageContext).toBeNull();
+        await reopened.submit("/plan Make a cut");
+        expect(submit).toHaveBeenLastCalledWith("new", request);
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(await restored.readPending("workspace:new")).toBeNull();
+      } finally {
+        controller.disconnect();
+        reopened.disconnect();
+      }
+    }
+  );
+
+  it("keeps guidance in an optimistic retry but restores only authored content for Edit", async () => {
+    const { bridge } = fixture();
+    const drafts = durableDrafts();
+    const controller = guidedController(bridge);
+    controller.keepDrafts(drafts, "workspace");
+    bridge.submitInRegime = (_mode, id, inputId, text) =>
+      bridge.submit(id, inputId, text);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    const refusal = new Error("project_instruction_limit_exceeded");
+    submit.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+    bridge.submitMessage = submit;
+    try {
+      await controller.select(null);
+      expect(
+        controller.submitOptimistically("First", controller.read().scope)
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("failed")
+      );
+      const id = controller.read().outgoing[0]!.id;
+      const first = submit.mock.calls[0]![1];
+      expect(first.messageContext).toEqual(guidedContext);
+
+      controller.retryOutgoing(id);
+      await vi.waitFor(() =>
+        expect(controller.read().outgoing[0]?.status).toBe("failed")
+      );
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenLastCalledWith("new", first);
+
+      expect(await controller.editOutgoing(id, () => true)).toBe(true);
+      expect(controller.read().draftMessageContext).toBeNull();
+      await controller.submit("/plan");
+      expect(controller.read().operatingRegime).toBe("plan");
+      expect(submit).toHaveBeenCalledTimes(2);
+      await controller.submit("Edit the cut");
+      expect(submit).toHaveBeenLastCalledWith(
+        "new",
+        expect.objectContaining({
+          text: "Edit the cut",
+          operatingRegime: "plan",
+          messageContext: guidedContext,
+        })
+      );
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("adds guidance to an eligible image-only first request", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    bridge.acceptsAttachments = async () => true;
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitSelectedImage =
+      vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>();
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitAttachments"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitAttachments = submit;
+    const images = [
+      new File(["first"], "first.png", { type: "image/png" }),
+      new File(["second"], "second.jpg", { type: "image/jpeg" }),
+    ];
+    try {
+      await controller.select(null);
+      const { scope } = controller.read();
+      expect(controller.canSubmitWithoutText).toBe(false);
+      await controller.pickTransferredAttachment(
+        scope,
+        images.map((file) => ({ kind: "file", file }))
+      );
+      expect(controller.canSubmitWithoutText).toBe(true);
+      expect(controller.submitOptimistically("", scope)).toBe(true);
+      await vi.waitFor(() =>
+        expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+          action: "submit",
+          inputId: expect.any(String),
+          text: "",
+          operatingRegime: "act",
+          attachments: images.map((file) => ({ kind: "image", file })),
+          messageContext: guidedContext,
+        })
+      );
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("retains guidance on an unconfirmed goal even after observing a turn", async () => {
+    const { bridge, running } = fixture();
+    const controller = guidedController(bridge);
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    bridge.goal = async () => ({ observationId: null, goal: null });
+    const start = vi.fn<NonNullable<DesktopNativeChat["startGoal"]>>(
+      async (sessionId, inputId) => ({
+        sessionId,
+        inputId,
+        disposition: "queued",
+        inputPosition: 1,
+        turnId: null,
+      })
+    );
+    start.mockImplementationOnce(async () => {
+      running.add("new");
+      throw new Error("native_chat_goal_start_unverified");
+    });
+    bridge.startGoal = start;
+    try {
+      await controller.select(null);
+      await controller.submit("/goal");
+      expect(start).not.toHaveBeenCalled();
+      await expect(controller.submit("Check the cut")).rejects.toThrow(/goal/i);
+      expect(controller.read().observation?.snapshot.current?.disposition).toBe(
+        "running"
+      );
+      expect(start.mock.calls[0]?.[2].messageContext).toEqual(guidedContext);
+      await controller.submit("Check the cut");
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start.mock.calls[1]).toEqual(start.mock.calls[0]);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("combines a first captured comment's evidence, display part and image with guidance", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    bridge.acceptsSelectedImage = async () => true;
+    bridge.submitMessage =
+      vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>();
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitSelectedImage = submit;
+    const image = new File(["frame"], "frame.jpg", { type: "image/jpeg" });
+    const comment = {
+      requestId: "captured-input",
+      text: "Adjust this frame",
+      messageContext: {
+        modelText: "Captured at 00:02",
+        displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+      },
+      image,
+    };
+    try {
+      await controller.select(null);
+      await controller.submitCapturedInput(comment, controller.read().scope);
+      expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: comment.requestId,
+        text: comment.text,
+        file: image,
+        operatingRegime: "act",
+        messageContext: {
+          modelText: `${guidance}\n\n${comment.messageContext.modelText}`,
+          displayParts: comment.messageContext.displayParts,
+        },
+      });
+      expect(controller.read().outgoing[0]?.displayParts).toEqual(
+        comment.messageContext.displayParts
+      );
+      expect(controller.read().draftMessageContext).toBeNull();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("adds guidance to a first context-only captured comment", async () => {
+    const { bridge } = fixture();
+    const controller = guidedController(bridge);
+    const submit = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+      (id, input) => bridge.submit(id, input.inputId, input.text)
+    );
+    bridge.submitMessage = submit;
+    const comment = {
+      requestId: "captured-input",
+      text: "",
+      messageContext: {
+        modelText: "Captured at 00:02",
+        displayParts: [{ kind: "test.capture", version: 1, data: {} }],
+      },
+    };
+    try {
+      await controller.select(null);
+      await controller.submitCapturedInput(comment, controller.read().scope);
+      expect(submit).toHaveBeenCalledExactlyOnceWith("new", {
+        action: "submit",
+        inputId: comment.requestId,
+        text: "",
+        operatingRegime: "act",
+        messageContext: {
+          modelText: `${guidance}\n\n${comment.messageContext.modelText}`,
+          displayParts: comment.messageContext.displayParts,
+        },
+      });
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
 
 it("moves a submitted attachment out of the composer before native acceptance", async () => {
   const { bridge, controller, running, transcripts } = fixture();
@@ -1352,6 +1861,414 @@ it("publishes saved history while input capabilities and turn controls are still
     files.resolve(false);
     permissions.resolve(access);
     questions.resolve([]);
+    await opening;
+    controller.disconnect();
+  }
+});
+
+it("displays saved history without a provider and replaces it with the attached page and live output", async () => {
+  const { bridge, controller, running, updates } = fixture();
+  const saved = message("saved", "Earlier saved text");
+  const attached = Promise.withResolvers<NativeChatTranscriptPage>();
+  const load = vi.spyOn(bridge, "load");
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => ({ view: 1, older: "older", messages: [saved] }));
+  bridge.transcriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["transcriptPage"]>
+  >(() => attached.promise);
+  running.add("chat-a");
+  controller.prepareSavedHistory("chat-a", false);
+  let opening: Promise<void> | undefined;
+  try {
+    await vi.waitFor(() => expect(controller.read().messages).toEqual([saved]));
+    controller.connectForSelection();
+    expect(controller.canSubmit).toBe(false);
+    expect(controller.hasOpenedHistory).toBe(false);
+    expect(controller.canReadTranscriptPreviews).toBe(false);
+    expect(controller.read().canReadEarlier).toBe(false);
+    expect(load).not.toHaveBeenCalled();
+
+    controller.disconnect({ keepSavedHistory: true });
+    opening = controller.select("chat-a");
+    await vi.waitFor(() =>
+      expect(bridge.transcriptPage).toHaveBeenCalledOnce()
+    );
+    const delta = { ...text("new", "Live output", 0), turnId: "turn-chat-a" };
+    updates.get("chat-a")!(delta);
+    expect(controller.read().messages).toEqual([saved]);
+    expect(controller.canReadTranscriptPreviews).toBe(false);
+    attached.resolve({
+      view: 2,
+      older: "older",
+      messages: [{ ...saved, text: "Authoritative text" }],
+    });
+    await opening;
+    expect(controller.read().messages).toMatchObject([
+      { messageId: saved.messageId, text: "Authoritative text" },
+      { messageId: delta.messageId, text: "Live output" },
+    ]);
+    expect(controller.read().canReadEarlier).toBe(true);
+    expect(controller.hasOpenedHistory).toBe(true);
+    expect(controller.canReadTranscriptPreviews).toBe(true);
+    expect(bridge.retainedTranscriptPage).toHaveBeenCalledExactlyOnceWith(
+      "chat-a"
+    );
+  } finally {
+    attached.resolve({ view: 2, older: null, messages: [] });
+    await opening;
+    controller.disconnect();
+  }
+});
+
+it("discards a saved page from another selection and falls back when retained history is unavailable", async () => {
+  const { bridge, controller, transcripts } = fixture();
+  const delayed = Promise.withResolvers<NativeChatTranscriptPage>();
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >((sessionId) =>
+    sessionId === "chat-a" ? delayed.promise : Promise.resolve(null)
+  );
+  const current = message("b", "Current chat");
+  transcripts.set("chat-b", [current]);
+  controller.prepareSavedHistory("chat-a", false);
+  try {
+    await controller.select("chat-b");
+    delayed.resolve({ view: 1, older: null, messages: [message("a", "Old")] });
+    await delayed.promise;
+    expect(controller.read().messages).toEqual([current]);
+    expect(controller.read().selected).toBe("chat-b");
+  } finally {
+    delayed.resolve({ view: 1, older: null, messages: [] });
+    controller.disconnect();
+  }
+});
+
+it("reads the accepted selection before attachment and drops a superseded Workbench change", async () => {
+  const { bridge, transcripts } = fixture();
+  const permit = Promise.withResolvers<boolean>();
+  const attach =
+    Promise.withResolvers<Awaited<ReturnType<typeof bridge.load>>>();
+  const originalLoad = bridge.load;
+  bridge.load = vi.fn<DesktopNativeChat["load"]>((sessionId) =>
+    sessionId === "chat-c" ? attach.promise : originalLoad(sessionId)
+  );
+  const retained = message("c", "Ahead of attachment");
+  const durable = message("c", "Authoritative chat");
+  transcripts.set("chat-c", [durable]);
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async (sessionId) =>
+    sessionId === "chat-c"
+      ? { view: 1, older: null, messages: [retained] }
+      : null
+  );
+  const controller = new NativeChatController(bridge, undefined, undefined, {
+    beforeWorkbenchChange: (_, target) =>
+      target?.id === "chat-b" ? permit.promise : true,
+    activateWorkbench: () => {},
+    readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+    subscribeToEditorSurfaces: () => () => {},
+  });
+  let abandoned: Promise<void> | undefined;
+  let current: Promise<void> | undefined;
+  try {
+    await controller.select("chat-a");
+    abandoned = controller.select("chat-b");
+    expect(bridge.retainedTranscriptPage).not.toHaveBeenCalledWith("chat-b");
+    expect(controller.read().selected).toBe("chat-a");
+
+    current = controller.select("chat-c");
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual([retained])
+    );
+    expect(controller.presentedAttachmentId).toBeUndefined();
+    expect(controller.canSubmit).toBe(false);
+    permit.resolve(true);
+    await abandoned;
+    expect(bridge.retainedTranscriptPage).not.toHaveBeenCalledWith("chat-b");
+    expect(controller.read().selected).toBe("chat-c");
+
+    attach.resolve({ sessionId: "chat-c", attachmentId: "chat-c" });
+    await current;
+    expect(controller.read().messages).toEqual([durable]);
+  } finally {
+    permit.resolve(false);
+    attach.resolve({ sessionId: "chat-c", attachmentId: "chat-c" });
+    await Promise.all([abandoned, current]);
+    controller.disconnect();
+  }
+});
+
+it("displays a confirmed active remembered chat before attaching and reconciles a later archive", async () => {
+  const { bridge } = fixture();
+  const catalog = Promise.withResolvers<NativeChatCatalogEntry>();
+  bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+    () => catalog.promise
+  );
+  const retained = message("saved", "Earlier saved content");
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => ({
+    view: 1,
+    older: null,
+    messages: [retained],
+    archived: false,
+  }));
+  const load = vi.spyOn(bridge, "load");
+  const activateWorkbench = vi.fn<ActivateWorkbench>();
+  const controller = new NativeChatController(
+    bridge,
+    {
+      getItem: () =>
+        JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+      setItem: () => {},
+    },
+    "workspace",
+    {
+      activateWorkbench,
+      readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+      subscribeToEditorSurfaces: () => () => {},
+    }
+  );
+  const archived = {
+    sessionId: "chat-a",
+    archived: true,
+    title: null,
+    revision: 2,
+  };
+  controller.prepareSavedHistory(null, false);
+  try {
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual([retained])
+    );
+    expect(load).not.toHaveBeenCalled();
+    expect(activateWorkbench).not.toHaveBeenCalled();
+    expect(controller.hasOpenedHistory).toBe(false);
+    expect(controller.canSubmit).toBe(false);
+
+    controller.connect(null);
+    await vi.waitFor(() => expect(bridge.catalogEntry).toHaveBeenCalledOnce());
+    expect(controller.read().messages).toEqual([retained]);
+    catalog.resolve(archived);
+    await vi.waitFor(() => expect(controller.read().selected).toBeNull());
+    expect(controller.read().messages).toEqual([]);
+    expect(activateWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "draft" }),
+      expect.any(Function),
+      undefined
+    );
+  } finally {
+    catalog.resolve(archived);
+    controller.disconnect();
+  }
+});
+
+it.each([
+  { status: "archived", selected: null, transcriptReads: 0 },
+  { status: "unconfirmed", selected: "chat-a", transcriptReads: 1 },
+])(
+  "holds the early page for $status remembered workbench history",
+  async ({ status, selected, transcriptReads }) => {
+    const { bridge } = fixture();
+    const catalog = Promise.withResolvers<NativeChatCatalogEntry>();
+    const replay = Promise.withResolvers<NativeChatTranscriptPage>();
+    bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+      () => catalog.promise
+    );
+    bridge.transcriptPage = vi.fn<
+      NonNullable<DesktopNativeChat["transcriptPage"]>
+    >(() => replay.promise);
+    bridge.retainedTranscriptPage = vi.fn<
+      NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+    >(async () => ({
+      view: 1,
+      older: null,
+      messages: [message("provisional", "Unconfirmed saved content")],
+      ...(status === "archived" && { archived: true }),
+    }));
+    const controller = new NativeChatController(
+      bridge,
+      {
+        getItem: () =>
+          JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+        setItem: () => {},
+      },
+      "workspace",
+      {
+        activateWorkbench: () => {},
+        readEditorSurfaces: () => ({
+          active: null,
+          open: [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: () => () => {},
+      }
+    );
+    const seen: NativeChatMessage[] = [];
+    const unsubscribe = controller.subscribe(() =>
+      seen.push(...controller.read().messages)
+    );
+    controller.prepareSavedHistory(null, false);
+    const archived = {
+      sessionId: "chat-a",
+      archived: true,
+      title: null,
+      revision: 1,
+    };
+    const authoritative = {
+      view: 1,
+      older: null,
+      messages: [message("saved", "Verified saved content")],
+    };
+    const expectedMessages = selected ? authoritative.messages : [];
+    try {
+      controller.connect(null);
+      await vi.waitFor(() => expect(bridge.catalogEntry).toHaveBeenCalled());
+      expect(controller.read().messages).toEqual([]);
+      if (status === "archived") {
+        catalog.resolve(archived);
+      } else {
+        catalog.reject(new Error("temporary catalog error"));
+      }
+      await vi.waitFor(() => {
+        expect(controller.read().selected).toBe(selected);
+        expect(bridge.transcriptPage).toHaveBeenCalledTimes(transcriptReads);
+      });
+      expect(seen).toEqual([]);
+      replay.resolve(authoritative);
+      await vi.waitFor(() =>
+        expect(controller.read().messages).toEqual(expectedMessages)
+      );
+    } finally {
+      catalog.resolve(archived);
+      replay.resolve(authoritative);
+      unsubscribe();
+      controller.disconnect();
+    }
+  }
+);
+
+it("refuses an archived retained page that arrives after the attached catalog check", async () => {
+  const { bridge } = fixture();
+  const retained = Promise.withResolvers<NativeChatRetainedTranscriptPage>();
+  const attached = Promise.withResolvers<NativeChatTranscriptPage>();
+  const entry: NativeChatCatalogEntry = {
+    sessionId: "chat-a",
+    title: "Chat A",
+    revision: 1,
+    archived: false,
+  };
+  const archivedPage: NativeChatRetainedTranscriptPage = {
+    view: 1,
+    older: null,
+    archived: true,
+    messages: [message("archived", "Newly archived retained page")],
+  };
+  const livePage: NativeChatTranscriptPage = {
+    view: 2,
+    older: null,
+    messages: [message("live", "Attached history")],
+  };
+  bridge.catalogEntry = vi.fn<NonNullable<DesktopNativeChat["catalogEntry"]>>(
+    async () => entry
+  );
+  bridge.listArchived = async () => ({ sessionIds: [], nextCursor: null });
+  bridge.organize = async () => entry;
+  bridge.retainedTranscriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(() => retained.promise);
+  bridge.transcriptPage = vi.fn<
+    NonNullable<DesktopNativeChat["transcriptPage"]>
+  >(() => attached.promise);
+  const controller = new NativeChatController(
+    bridge,
+    {
+      getItem: () => '{"selected":"chat-a","sessions":["chat-a"]}',
+      setItem: () => {},
+    },
+    "workspace"
+  );
+  const seen: NativeChatMessage[] = [];
+  const unsubscribe = controller.subscribe(() =>
+    seen.push(...controller.read().messages)
+  );
+  controller.prepareSavedHistory(null, false);
+  try {
+    controller.connect(null);
+    await vi.waitFor(() =>
+      expect(bridge.transcriptPage).toHaveBeenCalledOnce()
+    );
+    expect(controller.read().catalogEntry).toEqual(entry);
+    expect(bridge.catalogEntry).toHaveBeenCalledExactlyOnceWith("chat-a");
+    retained.resolve(archivedPage);
+    await retained.promise;
+    expect(controller.read().messages).toEqual([]);
+
+    attached.resolve(livePage);
+    await vi.waitFor(() =>
+      expect(controller.read().messages).toEqual(livePage.messages)
+    );
+    expect(seen).not.toContainEqual(archivedPage.messages[0]);
+    expect(bridge.retainedTranscriptPage).toHaveBeenCalledExactlyOnceWith(
+      "chat-a"
+    );
+    expect(bridge.catalogEntry).toHaveBeenCalledOnce();
+  } finally {
+    retained.resolve(archivedPage);
+    attached.resolve(livePage);
+    unsubscribe();
+    controller.disconnect();
+  }
+});
+
+it("opens transcript links only in the active Workbench scope", async () => {
+  const { bridge } = fixture();
+  const ready = Promise.withResolvers<void>();
+  const resolved = Promise.withResolvers<void>();
+  const tabs: string[] = [];
+  const open = vi.fn<NonNullable<NativeChatEditorSurfaces["open"]>>(
+    async (path, current) => {
+      await resolved.promise;
+      if (current()) tabs.push(path);
+    }
+  );
+  const controller = new NativeChatController(bridge, undefined, undefined, {
+    activateWorkbench: ({ id }) =>
+      id === "chat-a" ? ready.promise : undefined,
+    readEditorSurfaces: () => ({ active: null, open: [], truncated: false }),
+    subscribeToEditorSurfaces: () => () => {},
+    open,
+  });
+  const opening = controller.select("chat-a");
+  try {
+    const firstScope = controller.read().scope;
+    expect(controller.canOpenTranscriptWorkspaceLinks).toBe(false);
+    await controller.openTranscriptWorkspaceLink("/pending", firstScope);
+    expect(open).not.toHaveBeenCalled();
+    ready.resolve();
+    await opening;
+    expect(controller.canOpenTranscriptWorkspaceLinks).toBe(true);
+
+    const previous = controller.openTranscriptWorkspaceLink(
+      "/resolving",
+      firstScope
+    );
+    await controller.select("chat-b");
+    await controller.openTranscriptWorkspaceLink("/old-row", firstScope);
+    expect(open).toHaveBeenCalledOnce();
+    resolved.resolve();
+    await previous;
+    expect(tabs).toEqual([]);
+
+    await controller.openTranscriptWorkspaceLink(
+      "/current",
+      controller.read().scope
+    );
+    expect(tabs).toEqual(["/current"]);
+  } finally {
+    ready.resolve();
+    resolved.resolve();
     await opening;
     controller.disconnect();
   }

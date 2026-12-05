@@ -34,7 +34,7 @@ export function createDesktopChatCatalog(
   if (!native) return undefined;
   const locations = async () => {
     const workspaces = await servicesSidecarClient.listWorkspaces();
-    if (workspaces.length > 256)
+    if (workspaces.length > LiveChatCatalog.workspaceLimit)
       throw new Error("native_chat_catalog_workspace_limit");
     const admitted = [];
     for (const { id } of workspaces) {
@@ -86,9 +86,15 @@ export function createDesktopChatCatalog(
   const live = new LiveChatCatalog({
     directory: native.catalogRegistryDirectory,
     locations,
+    location: (id) => native.catalogLocation(id),
     resolve: (id) => native.catalogWorkspace(id),
-    start: (manifest, changed) =>
-      NativeAgentProcess.startCatalog(resourcesPath, manifest, changed),
+    start: (manifest, changed, sessionUpdate) =>
+      NativeAgentProcess.startCatalog(
+        resourcesPath,
+        manifest,
+        changed,
+        sessionUpdate
+      ),
   });
   servicesSidecarClient.onWorkspaceMembershipChange(() =>
     live.membershipChanged()

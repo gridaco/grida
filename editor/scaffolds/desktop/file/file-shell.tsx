@@ -30,6 +30,7 @@ import { DesktopCanvasBundleShell } from "../canvas/canvas-bundle-shell";
 import type { BindSlideEditor } from "../canvas/slide-surface";
 import { WorkspaceChangesProvider } from "../workbench/workspace-changes";
 import { NativeAgentPaneGate } from "../workbench/native-agent-pane";
+import { inlineSubagentPlacement } from "../workbench/native-agent-activity";
 import {
   SideChatInlinePlacement,
   SideChatInlineRegion,
@@ -154,6 +155,7 @@ export function DesktopFileShell({
                   initialSession={null}
                   editorSurfaces={fileSurface}
                   sideChatPlacement={sideChat}
+                  subagentPlacement={inlineSubagentPlacement}
                 />
                 <SideChatInlineRegion
                   placement={sideChat}

@@ -3,8 +3,8 @@
  *
  * Two surfaces in one file:
  *
- *   1. Registry: `list`, `open`, `pin`, `forget`. The welcome page
- *      uses these to surface "Open Folder" + "Recent Workspaces."
+ *   1. Registry: `list`, `find`, `open`, `pin`, `forget`. The welcome page
+ *      lists "Recent Workspaces." A workspace route resolves one registered id.
  *   2. Filesystem (workspace-scoped, opaque-id addressing):
  *      `readdir`, `readfile`, `writefile`. Client talks in
  *      `{workspaceId, relPath}` — agent host resolves against the
@@ -57,11 +57,24 @@ export function registerWorkspacesRoutes(
 ) {
   app.post("/workspaces/list", async (c) => c.json(await registry.list()));
 
+  app.post("/workspaces/find", async (c) => {
+    const r = await body(c, {
+      id: v.matching(/^[a-f0-9]{16}$/, "invalid workspace id"),
+    });
+    if (!r.ok) return r.res;
+    return c.json(await registry.findById(r.data.id));
+  });
+
   app.post("/workspaces/open", async (c) => {
-    const r = await body(c, { path: v.string });
+    const r = await body(c, {
+      path: v.string,
+      registered_only: v.optional(v.boolean),
+    });
     if (!r.ok) return r.res;
     try {
-      const workspace = await registry.open(r.data.path);
+      const workspace = await registry.open(r.data.path, {
+        registeredOnly: r.data.registered_only,
+      });
       return c.json(workspace);
     } catch (err) {
       const message =

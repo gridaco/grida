@@ -90,6 +90,19 @@ const noSubscription = () => () => {};
  */
 export type ComposerCommandAction = AgentComposerSubmission.Command;
 
+export type AgentComposerDraft = Pick<
+  ComposerController,
+  | "ready"
+  | "appendText"
+  | "focus"
+  | "readDocument"
+  | "restoreDocument"
+  | "recordHistoryEffect"
+> & {
+  /** Read the live document only if this composer is bound to that draft. */
+  readDraftDocument(target: ComposerDraftBinding.Target): unknown;
+};
+
 export type AgentComposerInputProps = {
   /** Borrow this input for an existing message; the ordinary draft is retained. */
   editing?: Readonly<{
@@ -141,15 +154,7 @@ export type AgentComposerInputProps = {
    * in the newly selected session.
    */
   submissionScope?: string | number;
-  draftRef?: Ref<
-    Pick<ComposerController, "appendText" | "focus"> &
-      Partial<
-        Pick<
-          ComposerController,
-          "readDocument" | "restoreDocument" | "recordHistoryEffect"
-        >
-      >
-  >;
+  draftRef?: Ref<AgentComposerDraft>;
   /** An Escape confirmation applies only to the turn visible on the first press. */
   activeTurnId?: string;
   onStop: () => void;
@@ -293,21 +298,25 @@ function AgentComposerInner({
   // change. A different chat starts from its own draft.
   const draftKey = draft?.key;
   const draftStore = draft?.store;
+  const bindingRevision = draft?.bindingRevision;
   const promotedFrom = draft?.promotedFrom;
   const ordinaryOwner = draftKey ?? submissionScope;
-  const editOwner = useMemo(() => ({}), [ordinaryOwner, draftStore]);
+  const editOwner = useMemo(
+    () => ({}),
+    [ordinaryOwner, draftStore, bindingRevision]
+  );
   const [binding] = useState(() => new ComposerDraftBinding());
   const isDraftBound = useCallback(
     () =>
       draftKey === undefined ||
       !draftStore ||
-      binding.owns({ key: draftKey, store: draftStore }),
-    [binding, draftKey, draftStore]
+      binding.owns({ key: draftKey, store: draftStore, bindingRevision }),
+    [binding, draftKey, draftStore, bindingRevision]
   );
   const { voice, state: voiceState } = useComposerVoice(voiceDictation);
   useLayoutEffect(
     () => voice.cancel,
-    [voice, draftKey, draftStore, submissionScope, editing?.id]
+    [voice, draftKey, draftStore, bindingRevision, submissionScope, editing?.id]
   );
   useLayoutEffect(() => {
     if (
@@ -367,16 +376,21 @@ function AgentComposerInner({
   useImperativeHandle(
     draftRef,
     () => ({
+      ready: composer.ready,
       appendText: composer.appendText,
       focus: composer.focus,
       readDocument,
+      readDraftDocument: (target) =>
+        composer.ready && binding.owns(target) ? readDocument() : undefined,
       restoreDocument,
       recordHistoryEffect: composer.recordHistoryEffect,
     }),
     [
+      composer.ready,
       composer.appendText,
       composer.focus,
       composer.recordHistoryEffect,
+      binding,
       readDocument,
       restoreDocument,
     ]
@@ -385,7 +399,7 @@ function AgentComposerInner({
   const [submission] = useState(() => new AgentComposerSubmission());
   const submitScope = useMemo(
     () => ({}),
-    [submissionScope, draftKey, draftStore, editing?.id]
+    [submissionScope, draftKey, draftStore, bindingRevision, editing?.id]
   );
   const submitScopeRef = useRef(submitScope);
   submitScopeRef.current = submitScope;

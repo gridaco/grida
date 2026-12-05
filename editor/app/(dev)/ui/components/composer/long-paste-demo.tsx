@@ -3,9 +3,9 @@
 import { Button } from "@app/ui/components/button";
 import { ArrowDownToLineIcon, TextQuoteIcon, XIcon } from "lucide-react";
 import { useRef, useState, type ClipboardEvent } from "react";
-import type { ComposerController } from "@/kits/composer";
 import {
   AgentComposerInput,
+  type AgentComposerDraft,
   type AgentComposerInputProps,
 } from "@/scaffolds/desktop/shared/agent-composer-input";
 
@@ -32,7 +32,7 @@ The issue also happens when the presentation is open in two windows. In that cas
 type Paste = { id: number; text: string };
 
 export function LongPasteDemo() {
-  const draft = useRef<Pick<ComposerController, "appendText" | "focus">>(null);
+  const draft = useRef<AgentComposerDraft>(null);
   const nextPasteId = useRef(1);
   const [pastes, setPastes] = useState<Paste[]>([{ id: 0, text: sample }]);
 

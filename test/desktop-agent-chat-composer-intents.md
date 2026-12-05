@@ -41,12 +41,17 @@ of disappearing.
    chat list and check for **New chat** above the divider and saved chats.
    Dismiss it and focus the composer, then swipe right over the chat pane on
    a Mac trackpad. The list follows the swipe. Reverse before lifting to return
-   it to the edge, then swipe farther and lift to open it. Swipe left until it
-   is offscreen. Hold there, then reverse with fingers still down. The list
-   follows immediately. Swipe again and lift while the list is still partly
-   visible. As it slides closed, start a second swipe in the opposite direction.
-   The list follows from its visible
-   position. When only a sliver is visible, pull it back a few pixels at a
+   it to the edge. Hold short of halfway across the list column and release to
+   return to the starting edge. Hold at or past that midpoint and release to
+   settle at the opposite edge. The empty dismiss area is outside the list column.
+   Release past halfway while opening, then swipe left a few pixels before the
+   animation finishes. The list follows from its
+   visible position and closes on release. Swipe right again to open it.
+   Swipe left until it is offscreen. Hold there, then reverse with fingers
+   still down. The list follows immediately. Swipe again and lift while the
+   list is still partly visible. As it slides closed, start a second swipe in
+   the opposite direction. The list follows from its visible position. When
+   only a sliver is visible, pull it back a few pixels at a
    comfortable speed and release. The list slides the rest of the way open.
    Close it again with a swipe. Focus stays in the composer and the
    chat list button gains no focus ring.

@@ -8,6 +8,7 @@ import {
   type Rectangle,
 } from "electron";
 import { randomUUID } from "node:crypto";
+import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import path from "node:path";
 import {
   NATIVE_DOCUMENT_ARGUMENT,
@@ -21,7 +22,10 @@ import { BUNDLED_RENDERER_BASE_URL } from "./main/bundled-renderer-origin";
 import { ipc_sender } from "./main/ipc-sender";
 import { RUNTIME_APP_ICON } from "./branding";
 import { DESKTOP_LAUNCH, IS_DEV } from "./env";
-import { NATIVE_CHAT_WINDOW_PARAM } from "./bridge/native-chat-window";
+import {
+  CHAT_WINDOW_FILM_ENTRY,
+  NATIVE_CHAT_WINDOW_PARAM,
+} from "./bridge/native-chat-window";
 
 /**
  * Title-bar row height in CSS pixels. Its controls center at 22px. The
@@ -53,6 +57,7 @@ const ONBOARDING_WINDOW_WIDTH = 720;
 const ONBOARDING_WINDOW_HEIGHT = 900;
 const MIN_COMPACT_WINDOW_WIDTH = 560;
 const MIN_COMPACT_WINDOW_HEIGHT = 600;
+const MIN_CHAT_WINDOW_WIDTH = 320;
 
 export type DesktopWindowPresentation = "main" | "compact" | "onboarding";
 
@@ -267,6 +272,7 @@ export function create_desktop_window({
   title = "Grida",
   additionalArguments = [],
   presentation = "main",
+  min_width: minWidth,
   show = true,
   on_disallowed_in_page_navigation: onDisallowedInPageNavigation,
 }: {
@@ -276,14 +282,17 @@ export function create_desktop_window({
   title?: string;
   additionalArguments?: string[];
   presentation?: DesktopWindowPresentation;
+  min_width?: number;
   show?: boolean;
   on_disallowed_in_page_navigation?: () => void;
 }) {
   const desktopArguments = app
     ? buildDesktopArguments({ app, extra: additionalArguments })
     : additionalArguments;
+  const options = get_window_constructor_options(presentation);
   const window = new BrowserWindow({
-    ...get_window_constructor_options(presentation),
+    ...options,
+    minWidth: minWidth ?? options.minWidth,
     title,
     show: show && urlPath === null,
     webPreferences: {
@@ -595,6 +604,8 @@ type WorkspaceWindowTarget = {
   /** Saved native model connection that owns the requested session. */
   profile_id?: string;
   chat_window?: boolean;
+  chat_draft?: NativeChatWindowDraft;
+  chat_film_entry?: string;
 };
 
 export function workspaceWindowPath({
@@ -602,6 +613,8 @@ export function workspaceWindowPath({
   session_id: sessionId,
   profile_id: profileId,
   chat_window: chatWindow,
+  chat_draft: chatDraft,
+  chat_film_entry: filmEntry,
 }: WorkspaceWindowTarget): string {
   const query = new URLSearchParams();
   if (chatWindow) {
@@ -610,11 +623,19 @@ export function workspaceWindowPath({
   }
   query.set("id", workspaceId);
   if (sessionId) query.set("session", sessionId);
-  const profile =
-    sessionId && profileId
-      ? `#chat-profile=${encodeURIComponent(profileId)}`
-      : "";
-  return `/desktop/workspace?${query}${profile}`;
+  const hash = new URLSearchParams();
+  if (chatWindow && filmEntry) hash.set(CHAT_WINDOW_FILM_ENTRY, filmEntry);
+  if ((sessionId || chatDraft) && profileId)
+    hash.set("chat-profile", profileId);
+  if (chatWindow && chatDraft) {
+    hash.set("draft", chatDraft.id);
+    if (chatDraft.checkpoint.document)
+      hash.set("draft-document", chatDraft.checkpoint.document);
+    if (chatDraft.checkpoint.attachment)
+      hash.set("draft-attachment", chatDraft.checkpoint.attachment);
+    if (chatDraft.scope) hash.set("draft-scope", chatDraft.scope);
+  }
+  return `/desktop/workspace?${query}${hash.size ? `#${hash}` : ""}`;
 }
 
 export function open_workspace_window({
@@ -631,7 +652,11 @@ export function open_workspace_window({
     base_url: baseUrl,
     urlPath: defer_navigation ? null : workspaceWindowPath(target),
     show: !defer_navigation,
-    ...(target.chat_window && { presentation: "compact", title: "Grida Chat" }),
+    ...(target.chat_window && {
+      presentation: "compact",
+      title: "Grida Chat",
+      min_width: MIN_CHAT_WINDOW_WIDTH,
+    }),
     additionalArguments: buildDesktopArguments({ app }),
   });
 }

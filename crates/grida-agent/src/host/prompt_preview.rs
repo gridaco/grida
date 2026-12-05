@@ -121,6 +121,26 @@ impl StreamingTransport for Offline {
     }
 }
 
+fn offline_host(state: &Path) -> Result<Host> {
+    let options = ProviderOptions {
+        endpoint: "http://127.0.0.1:1/v1".into(),
+        model: ModelId::new("prompt-preview")?,
+        protocol: ProviderProtocol::OpenAiCompatible,
+        credential_env: None,
+        credential_home: None,
+        max_output_tokens: 1024,
+        compatible_output_limit_field: None,
+        llama_cpp_input_count: false,
+        reasoning: false,
+    };
+    Host::open_with(
+        state,
+        Some(|inputs| {
+            Execution::with_transport(state, options, None, inputs, |_| Arc::new(Offline))
+        }),
+    )
+}
+
 pub async fn bake(
     regime: OperatingRegime,
     side: bool,
@@ -134,24 +154,7 @@ pub async fn bake(
         .map_err(|_| problem(ErrorKind::Unavailable, "preview_directory_unavailable"))?;
     let state = temporary.path().join("state");
     // A fresh state directory and credential-free route with an in-memory transport.
-    let options = ProviderOptions {
-        endpoint: "http://127.0.0.1:1/v1".into(),
-        model: ModelId::new("prompt-preview")?,
-        protocol: ProviderProtocol::OpenAiCompatible,
-        credential_env: None,
-        credential_home: None,
-        max_output_tokens: 1024,
-        compatible_output_limit_field: None,
-        llama_cpp_input_count: false,
-        reasoning: false,
-    };
-    let mut host = Host::open_with(
-        &state,
-        Some(|inputs| {
-            Execution::with_transport(&state, options, None, inputs, |_| Arc::new(Offline))
-        }),
-    )?
-    .with_operating_regime(regime);
+    let mut host = offline_host(&state)?.with_operating_regime(regime);
     if subagents || effort == EffortPreset::Ultra {
         host = host.with_subagents();
     }
@@ -220,4 +223,164 @@ pub async fn bake(
         .await?;
     host.shutdown().await?;
     Ok(prompt)
+}
+
+#[cfg(test)]
+mod extension_tests {
+    use super::*;
+
+    const EXTENSION: &str = "example-extension";
+    const SYSTEM_INSTRUCTIONS: &str =
+        include_str!("../../tests/fixtures/example-extension/system-instructions.txt");
+
+    fn sample_request(session: &SessionId) -> PromptRequest {
+        PromptRequest {
+            id: change_id().unwrap(),
+            session: session.clone(),
+            parts: vec![PromptPart::Text {
+                text: "Inspect the workspace.".into(),
+            }],
+            questions: false,
+            question_batches: false,
+            operating_regime: None,
+            effort: None,
+            reasoning: None,
+        }
+    }
+
+    async fn assert_prompt(host: &Host, session: &SessionId, expected: usize) {
+        let accepted = host.start_prompt(sample_request(session)).await.unwrap();
+        accepted.completion.await.unwrap().unwrap();
+        host.store
+            .inspect_turn_with(session.clone(), accepted.turn, move |state| {
+                let (_, prepared, _) = prepared_requests(state).next().expect("prepared request");
+                let messages = &prepared.request().messages;
+                assert_eq!(messages.first().unwrap().role, Role::System);
+                let count = messages
+                    .iter()
+                    .map(|message| {
+                        let count = message
+                            .content
+                            .iter()
+                            .filter_map(|content| match content {
+                                Content::Text(text) => {
+                                    Some(text.matches(SYSTEM_INSTRUCTIONS).count())
+                                }
+                                _ => None,
+                            })
+                            .sum::<usize>();
+                        if count > 0 {
+                            assert_eq!(message.role, Role::System);
+                        }
+                        count
+                    })
+                    .sum::<usize>();
+                assert_eq!(count, expected);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn extension_guidance_is_scoped_to_the_session_and_survives_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let state = root.path().join("state");
+        let host = offline_host(&state).unwrap();
+        let ordinary = host.new_session(cwd.clone()).await.unwrap();
+        let bound = host
+            .new_session_with_extension_system_instructions(cwd.clone(), Some(EXTENSION.into()))
+            .await
+            .unwrap();
+        for (session, expected) in [(&ordinary, false), (&bound, true)] {
+            assert_eq!(
+                host.skill_catalog(session.clone())
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|skill| skill.extension.as_deref() == Some(EXTENSION)),
+                expected,
+            );
+            assert_prompt(&host, session, usize::from(expected)).await;
+        }
+        assert_eq!(
+            host.new_session_with_extension_system_instructions(
+                cwd,
+                Some("unknown-extension".into())
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "extension_system_instructions_unknown"
+        );
+        host.shutdown().await.unwrap();
+        drop(host);
+
+        let reopened = offline_host(&state).unwrap();
+        assert_prompt(&reopened, &bound, 1).await;
+        let side_chats = side_chats::SideChats::default();
+        let side = side_chats
+            .open(&reopened, bound, None, || Ok(()), |_| {})
+            .await
+            .unwrap()
+            .side_chat_id;
+        assert_prompt(&reopened, &side, 1).await;
+        reopened.shutdown_discarding_side_chats().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_work_refuses_a_missing_extension_and_retained_work_uses_its_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let host = offline_host(&root.path().join("state")).unwrap();
+        let execution = host.execution().unwrap();
+        let mut configuration =
+            SessionConfiguration::ordinary(cwd.clone(), execution, None).unwrap();
+        configuration.extension_id = Some("removed-extension".into());
+        let session = SessionId::new("older-session").unwrap();
+        host.store
+            .create(CreateSession {
+                id: session.clone(),
+                request: change_id().unwrap(),
+                configuration: encode(SESSION_SCHEMA, SESSION_VERSION, &configuration).unwrap(),
+            })
+            .await
+            .unwrap();
+        let view = host.store.inspect(session.clone()).await.unwrap();
+        let request = sample_request(&session);
+        let policy = host.submission_policy(&request, false).unwrap();
+        let result = host
+            .capture_input(&view, request.id, request.parts, policy)
+            .await;
+        assert_eq!(
+            result.unwrap_err().code,
+            "extension_system_instructions_unavailable"
+        );
+
+        let ordinary = host.new_session(cwd.clone()).await.unwrap();
+        let ordinary_view = host.store.inspect(ordinary.clone()).await.unwrap();
+        let request = sample_request(&ordinary);
+        let policy = host.submission_policy(&request, false).unwrap();
+        let mut captured = host
+            .capture_input(&ordinary_view, request.id, request.parts, policy)
+            .await
+            .unwrap();
+        let mut stored: StoredPrompt = decode_input(&captured).unwrap();
+        let old_instructions = "Previously installed instructions.";
+        stored.initial_instructions = Some(old_instructions.into());
+        captured.payload = encode_stored_prompt(&stored).unwrap();
+        let prepared = host
+            .prepare_input(
+                execution,
+                &session,
+                &cwd,
+                &captured,
+                None,
+                false,
+                InputAuthority::RequireCaptured,
+            )
+            .unwrap();
+        assert!(prepared.config.instructions.starts_with(old_instructions));
+    }
 }

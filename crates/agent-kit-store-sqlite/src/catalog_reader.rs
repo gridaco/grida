@@ -1,11 +1,12 @@
 //! A restricted view of a live or closed store. This never acquires the session
-//! writer, admits work, opens a transcript, or creates an empty database.
+//! writer, admits work, or creates an empty database.
 //! GRIDA-SEC-004 — a catalog connection can update only a visible chat's read position.
 
 use super::*;
 use catalog::{
     ConversationAnchor, ConversationOrder, ConversationPage, ConversationReadState, ReadStateUpdate,
 };
+use history::{HistorySeed, ReplayCursor, ReplayTurnSource, ReplayWindow, read_replay_window};
 use rusqlite::OpenFlags;
 use std::io::ErrorKind as IoErrorKind;
 use std::time::SystemTime;
@@ -357,6 +358,44 @@ impl CatalogReader {
         )?;
         tx.commit().map_err(database_error)?;
         Ok(page)
+    }
+
+    /// Observe retained history for a session in the requested conversation
+    /// group. The bucket, page and enrichment come from one read transaction,
+    /// including while a normal writer is active.
+    #[allow(clippy::too_many_arguments)]
+    pub fn history_replay_window_with<T>(
+        &mut self,
+        group: &str,
+        session: SessionId,
+        cursor: Option<ReplayCursor>,
+        project: fn(&TurnState) -> Vec<HistoryRecord>,
+        measure: fn(&HistoryRecord) -> usize,
+        seed_start: impl Fn(&HistorySeed) -> Result<usize>,
+        mut value: T,
+        mut enrich: impl FnMut(&mut T, &TurnState, ReplayTurnSource<'_>) -> Result<()>,
+    ) -> Result<(ReplayWindow, T, u8)> {
+        let tx = self.connection.transaction().map_err(database_error)?;
+        let bucket = tx
+            .query_row(
+                "SELECT bucket FROM sessions WHERE id=?1 AND conversation_group=?2",
+                params![session.as_str(), group],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database_error)?
+            .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))?;
+        let window = read_replay_window(
+            &tx,
+            &session,
+            cursor,
+            project,
+            measure,
+            seed_start,
+            |state, source| enrich(&mut value, state, source),
+        )?;
+        tx.commit().map_err(database_error)?;
+        Ok((window, value, bucket))
     }
 
     /// The read position is the only mutation available on a catalog connection.

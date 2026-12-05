@@ -11,10 +11,11 @@ import {
 } from "electron";
 import path from "node:path";
 import started from "electron-squirrel-startup";
-import { MediaStore, RecentStore } from "@grida/daemon/server";
+import { MediaStore, ProtectedRoots, RecentStore } from "@grida/daemon/server";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import create_menu, {
   focus_or_open_canvas_window,
+  focus_or_open_workspace_window,
   open_or_focus_settings,
   rebuild_application_menu,
 } from "./menu";
@@ -40,6 +41,8 @@ import {
   type ServicesSidecarInfo,
 } from "./main/services-sidecar-supervisor";
 import { registerIpcHandlers } from "./main/ipc-handlers";
+import { ChatRendererStartup } from "./main/chat-renderer-startup";
+import { ChatStartupTiming } from "./main/chat-startup-timing";
 import { BrowserHistory } from "./main/browser-history";
 import { BrowserDownloads } from "./main/browser-downloads";
 import { disposeAllTerminals } from "./main/terminal-host";
@@ -62,6 +65,10 @@ import { NativeCommandProfiles } from "./main/native-agent-command-profile";
 import { protocol_router } from "./main/protocol-router";
 import { dirtyState } from "./main/dirty-state";
 import { open_handoff } from "./main/open-handoff";
+import { localOpenFailureMessage } from "./bridge/local-open";
+import { RecentTarget } from "./main/recent-target";
+import { DesktopProjects } from "./main/desktop-projects";
+import { ProjectHistory } from "./main/project-history";
 import { startup_window } from "./main/startup-window-policy";
 import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
@@ -96,6 +103,9 @@ import { DesktopLinuxUpdates } from "./main/desktop-linux-updates";
 import { DesktopUpdateFeed } from "./main/desktop-update-feed";
 import { DesktopUpdates } from "./main/desktop-updates";
 import { DesktopProfile } from "./main/desktop-profile";
+import { VideoEditorHost } from "./main/video-editor-host";
+import { N4_EDITOR_ARGUMENT, N4_EDITOR_CHAT_ARGUMENT } from "./bridge/contract";
+import { resolveFilmHost } from "../film-extension.mjs";
 
 // GRIDA-SEC-004 — single-instance enforcement is acquired in the `ready`
 // handler, NOT here at module top. It must run AFTER `open-file` has fired:
@@ -165,6 +175,13 @@ if (process.defaultApp && process.argv.length >= 2) {
 // matching `protocol.handle` is installed in the `ready` handler once the
 // sidecar is up. See `main/workspace-media-protocol.ts`.
 registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
+if (ChatStartupTiming.enabled())
+  app.on("browser-window-created", (_event, window) =>
+    ChatRendererStartup.observe(
+      window.webContents,
+      () => entryWindow?.ipcRoleFor(window) === "main"
+    )
+  );
 
 // The one canonical BrowserWindow that owns boot → sign-in → onboarding →
 // main. Auxiliary document/settings/workspace windows are admitted and
@@ -180,7 +197,8 @@ const workspaceReview = new NativeWorkspaceReview(
 let nativeDesktopAgent: NativeDesktopAgent | undefined;
 let nativeDocuments: NativeDocumentFiles | undefined;
 let nativeFileWorkspaces: NativeWorkspaceCatalog | undefined;
-let recentFiles = servicesSidecarClient.recent;
+let recentFiles: RecentStore;
+let desktopProjects: DesktopProjects | undefined;
 let nativeQuitDrain: Promise<void> | undefined;
 let nativeEditorMcp: NativeEditorMcpExport | undefined;
 let nativeExternalRuns: NativeExternalRuns | undefined;
@@ -197,7 +215,8 @@ const windowAdmission = {
       ? nativeDocuments !== undefined
       : open_handoff.isSupportedFile(filePath) &&
         nativeDocumentOwner(filePath) !== undefined,
-  native_workspaces: () => nativeFileWorkspaces,
+  list_projects: () => desktopProjects?.list() ?? Promise.resolve([]),
+  open_project: openDesktopProject,
   register: (window: BrowserWindow) => {
     if (entryWindow) return entryWindow.registerSecondary(window);
     window.close();
@@ -308,7 +327,7 @@ const menu = create_menu(app, shell, {
 });
 Menu.setApplicationMenu(menu);
 
-// Keep File ▸ Open Recent in sync with the workspace list (the same recents the
+// Keep File ▸ Open Recent in sync with project history (the same recents the
 // renderer's ⌃R palette shows). Rebuilds are signature-guarded, so firing on
 // every window focus is cheap and only re-sets the menu when recents change —
 // which catches the auto-create flow (a project made via client-side nav never
@@ -435,6 +454,8 @@ const pendingAuthCallbacks: string[] = [];
 // same file focuses its existing window rather than duplicating its edits.
 const documentWindows = new Map<string, BrowserWindow>();
 const sidecarDocumentWindows = new Map<string, BrowserWindow>();
+const documentSelections = new WeakMap<BrowserWindow, RecentTarget.Target>();
+const documentOpenings = new Map<string, Promise<void>>();
 
 /**
  * Attaches the dirty-close prompt to a document window.
@@ -490,32 +511,98 @@ async function openDocumentWindowForPath(filePath: string) {
     console.warn("[grida] cannot open file: services sidecar not ready");
     return;
   }
-  let docId: string;
   try {
-    docId = owner
-      ? await owner.register(filePath)
-      : await servicesSidecarClient.registerPath(filePath);
+    const outcome = await RecentTarget.openPath(
+      recentFiles,
+      filePath,
+      () => {}
+    );
+    if (!entryWindow?.isMain) {
+      if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+      return;
+    }
+    if (outcome.kind !== "available") {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(outcome, "file")
+      );
+      return;
+    }
+    const selected = outcome.target;
+    if (selected.directory) {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(
+          { kind: "invalid", name: RecentTarget.name(selected.path) },
+          "file"
+        )
+      );
+      return;
+    }
+    const previous = documentOpenings.get(selected.path) ?? Promise.resolve();
+    const opening = previous.then(() =>
+      openSelectedDocument(filePath, selected, owner)
+    );
+    const settled = opening.catch(() => {});
+    documentOpenings.set(selected.path, settled);
+    try {
+      await opening;
+    } finally {
+      if (documentOpenings.get(selected.path) === settled)
+        documentOpenings.delete(selected.path);
+    }
   } catch (err) {
     // Surface, don't silently drop — a dropped open with no feedback is
     // exactly what made the "open while running" bug hard to diagnose.
     console.error("[grida] document registration failed:", err);
     dialog.showErrorBox(
       "Couldn't open file",
-      `Grida couldn't open this file.\n\n${
-        err instanceof Error ? err.message : String(err)
-      }`
+      localOpenFailureMessage(
+        { kind: "unavailable", name: RecentTarget.name(filePath) },
+        "file"
+      )
     );
     return;
   }
+}
 
-  // Dedup: same path → same docId → focus existing window.
-  const existing = documentWindows.get(docId);
-  // Registration above is asynchronous. Authentication or onboarding may
-  // have changed while it was in flight; queue rather than letting a late
-  // document window escape the entry admission gate.
+/** Acquires the exact selection and publishes its window as one queued open. */
+async function openSelectedDocument(
+  filePath: string,
+  selected: RecentTarget.Target,
+  owner: NativeDocumentFiles | undefined
+) {
   if (!entryWindow?.isMain) {
-    if (!existing || existing.isDestroyed()) owner?.release(docId);
     if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+    return;
+  }
+  if (!selected.parentIdentity)
+    throw new Error("The selected document's folder is unavailable.");
+  const expected = {
+    identity: selected.identity,
+    parentIdentity: selected.parentIdentity,
+  };
+  const docId = owner
+    ? await owner.register(selected.path, expected)
+    : await servicesSidecarClient.registerPath(selected.path, expected);
+
+  // Auth or the selected file can change while registration is in flight.
+  // Only this queued acquisition can publish or release an unowned grant.
+  const verified = await RecentTarget.verify(selected);
+  const existing = documentWindows.get(docId);
+  if (!entryWindow?.isMain || !verified) {
+    if (!existing || existing.isDestroyed()) owner?.release(docId);
+    if (!entryWindow?.isMain) {
+      if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
+    } else {
+      dialog.showErrorBox(
+        "Couldn’t open file",
+        localOpenFailureMessage(
+          { kind: "replaced", name: RecentTarget.name(selected.path) },
+          "file"
+        )
+      );
+    }
     return;
   }
   if (existing && !existing.isDestroyed()) {
@@ -536,6 +623,7 @@ async function openDocumentWindowForPath(filePath: string) {
     return;
   }
   documentWindows.set(docId, window);
+  documentSelections.set(window, selected);
   if (!owner) sidecarDocumentWindows.set(docId, window);
   const unwatch =
     owner &&
@@ -554,54 +642,72 @@ async function openDocumentWindowForPath(filePath: string) {
 
   // macOS proxy-icon in title bar. Safe to call cross-platform — Electron
   // no-ops on non-darwin.
-  window.setRepresentedFilename(filePath);
-
-  // Recent — both OS (Dock right-click / jump list) and the selected
-  // persistent recent-file owner.
-  app.addRecentDocument(filePath);
-  recentFiles.touch(filePath).catch(() => {
-    console.warn("[grida] recent file could not be recorded");
-  });
+  window.setRepresentedFilename(selected.path);
 }
 
-/**
- * Open a `.canvas` package directory as a slides deck. Unlike a single
- * document (registered by docId), a `.canvas` is a folder: register it as a
- * workspace — the registry respects the opened path as-is, no git-root
- * expansion — and open (or focus) its canvas window.
- */
-async function openCanvasBundleForPath(dirPath: string) {
-  const owner = nativeFileWorkspaces;
-  if (!owner && !getServicesSidecarInfo()) {
-    console.warn("[grida] cannot open .canvas: services sidecar not ready");
-    return;
-  }
-  let workspaceId: string;
+async function recordReadDocument(docId: string, sender: Electron.WebContents) {
+  const window = documentWindows.get(docId);
+  if (!window || window.webContents !== sender) return;
+  const selected = documentSelections.get(window);
+  if (!selected) return;
+  documentSelections.delete(window);
   try {
-    const workspace = owner
-      ? await owner.openSelected(dirPath)
-      : await servicesSidecarClient.openWorkspace(dirPath);
-    workspaceId = workspace.id;
-  } catch (err) {
-    console.error("[grida] open .canvas failed:", err);
+    if (await RecentTarget.record(recentFiles, selected))
+      app.addRecentDocument(selected.path);
+  } catch (error) {
+    if (documentWindows.get(docId) === window)
+      documentSelections.set(window, selected);
+    console.warn("[grida] Recent file could not be recorded.", error);
+  }
+}
+
+async function openDesktopProject(
+  source: DesktopProjects.Source
+): Promise<void> {
+  const window = entryWindow?.window;
+  const projects = desktopProjects;
+  if (!window || !projects || !windowAdmission.admits(window)) return;
+  const current = () =>
+    entryWindow?.window === window && windowAdmission.admits(window);
+  try {
+    const result = await projects.open(window, source, () => {
+      if (!current()) throw new Error("Project open cancelled.");
+    });
+    if (!current() || result.kind === "cancelled") return;
+    if (result.kind !== "opened") {
+      dialog.showErrorBox(
+        "Couldn’t open project",
+        localOpenFailureMessage(result, "project")
+      );
+      return;
+    }
+    const { destination } = result;
+    if (destination.kind === "film") {
+      entryWindow?.focus();
+      await window.loadURL(new URL(destination.href, RENDERER_BASE_URL).href);
+    } else {
+      const present =
+        destination.kind === "canvas"
+          ? focus_or_open_canvas_window
+          : focus_or_open_workspace_window;
+      present({
+        app,
+        workspace_id: destination.workspace.id,
+        admission: windowAdmission,
+      });
+    }
+    if ("path" in source)
+      app.addRecentDocument(
+        destination.kind === "film" ? source.path : destination.workspace.root
+      );
+  } catch (error) {
+    if (!current()) return;
+    console.warn("[grida] Couldn’t open the project.", error);
     dialog.showErrorBox(
-      "Couldn't open canvas",
-      `Grida couldn't open this canvas.\n\n${
-        err instanceof Error ? err.message : String(err)
-      }`
+      "Couldn’t open project",
+      localOpenFailureMessage({ kind: "unavailable" }, "project")
     );
-    return;
   }
-  if (!entryWindow?.isMain) {
-    if (!pendingFiles.includes(dirPath)) pendingFiles.push(dirPath);
-    return;
-  }
-  focus_or_open_canvas_window({
-    app,
-    workspace_id: workspaceId,
-    admission: windowAdmission,
-  });
-  app.addRecentDocument(dirPath);
 }
 
 function handleFilePath(filePath: string) {
@@ -621,7 +727,7 @@ function handleFilePath(filePath: string) {
     if (!pendingFiles.includes(filePath)) pendingFiles.push(filePath);
     return;
   }
-  if (isCanvas) void openCanvasBundleForPath(filePath);
+  if (isCanvas) void openDesktopProject({ path: filePath });
   else void openDocumentWindowForPath(filePath);
 }
 
@@ -765,7 +871,14 @@ app.on("ready", async () => {
     ])
   );
   if (!isPrimary) {
-    app.quit();
+    if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+      console.error(
+        "[grida] Grida Dev is already running. Quit it before launching with N4_HOST_BIN."
+      );
+      app.exit(1);
+    } else {
+      app.quit();
+    }
     return;
   }
 
@@ -780,7 +893,21 @@ app.on("ready", async () => {
     app.quit();
     return;
   }
+  const filmHost = await resolveFilmHost(profile);
+  if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+    if (!filmHost) {
+      app.exit(1);
+      return;
+    }
+    console.info("[grida] N4 host", filmHost.executable);
+  }
   const nativeProfile = profile.nativeChat === "preview";
+  // Match the instance-lock boundary. Standard profiles can adopt their
+  // prior sidecar history once without writing back to shared agent data.
+  recentFiles = new RecentStore(profile.userData, {
+    privateFile: process.platform === "win32" ? undefined : true,
+    legacyDirectory: nativeProfile ? undefined : profile.agentData,
+  });
   const rendererSession = bundledRendererSession();
   const rendererDirectory = path.join(
     app.getAppPath(),
@@ -983,9 +1110,6 @@ app.on("ready", async () => {
           path.join(profile.userData, "document-identities")
         );
       }
-      recentFiles = new RecentStore(profile.userData, {
-        privateFile: true,
-      });
       servicesSidecarClient.setWorkspaceCatalog(workspaceCatalog, {
         workers: documentWorkers,
         protectedRoots: NativeDesktopProfile.protectedRoots(app),
@@ -1102,6 +1226,52 @@ app.on("ready", async () => {
   const authenticatedEntryReady = new Promise<void>((resolve) => {
     markAuthenticatedEntryReady = resolve;
   });
+  const filmChatAvailable = !!nativeDesktopAgent;
+  const projectHistory = new ProjectHistory(
+    profile.userData,
+    servicesSidecarClient.listWorkspaces
+  );
+  const projectProtectedRoots = new ProtectedRoots([
+    profile.userData,
+    ...(workspaceCatalog?.fileProtectionPaths() ??
+      NativeDesktopProfile.ordinaryChatProtection(app).workspace),
+  ]);
+  const n4Editor = filmHost
+    ? new VideoEditorHost(
+        filmHost,
+        (window) =>
+          window === entryWindow?.window && windowAdmission.admits(window),
+        filmChatAvailable,
+        async (id) => {
+          const entry = await projectHistory.find(id);
+          if (
+            entry?.kind === "film" &&
+            !projectProtectedRoots.overlaps(entry.path)
+          )
+            return entry.path;
+        }
+      )
+    : undefined;
+  desktopProjects = new DesktopProjects(
+    projectHistory,
+    servicesSidecarClient.workspaces,
+    projectProtectedRoots,
+    async (window, action) => {
+      const creating = action === "create";
+      const result = await dialog.showOpenDialog(window, {
+        title: creating
+          ? "Choose a Folder for the New Project"
+          : "Open Video Project",
+        buttonLabel: creating ? "Create Project" : "Open Project",
+        properties: creating
+          ? ["openDirectory", "createDirectory"]
+          : ["openDirectory", "openFile"],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    refresh_recent_menu,
+    n4Editor
+  );
   let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({
     app,
@@ -1114,6 +1284,12 @@ app.on("ready", async () => {
       closeAccount: () => hostedAccount.closeAccount(),
     },
     preferences: desktopPreferences,
+    additional_arguments: n4Editor
+      ? [
+          `--${N4_EDITOR_ARGUMENT}=1`,
+          `--${N4_EDITOR_CHAT_ARGUMENT}=${filmChatAvailable ? 1 : 0}`,
+        ]
+      : undefined,
     startup_main_path:
       startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"
@@ -1141,7 +1317,10 @@ app.on("ready", async () => {
       ]);
     },
     on_role_change: (role) => {
-      if (role !== "main") browserHost?.closeAll();
+      if (role !== "main") {
+        browserHost?.closeAll();
+        n4Editor?.close();
+      }
       refresh_recent_menu();
       if (role === "main") {
         dispatchPendingLaunchIntents();
@@ -1200,6 +1379,8 @@ app.on("ready", async () => {
     resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
+    projects: desktopProjects,
+    video_projects: n4Editor,
     open_tools: () => {
       if (toolsWindow && windowAdmission.admits(toolsWindow)) {
         if (toolsWindow.isMinimized()) toolsWindow.restore();
@@ -1237,6 +1418,7 @@ app.on("ready", async () => {
     native_external_agent: nativeExternalRuns,
     resolve_document_window: (id) => documentWindows.get(id),
     resolve_sidecar_document_window: (id) => sidecarDocumentWindows.get(id),
+    document_read: recordReadDocument,
     publish_workspace_surfaces: (event, snapshot, viewId) =>
       nativeEditorMcp?.publish(event, snapshot, viewId) ??
       Promise.resolve(false),

@@ -258,4 +258,43 @@ export class DesktopChatCatalogIpc {
       lease.release();
     }
   }
+
+  async transcriptPage(
+    event: IpcMainInvokeEvent,
+    sessionId: unknown,
+    before: unknown
+  ) {
+    const workspaceId = currentWorkspace(event);
+    if (
+      !workspaceId ||
+      typeof sessionId !== "string" ||
+      !/^[A-Za-z0-9_.:@/-]{1,256}$/.test(sessionId) ||
+      (before !== undefined &&
+        (typeof before !== "string" || Buffer.byteLength(before) > 1024))
+    )
+      throw new Error("chat_catalog_query_invalid");
+    const { check, release } = frameLease(event, this.admitted);
+    try {
+      const page = await this.catalog?.live.transcriptPage(
+        workspaceId,
+        sessionId,
+        before,
+        check
+      );
+      check();
+      return page ?? null;
+    } catch (error) {
+      check();
+      if (
+        error instanceof Error &&
+        ["session_missing", "catalog_migration_required"].includes(
+          error.message
+        )
+      )
+        return null;
+      throw new Error("chat_catalog_unavailable");
+    } finally {
+      release();
+    }
+  }
 }

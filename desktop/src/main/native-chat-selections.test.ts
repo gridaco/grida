@@ -367,6 +367,48 @@ describe("NativeChatSelections", () => {
     );
   });
 
+  it("retains the extension bound to a draft promotion and refuses a different launch on retry", async () => {
+    let owner = await open();
+    const draftId = randomUUID();
+    await owner.read("workspace", null, draftId);
+    const promote = (extensionId?: string) =>
+      owner.prepareCreation(
+        "workspace",
+        draftId,
+        undefined,
+        "manual",
+        extensionId
+      );
+    const extensionId = "example-extension";
+    const creation = await promote(extensionId);
+    expect(creation.extensionId).toBe(extensionId);
+    owner = await open();
+    await expect(promote()).rejects.toThrow(
+      "native_chat_extension_scope_changed"
+    );
+    await expect(promote("other-extension")).rejects.toThrow(
+      "native_chat_extension_scope_changed"
+    );
+    expect(await promote(extensionId)).toEqual(creation);
+  });
+
+  it("resumes an unbound draft promotion when its workspace is opened through an extension", async () => {
+    let owner = await open();
+    const draftId = randomUUID();
+    await owner.read("workspace", null, draftId);
+    const creation = await owner.prepareCreation("workspace", draftId);
+    owner = await open();
+    expect(
+      await owner.prepareCreation(
+        "workspace",
+        draftId,
+        undefined,
+        "manual",
+        "example-extension"
+      )
+    ).toEqual(creation);
+  });
+
   it("identifies a pending creation without replacing its pair or retry identities", async () => {
     let owner = await open();
     const draftId = randomUUID();

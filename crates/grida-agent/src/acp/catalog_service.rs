@@ -9,6 +9,7 @@ use agent_kit_store_sqlite::catalog::{
     ConversationAnchor, ConversationOrder, ConversationReadState, ReadStateUpdate,
 };
 use agent_kit_store_sqlite::catalog_reader::CatalogReader;
+use agent_kit_store_sqlite::history::ReplayCursor;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -262,6 +263,26 @@ impl Catalog {
             },
         )
     }
+
+    fn transcript(
+        &self,
+        cwd: PathBuf,
+        session: SessionId,
+        before: Option<ReplayCursor>,
+    ) -> HostResult<(crate::host::TranscriptPage, bool)> {
+        let scope = self.visible(Some(&cwd))?.pop().unwrap();
+        let page = crate::host::read_catalog_transcript(
+            &scope.state_dir,
+            &scope.cwd,
+            session,
+            before,
+            projection::visible_record_bytes,
+        )?;
+        if self.visible(Some(&cwd))?.first() != Some(&scope) {
+            return Err(problem("catalog_scope_changed"));
+        }
+        Ok(page)
+    }
 }
 
 fn normal_absolute(path: &Path) -> bool {
@@ -285,6 +306,7 @@ use serde_json::Value;
 
 const WATCH: &str = "co.grida/catalog/watch";
 const QUERY: &str = "co.grida/session/catalog-query";
+const TRANSCRIPT: &str = "co.grida/catalog/transcript";
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method="_co.grida/catalog/subscribe",response=Value)]
@@ -297,6 +319,16 @@ struct Subscribe {
 #[request(method="_co.grida/catalog/unsubscribe",response=Value)]
 #[serde(deny_unknown_fields)]
 struct Unsubscribe {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_co.grida/catalog/transcript", response = LoadSessionResponse)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadTranscript {
+    cwd: PathBuf,
+    session_id: agent_client_protocol::v1::schema::SessionId,
+    request_id: ChangeId,
+    before: Option<ReplayCursor>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcNotification)]
 #[notification(method = "_co.grida/catalog/changed")]
@@ -314,7 +346,7 @@ pub async fn serve(catalog: Catalog, listener: Option<ListenOptions>) -> HostRes
     let (sdk, wire) = Channel::duplex();
     let (incoming, outgoing) = wire.into_parts();
     tokio::try_join!(
-        connect(catalog, sdk, delivery.clone()),
+        connect_catalog(catalog, sdk, delivery.clone(), true),
         transport::read(tokio::io::stdin(), outgoing, delivery.clone()),
         transport::write(tokio::io::stdout(), incoming, delivery.clone())
     )
@@ -327,6 +359,15 @@ pub(super) async fn connect(
     channel: Channel,
     delivery: Arc<Delivery>,
 ) -> Result<()> {
+    connect_catalog(catalog, channel, delivery, false).await
+}
+
+async fn connect_catalog(
+    catalog: Catalog,
+    channel: Channel,
+    delivery: Arc<Delivery>,
+    private_stdio: bool,
+) -> Result<()> {
     let session = Arc::new(Mutex::new(ConnectionSessions::default()));
     let init = session.clone();
     let list = session.clone();
@@ -334,15 +375,23 @@ pub(super) async fn connect(
     let read = session.clone();
     let list_service = catalog.clone();
     let watch_service = catalog.clone();
+    let transcript_service = catalog.clone();
+    let transcript_session = session.clone();
+    let transcript_delivery = delivery.clone();
     let cancel = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<()>>));
     let replace = cancel.clone();
 
-    Agent
+    let catalog = Agent
         .v1()
         .name("grida-catalog")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _| {
-                let caps = [WATCH, QUERY, READ_STATE];
+                let caps = [
+                    Some(WATCH),
+                    Some(QUERY),
+                    Some(READ_STATE),
+                    private_stdio.then_some(TRANSCRIPT),
+                ];
                 let mut state = init.lock().unwrap();
                 if state.initialized {
                     return responder
@@ -350,6 +399,7 @@ pub(super) async fn connect(
                 }
                 state.negotiated = caps
                     .into_iter()
+                    .flatten()
                     .filter(|k| {
                         request
                             .client_capabilities
@@ -374,6 +424,7 @@ pub(super) async fn connect(
                                 )
                                 .meta(
                                     caps.into_iter()
+                                        .flatten()
                                         .map(|k| (k.to_owned(), Value::from(1)))
                                         .collect::<serde_json::Map<_, _>>(),
                                 ),
@@ -488,6 +539,45 @@ pub(super) async fn connect(
                     .map_err(|_| unavailable("catalog_worker_unavailable"))?
                     .map_err(host_error)?;
                     serde_json::to_value(state).map_err(|_| Error::internal_error())
+                }
+                .await;
+                responder.respond_with_result(result)
+            },
+            on_receive_request!(),
+        );
+
+    if !private_stdio {
+        return catalog.connect_to(channel).await;
+    }
+    catalog
+        .on_receive_request(
+            async move |request: ReadTranscript, responder, connection| {
+                let result = async {
+                    require(&transcript_session, TRANSCRIPT)?;
+                    let session = session_id(&request.session_id)?;
+                    let service = transcript_service.clone();
+                    let (page, archived) = tokio::task::spawn_blocking(move || {
+                        service.transcript(request.cwd, session, request.before)
+                    })
+                    .await
+                    .map_err(|_| unavailable("catalog_worker_unavailable"))?
+                    .map_err(host_error)?;
+                    let mut metadata = projection::send_transcript_page(
+                        page,
+                        request.session_id,
+                        request.request_id,
+                        projection::TranscriptOptions::default(),
+                        &connection,
+                        &transcript_delivery,
+                    )
+                    .await?;
+                    metadata["archived"] = archived.into();
+                    Ok(
+                        LoadSessionResponse::new().meta(serde_json::Map::from_iter([(
+                            projection::TRANSCRIPT_WINDOW.into(),
+                            metadata,
+                        )])),
+                    )
                 }
                 .await;
                 responder.respond_with_result(result)

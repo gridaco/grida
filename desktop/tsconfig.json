@@ -15,6 +15,8 @@
     "paths": {
       "@/*": ["../editor/*"],
       "@app/ui/components/*": ["../packages/ui/src/components/*.tsx"],
+      "@grida/react-icons": ["../packages/grida-react-icons/index.ts"],
+      "lucide-react": ["../editor/node_modules/lucide-react"],
       "next/*": ["../editor/node_modules/next/*"],
       "react": ["./node_modules/@types/react"],
       "react/*": ["./node_modules/@types/react/*"]

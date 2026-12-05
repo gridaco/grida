@@ -8,7 +8,7 @@ use agent_kit_store_sqlite::catalog::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 const ACTIVE: u8 = 0;
-const ARCHIVED: u8 = 1;
+pub(super) const ARCHIVED: u8 = 1;
 
 pub(super) const CONVERSATIONS: ConversationProjection = ConversationProjection {
     group: |configuration| {
