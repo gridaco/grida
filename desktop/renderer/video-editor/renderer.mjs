@@ -220,6 +220,7 @@ export function mountVideoEditor(
       const timeline = await session.mountTimeline({
         timeline: timelinePane,
         timelineGutterWidth: media ? gutterWidth() : undefined,
+        timelineHeights: { ruler: 32 },
       });
       if (closed) return;
       const { marker, header } = mountTimelineChrome(shell, timelinePane);
