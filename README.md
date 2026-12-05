@@ -15,7 +15,7 @@ Keep your projects in your own folders. Bring your own provider keys for AI, or 
 ## Create in Grida Desktop
 
 - **Design** — Combine images, type, and vectors on an open canvas. Find references in the [Library](https://grida.co/library) or make slides with AI.
-- **Video** — [Edit with an agent](./docs/agent/getting-started.md#send-a-film-comment) in real time using an AI-native format and a custom renderer. The beta targets Apple Silicon Macs and Linux x64.
+- **Video** — Create and edit films in a technical preview on Apple Silicon Macs, Windows x64, and Linux x64. [Film Chat](./docs/agent/getting-started.md#send-a-film-comment) is available on Apple Silicon Macs and Linux x64.
 - **Workflows** — Pick a workflow from the gallery and ask an agent to adapt it to your project.
 
 ## Beyond the canvas

@@ -150,18 +150,22 @@ fix and keep published installers available.
 When first shipping Film or changing its runtime or supported targets, verify
 the published N4 editor SDK, runtime selector, and each platform package at the
 exact versions used by Desktop. The Film extension declaration lists the
-supported targets. Film ships on Apple Silicon macOS and Linux x64 with glibc
-2.35 or newer and a Vulkan driver. Update the Desktop pins, lockfile, and
+supported targets. Film ships on Apple Silicon macOS, Linux x64 with glibc
+2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the
+[x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+Update the Desktop pins, lockfile, and
 exact-version `minimumReleaseAgeExclude` entries together when adopting an N4
 release.
 [Film extension declaration](https://github.com/gridaco/grida/blob/main/extensions/desktop-film/extension.json)
 
 For a local candidate, run `pnpm make --arch=arm64` on Apple Silicon or
-`pnpm make --arch=x64` on Linux x64 from `desktop/`. Forge verifies the staged
-Film runtime and its native dependencies outside `app.asar`. Install the
-signed and notarized macOS candidate on a clean Mac and try the Linux package
-on a supported distribution. Open **Videos**, create a project, and play a
-film with audio. Make an edit and verify it after reopening from Recents.
+`pnpm make --arch=x64` on native Windows or Linux x64 from `desktop/`. Forge
+verifies the staged Film runtime and its native dependencies outside `app.asar`.
+The package verification workflow runs a Film playback, scrub, and autosave
+smoke test on Windows x64 and Apple Silicon. Install the signed and notarized
+macOS candidate on a clean Mac and try the Linux package on a supported
+distribution. Open **Videos**, play and scrub a film with audio, and verify a
+saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
 Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
 for source launches.
