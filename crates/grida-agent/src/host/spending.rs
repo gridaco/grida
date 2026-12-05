@@ -440,7 +440,16 @@ fn private_directory(path: &Path, create: bool) -> Result<bool> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (path, create);
+        // Cleanup can confirm that no ledger exists without providing access
+        // to a private directory on an unsupported platform.
+        if !create
+            && matches!(
+                std::fs::symlink_metadata(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            return Ok(false);
+        }
         Err(unavailable())
     }
 }

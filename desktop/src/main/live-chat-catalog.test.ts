@@ -344,7 +344,7 @@ it.runIf(Boolean(resources))(
       const session = chat.id;
       expect(
         await first.transcriptPage(id, session, undefined, () => {})
-      ).toEqual(await worker.transcriptPage(chat));
+      ).toEqual({ ...(await worker.transcriptPage(chat)), archived: false });
       const seen = Promise.withResolvers<void>();
       const stop = await first.observe(undefined, () => {
         void first
