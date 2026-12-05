@@ -82,7 +82,8 @@ export class VideoChatHost {
         | "chatScope"
         | "chatProjectEntry"
       >
-    >,
+    > &
+      Pick<VideoHostState, "exportAvailable">,
     scope: VideoChatScope,
     chatOpen: boolean
   ): void {

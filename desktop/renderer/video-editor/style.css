@@ -10,6 +10,13 @@
   }
 }
 
+/* The comment popover lives in the browser's top layer. */
+body:has(.video-export-dialog[data-state="open"])
+  #video-editor
+  .comment-overlay {
+  visibility: hidden;
+}
+
 @scope (#video-editor) {
   :scope {
     --app-accent: var(--primary);

@@ -36,6 +36,7 @@ import {
 } from "./video-editor/editor-skeleton";
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import "./video-editor/style.css";
+import { VideoExportDialog } from "./video-editor/export-dialog";
 import { VideoCommentNotice } from "./video-comment-notice";
 import { VideoWorkspaceController } from "./video-workspace-controller";
 
@@ -56,6 +57,7 @@ export default function VideoWorkspace({
 }) {
   const [host] = useState(() => new VideoWorkspaceController(bridge));
   const state = useSyncExternalStore(host.subscribe, host.read, host.read);
+  const [readyProject, setReadyProject] = useState<string>();
   const { poppedOut, capturedInputChannel, known } = useNativeChatWindowState();
   const showChat = state.loaded ? state.chatOpen : bridge.chatAvailable;
   const framed = !poppedOut;
@@ -187,6 +189,15 @@ export default function VideoWorkspace({
                     </div>
                   </div>
                 )}
+                {state.projectId && (
+                  <VideoExportDialog
+                    key={state.projectId}
+                    bridge={bridge}
+                    projectId={state.projectId}
+                    available={state.exportAvailable === true}
+                    disabled={readyProject !== state.projectId}
+                  />
+                )}
               </header>
               <VideoCommentNotice submission={host.commentSubmission} />
               <div
@@ -204,6 +215,7 @@ export default function VideoWorkspace({
                       projectId={state.projectId}
                       projectRoot={state.projectRoot}
                       bridge={bridge}
+                      onReady={setReadyProject}
                       submitComment={
                         canComment ? host.trySubmitComment : undefined
                       }

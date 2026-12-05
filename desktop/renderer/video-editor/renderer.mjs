@@ -23,7 +23,8 @@ export function mountVideoEditor(
   projectRoot,
   viewer,
   submitComment,
-  onCommentDraftChange
+  onCommentDraftChange,
+  onReady
 ) {
   const element = (role) => shell.querySelector(`[data-role="${role}"]`);
   const lifetime = new AbortController();
@@ -93,6 +94,7 @@ export function mountVideoEditor(
     if (!closed) {
       closed = true;
       lifetime.abort();
+      onReady(undefined);
       void closeSession(closeViewer).catch(() => {});
     }
     delete shell.dataset.presented;
@@ -161,7 +163,10 @@ export function mountVideoEditor(
       void bridge
         .projectReady(projectId, title)
         .then(() => {
-          if (!closed) shell.dataset.ready = "true";
+          if (!closed) {
+            shell.dataset.ready = "true";
+            onReady(projectId);
+          }
         })
         .catch(report);
       if (document.activeElement === document.body)

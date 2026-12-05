@@ -12,7 +12,7 @@ const textInputTypes = new Set([
 
 const keyboardSurfaces =
   "select, [role='combobox'][aria-expanded='true'], [role='menu'], [role='listbox'][data-state='open'], " +
-  "[role='dialog'], [role='alertdialog'], dialog[open], [data-slot='popover-content'][data-state='open']";
+  "[role='dialog'], [role='alertdialog'], dialog[open], [aria-haspopup='dialog'], [data-slot='popover-content'][data-state='open']";
 
 function usesSpace(view, event) {
   const elements = event

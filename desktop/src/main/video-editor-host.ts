@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — the bundled Videos renderer receives one selected project.
 import type { BrowserWindow, WebContents, WebFrameMain } from "electron";
+import { dialog, shell } from "electron";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -8,7 +9,9 @@ import { promisify } from "node:util";
 import { bindViewer } from "@nothing-sdk/n4-editor/electron-main";
 import {
   VIDEO_EDITOR_FOCUS,
+  VIDEO_EXPORT,
   VIDEO_PROJECT_READY,
+  type VideoExportStatus,
   type VideoHostState,
 } from "../bridge/video-comment";
 import type { LocalOpenFailure } from "../bridge/local-open";
@@ -74,12 +77,12 @@ export class VideoEditorHost {
   readonly covers: VideoProjectCovers;
 
   constructor(
-    private readonly host: string,
+    private readonly runtime: { executable: string; exportAvailable: boolean },
     readonly admits: (window: BrowserWindow) => boolean,
     private readonly chatAvailable: boolean,
     recentPath: (id: string) => Promise<string | undefined>
   ) {
-    this.covers = new VideoProjectCovers(host, recentPath);
+    this.covers = new VideoProjectCovers(runtime.executable, recentPath);
   }
 
   close(): void {
@@ -132,9 +135,13 @@ export class VideoEditorHost {
     const name = RecentTarget.name(target.path);
     if (!target.directory) return { kind: "invalid", name };
     try {
-      await promisify(execFile)(this.host, ["--init", target.path], {
-        timeout: 30_000,
-      });
+      await promisify(execFile)(
+        this.runtime.executable,
+        ["--init", target.path],
+        {
+          timeout: 30_000,
+        }
+      );
     } catch (error) {
       console.warn(
         "[grida] Couldn't create the selected video project.",
@@ -159,7 +166,9 @@ export class VideoEditorHost {
   private bindEntry(window: BrowserWindow): EntryBinding {
     const contents = window.webContents;
     const grants = new Map<string, VideoGrant>();
-    let active: { grant: VideoGrant; dispose: () => Promise<void> } | undefined;
+    let active:
+      | { grant: VideoGrant; viewer: ReturnType<typeof bindViewer> }
+      | undefined;
     let cleanup = Promise.resolve();
     let navigation = 0;
     let focused = false;
@@ -178,10 +187,10 @@ export class VideoEditorHost {
       focused = false;
       chat.reset();
       if (!active) return;
-      const { dispose } = active;
+      const { viewer } = active;
       active = undefined;
       // The SDK removes its per-contents IPC handlers when disposal completes.
-      cleanup = dispose().catch(() => {});
+      cleanup = viewer().catch(() => {});
     };
 
     const chat = new VideoChatHost(
@@ -213,19 +222,40 @@ export class VideoEditorHost {
           throw new Error("Video project request denied.");
         if (active?.grant === grant) return;
 
-        const dispose = bindViewer(
+        const chooseExportPath = async (filename: string) => {
+          const canSave = () => started === navigation && current(frame);
+          if (!canSave()) return null;
+          const result = await dialog.showSaveDialog(window, {
+            title: "Export video",
+            defaultPath: filename,
+            buttonLabel: "Export",
+            filters: [{ name: "MP4 video", extensions: ["mp4"] }],
+            properties: ["createDirectory", "showOverwriteConfirmation"],
+          });
+          return !result.canceled && canSave() ? result.filePath || null : null;
+        };
+        const options = {
+          executable: this.runtime.executable,
+          project: grant.target.path,
+          rendererURL: url,
+          editor: true,
+          chooseExportPath,
+          async chooseExportDestination(filename: string) {
+            const selectedPath = await chooseExportPath(filename);
+            // The native Save dialog confirms replacement at the selected path.
+            return selectedPath
+              ? { path: selectedPath, replaceExisting: true }
+              : null;
+          },
+        };
+        const viewer = bindViewer(
           viewerContents(
             contents,
             (candidate) => active?.grant === grant && current(candidate)
           ),
-          {
-            executable: this.host,
-            project: grant.target.path,
-            rendererURL: url,
-            editor: true,
-          }
+          options
         );
-        active = { grant, dispose };
+        active = { grant, viewer };
         chat.activate(
           {
             projectId: grant.id,
@@ -237,6 +267,7 @@ export class VideoEditorHost {
             chatProjectEntry: grant.target.directory
               ? PROJECT_TIMELINE
               : path.basename(grant.target.path),
+            exportAvailable: this.runtime.exportAvailable,
           },
           grant.scope,
           this.chatAvailable
@@ -290,6 +321,54 @@ export class VideoEditorHost {
       });
       return grant.recording;
     });
+    contents.ipc.handle(
+      VIDEO_EXPORT,
+      async (event, ...args: unknown[]): Promise<VideoExportStatus | null> => {
+        const frame = event.senderFrame;
+        const binding = active;
+        const [id, action] = args;
+        if (
+          args.length !== 2 ||
+          !binding?.grant.ready ||
+          !admitsFrame(frame) ||
+          grants.get(frame.url) !== binding.grant ||
+          id !== binding.grant.id
+        )
+          throw new Error("Video export request denied.");
+        if (!this.runtime.exportAvailable)
+          throw new Error("This N4 runtime doesn’t support MP4 export.");
+
+        const { viewer } = binding;
+        let status: Awaited<ReturnType<typeof viewer.startExport>>;
+        switch (action) {
+          case "start": {
+            const { revision } = await viewer.inspectForExport();
+            if (active !== binding || !admitsFrame(frame))
+              throw new Error("Video export request denied.");
+            status = await viewer.startExport(revision);
+            break;
+          }
+          case "cancel":
+            status = await viewer.cancelExport();
+            break;
+          case "status":
+            status = viewer.exportStatus();
+            break;
+          case "reveal": {
+            const completed = viewer.exportStatus();
+            if (completed.state !== "completed")
+              throw new Error("The video export hasn’t completed.");
+            shell.showItemInFolder(completed.path);
+            return null;
+          }
+          default:
+            throw new Error("Invalid video export action.");
+        }
+        return status?.state === "completed"
+          ? { state: "completed", filename: path.basename(status.path) }
+          : status;
+      }
+    );
 
     const entry: EntryBinding = {
       window,

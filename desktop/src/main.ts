@@ -899,7 +899,7 @@ app.on("ready", async () => {
       app.exit(1);
       return;
     }
-    console.info("[grida] N4 host", filmHost);
+    console.info("[grida] N4 host", filmHost.executable);
   }
   const nativeProfile = profile.nativeChat === "preview";
   // Match the instance-lock boundary. Standard profiles can adopt their

@@ -10,11 +10,13 @@ export function VideoEditorSurface({
   bridge,
   projectId,
   projectRoot,
+  onReady,
   submitComment,
 }: {
   bridge: VideoHostBridge;
   projectId: string;
   projectRoot?: string;
+  onReady(projectId: string | undefined): void;
   submitComment?: VideoWorkspaceController["trySubmitComment"];
 }) {
   const shell = useRef<HTMLElement>(null);
@@ -32,9 +34,10 @@ export function VideoEditorSurface({
       projectRoot,
       viewer,
       submitComment,
-      setComment
+      setComment,
+      onReady
     );
-  }, [bridge, projectId, projectRoot, submitComment]);
+  }, [bridge, projectId, projectRoot, submitComment, onReady]);
 
   return (
     <section

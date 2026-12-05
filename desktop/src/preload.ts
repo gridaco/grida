@@ -23,6 +23,7 @@ import { catalogWorkspaceId } from "./bridge/chat-catalog-route";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
 import {
   VIDEO_EDITOR_FOCUS,
+  VIDEO_EXPORT,
   VIDEO_HOST_REQUEST,
   VIDEO_HOST_STATE,
   VIDEO_PROJECT_READY,
@@ -2004,6 +2005,11 @@ if (
       },
       projectReady: (projectId, title) =>
         ipcRenderer.invoke(VIDEO_PROJECT_READY, projectId, title),
+      exportVideo: (projectId, action) => {
+        if (!viewerExposed || location.href !== videoUrl.href)
+          throw new Error("Video project changed.");
+        return ipcRenderer.invoke(VIDEO_EXPORT, projectId, action);
+      },
     } satisfies VideoHostBridge);
   }
 }

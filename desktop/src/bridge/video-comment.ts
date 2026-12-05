@@ -1,8 +1,10 @@
 import type { Workspace } from "@grida/desktop-bridge";
+import type { ExportStatus } from "@nothing-sdk/n4-editor/types";
 import type { LocalOpenOutcome } from "./local-open";
 import { isDesktopHomePath } from "./contract";
 
 export const VIDEO_PROJECT_READY = "grida:n4:project-ready";
+export const VIDEO_EXPORT = "grida:n4:export";
 export const VIDEO_EDITOR_FOCUS = "grida:n4:editor-focus";
 export const VIDEO_HOST_REQUEST = "grida:n4:host-request";
 export const VIDEO_HOST_STATE = "grida:n4:host-state";
@@ -32,6 +34,7 @@ export type VideoHostState = Readonly<{
   chatScope?: string;
   chatProjectEntry?: string;
   chatOpen: boolean;
+  exportAvailable?: boolean;
   error?: string;
 }>;
 
@@ -71,4 +74,12 @@ export type VideoHostBridge = Readonly<{
   read(): Promise<VideoHostState>;
   subscribe(listener: (state: VideoHostState) => void): () => void;
   projectReady(projectId: string, title: string): Promise<void>;
+  exportVideo(
+    projectId: string,
+    action: "start" | "status" | "cancel" | "reveal"
+  ): Promise<VideoExportStatus | null>;
 }>;
+
+export type VideoExportStatus =
+  | Exclude<ExportStatus, { state: "completed" }>
+  | { state: "completed"; filename: string };

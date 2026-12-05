@@ -78,10 +78,10 @@ async function executable(file) {
 
 async function publishedFilmExecutable(file) {
   await executable(file);
+  const { minimumGlibc, mpeg4Export } = JSON.parse(
+    await readFile(path.join(path.dirname(file), "n4-runtime.json"), "utf8")
+  );
   if (process.platform === "linux") {
-    const { minimumGlibc } = JSON.parse(
-      await readFile(path.join(path.dirname(file), "n4-runtime.json"), "utf8")
-    );
     const installedGlibc =
       process.report.getReport().header.glibcVersionRuntime;
     if (!supportsFilmGlibc(installedGlibc, minimumGlibc))
@@ -89,7 +89,7 @@ async function publishedFilmExecutable(file) {
         `The published N4 runtime requires glibc ${minimumGlibc}`
       );
   }
-  return file;
+  return { executable: file, exportAvailable: mpeg4Export === true };
 }
 
 function filmCheckoutOverride() {
@@ -179,7 +179,10 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
       );
 
     const checkout = filmCheckoutOverride();
-    if (checkout) return (await resolveFilmCheckout(checkout)).host;
+    if (checkout) {
+      const { host } = await resolveFilmCheckout(checkout);
+      return { executable: host, exportAvailable: true };
+    }
 
     const installed = resolveFilmPackage(process.platform, process.arch);
     return await publishedFilmExecutable(

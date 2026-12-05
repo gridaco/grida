@@ -66,7 +66,7 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
       vi.stubEnv("N4_HOST_BIN", host);
       await expect(
         resolveFilmHost({ isPackaged: false, resourcesPath: checkout })
-      ).resolves.toBe(host);
+      ).resolves.toEqual({ executable: host, exportAvailable: true });
       vi.stubEnv("N4_HOST_BIN", "relative");
       await expect(filmEditorAliases("development")).rejects.toThrow(
         /N4_HOST_BIN must be an absolute path/
@@ -96,16 +96,17 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
       );
       await mkdir(path.dirname(host), { recursive: true });
       await writeFile(host, "", { mode: 0o700 });
-      if (process.platform === "linux")
+      for (const mpeg4Export of [false, true]) {
         await writeFile(
           path.join(path.dirname(host), "n4-runtime.json"),
-          JSON.stringify({ minimumGlibc: "2.35" })
+          JSON.stringify({ minimumGlibc: "2.35", mpeg4Export })
         );
-      vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
-      vi.stubEnv("N4_HOST_BIN", "relative-host");
-      await expect(
-        resolveFilmHost({ isPackaged: true, resourcesPath })
-      ).resolves.toBe(host);
+        vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
+        vi.stubEnv("N4_HOST_BIN", "relative-host");
+        await expect(
+          resolveFilmHost({ isPackaged: true, resourcesPath })
+        ).resolves.toEqual({ executable: host, exportAvailable: mpeg4Export });
+      }
     } finally {
       await rm(resourcesPath, { recursive: true, force: true });
     }

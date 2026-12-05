@@ -1,4 +1,8 @@
 import type { BrowserWindow } from "electron";
+import type {
+  BindingOptions,
+  bindViewer,
+} from "@nothing-sdk/n4-editor/electron-main";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
@@ -6,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  VIDEO_EXPORT,
   VIDEO_HOST_REQUEST,
   VIDEO_PROJECT_PARAM,
   VIDEO_PROJECT_READY,
@@ -13,8 +18,19 @@ import {
 import { RecentTarget } from "./recent-target";
 import { VideoEditorHost } from "./video-editor-host";
 
+type Viewer = ReturnType<typeof bindViewer>;
+type ViewerOptions = BindingOptions & {
+  chooseExportDestination?: (suggestedName: string) => Promise<unknown>;
+};
+
 const native = vi.hoisted(() => ({
-  bindViewer: vi.fn<() => () => Promise<void>>(() => async () => {}),
+  bindViewer: vi.fn<(contents: unknown, options: ViewerOptions) => unknown>(),
+  showSaveDialog: vi.fn<typeof import("electron").dialog.showSaveDialog>(),
+  showItemInFolder: vi.fn<typeof import("electron").shell.showItemInFolder>(),
+}));
+vi.mock("electron", () => ({
+  dialog: { showSaveDialog: native.showSaveDialog },
+  shell: { showItemInFolder: native.showItemInFolder },
 }));
 vi.mock("@nothing-sdk/n4-editor/electron-main", () => ({
   bindViewer: native.bindViewer,
@@ -49,7 +65,7 @@ async function select(filename: string) {
   return selected.target;
 }
 
-function fixture() {
+function fixture(exportAvailable = true) {
   const frame = {
     url: "grida-app://desktop/desktop/welcome?preset=video",
     isDestroyed: () => false,
@@ -77,7 +93,7 @@ function fixture() {
   }) as unknown as BrowserWindow;
   const recordReady = vi.fn<() => Promise<void>>(async () => {});
   const host = new VideoEditorHost(
-    "/fixture/n4-host",
+    { executable: "/fixture/n4-host", exportAvailable },
     (candidate) => candidate === window,
     true,
     async () => undefined
@@ -90,7 +106,20 @@ function fixture() {
   const ready = (
     id = new URL(frame.url).searchParams.get(VIDEO_PROJECT_PARAM)
   ) => handlers.get(VIDEO_PROJECT_READY)!({ senderFrame: frame }, id, "Film");
-  return { host, window, activate, ready, recordReady };
+  const viewer = Object.assign(async () => {}, {
+    inspectForExport: vi.fn<() => Promise<{ revision: number }>>(async () => ({
+      revision: 3,
+    })),
+    startExport: vi.fn<Viewer["startExport"]>(),
+    exportStatus: vi.fn<Viewer["exportStatus"]>(),
+    cancelExport: vi.fn<Viewer["cancelExport"]>(),
+  });
+  native.bindViewer.mockReturnValue(viewer);
+  const exportVideo = (
+    action: string,
+    id = new URL(frame.url).searchParams.get(VIDEO_PROJECT_PARAM)
+  ) => handlers.get(VIDEO_EXPORT)!({ senderFrame: frame }, id, action);
+  return { host, window, activate, ready, recordReady, viewer, exportVideo };
 }
 
 it("resolves a selected timeline to its Film and describes a missing timeline", async () => {
@@ -173,4 +202,90 @@ it("can rebind a ready standalone scene after its file is replaced by a save", a
     projectRoot: profile,
   });
   expect(native.bindViewer).toHaveBeenCalledTimes(2);
+});
+
+it("exports only the admitted project through the SDK and a Main-owned save dialog", async () => {
+  const { host, window, activate, ready, recordReady, viewer, exportVideo } =
+    fixture();
+  const destination = host.open(window, await select(film), {}, recordReady);
+  await activate(destination);
+  await expect(exportVideo("start")).rejects.toThrow("request denied");
+  await ready();
+  await expect(exportVideo("start", "another-project")).rejects.toThrow(
+    "request denied"
+  );
+  expect(viewer.inspectForExport).not.toHaveBeenCalled();
+
+  const filename = path.join(profile, "Film.mp4");
+  native.showSaveDialog.mockResolvedValueOnce({
+    canceled: false,
+    filePath: filename,
+  });
+  const chooseDestination =
+    native.bindViewer.mock.calls[0][1].chooseExportDestination!;
+  viewer.startExport.mockImplementationOnce(async () => {
+    expect(await chooseDestination("Film.mp4")).toEqual({
+      path: filename,
+      replaceExisting: true,
+    });
+    return { state: "running", rendered: 5, frames: 50 };
+  });
+  await expect(exportVideo("start")).resolves.toEqual({
+    state: "running",
+    rendered: 5,
+    frames: 50,
+  });
+  expect(viewer.startExport).toHaveBeenCalledWith(3);
+  expect(native.showSaveDialog).toHaveBeenCalledWith(
+    window,
+    expect.objectContaining({
+      defaultPath: "Film.mp4",
+      properties: expect.arrayContaining(["showOverwriteConfirmation"]),
+    })
+  );
+  viewer.cancelExport.mockResolvedValueOnce({ state: "cancelled" });
+  await expect(exportVideo("cancel")).resolves.toEqual({ state: "cancelled" });
+  viewer.exportStatus.mockReturnValueOnce({ state: "cancelled" });
+  await expect(exportVideo("reveal")).rejects.toThrow("hasn’t completed");
+  viewer.exportStatus.mockReturnValue({
+    state: "completed",
+    path: filename,
+    report: {
+      frames: 50,
+      audio_sample_frames: 100_000,
+      audio_sample_rate: 48_000,
+      rgba_sha256: "fixture-digest",
+    },
+  });
+  await expect(exportVideo("status")).resolves.toEqual({
+    state: "completed",
+    filename: "Film.mp4",
+  });
+  await expect(exportVideo("reveal", "another-project")).rejects.toThrow(
+    "request denied"
+  );
+  expect(native.showItemInFolder).not.toHaveBeenCalled();
+  await expect(exportVideo("reveal")).resolves.toBeNull();
+  expect(native.showItemInFolder).toHaveBeenCalledExactlyOnceWith(filename);
+
+  const picker = Promise.withResolvers<Electron.SaveDialogReturnValue>();
+  native.showSaveDialog.mockReturnValueOnce(picker.promise);
+  const selected = chooseDestination("Film.mp4");
+  await activate(destination);
+  picker.resolve({ canceled: false, filePath: filename });
+  await expect(selected).resolves.toBeNull();
+});
+
+it("withholds export when the N4 runtime cannot encode MP4", async () => {
+  const { host, window, activate, ready, recordReady, viewer, exportVideo } =
+    fixture(false);
+  const destination = host.open(window, await select(film), {}, recordReady);
+  await expect(activate(destination)).resolves.toMatchObject({
+    exportAvailable: false,
+  });
+  await ready();
+  await expect(exportVideo("start")).rejects.toThrow(
+    "doesn’t support MP4 export"
+  );
+  expect(viewer.startExport).not.toHaveBeenCalled();
 });
