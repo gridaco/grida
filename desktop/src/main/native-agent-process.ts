@@ -23,6 +23,7 @@ import { NativeAgentBackgroundProcesses } from "./native-agent-background-proces
 import { NativeAgentDeletion } from "./native-agent-deletion";
 import { NativeAgentCommands } from "./native-agent-commands";
 import { NativeCommandProfiles } from "./native-agent-command-profile";
+import type { NativeCommandRuntime } from "./native-command-runtime";
 import { nativeAgentErrorCode } from "./native-agent-config";
 import { NativeAgentHooks } from "./native-agent-hooks";
 import { NativeAgentRevisions } from "./native-agent-revisions";
@@ -112,6 +113,7 @@ const CHILD_QUEUE = [
 
 export type NativeAgentLaunch = {
   resourcesPath: string;
+  bundledCommands?: () => Promise<readonly NativeCommandRuntime.Command[]>;
   stateDirectory: string;
   processCwd?: string;
   provider: "openai-compatible" | "responses" | "anthropic" | "gemini";
@@ -789,12 +791,13 @@ export class NativeAgentProcess {
           )
         : undefined;
     const commandProfile = workspace
-      ? await ChatStartupTiming.measure("command-profile", () =>
+      ? await ChatStartupTiming.measure("command-profile", async () =>
           NativeCommandProfiles.launch(
             options.resourcesPath,
             workspace.primary.path,
             hooks,
-            workspace.protectedPaths
+            workspace.protectedPaths,
+            await options.bundledCommands?.()
           )
         )
       : undefined;

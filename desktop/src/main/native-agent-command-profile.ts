@@ -57,43 +57,39 @@ export namespace NativeCommandProfiles {
     resources: string,
     workspace: string,
     hooks?: NativeHookLaunchProfile,
-    protectedPaths: readonly string[] = []
+    protectedPaths: readonly string[] = [],
+    commands: readonly NativeCommandRuntime.Command[] = []
   ): Promise<NativeCommandProfile | undefined> {
     if (process.platform !== "darwin" && process.platform !== "linux")
       return undefined;
     const [shell, tools] = await Promise.all([
       programEnvironment(),
-      FxExtension.command(resources).then((command) =>
+      FxExtension.command(resources).then((fx) =>
         NativeCommandRuntime.prepare(
           resources,
           workspace,
           protectedPaths,
-          command
+          fx ? [{ ...fx, bundledSkill: fx.extension }, ...commands] : commands
         )
       ),
     ]);
-    const environment = !tools.program
+    const programs = tools.programs;
+    const environment = !programs
       ? shell
       : bounded({
           ...shell,
-          PATH: [tools.program.directory, shell.PATH]
-            .filter(Boolean)
-            .join(path.delimiter),
+          PATH: [programs.bin, shell.PATH].filter(Boolean).join(path.delimiter),
         });
-    const runtimeTools = tools.program
-      ? {
-          paths: [tools.program.directory],
-          // The launch profile admits the package and all its declared skills.
-          skills: { bundledSkills: [tools.program.extension] },
-        }
-      : { paths: [], skills: {} };
+    const programPaths = programs?.runtimePaths ?? [];
+    const bundledSkills = programs?.bundledSkills;
+    const skills = bundledSkills?.length ? { bundledSkills } : {};
     if (hooks) {
       const { hooksOnly: _hooksOnly, ...command } = hooks.command;
       return {
         ...command,
         helper: tools.helper,
-        runtimePaths: [...command.runtimePaths, ...runtimeTools.paths],
-        ...runtimeTools.skills,
+        runtimePaths: [...command.runtimePaths, ...programPaths],
+        ...skills,
         diskRead: true,
         environment,
       };
@@ -129,8 +125,8 @@ export namespace NativeCommandProfiles {
       ...(process.platform === "linux"
         ? { bubblewrap: await pinExecutable("/usr/bin/bwrap") }
         : {}),
-      runtimePaths: [...runtimePaths, ...runtimeTools.paths],
-      ...runtimeTools.skills,
+      runtimePaths: [...runtimePaths, ...programPaths],
+      ...skills,
       temporaryParent,
       diskRead: true,
       environment,

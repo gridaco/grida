@@ -68,7 +68,10 @@ import { NativeAgentHooks } from "./native-agent-hooks";
 import { NativeAgentConfig } from "./native-agent-config";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeChatLifecycle } from "./native-agent-chat";
-import { NativeAgentProcess } from "./native-agent-process";
+import {
+  NativeAgentProcess,
+  type NativeAgentLaunch,
+} from "./native-agent-process";
 import { FxExtension } from "./fx-extension";
 import type { NativeChatSelections } from "./native-chat-selections";
 
@@ -99,6 +102,7 @@ type WorkspaceActivity = {
 };
 type LaunchOptions = Readonly<{
   provider: NativeDesktopProfile.Provider;
+  bundledCommands?: NativeAgentLaunch["bundledCommands"];
   openExternal: (url: string) => Promise<void>;
   workspaceCatalogRoot?: string;
   workspaceGrant?: (id: string) => Promise<WorkspaceMediaGrant>;
@@ -168,7 +172,8 @@ export class NativeDesktopAgent {
     private readonly reviewImageReference?: LaunchOptions["reviewImageReference"],
     private readonly ordinaryWorkspaceChat = false,
     private readonly chatTitles = false,
-    private readonly modelCatalogue?: LaunchOptions["modelCatalogue"]
+    private readonly modelCatalogue?: LaunchOptions["modelCatalogue"],
+    private readonly bundledCommands?: LaunchOptions["bundledCommands"]
   ) {
     if (subscription) {
       const { oauth } = subscription;
@@ -232,7 +237,11 @@ export class NativeDesktopAgent {
     protection: NativeDesktopProfile.ChatProtection,
     options: Pick<
       LaunchOptions,
-      "openExternal" | "onLifecycle" | "chatTitles" | "modelCatalogue"
+      | "openExternal"
+      | "onLifecycle"
+      | "chatTitles"
+      | "modelCatalogue"
+      | "bundledCommands"
     >
   ) {
     return this.compose(
@@ -293,7 +302,8 @@ export class NativeDesktopAgent {
       options?.reviewImageReference,
       ordinaryWorkspaceChat,
       options?.chatTitles,
-      options?.modelCatalogue
+      options?.modelCatalogue,
+      options?.bundledCommands
     );
   }
 
@@ -1680,6 +1690,7 @@ export class NativeDesktopAgent {
         ? await NativeAgentHooks.open(this.store.configHome, root)
         : undefined,
       resourcesPath: this.resourcesPath,
+      bundledCommands: this.bundledCommands,
       workspace: {
         id,
         primary: {

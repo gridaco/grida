@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { boundedFile } from "./native-agent-files";
 import {
   commandTemporaryRoot,
   pinExecutable,
@@ -10,23 +11,61 @@ import {
 } from "./native-agent-hooks";
 
 type Pin = Awaited<ReturnType<typeof pinExecutable>>;
-type Command = Pin & { extension: string };
+type Copy = Pin & { executable: boolean };
+type Entry = { copy: Copy } | { link: string };
+const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
+const MAX_DATA_FILE = 128 * 1024 * 1024;
 
 export namespace NativeCommandRuntime {
+  export type Command = Pin & {
+    bundledSkill?: string;
+    /** Pinned files relative to the executable's own directory. */
+    files?: readonly (Copy & { relativePath: string })[];
+  };
+
   // Reuse pinned copies during this launch and own their cleanup exclusively.
   const ownerId = randomUUID();
   const projections = new Map<string, Promise<void>>();
   const cleanup = new Set<string>();
   let registeredCleanup = false;
 
+  export async function pinFile(
+    location: string,
+    executable: boolean
+  ): Promise<Pin> {
+    if (executable) {
+      const pin = await pinExecutable(location);
+      if (pin.path !== location)
+        throw new Error("native_command_runtime_path_invalid");
+      return pin;
+    }
+    if (
+      !path.isAbsolute(location) ||
+      (await fs.realpath(location)) !== location
+    )
+      throw new Error("native_command_runtime_path_invalid");
+    const stat = await fs.lstat(location);
+    if (!stat.isFile() || (stat.mode & 0o022) !== 0)
+      throw new Error("native_command_runtime_file_invalid");
+    const data = await boundedFile(location, MAX_DATA_FILE, false);
+    return {
+      path: location,
+      sha256: [...createHash("sha256").update(data).digest()],
+    };
+  }
+
   export async function prepare(
     resources: string,
     workspace: string,
     protectedPaths: readonly string[],
-    command?: Command
+    commands: readonly Command[] = []
   ): Promise<{
     helper: Pin;
-    program?: { directory: string; extension: string };
+    programs?: {
+      bin: string;
+      runtimePaths: readonly string[];
+      bundledSkills: readonly string[];
+    };
   }> {
     const helper = await pinExecutable(
       path.join(resources, "native-agent", "agent-kit-sandbox-helper")
@@ -37,22 +76,52 @@ export namespace NativeCommandRuntime {
     const projectHelper = protectedRoots.some((root) =>
       contains(root, helper.path)
     );
-    if (!projectHelper && !command) return { helper };
+    if (!projectHelper && !commands.length) return { helper };
 
-    const binRevision = createHash("sha256")
-      .update(
-        JSON.stringify([
-          helper.path,
-          projectHelper,
-          helper.sha256,
-          command?.path,
-          command?.sha256,
-        ])
-      )
+    const helperName = path.basename(helper.path);
+    const entries = new Map<string, Entry>();
+    if (projectHelper)
+      entries.set(helperName, { copy: { ...helper, executable: true } });
+    const bundledSkills = new Set<string>();
+    for (const command of commands) {
+      const name = path.basename(command.path);
+      const bin = path.join("bin", name);
+      if (!NAME.test(name) || entries.has(bin))
+        throw new Error("native_command_runtime_inventory_invalid");
+      if (command.bundledSkill) bundledSkills.add(command.bundledSkill);
+      const copy = {
+        path: command.path,
+        sha256: command.sha256,
+        executable: true,
+      };
+      if (!command.files?.length) {
+        entries.set(bin, { copy });
+        continue;
+      }
+      const runtime = path.join("runtime", name);
+      const program = path.join(runtime, name);
+      entries.set(bin, { link: path.relative("bin", program) });
+      entries.set(program, { copy });
+      for (const file of command.files) {
+        if (
+          !file.relativePath
+            .split("/")
+            .every((component) => NAME.test(component))
+        )
+          throw new Error("native_command_runtime_inventory_invalid");
+        const destination = path.join(runtime, file.relativePath);
+        if (entries.has(destination))
+          throw new Error("native_command_runtime_inventory_invalid");
+        entries.set(destination, { copy: file });
+      }
+    }
+
+    const revision = createHash("sha256")
+      .update(JSON.stringify([...entries]))
       .digest("hex");
     const directory = path.join(
       await commandTemporaryRoot(),
-      `grida-command-runtime-${ownerId}-${binRevision}`
+      `grida-command-runtime-${ownerId}-${revision}`
     );
     const canonicalWorkspace = await fs.realpath(workspace);
     if (
@@ -64,61 +133,89 @@ export namespace NativeCommandRuntime {
     )
       throw new Error("native_command_runtime_scope_invalid");
 
-    const projectedHelper = projectHelper ? helper : undefined;
-    let prepared = projections.get(directory);
-    if (!prepared) {
-      prepared = project(directory, projectedHelper, command).catch((error) => {
+    const inventory = directories(entries);
+    const prepared = projections.get(directory);
+    if (prepared) {
+      await prepared;
+      await verify(directory, inventory, entries);
+    } else {
+      const pending = project(directory, inventory, entries).catch((error) => {
         projections.delete(directory);
         throw error;
       });
-      projections.set(directory, prepared);
+      projections.set(directory, pending);
+      await pending;
     }
-    await prepared;
-    const projected = path.join(directory, "bin");
-    const helperPath = projectHelper
-      ? path.join(directory, path.basename(helper.path))
-      : helper.path;
-    if (projectHelper) await verifyCopy(helperPath, helper);
-    if (command)
-      await verifyCopy(
-        path.join(projected, path.basename(command.path)),
-        command
-      );
+    const bin = path.join(directory, "bin");
     return {
-      helper: { ...helper, path: helperPath },
-      ...(command
-        ? { program: { directory: projected, extension: command.extension } }
+      helper: projectHelper
+        ? { ...helper, path: path.join(directory, helperName) }
+        : helper,
+      ...(commands.length
+        ? {
+            programs: {
+              bin,
+              runtimePaths: inventory.has("runtime")
+                ? [bin, path.join(directory, "runtime")]
+                : [bin],
+              bundledSkills: [...bundledSkills],
+            },
+          }
         : {}),
     };
   }
 
-  async function project(directory: string, helper?: Pin, command?: Pin) {
+  function directories(entries: ReadonlyMap<string, Entry>) {
+    const inventory = new Map<string, Set<string>>([[".", new Set()]]);
+    for (const location of entries.keys()) {
+      let child = location;
+      for (let parent = path.dirname(child); ; parent = path.dirname(child)) {
+        const expected = inventory.get(parent);
+        if (expected) {
+          expected.add(path.basename(child));
+          break;
+        }
+        if (entries.has(parent))
+          throw new Error("native_command_runtime_inventory_invalid");
+        inventory.set(parent, new Set([path.basename(child)]));
+        child = parent;
+      }
+    }
+    return inventory;
+  }
+
+  async function project(
+    directory: string,
+    inventory: ReadonlyMap<string, Set<string>>,
+    entries: ReadonlyMap<string, Entry>
+  ) {
     const staging = await fs.mkdtemp(
       path.join(path.dirname(directory), ".grida-command-runtime-")
     );
     try {
-      await requirePrivateDirectory(staging);
-      const inventory: string[] = [];
-      if (helper) {
-        const name = path.basename(helper.path);
-        await copy(path.join(staging, name), helper);
-        inventory.push(name);
+      for (const name of inventory.keys()) {
+        if (name === ".") continue;
+        await fs.mkdir(path.join(staging, name), {
+          mode: 0o700,
+          recursive: true,
+        });
       }
-      if (command) {
-        const bin = path.join(staging, "bin");
-        const name = path.basename(command.path);
-        await fs.mkdir(bin, { mode: 0o700 });
-        await requirePrivateDirectory(bin);
-        await copy(path.join(bin, name), command);
-        if ((await fs.readdir(bin)).join("\n") !== name)
-          throw new Error("native_command_runtime_inventory_invalid");
-        inventory.push("bin");
+      for (const [name, entry] of entries) {
+        const destination = path.join(staging, name);
+        if ("link" in entry) {
+          await fs.symlink(entry.link, destination);
+        } else {
+          if ((await fs.realpath(entry.copy.path)) !== entry.copy.path)
+            throw new Error("native_command_runtime_path_invalid");
+          await fs.copyFile(
+            entry.copy.path,
+            destination,
+            constants.COPYFILE_EXCL
+          );
+          await fs.chmod(destination, entry.copy.executable ? 0o500 : 0o400);
+        }
       }
-      if (
-        (await fs.readdir(staging)).sort().join("\n") !==
-        inventory.sort().join("\n")
-      )
-        throw new Error("native_command_runtime_inventory_invalid");
+      await verify(staging, inventory, entries);
       await fs.rename(staging, directory);
       cleanup.add(directory);
       if (!registeredCleanup) {
@@ -138,23 +235,47 @@ export namespace NativeCommandRuntime {
     }
   }
 
-  async function copy(destination: string, file: Pin) {
-    await fs.copyFile(file.path, destination, constants.COPYFILE_EXCL);
-    await fs.chmod(destination, 0o500);
-    await verifyCopy(destination, file);
-  }
-
-  async function verifyCopy(destination: string, expected: Pin) {
-    const actual = await pinExecutable(destination);
-    const stat = await fs.lstat(destination);
-    if (
-      actual.path !== destination ||
-      stat.uid !== process.geteuid?.() ||
-      (stat.mode & 0o7777) !== 0o500 ||
-      stat.nlink !== 1 ||
-      !actual.sha256.every((byte, index) => byte === expected.sha256[index])
-    )
-      throw new Error("native_command_runtime_binary_changed");
+  async function verify(
+    directory: string,
+    inventory: ReadonlyMap<string, Set<string>>,
+    entries: ReadonlyMap<string, Entry>
+  ) {
+    for (const [name, expected] of inventory) {
+      const location = path.join(directory, name);
+      await requirePrivateDirectory(location);
+      const children = await fs.readdir(location);
+      if (
+        children.length !== expected.size ||
+        children.some((child) => !expected.has(child))
+      )
+        throw new Error("native_command_runtime_inventory_invalid");
+    }
+    for (const [name, entry] of entries) {
+      const location = path.join(directory, name);
+      const stat = await fs.lstat(location);
+      if ("link" in entry) {
+        if (
+          !stat.isSymbolicLink() ||
+          (await fs.readlink(location)) !== entry.link
+        )
+          throw new Error("native_command_runtime_link_invalid");
+        continue;
+      }
+      const mode = entry.copy.executable ? 0o500 : 0o400;
+      if (
+        !stat.isFile() ||
+        stat.uid !== process.geteuid?.() ||
+        (stat.mode & 0o7777) !== mode ||
+        stat.nlink !== 1
+      )
+        throw new Error("native_command_runtime_file_invalid");
+      const actual = await pinFile(location, entry.copy.executable);
+      if (
+        actual.sha256.length !== entry.copy.sha256.length ||
+        !actual.sha256.every((byte, index) => byte === entry.copy.sha256[index])
+      )
+        throw new Error("native_command_runtime_file_changed");
+    }
   }
 
   function contains(parent: string, candidate: string) {

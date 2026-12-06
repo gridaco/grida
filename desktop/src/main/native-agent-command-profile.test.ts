@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -61,10 +62,15 @@ exec /bin/sh -c "$2"
       ).toBeLessThanOrEqual(24 * 1024);
     });
 
-    it("registers the bundled FX command and skill together", async () => {
+    it("registers bundled commands and skills without shadowing the shell's media tools", async () => {
+      const shellBin = path.join(shellHome, "bin");
+      await fs.mkdir(shellBin);
+      await fs.writeFile(path.join(shellBin, "ffmpeg"), "#!/bin/sh\n", {
+        mode: 0o700,
+      });
       await fs.writeFile(
         shell,
-        "#!/bin/sh\nexport PATH=/usr/bin:/bin\nexec /usr/bin/env -0\n",
+        '#!/bin/sh\nexport PATH="$HOME/bin:/usr/bin:/bin"\nexec /usr/bin/env -0\n',
         {
           mode: 0o700,
         }
@@ -99,7 +105,7 @@ exec /bin/sh -c "$2"
         protectedPaths
       );
       expect(withoutFx?.bundledSkills).toBeUndefined();
-      expect(withoutFx?.environment.PATH).toBe("/usr/bin:/bin");
+      expect(withoutFx?.environment.PATH).toBe(`${shellBin}:/usr/bin:/bin`);
 
       const carrier = path.join(resources, "bundled-programs");
       await fs.mkdir(path.join(carrier, "bin"), { recursive: true });
@@ -119,6 +125,44 @@ exec /bin/sh -c "$2"
       )[0]!;
       expect(withFx?.runtimePaths).toContain(commandDirectory);
       expect(await fs.readdir(commandDirectory)).toEqual(["grida-fx"]);
+
+      const { NativeCommandRuntime } = await import("./native-command-runtime");
+      const film = path.join(resources, "film", "n4");
+      const ffmpeg = path.join(path.dirname(film), "ffmpeg");
+      await fs.mkdir(path.dirname(film));
+      await fs.writeFile(film, '#!/bin/sh\nprintf "%s" "$1"\n', {
+        mode: 0o700,
+      });
+      await fs.writeFile(ffmpeg, "bundled FFmpeg", { mode: 0o700 });
+      const withFilm = await NativeCommandProfiles.launch(
+        resources,
+        workspace,
+        hooks,
+        protectedPaths,
+        [
+          {
+            ...(await NativeCommandRuntime.pinFile(film, true)),
+            files: [
+              {
+                ...(await NativeCommandRuntime.pinFile(ffmpeg, true)),
+                relativePath: "ffmpeg",
+                executable: true,
+              },
+            ],
+          },
+        ]
+      );
+      expect(withFilm?.bundledSkills).toEqual(["desktop-fx"]);
+      const projectedBin = withFilm!.environment.PATH.split(path.delimiter)[0]!;
+      const runtime = path.join(path.dirname(projectedBin), "runtime");
+      expect(withFilm?.runtimePaths).toContain(runtime);
+      expect(withFilm?.runtimePaths).not.toContain(path.dirname(film));
+      expect(
+        execFileSync("/bin/sh", ["-c", "n4 film && command -v ffmpeg"], {
+          encoding: "utf8",
+          env: withFilm!.environment,
+        })
+      ).toBe(`film${shellBin}/ffmpeg\n`);
     });
 
     it("falls back for all callers and stops the shell and its child when login hangs", async () => {

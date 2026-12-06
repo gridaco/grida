@@ -4,8 +4,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  filmCliExecutable,
   filmExtension,
   filmHostExecutable,
+  filmRuntimeFiles,
   resolveFilmPackage,
 } from "../film-extension.mjs";
 import { readExecutable } from "./native-agent-package.mjs";
@@ -75,11 +77,16 @@ export function verifyBundledFilm(resources, platform, arch) {
     expected,
     "Packaged N4 closure differs from the published runtime"
   );
-  const files = JSON.parse(actual).map(({ path: file }) => file);
+  const files = filmRuntimeFiles(JSON.parse(actual));
   const host = filmHostExecutable(platform);
+  const cli = filmCliExecutable(platform);
   assert(files.includes(host), "Packaged N4 closure is missing its host");
+  assert.equal(
+    fs.existsSync(path.join(directory, cli)),
+    files.includes(cli),
+    "Packaged N4 CLI differs from its audited closure"
+  );
   for (const file of files) {
-    assert(/^native\/(?:lib\/)?[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(file));
     const target = path.join(directory, file);
     if (file.startsWith("native/lib/")) {
       assert(
@@ -99,6 +106,12 @@ export function verifyBundledFilm(resources, platform, arch) {
       timeout: 5000,
     });
     assert.deepEqual(JSON.parse(titles), [], "Packaged N4 host did not start");
+    if (files.includes(cli))
+      execFileSync(path.join(directory, cli), ["--help"], {
+        env: {},
+        maxBuffer: 32 * 1024,
+        timeout: 5000,
+      });
   }
   return true;
 }

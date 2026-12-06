@@ -167,6 +167,12 @@ macOS candidate on a clean Mac and try the Linux package on a supported
 distribution. Open **Videos**, play and scrub a film with audio, and verify a
 saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
+For runtimes that ship `n4`, verify that `n4` and `grida-fx` resolve in the
+agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 validate`
+on a film under the default permissions. Verify a media-backed render in an
+environment with GPU access. On macOS, the default shell sandbox does not
+provide Metal.
+
 Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
 for source launches.
 [Local video development](./desktop-video.md)
