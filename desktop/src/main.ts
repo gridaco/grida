@@ -106,6 +106,7 @@ import { DesktopProfile } from "./main/desktop-profile";
 import { VideoEditorHost } from "./main/video-editor-host";
 import { N4_EDITOR_ARGUMENT, N4_EDITOR_CHAT_ARGUMENT } from "./bridge/contract";
 import { resolveFilmHost } from "../film-extension.mjs";
+import { FilmCommand } from "./main/film-command";
 
 // GRIDA-SEC-004 — single-instance enforcement is acquired in the `ready`
 // handler, NOT here at module top. It must run AFTER `open-file` has fired:
@@ -894,6 +895,11 @@ app.on("ready", async () => {
     return;
   }
   const filmHost = await resolveFilmHost(profile);
+  let filmCommand: ReturnType<typeof FilmCommand.resolve> | undefined;
+  const bundledCommands = async () => {
+    const command = await (filmCommand ??= FilmCommand.resolve(filmHost));
+    return command ? [command] : [];
+  };
   if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
     if (!filmHost) {
       app.exit(1);
@@ -1043,6 +1049,7 @@ app.on("ready", async () => {
       {
         const options = {
           provider,
+          bundledCommands,
           mcp,
           onLifecycle: onNativeLifecycle,
           openExternal: (url: string) => shell.openExternal(url),
@@ -1168,6 +1175,7 @@ app.on("ready", async () => {
           protection,
           {
             onLifecycle: onNativeLifecycle,
+            bundledCommands,
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             modelCatalogue,

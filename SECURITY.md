@@ -1077,10 +1077,14 @@ pixels through this reader, with no additional filesystem or model grant.
   projected launcher helper. The bundled FX skill is enabled with the verified
   command projection.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
-  supported native packages and fixed host path. The [Film stager](desktop/scripts/bundled-film.mjs)
+  supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)
   selects that host for packaged launches and permits a checkout override only
-  in source launches. The [video project host](desktop/src/main/video-editor-host.ts)
+  in source launches. The [Film command resolver](desktop/src/main/film-command.ts)
+  pins the fixed CLI and the physical files named by its packaged native
+  inventory. The command projection exposes `n4` on the shell search path and
+  keeps its media helpers in the accompanying read-only runtime directory.
+  The [video project host](desktop/src/main/video-editor-host.ts)
   binds the viewer bridge to the selected film and admitted frame. The
   [Film Chat host](desktop/src/main/video-chat-host.ts) publishes an existing
   registered workspace to that frame and leaves chat authorization with the

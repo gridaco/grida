@@ -19,7 +19,7 @@ To develop against unreleased SDK or engine changes, install the N4 native prere
 GRIDA_N4_CHECKOUT="$(cd ../nothing/n4 && pwd -P)" just desktop hot
 ```
 
-Set `GRIDA_N4_CHECKOUT` to the absolute path to the `n4` directory in your `gridaco/nothing` checkout. Grida uses that checkout's SDK and defaults to `target/debug/n4-host` (`target/debug/n4-host.exe` on Windows) for local Desktop launches. Packaged builds use the pinned releases.
+Set `GRIDA_N4_CHECKOUT` to the absolute path to the `n4` directory in your `gridaco/nothing` checkout. Grida uses that checkout's SDK and defaults to `target/debug/n4-host` (`target/debug/n4-host.exe` on Windows) for local Desktop launches. On macOS and Linux, Chat adds the `n4` executable from the same build directory when present. Packaged builds use the pinned releases.
 
 For a release-engine run, fully quit Grida Dev. Then build the release executable and launch Desktop with its path.
 

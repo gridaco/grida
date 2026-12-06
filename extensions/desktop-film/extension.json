@@ -9,6 +9,7 @@
   "sdkPackage": "@nothing-sdk/n4-editor",
   "resourceDirectory": "n4",
   "hostExecutable": "native/n4-host",
+  "cliExecutable": "native/n4",
   "checkoutHostExecutable": "target/debug/n4-host",
   "platformPackages": {
     "darwin-arm64": "@nothing-sdk/n4-darwin-arm64",

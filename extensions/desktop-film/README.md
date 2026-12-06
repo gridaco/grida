@@ -29,10 +29,13 @@ existing registration for its containing folder.
 
 ## Runtime capabilities
 
-The editor launches `n4-host` through the SDK. Shell workflows use the separate
-`n4` command to inspect, validate, and render projects from disk. When qualifying
-a CLI-enabled build, run `n4 render` through Chat's shell from the open film's
-workspace and confirm the resulting frame can be opened in Chat.
+The editor launches `n4-host` through the SDK. On macOS and Linux, runtimes
+that include the CLI make `n4` available alongside `grida-fx` in the agent's
+workspace shell. The CLI inspects, validates, and renders saved project files.
+When qualifying a CLI-enabled build, check both commands resolve and run
+`n4 inspect` and `n4 validate` from an open Film workspace. Check a
+`n4 render` output in Chat with GPU access. The default macOS sandbox does
+not provide Metal to shell commands.
 
 The Export action is available when the selected runtime advertises
 `mpeg4Export`. Qualify an export-capable build by exporting a film with video

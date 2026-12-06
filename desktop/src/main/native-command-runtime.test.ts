@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { FxExtension } from "./fx-extension";
+import { pinExecutable } from "./native-agent-hooks";
 import { NativeCommandRuntime } from "./native-command-runtime";
 
 describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
@@ -12,22 +13,27 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       const { root, install, resources, workspace } = await createFixture();
       try {
         const command = await FxExtension.command(resources);
-        expect(command).toMatchObject({ extension: "desktop-fx" });
+        if (!command) throw new Error("missing FX command");
+        const commands = [{ ...command, bundledSkill: command.extension }];
         const first = await NativeCommandRuntime.prepare(
           resources,
           workspace,
           [install],
-          command
+          commands
         );
         const second = await NativeCommandRuntime.prepare(
           resources,
           workspace,
           [install],
-          command
+          commands
         );
         expect(first).toEqual(second);
-        const directory = first.program!.directory;
-        expect(first.program!.extension).toBe("desktop-fx");
+        const directory = first.programs!.bin;
+        expect(first.programs).toEqual({
+          bin: directory,
+          bundledSkills: ["desktop-fx"],
+          runtimePaths: [directory],
+        });
         expect(first.helper.path.startsWith(install + path.sep)).toBe(false);
         expect(directory.startsWith(install + path.sep)).toBe(false);
         expect(await fs.readdir(directory)).toEqual(["grida-fx"]);
@@ -43,11 +49,110 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       }
     });
 
+    it("exposes only command names and verifies every private runtime file", async () => {
+      const { root, install, resources, workspace } = await createFixture();
+      try {
+        const fx = await FxExtension.command(resources);
+        if (!fx) throw new Error("missing FX command");
+        const source = path.join(resources, "film", "native");
+        await fs.mkdir(path.join(source, "lib"), { recursive: true });
+        await fs.writeFile(path.join(source, "n4"), "Film engine", {
+          mode: 0o755,
+        });
+        const files = await Promise.all(
+          ["ffmpeg", "ffprobe", "lib/libcodec.dylib", "n4-runtime.json"].map(
+            async (relativePath) => {
+              const executable = relativePath.startsWith("ff");
+              const location = path.join(source, relativePath);
+              await fs.writeFile(location, relativePath, {
+                mode: executable ? 0o755 : 0o644,
+              });
+              return {
+                ...(await NativeCommandRuntime.pinFile(location, executable)),
+                relativePath,
+                executable,
+              };
+            }
+          )
+        );
+        const film = {
+          ...(await pinExecutable(path.join(source, "n4"))),
+          files,
+        };
+        const commands = [{ ...fx, bundledSkill: fx.extension }, film];
+        const { programs } = await NativeCommandRuntime.prepare(
+          resources,
+          workspace,
+          [install],
+          commands
+        );
+        const { bin, bundledSkills, runtimePaths } = programs!;
+        expect(bundledSkills).toEqual(["desktop-fx"]);
+        expect(await fs.readdir(bin)).toEqual(["grida-fx", "n4"]);
+        const executable = await fs.realpath(path.join(bin, "n4"));
+        const runtime = path.dirname(executable);
+        expect(runtimePaths).toEqual([
+          bin,
+          path.join(path.dirname(bin), "runtime"),
+        ]);
+        expect(executable.startsWith(runtimePaths[1]! + path.sep)).toBe(true);
+        for (const file of files) {
+          const copy = path.join(runtime, file.relativePath);
+          expect(await fs.readFile(copy, "utf8")).toBe(file.relativePath);
+          expect((await fs.stat(copy)).mode & 0o777).toBe(
+            file.executable ? 0o500 : 0o400
+          );
+        }
+
+        const probe = path.join(runtime, "ffprobe");
+        await fs.chmod(probe, 0o700);
+        await fs.writeFile(probe, "changed");
+        await fs.chmod(probe, 0o500);
+        await expect(
+          NativeCommandRuntime.prepare(
+            resources,
+            workspace,
+            [install],
+            commands
+          )
+        ).rejects.toThrow("native_command_runtime_file_changed");
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects a private file that would escape the runtime directory", async () => {
+      const { root, install, resources, workspace } = await createFixture();
+      try {
+        const command = await FxExtension.command(resources);
+        if (!command) throw new Error("missing FX command");
+        const commands = [
+          {
+            ...command,
+            files: [
+              { ...command, executable: true, relativePath: "../ffmpeg" },
+            ],
+          },
+        ];
+        await expect(
+          NativeCommandRuntime.prepare(
+            resources,
+            workspace,
+            [install],
+            commands
+          )
+        ).rejects.toThrow("native_command_runtime_inventory_invalid");
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
     it("keeps another Desktop process's projection available on exit", async () => {
       const { root, install, resources, workspace } = await createFixture();
       const previousExitListeners = new Set(process.listeners("exit"));
       try {
         const command = await FxExtension.command(resources);
+        if (!command) throw new Error("missing FX command");
         // Reload the module so each simulated process owns its own cache and cleanup.
         vi.resetModules();
         const first = (await import("./native-command-runtime"))
@@ -56,7 +161,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           resources,
           workspace,
           [install],
-          command
+          [command]
         );
         const exit = process
           .listeners("exit")
@@ -70,7 +175,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           resources,
           workspace,
           [install],
-          command
+          [command]
         );
 
         process.removeListener("exit", exit);
@@ -79,11 +184,9 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           code: "ENOENT",
         });
         await expect(
-          second.prepare(resources, workspace, [install], command)
+          second.prepare(resources, workspace, [install], [command])
         ).resolves.toEqual(surviving);
-        expect(surviving.program!.directory).not.toBe(
-          exiting.program!.directory
-        );
+        expect(surviving.programs!.bin).not.toBe(exiting.programs!.bin);
       } finally {
         for (const listener of process.listeners("exit")) {
           if (previousExitListeners.has(listener)) continue;

@@ -32,6 +32,27 @@ export function filmHostExecutable(platform) {
   return executablePath(filmExtension.hostExecutable, platform);
 }
 
+export function filmCliExecutable(platform) {
+  return executablePath(filmExtension.cliExecutable, platform);
+}
+
+export function filmRuntimeFiles(records) {
+  if (!Array.isArray(records)) throw new Error("Invalid N4 runtime closure");
+  /** @type {Set<string>} */
+  const files = new Set();
+  for (const record of records) {
+    const file = record?.path;
+    if (
+      typeof file !== "string" ||
+      !/^native\/(?:lib\/)?[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(file) ||
+      files.has(file)
+    )
+      throw new Error("Invalid N4 runtime closure path");
+    files.add(file);
+  }
+  return [...files];
+}
+
 export function supportsFilmGlibc(runtime, minimum) {
   const version = /^\d+\.\d+$/;
   if (
@@ -193,7 +214,7 @@ export async function resolveFilmHost({ isPackaged, resourcesPath }) {
     const checkout = filmCheckoutOverride();
     if (checkout) {
       const { host } = await resolveFilmCheckout(checkout);
-      return { executable: host, exportAvailable: true };
+      return { executable: host, exportAvailable: true, checkout: true };
     }
 
     const installed = resolveFilmPackage(process.platform, process.arch);
