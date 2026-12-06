@@ -94,7 +94,7 @@ it("keeps the authored comment region and crops the fitted raster", async () => 
   });
 });
 
-it("sends a clip's authored target and the selected timeline frame", async () => {
+it("sends a nested clip's authored target and the clicked film frame", async () => {
   const target = {
     kind: "placement",
     occurrence: "cut/2",
@@ -107,7 +107,7 @@ it("sends a clip's authored target and the selected timeline frame", async () =>
     inspect: {
       isCurrent: () => true,
       timelineAt: () => ({
-        document: snapshot,
+        document: { ...snapshot, scope: "cut" },
         frame: 28,
         hit: { kind: "clip", clip: { placement: { path: target.occurrence } } },
       }),
@@ -121,12 +121,39 @@ it("sends a clip's authored target and the selected timeline frame", async () =>
     preview: undefined,
   });
   expect(capture?.label).toBe("Forest · Frame 28");
-  expect(JSON.parse(capture!.context)).toMatchObject({
+  const context = JSON.parse(capture!.context);
+  expect(context).toMatchObject({
+    scope: "cut",
     timelineFrame: 28,
-    projectFrame: 17,
     targets: [target],
   });
+  expect(context).not.toHaveProperty("projectFrame");
   expect(capture?.image).toBeUndefined();
+});
+
+it("sends only the clicked frame for a timeline ruler comment", async () => {
+  const capture = await captureVideoComment({
+    inspect: {
+      isCurrent: () => true,
+      timelineAt: () => ({
+        document: { ...snapshot, frame: 107 },
+        frame: 19,
+        hit: { kind: "time", frame: 19 },
+      }),
+    },
+    timeline: undefined,
+    mediaItem: undefined,
+    project: "Film",
+    surface: "timeline",
+    start: [10, 10],
+    end: undefined,
+    preview: undefined,
+  });
+  const messageContext = FilmChatContext.comment(capture!);
+  expect(messageContext?.modelText).toContain('"timelineFrame":19');
+  expect(messageContext?.modelText).not.toContain('"projectFrame"');
+  expect(capture?.snapshot.frame).toBe(107);
+  expect(capture?.label).toBe("Timeline · Frame 19");
 });
 
 it("sends a skimmed media source frame with a separate visible label", async () => {
@@ -158,6 +185,7 @@ it("sends a skimmed media source frame with a separate visible label", async () 
   expect(messageContext?.modelText).toBe(
     `N4 editor context captured with this comment\n${capture!.context}`
   );
+  expect(messageContext?.modelText).not.toContain('"projectFrame"');
   expect(messageContext?.displayParts).toEqual([
     {
       kind: "film.comment",
