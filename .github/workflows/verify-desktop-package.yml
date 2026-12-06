@@ -125,6 +125,19 @@ jobs:
           GRIDA_FILM_SMOKE_EXECUTABLE: ${{ matrix.filmExecutable }}
         run: node scripts/smoke-packaged-film.mjs "$GRIDA_FILM_SMOKE_EXECUTABLE"
 
+      - name: Verify packaged N4 in confined workspace Chat
+        if: matrix.image == 'ubuntu-24.04' && matrix.arch == 'x64'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Match rust.yml's native sandbox setup on this ephemeral runner.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export GRIDA_DESKTOP_TEST_NATIVE_RESOURCES="$PWD/out/Grida-linux-x64/resources"
+          test -d "$GRIDA_DESKTOP_TEST_NATIVE_RESOURCES"
+          pnpm exec vitest run src/main/film-command.packaged.test.ts
+
       - name: Verify chat recovery and tool bindings with the packaged native host
         if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
         shell: bash
@@ -140,6 +153,7 @@ jobs:
             src/main/bundled-renderer-assets.electron.test.ts \
             src/bridge/workspace-cleanup.electron.test.ts \
             src/main/browser-automation.electron.test.ts \
+            src/main/film-command.packaged.test.ts \
             src/main/live-chat-catalog.test.ts \
             src/main/native-agent-command-profile.test.ts \
             src/main/native-agent-permissions.test.ts \

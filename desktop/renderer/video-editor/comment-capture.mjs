@@ -238,7 +238,8 @@ export async function captureVideoComment({
     sessionId: snapshot.sessionId,
     revision: snapshot.revision,
     scope: snapshot.scope,
-    projectFrame: snapshot.frame,
+    // Only a preview comment targets the frame in its snapshot.
+    ...(surface === "preview" && { projectFrame: snapshot.frame }),
     fps: snapshot.fps,
     targets,
     ...detail,
