@@ -26,3 +26,15 @@ project registers the folder on first use. Subsequent opens check its recorded
 directory identity and workspace membership. Opening a standalone scene uses an
 existing registration for its containing folder.
 [Local development](../../docs/contributing/desktop-video.md) · [Release verification](../../docs/contributing/desktop-release.md#verify-film-packaging)
+
+## Runtime capabilities
+
+The editor launches `n4-host` through the SDK. Shell workflows use the separate
+`n4` command to inspect, validate, and render projects from disk. When qualifying
+a CLI-enabled build, run `n4 render` through Chat's shell from the open film's
+workspace and confirm the resulting frame can be opened in Chat.
+
+The Export action is available when the selected runtime advertises
+`mpeg4Export`. Qualify an export-capable build by exporting a film with video
+and audio from the installed app on each supported target and checking for
+H.264 video and AAC audio in the resulting MP4.
