@@ -89,7 +89,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify linked package and archive guards
-        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts film-extension.test.ts
+        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts
 
       - name: Build linked workspace packages
         # The desktop bundles several @grida/* workspace packages whose dist/ is
@@ -103,6 +103,9 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm --dir desktop run build:linked-packages
           pnpm --dir desktop run build:renderer-packages
+
+      - name: Verify Film runtime and command admission
+        run: pnpm exec vitest run film-extension.test.ts
 
       - name: Verify package and make unsigned installers
         # Successful Windows runs take 10–16 minutes. Allow room for cold
