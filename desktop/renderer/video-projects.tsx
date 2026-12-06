@@ -110,7 +110,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
   return (
     <main
       aria-labelledby="video-projects-heading"
-      className="min-w-0 flex-1 overflow-y-auto"
+      className="desktop-native-drag-scroll-viewport min-w-0 flex-1 overflow-y-auto"
       onKeyDown={navigateProjectCards}
     >
       <div className="mx-auto max-w-5xl px-6 pt-8 pb-10 sm:px-8">
