@@ -13,6 +13,10 @@ format: md
 Grida login is for account services and Grida Gateway (GG). [BYOK generation](./providers.md)
 uses your provider key independently and does not require this login.
 
+For native client integration, session ownership, and the credential boundaries
+between web, Desktop, CLI, and media providers, use the
+[client authentication blueprint](../reference/authentication.md).
+
 ## Sign in
 
 ```sh

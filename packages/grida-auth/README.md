@@ -12,6 +12,11 @@ Private, experimental `0.0.0`; no
 compatibility guarantees yet. This package can be consumed without a CLI,
 Desktop, Electron, an agent, or a daemon.
 
+See the [client authentication blueprint](../../docs/reference/authentication.md)
+for the current cross-client ownership map and the
+[native account architecture](../../docs/wg/cli/account-infrastructure.md) for
+the CLI session contract.
+
 ## Contract
 
 The root exports `AuthClient` and its associated types. It uses only ECMAScript
