@@ -94,11 +94,11 @@ importers:
         specifier: link:../packages/grida-home
         version: link:../packages/grida-home
       '@nothing-sdk/n4':
-        specifier: 0.9.5
-        version: 0.9.5
+        specifier: 0.9.6
+        version: 0.9.6
       '@nothing-sdk/n4-editor':
-        specifier: 0.9.5
-        version: 0.9.5(electron@45.5.0)
+        specifier: 0.9.6
+        version: 0.9.6(electron@45.5.0)
       '@tailwindcss/vite':
         specifier: ^4.2.2
         version: 4.3.0(vite@8.0.13(@types/node@24.12.2)(jiti@2.6.1)(terser@5.46.1))
@@ -484,13 +484,13 @@ packages:
     resolution: {integrity: sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg==}
     engines: {node: '>= 8'}
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.5':
-    resolution: {integrity: sha512-LMtVloXheCMwAB2YHX2lbv7CYZd83fHtu9tFoPyoPr6mkx8HEtpHdLp61QYSFOhbcj1Sz0CSCNk8zGUhmVYfsA==}
+  '@nothing-sdk/n4-darwin-arm64@0.9.6':
+    resolution: {integrity: sha512-/48RPyg4JnhyHVmfiFNNc2CxJzIuKNCTCucP4ptWgOEKQiv90NdNsQQuGD/Sh/KwTvrXr/3fpQnIQgmVm5RdHA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@nothing-sdk/n4-editor@0.9.5':
-    resolution: {integrity: sha512-cPsNMEPhw7fXPjprFeN+o5b465tSIQ/UTb5LWlRvFhHoFwiHCcp6VC++t3wYd98j9Pdc1y2sDwLw0+czqTHjWg==}
+  '@nothing-sdk/n4-editor@0.9.6':
+    resolution: {integrity: sha512-yEX6TBzqvg6YKkgPXZIewJglsQSBqmDcsomNpZBVv716vH+wrLLKAlhiwgWzwUDYMx1+c34VTB2OmJY33xSiEA==}
     engines: {node: '>=24'}
     peerDependencies:
       electron: ^45.5.0
@@ -498,19 +498,19 @@ packages:
       electron:
         optional: true
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.5':
-    resolution: {integrity: sha512-lY93U4jMPSmlw+MBeNxbk4WLTry1HsU68gE/7BGp0R1qxxeiGT0YnhmaGU2EHDzJJGBJj1EXgWsHgexrXdXmIw==}
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.6':
+    resolution: {integrity: sha512-sevqUxVl5lGtfJL8kE2AlmbRrD5jHonazAsIu6yUZLhNi5kIohGQbak3Qx1jXA9ysc5pGBbetuodmcKRTxhImQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@nothing-sdk/n4-win32-x64@0.9.5':
-    resolution: {integrity: sha512-YVuhwDReMXR6Roi8tjZksrwEnus9yskUlweSF18fduWvXjRuRxZhHDgYa0yEWkcfAJotsu9mcBACh7rbk5RisA==}
+  '@nothing-sdk/n4-win32-x64@0.9.6':
+    resolution: {integrity: sha512-lr2wwHyEskn0lj+FQl2PPP8dV2/ZWHAY4UTzumpMocHafi5/zQUrWfKAzglidUa38WAnMVfiJUVB+eLpvsE7Qw==}
     cpu: [x64]
     os: [win32]
 
-  '@nothing-sdk/n4@0.9.5':
-    resolution: {integrity: sha512-8ruF4agHXJbtcx1u+7myKNGoB8Lg3XayMRo7IVlYxPgQQZc6B2YVn15dlj7BzIQ8EyG8wav2JnwlBVx0l9ZAvg==}
+  '@nothing-sdk/n4@0.9.6':
+    resolution: {integrity: sha512-yguCotRwYRUtoBSiG7EADykDKH5fwyCFYmcCvZStYFGl0c53J70P7H3v+cR2vMu2+xKtteGWsoWEUiLPpzayUQ==}
     engines: {node: '>=24'}
 
   '@npmcli/fs@2.1.2':
@@ -3677,24 +3677,24 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.19.1
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.5':
+  '@nothing-sdk/n4-darwin-arm64@0.9.6':
     optional: true
 
-  '@nothing-sdk/n4-editor@0.9.5(electron@45.5.0)':
+  '@nothing-sdk/n4-editor@0.9.6(electron@45.5.0)':
     optionalDependencies:
       electron: 45.5.0
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.5':
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.6':
     optional: true
 
-  '@nothing-sdk/n4-win32-x64@0.9.5':
+  '@nothing-sdk/n4-win32-x64@0.9.6':
     optional: true
 
-  '@nothing-sdk/n4@0.9.5':
+  '@nothing-sdk/n4@0.9.6':
     optionalDependencies:
-      '@nothing-sdk/n4-darwin-arm64': 0.9.5
-      '@nothing-sdk/n4-linux-x64-gnu': 0.9.5
-      '@nothing-sdk/n4-win32-x64': 0.9.5
+      '@nothing-sdk/n4-darwin-arm64': 0.9.6
+      '@nothing-sdk/n4-linux-x64-gnu': 0.9.6
+      '@nothing-sdk/n4-win32-x64': 0.9.6
 
   '@npmcli/fs@2.1.2':
     dependencies:
