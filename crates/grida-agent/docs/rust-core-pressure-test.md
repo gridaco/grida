@@ -148,7 +148,12 @@ checks the public wire operations from two clients against a synthetic provider.
 When a user edits an earlier message, the catalog must follow the current
 history view. The [history revision regression](../tests/process/history.rs)
 holds the replacement turn open so a new reply cannot mask an obsolete read
-position. Catalog recovery must also preserve observation across a replaced
+position. The retained prefix must preserve original message and tool identities
+through repeated edits, earlier pages, and restart. The replacement request
+uses the original tool exchanges under the ordinary route checks. A revised
+view accepts only compaction checkpoints produced by retained turns. Exact
+edit retries return the original receipt and leave the queue unchanged.
+Catalog recovery must also preserve observation across a replaced
 store directory and allow a worker to open an older store during discovery.
 Private journal changes should leave an unrelated catalog observer idle.
 
@@ -766,20 +771,20 @@ outcome. Registering a question differs from awaiting its answer. These
 distinctions require an intentional suspension receipt as well as a terminal
 receipt from the driver.
 
-| Interaction                                     | Required result                                                                                                                              |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| User pauses active work                         | Admit no new task effects, account for existing work, preserve the continuation, and release the worker after verified suspension.           |
-| User resumes                                    | Wait for the exact suspended turn's retiring host worker, then claim that logical turn with a fresh epoch under the original observed basis. |
-| Question tool returns immediately               | Commit the question and return its registration receipt. Independent work can continue.                                                      |
-| Optional question is dismissed                  | Its card can reopen until settlement. Another client can still answer the same wait.                                                         |
-| An optional answer races with completion        | Either commit the correlated answer once or expire the still-open wait with the terminal receipt.                                            |
-| Question requires an answer before further work | Preserve the pending interaction and optionally suspend the worker. No open inference request is needed.                                     |
-| User reviews several questions in one request   | Preserve display order and correlation. Accept complete typed answers and skips in one settlement, rejecting partial network submissions.    |
-| Tool contract changes across a restart          | An earlier pending singleton retains its exact original execution and answer contract. A newer client can inspect and answer it.             |
-| Script runs a task with questions enabled       | The existing flag exposes version 1 singleton entries that a v1 client can answer. Selecting batches explicitly exposes version 2 entries.   |
-| An answer races with suspension                 | Commit the correlated answer once and make it visible to the current or resumed owner.                                                       |
-| Answer arrives during explicit Pause            | Retain the answer while preserving the user's pause.                                                                                         |
-| User edits an earlier message                   | Cut at the selected boundary, preserve original later history and effects, supersede affected waits, and continue from the revised input.    |
+| Interaction                                     | Required result                                                                                                                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| User pauses active work                         | Admit no new task effects, account for existing work, preserve the continuation, and release the worker after verified suspension.               |
+| User resumes                                    | Wait for the exact suspended turn's retiring host worker, then claim that logical turn with a fresh epoch under the original observed basis.     |
+| Question tool returns immediately               | Commit the question and return its registration receipt. Independent work can continue.                                                          |
+| Optional question is dismissed                  | Its card can reopen until settlement. Another client can still answer the same wait.                                                             |
+| An optional answer races with completion        | Either commit the correlated answer once or expire the still-open wait with the terminal receipt.                                                |
+| Question requires an answer before further work | Preserve the pending interaction and optionally suspend the worker. No open inference request is needed.                                         |
+| User reviews several questions in one request   | Preserve display order and correlation. Accept complete typed answers and skips in one settlement, rejecting partial network submissions.        |
+| Tool contract changes across a restart          | An earlier pending singleton retains its exact original execution and answer contract. A newer client can inspect and answer it.                 |
+| Script runs a task with questions enabled       | The existing flag exposes version 1 singleton entries that a v1 client can answer. Selecting batches explicitly exposes version 2 entries.       |
+| An answer races with suspension                 | Commit the correlated answer once and make it visible to the current or resumed owner.                                                           |
+| Answer arrives during explicit Pause            | Retain the answer while preserving the user's pause.                                                                                             |
+| User edits an earlier message                   | Cut before the selected turn, retain original earlier activity and preserve the previous view and effects, then continue from the revised input. |
 
 The live `wait` convenience remains useful. `request_input` supplies registration
 without waiting, and `try_suspend` supplies durable worker release. A resumed

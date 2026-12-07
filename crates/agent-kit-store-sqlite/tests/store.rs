@@ -3,6 +3,12 @@ mod support;
 #[path = "store/checkpoint.rs"]
 mod checkpoint;
 
+#[path = "store/context_lineage.rs"]
+mod context_lineage;
+
+#[path = "store/history_lineage.rs"]
+mod history_lineage;
+
 #[path = "store/operation_claim.rs"]
 mod operation_claim;
 

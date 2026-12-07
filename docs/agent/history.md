@@ -146,11 +146,13 @@ data does not reset a connection.
 - Send **`/fork`** on its own to make a separate chat from the latest saved
   message. Choose **Open fork** to switch; the original chat can keep working.
   Both chats work on the same project files.
-- Hover an earlier message you sent and choose **Edit and resubmit** to
+- Hover an earlier message that started a turn and choose **Edit and resubmit** to
   revise the conversation from that point. The panel shows how many later
-  messages the edit replaces; choose **Resubmit** to send it. The chat must be
+  messages the edit replaces. Choose **Send** to submit it. The chat must be
   idle, with no waiting or paused messages and no unfinished goal. Editing is
   not available on a message that included an attachment or started a goal.
+  Sending the edit replaces that turn and the turns after it. Earlier turns
+  keep their messages and tool activity when you reopen the chat.
   Earlier file changes stay in their files; undo them in the file's editor.
 
 ## Ask a side question

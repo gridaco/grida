@@ -593,35 +593,40 @@ impl Host {
         original: &MessageId,
         visible: &Message,
     ) -> Result<StoredPrompt> {
-        for input in self.store.turn_submissions(session.clone(), turn).await? {
-            if !is_stored_input(&input.payload) {
-                continue;
-            }
-            let stored: StoredPrompt = decode_input(&input)?;
-            if stored.goal.is_some()
-                || stored.subagent.is_some()
-                || !stored.parts.iter().all(|part| {
-                    matches!(
-                        part,
-                        PromptPart::Text { .. } | PromptPart::MessageContext { .. }
-                    )
-                })
-                || (message_context::context(&stored.parts).is_some()
-                    && (stored.editor_svg_target.is_some()
-                        || stored.editor_tool_context_id.is_some()))
-            {
-                continue;
-            }
-            let messages =
-                prompt_input_with_predecessor(&input.id, &stored.parts, stored.preceding_turn)?;
-            if messages.first().is_some_and(|message| {
-                &message.id == original && message.content == visible.content
-            }) && !revision_text(&stored.parts).trim().is_empty()
-            {
-                return Ok(stored);
-            }
+        let Some(input) = self
+            .store
+            .turn_submissions(session.clone(), turn)
+            .await?
+            .into_iter()
+            .next()
+            .filter(|input| is_stored_input(&input.payload))
+        else {
+            return Err(revision_target_unavailable());
+        };
+        let stored: StoredPrompt = decode_input(&input)?;
+        if stored.goal.is_some()
+            || stored.subagent.is_some()
+            || !stored.parts.iter().all(|part| {
+                matches!(
+                    part,
+                    PromptPart::Text { .. } | PromptPart::MessageContext { .. }
+                )
+            })
+            || (message_context::context(&stored.parts).is_some()
+                && (stored.editor_svg_target.is_some() || stored.editor_tool_context_id.is_some()))
+        {
+            return Err(revision_target_unavailable());
         }
-        Err(revision_target_unavailable())
+        let messages =
+            prompt_input_with_predecessor(&input.id, &stored.parts, stored.preceding_turn)?;
+        if !messages
+            .first()
+            .is_some_and(|message| &message.id == original && message.content == visible.content)
+            || revision_text(&stored.parts).trim().is_empty()
+        {
+            return Err(revision_target_unavailable());
+        }
+        Ok(stored)
     }
 
     pub async fn fork_session(
@@ -825,21 +830,30 @@ impl Host {
                 )
                 .await?
             };
-            let revised = host
-                .store
-                .revise_history(
-                    HistoryRevision {
-                        session: session.clone(),
-                        request: derivation.request,
-                        expected_revision,
-                        expected_history: derivation.basis,
-                        intent,
-                        replacement: input,
-                    },
-                    project,
-                    move |history| lower_seed(session, cut, history),
-                )
-                .await?;
+            let revision = HistoryRevision {
+                session: session.clone(),
+                request: derivation.request,
+                expected_revision,
+                expected_history: derivation.basis,
+                intent,
+                replacement: input,
+            };
+            let revised = match derivation.anchor {
+                ConversationAnchor::Turn { turn, .. } => {
+                    host.store
+                        .revise_history_before_turn(revision, turn, project)
+                        .await?
+                }
+                ConversationAnchor::Inherited { .. } => {
+                    // A materialized seed is already the retained starting history.
+                    // An edit within it cannot recover records omitted when it was made.
+                    host.store
+                        .revise_history(revision, project, move |history| {
+                            lower_seed(session, cut, history)
+                        })
+                        .await?
+                }
+            };
             if new_input {
                 host.kick_queue(revised.acceptance.session.clone()).await;
             }
@@ -986,6 +1000,12 @@ impl TranscriptInputFacts {
         }
         if display.automatic_review {
             let mut reviews = super::permissions::approval_review_facts(state)?;
+            if !source.is_current_view() {
+                // Reconsideration admits annotations only from turns owned by the current view.
+                for review in &mut reviews {
+                    review.review_id = None;
+                }
+            }
             let with_ids = reviews
                 .iter_mut()
                 .filter_map(|review| {

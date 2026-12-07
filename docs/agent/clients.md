@@ -924,10 +924,12 @@ the new chat to send its first prompt. The copied context includes portable text
 and reports omitted media, tool material, and provider continuation.
 
 Revising an earlier text message requires an idle chat and an empty queue. The
-host saves the previous view and accepts the replacement with fresh input
-settings and permissions. A paused queue still needs Resume Queue. Use the
-document or file owner's editing controls to undo changes made during earlier
-work. The history operations retain evidence of those earlier effects.
+host retains the original turns before the selected turn and accepts the
+replacement with fresh input settings and permissions. The previous view
+remains readable. The transcript keeps earlier tools and compaction activity.
+The model uses the retained turns under the selected connection's context rules.
+A paused queue still needs Resume Queue. Use the document or file owner's
+editing controls to undo changes made during earlier work.
 
 ### Compact model context
 

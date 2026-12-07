@@ -31,12 +31,44 @@ async function setup() {
   await page.viewport(860, 800);
   const chat = crypto.randomUUID();
   let revision = 1;
+  const retained: NativeChatMessage[] = [
+    {
+      messageId: "earlier-user",
+      turnId: "earlier-turn",
+      role: "user",
+      text: "Read the context note",
+    },
+    {
+      messageId: "earlier-tool",
+      turnId: "earlier-turn",
+      role: "assistant",
+      text: "",
+      activity: [
+        {
+          callId: "earlier-read",
+          title: "read_file",
+          kind: "read",
+          outcome: "succeeded",
+          input: { path: "context-note.txt" },
+          output: { text: "Retained note contents", truncated: false },
+        },
+      ],
+    },
+  ];
   let messages: NativeChatMessage[] = [
-    { messageId: "original-user", role: "user", text: "Original request" },
+    ...retained,
+    {
+      messageId: "original-user",
+      turnId: "original-turn",
+      role: "user",
+      text: "Original request",
+    },
     {
       messageId: "original-answer",
+      turnId: "original-turn",
       role: "assistant",
       text: "Original answer",
+      phase: "answer",
     },
   ];
   const receipt: NativeChatRevisionReceipt = {
@@ -85,6 +117,23 @@ async function setup() {
       },
     }),
     transcript: async () => messages,
+    transcriptPage: async () => ({
+      view: revision,
+      older: null,
+      messages,
+      turns: [
+        { turnId: "earlier-turn", status: "succeeded", startedAtMs: 1 },
+        ...(revision === 1
+          ? [
+              {
+                turnId: "original-turn",
+                status: "succeeded" as const,
+                startedAtMs: 2,
+              },
+            ]
+          : []),
+      ],
+    }),
     control: vi.fn<DesktopNativeChat["control"]>(),
     subscribe: async () => "subscription",
     unsubscribe: async () => {},
@@ -130,7 +179,10 @@ async function setup() {
     receipt,
     replaceTranscript(text: string) {
       revision++;
-      messages = [{ messageId: "revised-user", role: "user", text }];
+      messages = [
+        ...retained,
+        { messageId: "revised-user", role: "user", text },
+      ];
     },
   };
 }
@@ -142,8 +194,14 @@ async function click(name: string) {
 }
 
 async function openEdit() {
-  await page.getByText("Original request", { exact: true }).hover();
-  await click("Edit and resubmit");
+  const request = page.getByText("Original request", { exact: true });
+  await request.hover();
+  const turn = page
+    .getByTestId("native-turn-activity")
+    .filter({ has: request });
+  await act(async () =>
+    turn.getByRole("button", { name: "Edit and resubmit", exact: true }).click()
+  );
   await expect
     .element(page.getByRole("textbox", { name: "Replacement message" }))
     .toBeVisible();
@@ -177,6 +235,16 @@ describe("Native message inline revision", () => {
 
   it("keeps receipt recovery inline after the accepted edit replaces its original message", async () => {
     const f = await setup();
+    const earlier = page.getByTestId("native-turn-activity").filter({
+      hasText: "Read the context note",
+    });
+    const tool = earlier.getByRole("button", {
+      name: /Read file.*context-note\.txt/,
+    });
+    await act(async () =>
+      earlier.getByRole("button", { name: "Worked" }).click()
+    );
+    await expect.element(tool).toBeVisible();
     const pending = Promise.withResolvers<NativeChatRevisionReceipt>();
     f.revise.mockImplementationOnce(() => pending.promise);
     await openEdit();
@@ -238,6 +306,10 @@ describe("Native message inline revision", () => {
       .toBeNull();
     expect(f.revise).toHaveBeenCalledTimes(2);
     expect(f.revise.mock.calls[1]).toEqual(f.revise.mock.calls[0]);
+    await expect.element(tool).toBeVisible();
+    await expect
+      .element(page.getByText("Original answer", { exact: true }))
+      .not.toBeInTheDocument();
     expect(f.composer.textContent).toBe("Unsent composer draft");
     expect(f.bridge.submit).not.toHaveBeenCalled();
   });

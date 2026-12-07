@@ -522,9 +522,11 @@ visible messages and still have an older cursor. When a cursor's view or its
 active-turn boundary changes, restart from the latest page. Reading starts
 no work. `session/load` without this metadata retains full ACP replay.
 
-For a main chat, the negotiated `_co.grida/session/snapshot` response can
-include `modelId` on each of `current` and `latest`. The transcript window's
-`turns` use the same optional field on every page. It identifies the foreground
+For a main chat, `latest` in the negotiated `_co.grida/session/snapshot`
+response is the last turn in the active transcript. A replacement held in the
+queue leaves `latest` at the end of the retained prefix, or `null` if the
+prefix is empty. Both `current` and `latest` in the snapshot, as well as each
+turn in the transcript window, can include `modelId`. It identifies the foreground
 model captured for the input the turn claimed, including inputs accepted into
 the queue. Later chat selections and auxiliary model calls have their own
 scope. The host omits `modelId` when a turn has no captured foreground model.
@@ -1001,9 +1003,9 @@ and optional `seed` provenance. The basis carries `view`, `tail` and a
 also returns `latestAnchor` for the latest visible message in that same basis,
 or null for an empty view. Older hosts may omit this field. Echo the basis as `expectedHistory` on later pages and
 writes. A changed basis requires a fresh history read. Anchors are
-scoped to the selected view and carry either a local turn and message ID or an
-inherited message ID. `view` can read an earlier retained view. Standard session
-load captures the current view and streams its transcript in causal order.
+scoped to the selected view and carry either an original turn and message ID
+or a materialized seed message ID. `view` can read an earlier retained view.
+Standard session load captures the current view and streams its transcript in causal order.
 Replay uses bounded reads, with the active turn captured at the start of the
 operation. Model context assembly uses its own request limits.
 
@@ -1015,15 +1017,19 @@ can be edited within the session that accepted it.
 
 A fork leaves source ownership unchanged and starts with no active work. Load
 its returned ID with the same workspace to attach it. An earlier-message revision
-cuts strictly before the chosen editable user message and atomically accepts the
-replacement in the same session. Send only the revised text in `prompt`. The
+cuts before the turn started by the chosen editable user message and atomically
+accepts the replacement in the same session. An input steered into a running
+turn cannot be edited separately. Send only the revised text in `prompt`. The
 host copies the original accepted `messageContext`, including its display parts,
 to the replacement. It requires idle work and an empty queue.
 Stop a running or input-required turn before revising. Existing admission
-pause still applies. Prior turns and input receipts remain
-retained. Portable seeds expose categorized omission counts and carry no source
-execution grants, pending interactions, or usage. The agent receives a notice
-about omitted media, tool data, or provider continuation in the selected view.
+pause still applies. The new view references the original earlier turns so
+their IDs, tool activity, and compaction markers remain available on replay.
+The former view and its input receipts remain retained. Model context follows
+the selected route's projection and uses only compactions within the retained
+prefix. Forks use portable seeds with categorized omissions and carry no
+source execution grants, pending interactions, or usage. Existing portable
+seeds continue to replay their saved contents.
 The revised input captures current settings and uses the same explicit
 configuration-change opt-in as a new submission. A client keeps the original
 effort by resending the target's `effort` and `reasoning`. Retrying a revision returns

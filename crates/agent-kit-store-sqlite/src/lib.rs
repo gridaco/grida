@@ -464,7 +464,20 @@ impl SqliteStore {
         project: impl FnOnce(Option<&TurnState>) -> Result<T> + Send + 'static,
     ) -> Result<(SessionView, T)> {
         execute(Arc::clone(&self.inner), move |inner, connection| {
-            session_view_with(inner, connection, session, project)
+            session_view_with(inner, connection, session, LatestTurn::Physical, project)
+        })
+        .await
+    }
+
+    /// Observe a transcript's latest visible turn together with its session revision,
+    /// queue, and a projection of the current turn.
+    pub async fn inspect_transcript_with_current<T: Send + 'static>(
+        &self,
+        session: SessionId,
+        project: impl FnOnce(Option<&TurnState>) -> Result<T> + Send + 'static,
+    ) -> Result<(SessionView, T)> {
+        execute(Arc::clone(&self.inner), move |inner, connection| {
+            session_view_with(inner, connection, session, LatestTurn::Transcript, project)
         })
         .await
     }
@@ -1979,13 +1992,26 @@ fn session_view(
         .as_ref()
         .map(|turn| view_turn(inner, connection, &session_id, turn))
         .transpose()?;
-    session_view_from(inner, connection, session_id, session, current)
+    session_view_from(
+        inner,
+        connection,
+        session_id,
+        session,
+        current,
+        LatestTurn::Physical,
+    )
+}
+
+enum LatestTurn {
+    Physical,
+    Transcript,
 }
 
 fn session_view_with<T>(
     inner: &Inner,
     connection: &Connection,
     session_id: SessionId,
+    latest_turn: LatestTurn,
     project: impl FnOnce(Option<&TurnState>) -> Result<T>,
 ) -> Result<(SessionView, T)> {
     let session = load_session(connection, &session_id)?;
@@ -1999,7 +2025,7 @@ fn session_view_with<T>(
         .as_ref()
         .map(|state| turn_view(inner, state))
         .transpose()?;
-    let view = session_view_from(inner, connection, session_id, session, current)?;
+    let view = session_view_from(inner, connection, session_id, session, current, latest_turn)?;
     Ok((view, projection))
 }
 
@@ -2012,6 +2038,7 @@ fn session_view_from(
     session_id: SessionId,
     session: SessionRecord,
     current: Option<TurnView>,
+    latest_turn: LatestTurn,
 ) -> Result<SessionView> {
     let mut statement = connection
         .prepare("SELECT id FROM runnable_queue WHERE session=?1 ORDER BY queue_order")
@@ -2025,22 +2052,26 @@ fn session_view_from(
         .into_iter()
         .map(|id| load_input(connection, &session_id, &ChangeId::new(id)?))
         .collect::<Result<Vec<_>>>()?;
-    let latest_id: Option<String> = connection
-        .query_row(
-            "SELECT id FROM turns WHERE session=?1 ORDER BY ordinal DESC LIMIT 1",
-            [session_id.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(database_error)?;
+    let latest_id = match latest_turn {
+        LatestTurn::Physical => {
+            let id: Option<String> = connection
+                .query_row(
+                    "SELECT id FROM turns WHERE session=?1 ORDER BY ordinal DESC LIMIT 1",
+                    [session_id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(database_error)?;
+            id.map(TurnId::new).transpose()?
+        }
+        LatestTurn::Transcript => match &current {
+            Some(active) => Some(active.binding.turn.clone()),
+            None => history::latest_history_turn_in(connection, &session_id)?,
+        },
+    };
     let latest = match (latest_id, &current) {
-        (Some(id), Some(current)) if current.binding.turn.as_str() == id => Some(current.clone()),
-        (Some(id), _) => Some(view_turn(
-            inner,
-            connection,
-            &session_id,
-            &TurnId::new(id)?,
-        )?),
+        (Some(id), Some(current)) if current.binding.turn == id => Some(current.clone()),
+        (Some(id), _) => Some(view_turn(inner, connection, &session_id, &id)?),
         (None, _) => None,
     };
     let checkout = queue_actions::open_checkout(connection, &session_id)?;

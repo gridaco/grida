@@ -452,15 +452,15 @@ impl Host {
         if self.inference_only
             || configuration.subagent.is_some()
             || !is_stored_input(&head.payload)
-            || view
-                .latest
-                .as_ref()
-                .is_some_and(|latest| is_automatic_turn(&latest.binding.turn))
         {
             return Ok(None);
         }
         let stored: StoredPrompt = decode_input(head)?;
         if stored.goal.is_some() || !ordinary_text(stored.effort.is_some(), &stored.parts) {
+            return Ok(None);
+        }
+        let latest = self.store.latest_history_turn(view.session.clone()).await?;
+        if latest.as_ref().is_some_and(is_automatic_turn) {
             return Ok(None);
         }
         let fingerprint = Fingerprint::of(&(&view.session, &head.id, 1_u8))?;
@@ -507,7 +507,7 @@ impl Host {
         if side {
             // Only the inherited history can be summarized, and only while
             // the side chat has no turn of its own to fold into the summary.
-            if has_unprojected_suffix || !context.records.is_empty() || view.latest.is_some() {
+            if has_unprojected_suffix || !context.records.is_empty() || latest.is_some() {
                 return Ok(None);
             }
             let Some(plan) = compaction_plan_for(
@@ -532,7 +532,7 @@ impl Host {
         let token_pressure = if has_unprojected_suffix {
             Some(true)
         } else {
-            self.compaction_pressure(view, execution, &input, &context)
+            self.compaction_pressure(view, latest.as_ref(), execution, &input, &context)
                 .await?
         };
         if token_pressure == Some(false) {
@@ -564,6 +564,7 @@ impl Host {
     async fn compaction_pressure(
         &self,
         view: &SessionView,
+        latest: Option<&TurnId>,
         execution: &Execution,
         input: &PreparedInput,
         context: &RetainedHistory,
@@ -574,15 +575,14 @@ impl Host {
         messages.extend(input.messages.iter().cloned());
         let limit = input.context_limits.auto_compact;
         let estimated = || limit.map(|limit| context_tokens(&messages, None) >= limit.get());
-        let Some(latest) = view.latest.as_ref().filter(|latest| {
+        let Some(turn) = latest.filter(|turn| {
             context
                 .records
                 .last()
-                .is_some_and(|record| record.turn == latest.binding.turn)
+                .is_some_and(|record| &record.turn == *turn)
         }) else {
             return Ok(estimated());
         };
-        let turn = &latest.binding.turn;
         let tail_len = context
             .records
             .iter()
@@ -646,7 +646,14 @@ impl Host {
             return Ok(());
         };
         let turn = &latest.binding.turn;
-        if !is_automatic_turn(turn) {
+        if !is_automatic_turn(turn)
+            || self
+                .store
+                .latest_history_turn(view.session.clone())
+                .await?
+                .as_ref()
+                != Some(turn)
+        {
             return Ok(());
         }
         let Some(outcome) = latest

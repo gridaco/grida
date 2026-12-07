@@ -9,7 +9,7 @@ use super::{
 };
 use agent_kit_core::history::{History, HistoryPosition, HistoryRecord};
 use agent_kit_core::messages::OutcomeStatus;
-use agent_kit_core::turn::{JournalPosition, TurnState};
+use agent_kit_core::turn::{JournalPosition, TurnBinding, TurnState};
 use agent_kit_core::{
     ChangeId, Envelope, Error, ErrorKind, Fingerprint, Result, SessionId, TurnId,
 };
@@ -46,6 +46,7 @@ pub struct HistoryTail {
 
 /// Materialized prefix and caller-owned provenance. Contains no session controls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistorySeed {
     pub records: Vec<HistoryRecord>,
     pub provenance: Envelope,
@@ -102,6 +103,11 @@ pub struct HistoryRevised {
     pub acceptance: Acceptance,
 }
 
+enum RevisionPrefix<F> {
+    Portable(F),
+    BeforeTurn(TurnId),
+}
+
 type TurnProjection<'a> = dyn Fn(&TurnState) -> Vec<HistoryRecord> + 'a;
 
 const REPLAY_PAGE_TURNS: i64 = 32;
@@ -150,9 +156,15 @@ pub struct ReplayTurnSource<'a> {
     connection: &'a Connection,
     session: &'a SessionId,
     turn: &'a TurnId,
+    is_current_view: bool,
 }
 
 impl ReplayTurnSource<'_> {
+    /// Whether the turn belongs to the active view's own history.
+    pub fn is_current_view(&self) -> bool {
+        self.is_current_view
+    }
+
     /// Submissions originally selected by the turn, in claim order.
     pub fn submissions(&self) -> Result<Vec<Submission>> {
         turn_inputs(self.connection, self.session, self.turn)
@@ -209,8 +221,7 @@ pub struct ReplayTurn {
 pub struct HistoryReplay {
     inner: Arc<Inner>,
     session: SessionId,
-    after: i64,
-    end: i64,
+    spans: std::collections::VecDeque<HistorySpan>,
     prefix: Option<Vec<HistoryRecord>>,
     active: Option<Vec<HistoryRecord>>,
     project: fn(&TurnState) -> Vec<HistoryRecord>,
@@ -221,16 +232,21 @@ impl HistoryReplay {
         if let Some(prefix) = self.prefix.take() {
             return Ok(Some(prefix));
         }
-        if self.after >= self.end {
+        let Some(span) = self.spans.front_mut() else {
             return Ok(self.active.take());
-        }
+        };
         let session = self.session.clone();
-        let (after, end, project) = (self.after, self.end, self.project);
+        let end = span.end.expect("captured replay span is closed");
+        let (after, project) = (span.after, self.project);
         let (after, records) = execute(Arc::clone(&self.inner), move |_, connection| {
             read_replay_page(connection, &session, after, end, project)
         })
         .await?;
-        self.after = after;
+        if after >= end {
+            self.spans.pop_front();
+        } else {
+            span.after = after;
+        }
         Ok(Some(records))
     }
 }
@@ -339,8 +355,10 @@ impl SqliteStore {
             Ok(HistoryReplay {
                 inner: replay_owner,
                 session,
-                after: view.after,
-                end,
+                spans: view
+                    .clipped_through(end)
+                    .filter(|span| span.end.is_some_and(|end| span.after < end))
+                    .collect(),
                 prefix: view
                     .seed
                     .map(|seed| replayed_seed(seed, &seed_start))
@@ -424,6 +442,42 @@ impl SqliteStore {
         project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
         make_seed: impl FnOnce(RetainedHistory) -> Result<HistorySeed> + Send + 'static,
     ) -> Result<HistoryRevised> {
+        self.revise_history_with(request, project, RevisionPrefix::Portable(make_seed))
+            .await
+    }
+
+    /// Replace a turn and its suffix in the current view, retaining the
+    /// original same-session prefix. The caller's intent binds the target.
+    pub async fn revise_history_before_turn(
+        &self,
+        request: HistoryRevision,
+        target: TurnId,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+    ) -> Result<HistoryRevised> {
+        self.revise_history_with::<fn(RetainedHistory) -> Result<HistorySeed>>(
+            request,
+            project,
+            RevisionPrefix::BeforeTurn(target),
+        )
+        .await
+    }
+
+    pub async fn latest_history_turn(&self, session: SessionId) -> Result<Option<TurnId>> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            latest_history_turn_in(connection, &session)
+        })
+        .await
+    }
+
+    async fn revise_history_with<F>(
+        &self,
+        request: HistoryRevision,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+        prefix: RevisionPrefix<F>,
+    ) -> Result<HistoryRevised>
+    where
+        F: FnOnce(RetainedHistory) -> Result<HistorySeed> + Send + 'static,
+    {
         execute(Arc::clone(&self.inner), move |inner, connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -452,29 +506,40 @@ impl SqliteStore {
             if queued {
                 return Err(error(ErrorKind::Conflict, "history_revision_requires_empty_queue"));
             }
-            let history = read_history(&transaction, id, session.revision, HistorySelection::Current, &project)?;
-            require_basis(&history.basis, &request.expected_history)?;
             let end: i64 = transaction.query_row(
                 "SELECT COALESCE(MAX(ordinal),0) FROM turns WHERE session=?1",
                 [id.as_str()],
                 |row| row.get(0),
             ).map_err(database_error)?;
-            let seed = make_seed(history)?;
-            if let Some(projection) = inner.conversations {
-                let previous: Option<String> = transaction.query_row(
+            let previous: Option<String> = if inner.conversations.is_some() {
+                transaction.query_row(
                     "SELECT reply_id FROM sessions WHERE id=?1", [id.as_str()], |row| row.get(0),
-                ).map_err(database_error)?;
-                if let Some(previous) = previous {
-                    let retained = (projection.revised_reply)(&seed, &previous)?;
-                    let reply_id = retained.as_ref().map(|id| id.as_str());
-                    if reply_id != Some(previous.as_str()) {
-                        transaction.execute(
-                            "UPDATE sessions SET reply_id=?2, unread=(?2 IS NOT NULL AND unread),
-                             read_revision=read_revision+1 WHERE id=?1",
-                            params![id.as_str(), reply_id],
-                        ).map_err(database_error)?;
-                    }
+                ).map_err(database_error)?
+            } else {
+                None
+            };
+            let (base, retained) = match prefix {
+                RevisionPrefix::Portable(make_seed) => {
+                    let history = read_history(&transaction, id, session.revision, HistorySelection::Current, &project)?;
+                    require_basis(&history.basis, &request.expected_history)?;
+                    let seed = make_seed(history)?;
+                    let retained = match (inner.conversations, previous.as_deref()) {
+                        (Some(projection), Some(previous)) => (projection.revised_reply)(&seed, previous)?,
+                        _ => None,
+                    };
+                    (Some(encoded_seed(&seed)?), retained)
                 }
+                RevisionPrefix::BeforeTurn(target) => {
+                    original_prefix(&transaction, &request, &target, previous.as_deref(), &project)?
+                }
+            };
+            let reply = retained.as_ref().map(|id| id.as_str());
+            if reply != previous.as_deref() {
+                transaction.execute(
+                    "UPDATE sessions SET reply_id=?2, unread=(?2 IS NOT NULL AND unread),
+                     read_revision=read_revision+1 WHERE id=?1",
+                    params![id.as_str(), reply],
+                ).map_err(database_error)?;
             }
             let closed = transaction.execute(
                 "UPDATE history_views SET end_ordinal=?2 WHERE session=?1 AND end_ordinal IS NULL",
@@ -486,7 +551,7 @@ impl SqliteStore {
             let acceptance =
                 insert_input(inner, &transaction, id, &mut session, &request.replacement, None)?;
             bump_revision(&mut session)?;
-            insert_view(&transaction, id, session.revision, Some(&seed), end)?;
+            insert_encoded_view(&transaction, id, session.revision, base, end)?;
             save_session(&transaction, id, &session)?;
             let receipt = HistoryRevised { view: session.revision, acceptance };
             save_request(
@@ -522,15 +587,14 @@ pub(super) fn read_replay_window(
     let mut window = ReverseWindow::default();
     let boundary = cursor.map(|cursor| cursor.boundary);
     if !matches!(&boundary, Some(ReplayBoundary::Seed { .. })) {
-        let end = view.end.unwrap_or(i64::MAX);
         let (upper, mut cut) = match &boundary {
             Some(ReplayBoundary::Turn { ordinal, cut })
-                if *ordinal > view.after && *ordinal <= end =>
+                if view.spans.iter().any(|span| span.contains(*ordinal)) =>
             {
                 (*ordinal, cut.clone())
             }
             Some(ReplayBoundary::Turn { .. }) => return Err(replay_changed()),
-            _ => (end, None),
+            _ => (i64::MAX, None),
         };
         let mut query = connection
             .prepare(
@@ -540,83 +604,86 @@ pub(super) fn read_replay_window(
                  ORDER BY ordinal DESC LIMIT ?4",
             )
             .map_err(database_error)?;
-        let mut rows = query
-            .query(params![
-                session.as_str(),
-                view.after,
-                upper,
-                REPLAY_PAGE_TURNS + 1
-            ])
-            .map_err(database_error)?;
         let mut scanned_turns = 0;
         let mut scanned_bytes = 0;
-        while let Some(row) = rows.next().map_err(database_error)? {
-            let ordinal: i64 = row.get(0).map_err(database_error)?;
-            let head = row
-                .get_ref(2)
-                .map_err(database_error)?
-                .as_blob()
-                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-            let stored = stored_bytes(row.get(5).map_err(database_error)?)?;
-            if scanned_turns == REPLAY_PAGE_TURNS
-                || (scanned_turns > 0 && scanned_bytes + stored > MAX_HISTORY_BYTES)
-            {
-                return Ok(
-                    window.finish(view.id, Some(ReplayBoundary::Turn { ordinal, cut: None }))
-                );
+        for span in view.clipped_through(upper).rev() {
+            let mut rows = query
+                .query(params![
+                    session.as_str(),
+                    span.after,
+                    span.end,
+                    REPLAY_PAGE_TURNS + 1
+                ])
+                .map_err(database_error)?;
+            while let Some(row) = rows.next().map_err(database_error)? {
+                let ordinal: i64 = row.get(0).map_err(database_error)?;
+                let head = row
+                    .get_ref(2)
+                    .map_err(database_error)?
+                    .as_blob()
+                    .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
+                let stored = stored_bytes(row.get(5).map_err(database_error)?)?;
+                if scanned_turns == REPLAY_PAGE_TURNS
+                    || (scanned_turns > 0 && scanned_bytes + stored > MAX_HISTORY_BYTES)
+                {
+                    return Ok(
+                        window.finish(view.id, Some(ReplayBoundary::Turn { ordinal, cut: None }))
+                    );
+                }
+                let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
+                let state = decode_turn(connection, head, session, &turn)?;
+                let position = state.position();
+                let records = project(&state);
+                let silent_account = records
+                    .is_empty()
+                    .then(|| state.outcome().and_then(|outcome| outcome.account.clone()))
+                    .flatten();
+                let before = match cut.take() {
+                    Some(cut) if ordinal == upper && cut.position == position => Some(cut.before),
+                    Some(_) => return Err(replay_changed()),
+                    None => None,
+                };
+                let started_ms = unsigned(row.get(3).map_err(database_error)?)?;
+                let settled_ms = row
+                    .get::<_, Option<i64>>(4)
+                    .map_err(database_error)?
+                    .map(unsigned)
+                    .transpose()?;
+                let facts = ReplayTurn {
+                    id: turn.clone(),
+                    status: state.outcome().map(|outcome| outcome.status),
+                    started_ms,
+                    settled_ms,
+                    context_tokens: context_tokens(&state),
+                    silent_account,
+                    context_replaced: row.get(6).map_err(database_error)?,
+                    tail: before.is_none(),
+                };
+                let previous_count = window.turns.len();
+                let remaining = window.collect(Some(facts), records, before, measure)?;
+                if window.turns.len() != previous_count {
+                    enrich(
+                        &state,
+                        ReplayTurnSource {
+                            connection,
+                            session,
+                            turn: &turn,
+                            is_current_view: span.id == view.id,
+                        },
+                    )?;
+                }
+                if let Some(before) = remaining {
+                    return Ok(window.finish(
+                        view.id,
+                        Some(ReplayBoundary::Turn {
+                            ordinal,
+                            cut: Some(ReplayCut { before, position }),
+                        }),
+                    ));
+                }
+                scanned_turns += 1;
+                scanned_bytes += stored;
             }
-            let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
-            let state = decode_turn(connection, head, session, &turn)?;
-            let position = state.position();
-            let records = project(&state);
-            let silent_account = records
-                .is_empty()
-                .then(|| state.outcome().and_then(|outcome| outcome.account.clone()))
-                .flatten();
-            let before = match cut.take() {
-                Some(cut) if ordinal == upper && cut.position == position => Some(cut.before),
-                Some(_) => return Err(replay_changed()),
-                None => None,
-            };
-            let started_ms = unsigned(row.get(3).map_err(database_error)?)?;
-            let settled_ms = row
-                .get::<_, Option<i64>>(4)
-                .map_err(database_error)?
-                .map(unsigned)
-                .transpose()?;
-            let facts = ReplayTurn {
-                id: turn.clone(),
-                status: state.outcome().map(|outcome| outcome.status),
-                started_ms,
-                settled_ms,
-                context_tokens: context_tokens(&state),
-                silent_account,
-                context_replaced: row.get(6).map_err(database_error)?,
-                tail: before.is_none(),
-            };
-            let previous_count = window.turns.len();
-            let remaining = window.collect(Some(facts), records, before, measure)?;
-            if window.turns.len() != previous_count {
-                enrich(
-                    &state,
-                    ReplayTurnSource {
-                        connection,
-                        session,
-                        turn: &turn,
-                    },
-                )?;
-            }
-            if let Some(before) = remaining {
-                return Ok(window.finish(
-                    view.id,
-                    Some(ReplayBoundary::Turn {
-                        ordinal,
-                        cut: Some(ReplayCut { before, position }),
-                    }),
-                ));
-            }
-            scanned_turns += 1;
-            scanned_bytes += stored;
         }
         if cut.is_some() {
             return Err(replay_changed());
@@ -732,6 +799,28 @@ pub(super) fn insert_view(
     seed: Option<&HistorySeed>,
     after: i64,
 ) -> Result<()> {
+    insert_encoded_view(
+        transaction,
+        session,
+        view,
+        seed.map(encoded_seed).transpose()?,
+        after,
+    )
+}
+
+type EncodedViewBase = (Vec<u8>, Fingerprint);
+
+fn encoded_seed(seed: &HistorySeed) -> Result<EncodedViewBase> {
+    Ok((seed_bytes(seed)?, Fingerprint::of(seed)?))
+}
+
+fn insert_encoded_view(
+    transaction: &Transaction<'_>,
+    session: &SessionId,
+    view: SessionRevision,
+    base: Option<EncodedViewBase>,
+    after: i64,
+) -> Result<()> {
     // A revised branch cannot inherit private observations from a discarded turn.
     transaction
         .execute(
@@ -739,8 +828,7 @@ pub(super) fn insert_view(
             [session.as_str()],
         )
         .map_err(database_error)?;
-    let bytes = seed.map(seed_bytes).transpose()?;
-    let identity = seed.map(Fingerprint::of).transpose()?;
+    let (bytes, identity) = base.unzip();
     transaction.execute(
         "INSERT INTO history_views(session,view,seed,after_ordinal,seed_identity) VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -773,6 +861,266 @@ pub(super) struct View {
     pub(super) seed_identity: Option<Fingerprint>,
     pub(super) after: i64,
     pub(super) end: Option<i64>,
+    pub(super) spans: Vec<HistorySpan>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HistorySpan {
+    pub(super) id: SessionRevision,
+    pub(super) after: i64,
+    pub(super) end: Option<i64>,
+}
+
+impl HistorySpan {
+    pub(super) fn contains(self, ordinal: i64) -> bool {
+        self.after < ordinal && self.end.is_none_or(|end| ordinal <= end)
+    }
+}
+
+impl View {
+    fn clipped_through(&self, through: i64) -> impl DoubleEndedIterator<Item = HistorySpan> + '_ {
+        self.spans
+            .iter()
+            .copied()
+            .filter(move |span| span.after <= through)
+            .map(move |mut span| {
+                span.end = Some(span.end.map_or(through, |end| end.min(through)));
+                span
+            })
+    }
+}
+
+// The disjoint shape makes an old reader fail closed when it expects a seed.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ViewReference {
+    #[serde(rename = "retained_prefix_v1")]
+    RetainedPrefix { view: SessionRevision, through: i64 },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredViewBase {
+    Reference(ViewReference),
+    Seed(HistorySeed),
+}
+
+struct StoredView {
+    span: HistorySpan,
+    base: Option<StoredViewBase>,
+    identity: Option<Fingerprint>,
+}
+
+const BY_VIEW: &str = "SELECT view,seed,after_ordinal,end_ordinal,seed_identity FROM history_views
+                       WHERE session=?1 AND view=?2";
+
+fn history_view_missing() -> Error {
+    error(ErrorKind::InvalidState, "stored_history_view_missing")
+}
+
+fn invalid_lineage() -> Error {
+    error(ErrorKind::InvalidState, "stored_history_reference_invalid")
+}
+
+pub(super) fn latest_history_turn_in(
+    connection: &Connection,
+    session: &SessionId,
+) -> Result<Option<TurnId>> {
+    // Most observations need only the active view's local tail.
+    let local: Option<String> = connection
+        .prepare_cached(
+            "SELECT id FROM turns WHERE session=?1 AND ordinal>(
+                SELECT after_ordinal FROM history_views WHERE session=?1 AND end_ordinal IS NULL)
+             ORDER BY ordinal DESC LIMIT 1",
+        )
+        .map_err(database_error)?
+        .query_row([session.as_str()], |row| row.get(0))
+        .optional()
+        .map_err(database_error)?;
+    if let Some(local) = local {
+        return TurnId::new(local).map(Some);
+    }
+    let (view, _) = select_view(connection, session, HistorySelection::Current)?;
+    latest_in_spans(connection, session, &view.spans, None).map(|turn| turn.map(|(_, _, id)| id))
+}
+
+fn latest_in_spans(
+    connection: &Connection,
+    session: &SessionId,
+    spans: &[HistorySpan],
+    before: Option<i64>,
+) -> Result<Option<(SessionRevision, i64, TurnId)>> {
+    let mut query = connection
+        .prepare_cached(
+            "SELECT ordinal,id FROM turns WHERE session=?1 AND ordinal>?2 AND ordinal<=?3
+         ORDER BY ordinal DESC LIMIT 1",
+        )
+        .map_err(database_error)?;
+    for span in spans.iter().rev() {
+        let end = span.end.unwrap_or(i64::MAX);
+        let end = before.map_or(end, |before| end.min(before - 1));
+        if end <= span.after {
+            continue;
+        }
+        let row: Option<(i64, String)> = query
+            .query_row(params![session.as_str(), span.after, end], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
+            .map_err(database_error)?;
+        if let Some((ordinal, id)) = row {
+            return Ok(Some((span.id, ordinal, TurnId::new(id)?)));
+        }
+    }
+    Ok(None)
+}
+
+fn ordinal(connection: &Connection, session: &SessionId, turn: &TurnId) -> Result<Option<i64>> {
+    connection
+        .query_row(
+            "SELECT ordinal FROM turns WHERE session=?1 AND id=?2",
+            params![session.as_str(), turn.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)
+}
+
+fn original_prefix(
+    connection: &Connection,
+    request: &HistoryRevision,
+    target: &TurnId,
+    previous_reply: Option<&str>,
+    project: &TurnProjection<'_>,
+) -> Result<(Option<EncodedViewBase>, Option<agent_kit_core::MessageId>)> {
+    let session = &request.session;
+    let (view, _) = select_view(connection, session, HistorySelection::Current)?;
+    let cutoff = ordinal(connection, session, target)?
+        .filter(|cutoff| view.spans.iter().any(|span| span.contains(*cutoff)))
+        .ok_or_else(|| error(ErrorKind::InvalidInput, "history_anchor_not_visible"))?;
+    let base = latest_in_spans(connection, session, &view.spans, Some(cutoff))?
+        .map(|(view, through, _)| (view, through))
+        // A genuine seed precedes even the first physical turn of its root.
+        .or_else(|| {
+            view.seed
+                .as_ref()
+                .and_then(|_| view.spans.first())
+                .map(|root| (root.id, root.after))
+        });
+    let base = base
+        .map(|(view, through)| {
+            let reference = ViewReference::RetainedPrefix { view, through };
+            Ok((encode(&reference)?, Fingerprint::of(&reference)?))
+        })
+        .transpose()?;
+    let (history, _) = project_view(
+        connection,
+        session,
+        request.expected_revision,
+        view,
+        project,
+        ProjectionRange {
+            records_before: Some(if previous_reply.is_some() { cutoff } else { 1 }),
+            ..ProjectionRange::default()
+        },
+    )?;
+    require_basis(&history.basis, &request.expected_history)?;
+    let retained_reply = previous_reply.and_then(|previous| {
+        history
+            .seed
+            .iter()
+            .flat_map(|seed| &seed.records)
+            .chain(history.records.iter().map(|item| &item.record))
+            .find_map(|HistoryRecord::Message(message)| {
+                (message.id.as_str() == previous).then(|| message.id.clone())
+            })
+    });
+    Ok((base, retained_reply))
+}
+
+fn stored_view(row: &rusqlite::Row<'_>) -> Result<StoredView> {
+    let base: Option<StoredViewBase> = row
+        .get_ref(1)
+        .map_err(database_error)?
+        .as_blob_or_null()
+        .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?
+        .map(|bytes| {
+            if bytes.len() > MAX_HISTORY_BYTES {
+                return Err(projection_limit());
+            }
+            decode(bytes)
+        })
+        .transpose()?;
+    let identity = row
+        .get::<_, Option<Vec<u8>>>(4)
+        .map_err(database_error)?
+        .map(stored_identity)
+        .transpose()?;
+    if let Some(StoredViewBase::Reference(reference)) = &base
+        && identity != Some(Fingerprint::of(reference)?)
+    {
+        return Err(invalid_lineage());
+    }
+    Ok(StoredView {
+        span: HistorySpan {
+            id: SessionRevision(unsigned(row.get(0).map_err(database_error)?)?),
+            after: row.get(2).map_err(database_error)?,
+            end: row.get(3).map_err(database_error)?,
+        },
+        base,
+        identity,
+    })
+}
+
+fn resolve_view(
+    connection: &Connection,
+    session: &SessionId,
+    selected: StoredView,
+) -> Result<View> {
+    let HistorySpan { id, after, end } = selected.span;
+    let seed_identity = selected.identity;
+    let mut spans = vec![selected.span];
+    let mut next_base = selected.base;
+    let seed = loop {
+        let (view, through) = match next_base {
+            None => break None,
+            Some(StoredViewBase::Seed(seed)) => break Some(seed),
+            Some(StoredViewBase::Reference(ViewReference::RetainedPrefix { view, through })) => {
+                (view, through)
+            }
+        };
+        let child = spans.last().ok_or_else(invalid_lineage)?;
+        if view.0 >= child.id.0 || through > child.after || spans.len() as i64 > MAX_HISTORY_TURNS {
+            return Err(invalid_lineage());
+        }
+        let mut statement = connection.prepare_cached(BY_VIEW).map_err(database_error)?;
+        let mut rows = statement
+            .query(params![session.as_str(), sql_number(view.0)?])
+            .map_err(database_error)?;
+        let ancestor = stored_view(
+            rows.next()
+                .map_err(database_error)?
+                .ok_or_else(invalid_lineage)?,
+        )?;
+        if through < ancestor.span.after || ancestor.span.end.is_none_or(|end| through > end) {
+            return Err(invalid_lineage());
+        }
+        spans.push(HistorySpan {
+            end: Some(through),
+            ..ancestor.span
+        });
+        next_base = ancestor.base;
+    };
+    spans.reverse();
+    Ok(View {
+        annotation_after: None,
+        id,
+        seed,
+        seed_identity,
+        after,
+        end,
+        spans,
+    })
 }
 
 pub(super) fn select_view(
@@ -783,14 +1131,7 @@ pub(super) fn select_view(
     let (before, view) = match selection {
         HistorySelection::Current => (None, None),
         HistorySelection::BeforeTurn(turn) => {
-            let ordinal = connection
-                .query_row(
-                    "SELECT ordinal FROM turns WHERE session=?1 AND id=?2",
-                    params![session.as_str(), turn.as_str()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(database_error)?
+            let ordinal = ordinal(connection, session, &turn)?
                 .ok_or_else(|| error(ErrorKind::InvalidInput, "turn_missing"))?;
             (Some(ordinal), None)
         }
@@ -800,8 +1141,7 @@ pub(super) fn select_view(
         (Some(_), _) => "SELECT view,seed,after_ordinal,end_ordinal,seed_identity FROM history_views
                         WHERE session=?1 AND after_ordinal<?2 AND (end_ordinal IS NULL OR ?2<=end_ordinal)
                         ORDER BY after_ordinal DESC,view DESC LIMIT 1",
-        (_, Some(_)) => "SELECT view,seed,after_ordinal,end_ordinal,seed_identity FROM history_views
-                        WHERE session=?1 AND view=?2",
+        (_, Some(_)) => BY_VIEW,
         _ => "SELECT view,seed,after_ordinal,end_ordinal,seed_identity FROM history_views
               WHERE session=?1 AND end_ordinal IS NULL",
     };
@@ -813,43 +1153,14 @@ pub(super) fn select_view(
     }
     .map_err(database_error)?;
     let selected = match rows.next().map_err(database_error)? {
-        Some(row) => {
-            let seed = row
-                .get_ref(1)
-                .map_err(database_error)?
-                .as_blob_or_null()
-                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-            let seed = seed
-                .map(|bytes| {
-                    if bytes.len() > MAX_HISTORY_BYTES {
-                        return Err(projection_limit());
-                    }
-                    decode(bytes)
-                })
-                .transpose()?;
-            View {
-                annotation_after: None,
-                id: SessionRevision(unsigned(row.get(0).map_err(database_error)?)?),
-                seed,
-                seed_identity: row
-                    .get::<_, Option<Vec<u8>>>(4)
-                    .map_err(database_error)?
-                    .map(stored_identity)
-                    .transpose()?,
-                after: row.get(2).map_err(database_error)?,
-                end: row.get(3).map_err(database_error)?,
-            }
-        }
+        Some(row) => stored_view(row)?,
         // Every session holds its current view and the view of each turn.
         None if view.is_none() => {
-            return Err(error(
-                ErrorKind::InvalidState,
-                "stored_history_view_missing",
-            ));
+            return Err(history_view_missing());
         }
         None => return Err(error(ErrorKind::InvalidInput, "history_view_missing")),
     };
-    Ok((selected, before))
+    Ok((resolve_view(connection, session, selected)?, before))
 }
 
 fn read_replay_page(
@@ -937,94 +1248,161 @@ pub(super) fn read_view_projection(
     project: &TurnProjection<'_>,
     allow_prefix: bool,
 ) -> Result<(RetainedHistory, Option<TurnId>)> {
+    project_view(
+        connection,
+        session,
+        session_revision,
+        view,
+        project,
+        ProjectionRange {
+            before,
+            allow_prefix,
+            ..ProjectionRange::default()
+        },
+    )
+}
+
+#[derive(Default)]
+struct ProjectionRange {
+    before: Option<i64>,
+    allow_prefix: bool,
+    /// Keep the whole basis but read only turn heads from this point onward.
+    records_before: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct BasisHead {
+    binding: TurnBinding,
+    position: JournalPosition,
+}
+
+fn project_view(
+    connection: &Connection,
+    session: &SessionId,
+    session_revision: SessionRevision,
+    view: View,
+    project: &TurnProjection<'_>,
+    range: ProjectionRange,
+) -> Result<(RetainedHistory, Option<TurnId>)> {
     let mut query = connection.prepare(
         "SELECT ordinal,id,head,stored_bytes FROM turns
          WHERE session=?1 AND ordinal>?2 AND (?3 IS NULL OR ordinal<=?3) AND (?4 IS NULL OR ordinal<?4)
          ORDER BY ordinal LIMIT ?5",
     ).map_err(database_error)?;
-    let mut rows = query
-        .query(params![
-            session.as_str(),
-            view.after,
-            view.end,
-            before,
-            MAX_HISTORY_TURNS + 1
-        ])
-        .map_err(database_error)?;
-    let annotations = super::annotation::idle_records(connection, session, &view, before)?;
+    let mut annotations = view
+        .annotation_after
+        .map(|after| {
+            super::annotation::idle_records(connection, session, &view.spans, after, range.before)
+        })
+        .transpose()?
+        .unwrap_or_default();
     let annotation_identity = (!annotations.is_empty())
         .then(|| Fingerprint::of(&annotations))
         .transpose()?;
-    let mut annotations = annotations;
     let mut budget = HistoryBudget::default();
     if let Some(seed) = &view.seed {
         budget.add(&seed.records)?;
     }
     let mut records: Vec<RetainedRecord> = Vec::new();
-    if let Some(additions) = annotations.remove(&unsigned(view.after)?) {
-        budget.add(&additions)?;
-        let id = connection
-            .query_row(
-                "SELECT id FROM turns WHERE session=?1 AND ordinal=?2",
-                params![session.as_str(), view.after],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(database_error)?;
-        let turn = TurnId::new(id)?;
-        let position = super::turn_layout::read_facts(connection, session, &turn)?.position;
-        records.extend(additions.into_iter().map(|record| RetainedRecord {
-            turn: turn.clone(),
-            position,
-            record,
-        }));
-    }
     let mut snapshots = Vec::new();
     let mut unprojected_suffix_after = None;
     let mut scanned_turns = 0;
     let mut scanned_bytes = 0;
-    while let Some(row) = rows.next().map_err(database_error)? {
-        let ordinal = unsigned(row.get(0).map_err(database_error)?)?;
-        let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
-        let head = row
-            .get_ref(2)
-            .map_err(database_error)?
-            .as_blob()
-            .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-        scanned_turns += 1;
-        scanned_bytes += stored_bytes(row.get(3).map_err(database_error)?)?;
-        if scanned_turns > MAX_HISTORY_TURNS || scanned_bytes > MAX_HISTORY_SCAN_BYTES {
-            return Err(projection_limit());
-        }
-        let state = decode_turn(connection, head, session, &turn)?;
-        let position = state.position();
-        if unprojected_suffix_after.is_none() {
-            let mut projected = project(&state);
-            if let Some(additions) = annotations.remove(&ordinal) {
-                projected.extend(additions);
-            }
-            match budget.add(&projected) {
-                Ok(()) => records.extend(projected.into_iter().map(|record| RetainedRecord {
-                    turn: turn.clone(),
-                    position,
-                    record,
-                })),
-                Err(error) if allow_prefix && error == projection_limit() => {
-                    let last = records.last().ok_or(error)?;
-                    unprojected_suffix_after = Some(last.turn.clone());
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        // The basis describes the full source even when only a complete-turn
-        // prefix fits the projection. Claim and installation verify it again.
-        snapshots.push((
-            HistoryTail {
-                turn,
-                ordinal,
+    for span in &view.spans {
+        if unprojected_suffix_after.is_none()
+            && let Some(additions) = annotations.remove(&unsigned(span.after)?)
+        {
+            budget.add(&additions)?;
+            let id = connection
+                .query_row(
+                    "SELECT id FROM turns WHERE session=?1 AND ordinal=?2",
+                    params![session.as_str(), span.after],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(database_error)?;
+            let turn = TurnId::new(id)?;
+            let position = super::turn_layout::read_facts(connection, session, &turn)?.position;
+            records.extend(additions.into_iter().map(|record| RetainedRecord {
+                turn: turn.clone(),
                 position,
-            },
-            state.binding().epoch,
-        ));
+                record,
+            }));
+        }
+        let mut rows = query
+            .query(params![
+                session.as_str(),
+                span.after,
+                span.end,
+                range.before,
+                MAX_HISTORY_TURNS + 1,
+            ])
+            .map_err(database_error)?;
+        while let Some(row) = rows.next().map_err(database_error)? {
+            let signed_ordinal = row.get(0).map_err(database_error)?;
+            let ordinal = unsigned(signed_ordinal)?;
+            let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
+            let head = row
+                .get_ref(2)
+                .map_err(database_error)?
+                .as_blob()
+                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
+            scanned_turns += 1;
+            scanned_bytes += stored_bytes(row.get(3).map_err(database_error)?)?;
+            if scanned_turns > MAX_HISTORY_TURNS || scanned_bytes > MAX_HISTORY_SCAN_BYTES {
+                return Err(projection_limit());
+            }
+            if range
+                .records_before
+                .is_some_and(|end| signed_ordinal >= end)
+            {
+                let head: BasisHead = decode(head)?;
+                if &head.binding.session != session || head.binding.turn != turn {
+                    return Err(error(
+                        ErrorKind::InvalidState,
+                        "stored_turn_binding_mismatch",
+                    ));
+                }
+                snapshots.push((
+                    HistoryTail {
+                        turn,
+                        ordinal,
+                        position: head.position,
+                    },
+                    head.binding.epoch,
+                ));
+                continue;
+            }
+            let state = decode_turn(connection, head, session, &turn)?;
+            let position = state.position();
+            if unprojected_suffix_after.is_none() {
+                let mut projected = project(&state);
+                if let Some(additions) = annotations.remove(&ordinal) {
+                    projected.extend(additions);
+                }
+                match budget.add(&projected) {
+                    Ok(()) => records.extend(projected.into_iter().map(|record| RetainedRecord {
+                        turn: turn.clone(),
+                        position,
+                        record,
+                    })),
+                    Err(error) if range.allow_prefix && error == projection_limit() => {
+                        let last = records.last().ok_or(error)?;
+                        unprojected_suffix_after = Some(last.turn.clone());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // The basis describes the full source even when only a complete-turn
+            // prefix fits the projection. Claim and installation verify it again.
+            snapshots.push((
+                HistoryTail {
+                    turn,
+                    ordinal,
+                    position,
+                },
+                state.binding().epoch,
+            ));
+        }
     }
     let history = RetainedHistory {
         basis: HistoryBasis {

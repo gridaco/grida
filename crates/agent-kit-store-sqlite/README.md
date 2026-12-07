@@ -220,12 +220,15 @@ and replacement to that state. An accepted submission is its own retry
 receipt: the same identity and content returns the original acceptance, and
 the same identity with other content is `request_identity_reused`.
 
-`SqliteStore::history` reads the active view's materialized seed and committed
-local records in append order. An exclusive turn cut selects the view that
-owned that turn and reads its history through the preceding turn. Projection
-reads the retained snapshots without modifying them or acquiring a lease. It returns an
-explicit limit error if the result exceeds 4,096 records or 8 MiB encoded, or
-the scan exceeds 4,096 turns or 128 MiB of stored snapshots.
+The active view reads its retained prefix and committed local records in
+append order. A before-turn revision references a closed same-session view
+through its retained boundary, reusing original turn rows and their IDs.
+Existing materialized seeds remain readable. Older native builds refuse to
+read a view that uses the new reference format. A historical read before a turn
+selects the view that originally owned that turn. Projection reads the retained
+snapshots without modifying them or acquiring a lease. It returns an explicit
+limit error if the result exceeds 4,096 records or 8 MiB encoded, or the scan
+exceeds 4,096 turns or 128 MiB of stored snapshots.
 
 `retained_history_with` also exposes seed provenance, view identity and committed
 journal positions. A seeded session can capture the committed view of a running
@@ -244,8 +247,9 @@ An unprompted claim uses the same lease and retained journal as a submitted
 turn. The initial checkpoint and exact model-context basis are committed with
 the claim. An owned successful turn can install one context replacement by
 matching its retained outcome and covered history. Model reads select the
-latest eligible replacement and newer local turns. Transcript reads and
-queued submissions retain their existing records.
+latest eligible replacement from a turn in the selected history, then the
+remaining retained turns. Transcript reads and queued submissions retain their
+existing records.
 
 A bounded context-prefix read can return an older complete-turn prefix when
 the ordinary context projection would exceed its record or byte limit. It

@@ -1075,7 +1075,7 @@ impl Host {
     ) -> Result<(SessionView, Option<u64>, bool)> {
         let (view, retry) = self
             .store
-            .inspect_with_current(session.clone(), |current| {
+            .inspect_transcript_with_current(session.clone(), |current| {
                 current.map_or(Ok(None), grida_agent_master::pending_retry_not_before)
             })
             .await?;

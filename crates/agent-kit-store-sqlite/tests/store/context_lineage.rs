@@ -1,0 +1,214 @@
+use super::*;
+use agent_kit_core::turn::TurnState;
+use agent_kit_store_sqlite::context::{ContextInstall, UnpromptedClaim};
+
+fn project(state: &TurnState) -> Vec<HistoryRecord> {
+    state.history().records().to_vec()
+}
+
+async fn compacted_turn(
+    store: &SqliteStore,
+    id: &str,
+    summary: HistoryRecord,
+    covered_through: Option<TurnId>,
+) -> ContextInstall {
+    let source = store.context_prefix_with(session(), project).await.unwrap();
+    let expected_context = source.history.basis;
+    let turn = TurnId::new(id).unwrap();
+    let request = UnpromptedClaim {
+        session: session(),
+        turn: turn.clone(),
+        request: change(&format!("claim-{id}")),
+        expected_revision: source.history.session_revision,
+        expected_context: expected_context.clone(),
+        checkpoint: payload("captured compaction"),
+    };
+    let ClaimOutcome::Acquired(claim) = store.claim_unprompted(request).await.unwrap() else {
+        panic!("expected compaction owner");
+    };
+    let outcome = TurnOutcome {
+        status: OutcomeStatus::Succeeded,
+        account: None,
+        evidence: vec![],
+    };
+    commit(
+        &claim,
+        "finish",
+        vec![JournalAction::Settle(outcome.clone())],
+    )
+    .await;
+    ContextInstall {
+        session: session(),
+        turn,
+        expected_context,
+        expected_outcome: Fingerprint::of(&outcome).unwrap(),
+        replacement: HistorySeed {
+            records: vec![summary],
+            provenance: payload("summary"),
+        },
+        covered_through,
+    }
+}
+
+#[tokio::test]
+async fn history_revision_selects_surviving_compaction_and_compacts_its_inherited_prefix() {
+    let (directory, store) = store().await;
+    let original = history_message("original", "original user message");
+    let first = finish_history_turn(&store, session(), "first", vec![original.clone()]).await;
+    let retained_summary = history_message("retained-summary", "retained checkpoint");
+    let retained_compaction = compacted_turn(
+        &store,
+        "retained-compaction",
+        retained_summary.clone(),
+        None,
+    )
+    .await;
+    store.install_context(retained_compaction).await.unwrap();
+
+    let annotation = history_message("annotation", "added at the retained checkpoint");
+    let added = annotation.clone();
+    store
+        .annotate_context(session(), first, change("annotation"), move |_| Ok(added))
+        .await
+        .unwrap();
+
+    let inherited = history_message("inherited", "inherited turn to summarize later");
+    let inherited_turn =
+        finish_history_turn(&store, session(), "inherited", vec![inherited.clone()]).await;
+    let suffix = history_message("suffix", "uncovered inherited suffix");
+    finish_history_turn(&store, session(), "suffix", vec![suffix.clone()]).await;
+    let discarded = history_message("discarded", "superseded input");
+    let target = finish_history_turn(&store, session(), "edit-target", vec![discarded]).await;
+    let discarded_summary = history_message("discarded-summary", "superseded checkpoint");
+    let discarded_compaction = compacted_turn(
+        &store,
+        "discarded-compaction",
+        discarded_summary.clone(),
+        None,
+    )
+    .await;
+    store.install_context(discarded_compaction).await.unwrap();
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [discarded_summary]
+    );
+
+    let replacement = submission("replacement", "replacement input");
+    let original_view = current_history(&store, session()).await;
+    store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session(),
+                request: change("revise"),
+                expected_revision: original_view.session_revision,
+                expected_history: original_view.basis,
+                intent: Fingerprint::of(&"before edit target").unwrap(),
+                replacement: replacement.clone(),
+            },
+            target.clone(),
+            project,
+        )
+        .await
+        .unwrap();
+    let revised_context = store
+        .context_history_with(session(), None, project)
+        .await
+        .unwrap();
+    assert_eq!(
+        revised_context.into_records(),
+        [
+            retained_summary.clone(),
+            annotation.clone(),
+            inherited.clone(),
+            suffix.clone()
+        ]
+    );
+    assert_eq!(
+        store.history(session(), None).await.unwrap(),
+        [original.clone(), inherited.clone(), suffix.clone()]
+    );
+
+    let replacement_message = history_message("replacement", "replacement input");
+    let owner = claim(&store, "claim-replacement", vec![replacement.id]).await;
+    commit(
+        &owner,
+        "finish",
+        vec![
+            JournalAction::AppendHistory(vec![replacement_message.clone()]),
+            JournalAction::Settle(TurnOutcome {
+                status: OutcomeStatus::Succeeded,
+                account: None,
+                evidence: vec![],
+            }),
+        ],
+    )
+    .await;
+    drop(owner);
+
+    let summary = history_message("new-summary", "summary of the inherited portion");
+    let compact = compacted_turn(
+        &store,
+        "new-compaction",
+        summary.clone(),
+        Some(inherited_turn.clone()),
+    )
+    .await;
+    assert_error(
+        store
+            .install_context(ContextInstall {
+                covered_through: Some(target),
+                ..compact.clone()
+            })
+            .await,
+        ErrorKind::Conflict,
+        "context_coverage_boundary_changed",
+    );
+    store.install_context(compact).await.unwrap();
+
+    drop(store);
+    let store = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [summary, suffix.clone(), replacement_message.clone()]
+    );
+    assert_eq!(
+        store.history(session(), None).await.unwrap(),
+        [original.clone(), inherited, suffix, replacement_message]
+    );
+
+    // A second edit cuts immediately after the original compaction, discarding
+    // even the new checkpoint. The old producer's annotation still follows it.
+    let revised_view = current_history(&store, session()).await;
+    store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session(),
+                request: change("revise-again"),
+                expected_revision: revised_view.session_revision,
+                expected_history: revised_view.basis,
+                intent: Fingerprint::of(&"before inherited turn").unwrap(),
+                replacement: submission("second-replacement", "another replacement"),
+            },
+            inherited_turn,
+            project,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [retained_summary, annotation]
+    );
+    assert_eq!(store.history(session(), None).await.unwrap(), [original]);
+}

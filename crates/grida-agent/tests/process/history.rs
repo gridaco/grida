@@ -8,6 +8,8 @@ use super::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
+
 async fn client(url: &str, history: bool) -> SharedSocket {
     let mut socket = connect_shared(url, Some(SERVER_TOKEN), None, None)
         .await
@@ -738,6 +740,34 @@ async fn a_fork_captures_committed_live_history_without_starting_or_stopping_wor
             "Correction after partial answer"
         ]
     );
+    let steer_anchor = &source_page["messages"][2]["anchor"];
+    assert_eq!(
+        steer_anchor["turn"],
+        source_page["messages"][0]["anchor"]["turn"]
+    );
+    let denied_target = revision_target(&mut socket, &source, &source_page, 2).await;
+    assert_eq!(
+        denied_target["error"]["data"], "history_revision_target_unavailable",
+        "{denied_target}"
+    );
+    let denied_send = ws_rpc(
+        &mut socket,
+        11,
+        "_co.grida/session/revise",
+        json!({
+            "sessionId":source,"requestId":"edit-steer","replacementInputId":"revised-steer",
+            "expectedSessionRevision":source_page["sessionRevision"],
+            "expectedHistory":source_page["basis"],"anchor":steer_anchor,
+            "prompt":[{"type":"text","text":"Replace the correction."}]
+        }),
+    )
+    .await;
+    assert_eq!(
+        denied_send["error"]["data"], "history_revision_target_unavailable",
+        "{denied_send}"
+    );
+    assert_eq!(page(&mut socket, &source, None).await, source_page);
+    assert!(endpoint.requests.try_recv().is_err());
     let destination_page = page(&mut socket, &destination, None).await;
     assert_eq!(previews(&destination_page), ["Initial request"]);
     let inherited = revision_target(&mut socket, &destination, &destination_page, 0).await;
@@ -812,6 +842,7 @@ async fn an_earlier_revision_retains_original_view_and_captures_fresh_permission
     let mut socket = client(&url, true).await;
     let session = create(&mut socket, &workspace).await;
     let original = "Second input with the complete original wording. ".repeat(16);
+    let mut original_exchange = None;
     for (id, text) in [
         (3, "First input"),
         (4, original.as_str()),
@@ -832,6 +863,19 @@ async fn an_earlier_revision_retains_original_view_and_captures_fresh_permission
             if id == 3 {
                 let with_result = endpoint.request().await;
                 assert!(with_result.to_string().contains("Fixture note content"));
+                let messages = with_result["messages"].as_array().unwrap();
+                let call = messages
+                    .iter()
+                    .find(|message| message["tool_calls"].is_array())
+                    .unwrap();
+                let result = messages
+                    .iter()
+                    .find(|message| message["role"] == "tool")
+                    .unwrap();
+                assert_eq!(call["tool_calls"][0]["function"]["name"], "read_file");
+                assert_eq!(result["role"], "tool");
+                assert_eq!(result["tool_call_id"], call["tool_calls"][0]["id"]);
+                original_exchange = Some([call.clone(), result.clone()]);
             }
             wait_for_snapshot(&mut socket, &session, |snapshot| {
                 snapshot["current"].is_null()
@@ -908,24 +952,18 @@ async fn an_earlier_revision_retains_original_view_and_captures_fresh_permission
     assert!(revised["revision"].as_u64().unwrap() > previous["revision"].as_u64().unwrap());
     drop(catalog);
     release.send(()).unwrap();
-    let conversation = next["messages"].as_array().unwrap();
-    let instructions = conversation[0]["content"].as_str().unwrap();
-    assert!(instructions.contains("tool calls (1)"));
-    assert!(instructions.contains("tool result payloads (1)"));
-    assert!(!next.to_string().contains("Fixture note content"));
-    assert_eq!(
-        conversation
-            .iter()
-            .filter(|message| message["role"] != "system")
-            .map(|message| message["content"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            "First input",
-            "Prior tool result (Succeeded)",
-            "First answer",
-            "Revised second input"
-        ]
-    );
+    let conversation = next["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] != "system")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(conversation.len(), 5, "{conversation:?}");
+    assert_eq!(conversation[0]["content"], "First input");
+    assert_eq!(&conversation[1..3], &original_exchange.unwrap());
+    assert_eq!(conversation[3]["content"], "First answer");
+    assert_eq!(conversation[4]["content"], "Revised second input");
     wait_for_snapshot(&mut socket, &session, |snapshot| {
         snapshot["current"].is_null()
     })
@@ -935,14 +973,15 @@ async fn an_earlier_revision_retains_original_view_and_captures_fresh_permission
     assert_eq!(stale["error"]["data"], "stale_session_revision");
     let inherited = revision_target(&mut socket, &session, &current, 0).await;
     assert_eq!(inherited["result"]["text"], "First input", "{inherited}");
-    assert_eq!(inherited["result"]["anchor"]["kind"], "inherited");
-    assert_eq!(current["seed"]["omissions"]["toolCalls"], 1);
-    assert_eq!(current["seed"]["omissions"]["toolResults"], 1);
+    assert_eq!(inherited["result"]["anchor"], old["messages"][0]["anchor"]);
+    assert_eq!(
+        current["messages"].as_array().unwrap()[..2],
+        old["messages"].as_array().unwrap()[..2]
+    );
     assert_eq!(
         previews(&current),
         [
             "First input",
-            "Prior tool result (Succeeded)",
             "First answer",
             "Revised second input",
             "Replacement answer"
@@ -1018,6 +1057,341 @@ async fn an_earlier_revision_retains_original_view_and_captures_fresh_permission
     .await;
     drop(socket);
     terminate_shared_server(host).await;
+    endpoint.done().await;
+}
+
+async fn read_revision_transcript(
+    host: &mut super::approvals::Stdio,
+    workspace: &Path,
+    session: &str,
+    before: Value,
+    catalog: bool,
+) -> (Value, Vec<Value>) {
+    let (method, request) = if catalog {
+        (
+            "_co.grida/catalog/transcript",
+            json!({"cwd":workspace,"sessionId":session,"requestId":"edit-replay","before":before}),
+        )
+    } else {
+        (
+            "session/load",
+            json!({
+                "cwd":workspace,"sessionId":session,"mcpServers":[],
+                "_meta":{TRANSCRIPT_WINDOW:{"kind":"read","requestId":"edit-replay","before":before}}
+            }),
+        )
+    };
+    super::live_catalog::stdio_replay(host, method, request).await
+}
+
+async fn revision_transcript_pages(
+    host: &mut super::approvals::Stdio,
+    workspace: &Path,
+    session: &str,
+    catalog: bool,
+) -> Vec<(Value, Vec<Value>)> {
+    let mut pages: Vec<(Value, Vec<Value>)> = Vec::new();
+    let mut before = Value::Null;
+    loop {
+        let (response, updates) =
+            read_revision_transcript(host, workspace, session, before.clone(), catalog).await;
+        let page = &response["result"]["_meta"][TRANSCRIPT_WINDOW];
+        assert_eq!(page["requestId"], "edit-replay", "{response}");
+        assert!(page["turns"].is_array(), "{response}");
+        for update in &updates {
+            assert_eq!(update["sessionId"], session);
+            assert_eq!(
+                update["_meta"][TRANSCRIPT_WINDOW]["requestId"],
+                "edit-replay"
+            );
+            assert!(update["_meta"][TRANSCRIPT_WINDOW]["turnId"].is_string());
+        }
+        if let Some((latest, _)) = pages.first() {
+            assert_eq!(page["view"], latest["view"]);
+        }
+        if !page["older"].is_null() {
+            assert!(
+                pages
+                    .iter()
+                    .all(|(page_before, _)| page["older"] != page_before["older"]),
+                "paging must make progress"
+            );
+        }
+        before = page["older"].clone();
+        pages.push((page.clone(), updates));
+        if before.is_null() {
+            break;
+        }
+    }
+    pages
+}
+
+fn model_tool_exchange(request: &Value) -> Vec<&Value> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool" || message["tool_calls"].is_array())
+        .collect()
+}
+
+#[tokio::test]
+async fn repeated_revision_replays_original_tool_turns_across_pages_and_reopen() {
+    use super::approvals::{Fixture, Stdio as PrivateStdio};
+    use super::live_catalog::{registry, stdio_catalog};
+
+    // The retained prefix alone must exceed the native transcript's 32-turn page.
+    const KEPT: usize = 34;
+    const TOTAL: usize = KEPT + 3;
+    const CATALOG_TRANSCRIPT: &str = "co.grida/catalog/transcript";
+    let fixture = Fixture::new(false);
+    let workspace = &fixture.primary;
+    std::fs::write(workspace.join("alpha.txt"), "Retained alpha result.").unwrap();
+    std::fs::write(workspace.join("beta.txt"), "Retained beta result.").unwrap();
+    let mut replies = vec![
+        Reply::Tools(vec![
+            ("read_file", json!({"path":"alpha.txt"})),
+            ("read_file", json!({"path":"beta.txt"})),
+            ("read_file", json!({"path":"missing.txt"})),
+        ]),
+        Reply::Finished("Saved tool answer."),
+    ];
+    replies.extend((1..KEPT).map(|_| Reply::Finished("Saved answer.")));
+    replies.extend((KEPT..TOTAL).map(|_| Reply::Finished("Original suffix answer.")));
+    replies.extend([
+        Reply::Finished("First replacement answer."),
+        Reply::Finished("Second replacement answer."),
+    ]);
+    let mut endpoint = Endpoint::start(replies).await;
+    let endpoint_url = endpoint.url.clone();
+    let launch = || {
+        PrivateStdio::from_child(
+            fixture
+                .process(&endpoint_url, "serve")
+                .arg("--stdio")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut host = launch();
+    let mut init = extension_initialize();
+    init["clientCapabilities"]["_meta"][TRANSCRIPT_WINDOW] = 1.into();
+    init["clientCapabilities"]["_meta"]["co.grida/session/revision-target"] = 1.into();
+    let ready = host.request("initialize", init.clone()).await;
+    assert_eq!(
+        ready["result"]["agentCapabilities"]["_meta"][TRANSCRIPT_WINDOW],
+        1
+    );
+    let created = host
+        .request("session/new", json!({"cwd":workspace,"mcpServers":[]}))
+        .await;
+    let session = created["result"]["sessionId"].as_str().unwrap();
+
+    let mut original_request = None;
+    for turn in 0..TOTAL {
+        let text = if turn < KEPT {
+            format!("Retained input {turn}.")
+        } else {
+            "Repeated prompt at edit boundary.".to_owned()
+        };
+        let completed = host
+            .request(
+                "session/prompt",
+                json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
+            )
+            .await;
+        assert_eq!(completed["result"]["stopReason"], "end_turn", "{completed}");
+        endpoint.request().await;
+        if turn == 0 {
+            let original = endpoint.request().await;
+            assert_eq!(model_tool_exchange(&original).len(), 4, "{original}");
+            let serialized = original.to_string();
+            assert!(serialized.contains("Retained alpha result."));
+            assert!(serialized.contains("Retained beta result."));
+            original_request = Some(original);
+        }
+    }
+    let original_request = original_request.unwrap();
+    let original_tools = model_tool_exchange(&original_request);
+    let old_pages = revision_transcript_pages(&mut host, workspace, session, false).await;
+    assert!(old_pages.len() > 1);
+    let old_turns: Vec<_> = old_pages
+        .iter()
+        .rev()
+        .flat_map(|(page, _)| page["turns"].as_array().unwrap())
+        .collect();
+    assert_eq!(old_turns.len(), TOTAL);
+    let old_updates: Vec<_> = old_pages
+        .iter()
+        .rev()
+        .flat_map(|(_, updates)| updates)
+        .collect();
+    let original_prefix: Vec<_> = old_updates
+        .into_iter()
+        .take_while(|update| {
+            update["_meta"][TRANSCRIPT_WINDOW]["turnId"] != old_turns[KEPT]["turnId"]
+        })
+        .collect();
+    assert_eq!(
+        original_prefix
+            .iter()
+            .filter(|update| update["update"]["sessionUpdate"] == "tool_call")
+            .count(),
+        3
+    );
+
+    let mut sent = Vec::new();
+    for (index, discard_before, text) in [
+        (1, KEPT + 1, "First replacement prompt."),
+        (2, KEPT, "Second replacement prompt."),
+    ] {
+        let history = host
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        let history = &history["result"];
+        let anchor = history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| {
+                item["role"] == "user"
+                    && item["anchor"]["turn"] == old_turns[discard_before]["turnId"]
+            })
+            .unwrap_or_else(|| panic!("lost original edit target in revision {index}"))["anchor"]
+            .clone();
+        let request = json!({
+            "sessionId":session,"requestId":format!("repeat-edit-{index}"),
+            "replacementInputId":format!("repeat-input-{index}"),
+            "expectedSessionRevision":history["sessionRevision"],"expectedHistory":history["basis"],
+            "anchor":anchor,"prompt":[{"type":"text","text":text}]
+        });
+        let receipt = host
+            .request("_co.grida/session/revise", request.clone())
+            .await;
+        assert_eq!(receipt["result"]["sessionId"], session, "{receipt}");
+        let model_request = endpoint.request().await;
+        assert_eq!(model_tool_exchange(&model_request), original_tools);
+        assert_eq!(
+            model_request["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["content"],
+            text
+        );
+        assert!(
+            !model_request
+                .to_string()
+                .contains("First replacement answer.")
+        );
+        if index == 2 {
+            let request_text = model_request.to_string();
+            assert!(!request_text.contains("Repeated prompt at edit boundary."));
+            assert!(!request_text.contains("Original suffix answer."));
+        }
+        timeout(WAIT, async {
+            loop {
+                let snapshot = host
+                    .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+                    .await;
+                assert!(snapshot["result"].is_object(), "{snapshot}");
+                if snapshot["result"]["current"].is_null() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sent.push((request, receipt["result"].clone()));
+    }
+    let (stale, updates) = read_revision_transcript(
+        &mut host,
+        workspace,
+        session,
+        old_pages[0].0["older"].clone(),
+        false,
+    )
+    .await;
+    assert_eq!(
+        stale["error"]["data"], "history_replay_window_changed",
+        "{stale}"
+    );
+    assert!(updates.is_empty());
+    host.close().await;
+
+    let manifest = fixture.profile.with_file_name("revision-catalog.json");
+    registry(&manifest, &[(workspace, &fixture.state)]);
+    let mut catalog = stdio_catalog(&manifest);
+    let ready = catalog
+        .request(
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{"_meta":{CATALOG_TRANSCRIPT:1}}}),
+        )
+        .await;
+    assert_eq!(
+        ready["result"]["agentCapabilities"]["_meta"][CATALOG_TRANSCRIPT],
+        1
+    );
+    let catalog_pages = revision_transcript_pages(&mut catalog, workspace, session, true).await;
+    catalog.close().await;
+
+    let mut reopened = launch();
+    reopened.request("initialize", init).await;
+    let attached = reopened
+        .request(
+            "session/load",
+            json!({"cwd":workspace,"sessionId":session,"mcpServers":[],
+                "_meta":{TRANSCRIPT_WINDOW:{"kind":"attach"}}}),
+        )
+        .await;
+    assert!(attached["result"].is_object(), "{attached}");
+    let reopened_pages = revision_transcript_pages(&mut reopened, workspace, session, false).await;
+    assert!(reopened_pages.len() > 1);
+    assert_eq!(catalog_pages.len(), reopened_pages.len());
+    for ((catalog_page, catalog_updates), (native_page, native_updates)) in
+        catalog_pages.into_iter().zip(&reopened_pages)
+    {
+        let mut native_page = native_page.clone();
+        native_page["archived"] = false.into();
+        assert_eq!(catalog_page, native_page);
+        assert_eq!(catalog_updates, *native_updates);
+    }
+    let reopened_turns: Vec<_> = reopened_pages
+        .iter()
+        .rev()
+        .flat_map(|(page, _)| page["turns"].as_array().unwrap())
+        .collect();
+    assert_eq!(reopened_turns.len(), KEPT + 1);
+    assert_eq!(&reopened_turns[..KEPT], &old_turns[..KEPT]);
+    let reopened_updates: Vec<_> = reopened_pages
+        .iter()
+        .rev()
+        .flat_map(|(_, updates)| updates)
+        .collect();
+    assert_eq!(&reopened_updates[..original_prefix.len()], &original_prefix);
+    let replacement_text: Vec<_> = reopened_updates[original_prefix.len()..]
+        .iter()
+        .filter_map(|update| update["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(
+        replacement_text,
+        ["Second replacement prompt.", "Second replacement answer."]
+    );
+    let current_view = reopened_pages[0].0["view"].clone();
+    for (request, original_receipt) in sent {
+        let retry = reopened.request("_co.grida/session/revise", request).await;
+        assert_eq!(retry["result"], original_receipt, "{retry}");
+    }
+    let current = reopened
+        .request("_co.grida/session/history", json!({"sessionId":session}))
+        .await;
+    assert_eq!(current["result"]["basis"]["view"], current_view);
+    assert!(endpoint.requests.try_recv().is_err());
+    reopened.close().await;
     endpoint.done().await;
 }
 
@@ -1119,10 +1493,26 @@ async fn a_pending_question_survives_fork_and_requires_stop_before_revision() {
     let queued = session_snapshot(&mut socket, &source).await;
     assert_eq!(queued["admissionPaused"], true);
     assert_eq!(queued["queuedInputs"], 1);
+    assert!(queued["latest"].is_null(), "{queued}");
+    assert!(endpoint.requests.try_recv().is_err());
+
+    drop(socket);
+    terminate_shared_server(host).await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = question_socket(&url, true).await;
+    assert!(
+        load_transcript(&mut socket, &source, workspace.path())
+            .await
+            .is_empty()
+    );
+    let reopened = session_snapshot(&mut socket, &source).await;
+    assert_eq!(reopened["admissionPaused"], true);
+    assert_eq!(reopened["queuedInputs"], 1);
+    assert!(reopened["latest"].is_null(), "{reopened}");
     assert!(endpoint.requests.try_recv().is_err());
 
     let resumed = ws_rpc(&mut socket, 9, "_co.grida/session/resume-queue", json!({
-        "sessionId":source,"requestId":"resume-after-revision","expectedSessionRevision":queued["sessionRevision"],
+        "sessionId":source,"requestId":"resume-after-revision","expectedSessionRevision":reopened["sessionRevision"],
     })).await;
     assert!(resumed.get("result").is_some(), "{resumed}");
     let request = endpoint.request().await;

@@ -1,6 +1,6 @@
 //! Add verified context to the current conversation without admitting new work.
 
-use super::history::View;
+use super::history::HistorySpan;
 use super::*;
 use agent_kit_core::history::{History, HistoryPosition};
 
@@ -168,13 +168,11 @@ fn has_submission(db: &Connection, session: &SessionId, turn: &TurnId) -> Result
 pub(super) fn idle_records(
     db: &Connection,
     session: &SessionId,
-    view: &View,
+    spans: &[HistorySpan],
+    after: i64,
     before: Option<i64>,
 ) -> Result<BTreeMap<u64, Vec<HistoryRecord>>> {
     let mut records = BTreeMap::<_, Vec<_>>::new();
-    let Some(after) = view.annotation_after else {
-        return Ok(records);
-    };
     let mut query = db
         .prepare(
             "SELECT after_turn,record FROM context_annotations
@@ -182,33 +180,35 @@ pub(super) fn idle_records(
         AND (?5 IS NULL OR after_turn<?5) ORDER BY after_turn,ordinal LIMIT ?6",
         )
         .map_err(database_error)?;
-    let mut rows = query
-        .query(params![
-            session.as_str(),
-            sql_number(view.id.0)?,
-            after,
-            view.end,
-            before,
-            MAX_HISTORY_RECORDS as i64 + 1
-        ])
-        .map_err(database_error)?;
     let mut bytes = 0;
     let mut count = 0;
-    while let Some(row) = rows.next().map_err(database_error)? {
-        let data = row
-            .get_ref(1)
-            .map_err(database_error)?
-            .as_blob()
-            .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-        count += 1;
-        bytes += data.len();
-        if bytes > MAX_HISTORY_BYTES || count > MAX_HISTORY_RECORDS {
-            return Err(error(ErrorKind::LimitExceeded, "history_projection_limit"));
+    for span in spans {
+        let mut rows = query
+            .query(params![
+                session.as_str(),
+                sql_number(span.id.0)?,
+                after.max(span.after.saturating_sub(1)),
+                span.end,
+                before,
+                MAX_HISTORY_RECORDS as i64 + 1
+            ])
+            .map_err(database_error)?;
+        while let Some(row) = rows.next().map_err(database_error)? {
+            let data = row
+                .get_ref(1)
+                .map_err(database_error)?
+                .as_blob()
+                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
+            count += 1;
+            bytes += data.len();
+            if bytes > MAX_HISTORY_BYTES || count > MAX_HISTORY_RECORDS {
+                return Err(error(ErrorKind::LimitExceeded, "history_projection_limit"));
+            }
+            records
+                .entry(unsigned(row.get(0).map_err(database_error)?)?)
+                .or_default()
+                .push(decode(data)?);
         }
-        records
-            .entry(unsigned(row.get(0).map_err(database_error)?)?)
-            .or_default()
-            .push(decode(data)?);
     }
     Ok(records)
 }

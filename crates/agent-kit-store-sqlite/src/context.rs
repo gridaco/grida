@@ -211,20 +211,19 @@ impl SqliteStore {
                 return Err(error(ErrorKind::Conflict, "context_outcome_changed"));
             }
             let (context, before) = context_view(&transaction, id, Some(request.turn))?;
-            let previous_through = context.after;
+            let through = match &request.covered_through {
+                Some(turn) => transaction.query_row(
+                    "SELECT ordinal FROM turns WHERE session=?1 AND id=?2",
+                    params![id.as_str(), turn.as_str()],
+                    |row| row.get(0),
+                ).optional().map_err(database_error)?
+                    .filter(|ordinal| context_contains_turn(&context, before, *ordinal)),
+                None => Some(ordinal),
+            };
             let history = read_view(&transaction, id, session.revision, context, before, &|_| Vec::new())?;
             require_basis(&history.basis, &request.expected_context)?;
             let seed = seed_bytes(&request.replacement)?;
-            let through: i64 = match request.covered_through {
-                Some(turn) => transaction.query_row(
-                    "SELECT ordinal FROM turns WHERE session=?1 AND id=?2 AND ordinal>?3 AND ordinal<?4",
-                    params![id.as_str(), turn.as_str(), previous_through, ordinal],
-                    |row| row.get(0),
-                ).optional().map_err(database_error)?.ok_or_else(|| {
-                    error(ErrorKind::Conflict, "context_coverage_boundary_changed")
-                })?,
-                None => ordinal,
-            };
+            let through = through.ok_or_else(|| error(ErrorKind::Conflict, "context_coverage_boundary_changed"))?;
             transaction.execute(
                 "INSERT INTO context_replacements(session,view,turn_ordinal,through_ordinal,seed,identity)
                  VALUES(?1,?2,?3,?4,?5,?6)",
@@ -254,32 +253,60 @@ fn context_view(
 ) -> Result<(View, Option<i64>)> {
     let selection = before_turn.map_or(HistorySelection::Current, HistorySelection::BeforeTurn);
     let (mut view, before) = select_view(connection, session, selection)?;
-    view.annotation_after = Some(view.after);
-    let replacement = connection
-        .query_row(
-            "SELECT turn_ordinal,through_ordinal,seed,identity FROM context_replacements
-         WHERE session=?1 AND view=?2 AND (?3 IS NULL OR turn_ordinal<?3)
-         ORDER BY turn_ordinal DESC LIMIT 1",
-            params![session.as_str(), sql_number(view.id.0)?, before],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                ))
-            },
+    view.annotation_after = Some(view.spans.first().map_or(view.after, |span| span.after));
+    let mut query = connection
+        .prepare_cached(
+            "SELECT c.turn_ordinal,c.through_ordinal,c.seed,c.identity,
+                    EXISTS(SELECT 1 FROM turns WHERE session=?1 AND ordinal=c.turn_ordinal)
+                    AND EXISTS(SELECT 1 FROM turns WHERE session=?1 AND ordinal=c.through_ordinal)
+             FROM context_replacements AS c
+             WHERE c.session=?1 AND c.view=?2 AND c.turn_ordinal>?3 AND c.turn_ordinal<=?4
+             ORDER BY c.turn_ordinal DESC LIMIT 1",
         )
-        .optional()
         .map_err(database_error)?;
-    if let Some((ordinal, through, seed, identity)) = replacement {
-        if seed.len() > MAX_HISTORY_BYTES || through <= view.after || through > ordinal {
+    // A checkpoint remains eligible only if its producing turn survived the edit.
+    // Its coverage can end in an older span than the producing turn.
+    for span in view.spans.iter().rev() {
+        let end = span.end.unwrap_or(i64::MAX);
+        let end = before.map_or(end, |before| end.min(before - 1));
+        if end <= span.after {
+            continue;
+        }
+        let replacement = query
+            .query_row(
+                params![session.as_str(), sql_number(span.id.0)?, span.after, end],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, bool>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(database_error)?;
+        let Some((ordinal, through, seed, identity, anchors_exist)) = replacement else {
+            continue;
+        };
+        if seed.len() > MAX_HISTORY_BYTES
+            || !anchors_exist
+            || through > ordinal
+            || !context_contains_turn(&view, before, through)
+        {
             return Err(error(
                 ErrorKind::InvalidState,
                 "stored_context_replacement_invalid",
             ));
         }
-        view.after = through;
+        // A span ending exactly here still owns annotations following the
+        // producing turn when the replacement covered its entire prefix.
+        view.spans
+            .retain(|span| span.end.is_none_or(|end| end >= through));
+        for span in &mut view.spans {
+            span.after = span.after.max(through);
+        }
         // A full replacement covers the history before the maintenance turn.
         // Contributions anchored after the maintenance turn are still newer.
         view.annotation_after = Some(if through == ordinal {
@@ -289,6 +316,12 @@ fn context_view(
         });
         view.seed = Some(decode(&seed)?);
         view.seed_identity = Some(stored_identity(identity)?);
+        break;
     }
     Ok((view, before))
+}
+
+fn context_contains_turn(view: &View, before: Option<i64>, ordinal: i64) -> bool {
+    before.is_none_or(|before| ordinal < before)
+        && view.spans.iter().any(|span| span.contains(ordinal))
 }
