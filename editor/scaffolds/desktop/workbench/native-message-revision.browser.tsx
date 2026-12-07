@@ -211,6 +211,7 @@ async function setup({
       };
     }),
     queue: async () => queue(),
+    goal: async () => ({ observationId: null, goal: null }),
     editQueue: vi.fn<NonNullable<DesktopNativeChat["editQueue"]>>(
       async (_attachment, change) => {
         events.push("resume queue");
