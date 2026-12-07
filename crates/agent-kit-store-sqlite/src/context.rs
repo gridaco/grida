@@ -1,14 +1,14 @@
-//! Retained model context replacements backed by owned turn outcomes.
+//! Retained model context replacements backed by owned turn records.
 
 use super::history::{
-    HistoryBasis, HistorySeed, HistorySelection, RetainedHistory, View, read_view,
-    read_view_projection, require_basis, seed_bytes, select_view, stored_identity,
+    HistoryBasis, HistorySeed, HistorySelection, RetainedHistory, View, latest_history_turn_in,
+    read_view, read_view_projection, require_basis, seed_bytes, select_view, stored_identity,
 };
 use super::{
     Acquired, ClaimRecord, MAX_HISTORY_BYTES, PreparedClaim, SqliteStore, bump_revision, commit,
-    database_error, decode, error, execute, finish_claim, load_session, load_turn, lookup_request,
-    register_owner, require_new_turn, require_revision, save_request, save_session, sql_number,
-    turn_layout, turn_view,
+    database_error, decode, error, execute, finish_claim, has_live_session_owner, load_session,
+    load_turn, lookup_request, register_owner, require_new_turn, require_revision, save_request,
+    save_session, sql_number, turn_layout, turn_view,
 };
 use agent_kit_core::history::HistoryRecord;
 use agent_kit_core::messages::OutcomeStatus;
@@ -42,6 +42,34 @@ pub struct ContextInstall {
     /// in context. With no boundary, the replacement covers the full source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_through: Option<TurnId>,
+}
+
+/// Publish the accepted prefix from a settled ordinary turn's final checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnContextInstall {
+    pub session: SessionId,
+    pub turn: TurnId,
+    pub expected_context: HistoryBasis,
+    /// Fingerprint of the settled producer's final checkpoint. Its contents are opaque to the store.
+    pub expected_checkpoint: Fingerprint,
+    pub replacement: HistorySeed,
+    /// Must precede the producer. The producing turn's own records remain in context.
+    pub covered_through: TurnId,
+}
+
+enum ContextProof {
+    Maintenance(Fingerprint),
+    SettledTurn(Fingerprint),
+}
+
+struct ContextPublication {
+    session: SessionId,
+    turn: TurnId,
+    expected_context: HistoryBasis,
+    replacement: HistorySeed,
+    covered_through: Option<TurnId>,
+    identity: Fingerprint,
+    proof: ContextProof,
 }
 
 /// A bounded oldest projection with the exact basis of its full source.
@@ -175,6 +203,36 @@ impl SqliteStore {
     /// source view or newer claimed turn leaves the prior replacement intact.
     /// Queued submissions are independent of this model-context boundary.
     pub async fn install_context(&self, request: ContextInstall) -> Result<()> {
+        let identity = Fingerprint::of(&request)?;
+        self.publish_context(ContextPublication {
+            session: request.session,
+            turn: request.turn,
+            expected_context: request.expected_context,
+            replacement: request.replacement,
+            covered_through: request.covered_through,
+            identity,
+            proof: ContextProof::Maintenance(request.expected_outcome),
+        })
+        .await
+    }
+
+    /// Hand off a committed active-turn prefix before another turn can claim it.
+    /// An exact retry is observational, including after the history has moved on.
+    pub async fn install_settled_turn_context(&self, request: TurnContextInstall) -> Result<()> {
+        let identity = Fingerprint::of(&("settled-turn-context", &request))?;
+        self.publish_context(ContextPublication {
+            session: request.session,
+            turn: request.turn,
+            expected_context: request.expected_context,
+            replacement: request.replacement,
+            covered_through: Some(request.covered_through),
+            identity,
+            proof: ContextProof::SettledTurn(request.expected_checkpoint),
+        })
+        .await
+    }
+
+    async fn publish_context(&self, request: ContextPublication) -> Result<()> {
         execute(Arc::clone(&self.inner), move |inner, connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -187,29 +245,56 @@ impl SqliteStore {
             let ordinal = ordinal
                 .ok_or_else(|| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
             let view = sql_number(source_view.id.0)?;
-            let identity = Fingerprint::of(&request)?;
             let existing: Option<Vec<u8>> = transaction.query_row(
                 "SELECT identity FROM context_replacements WHERE session=?1 AND view=?2 AND turn_ordinal=?3",
                 params![id.as_str(), view, ordinal], |row| row.get(0),
             ).optional().map_err(database_error)?;
             if let Some(existing) = existing {
-                return if existing.as_slice() == identity.bytes() { Ok(()) } else {
+                return if existing.as_slice() == request.identity.bytes() { Ok(()) } else {
                     Err(error(ErrorKind::Conflict, "context_replacement_identity_reused"))
                 };
             }
             let (current_view, _) = select_view(&transaction, id, HistorySelection::Current)?;
-            let latest: Option<i64> = transaction.query_row(
-                "SELECT MAX(ordinal) FROM turns WHERE session=?1",
-                [id.as_str()], |row| row.get(0),
-            ).map_err(database_error)?;
-            if current_view.id != source_view.id || latest != Some(ordinal) || session.active_turn.is_some() {
+            if current_view.id != source_view.id || session.active_turn.is_some() {
                 return Err(error(ErrorKind::Conflict, "context_install_basis_changed"));
             }
-            let state = load_turn(inner, &transaction, id, &request.turn)?;
-            let outcome = state.outcome().ok_or_else(|| error(ErrorKind::Conflict, "context_outcome_missing"))?;
-            if outcome.status != OutcomeStatus::Succeeded || Fingerprint::of(outcome)? != request.expected_outcome {
-                return Err(error(ErrorKind::Conflict, "context_outcome_changed"));
-            }
+            let settled_turn = match request.proof {
+                ContextProof::Maintenance(expected) => {
+                    let latest: Option<i64> = transaction.query_row(
+                        "SELECT MAX(ordinal) FROM turns WHERE session=?1",
+                        [id.as_str()], |row| row.get(0),
+                    ).map_err(database_error)?;
+                    if latest != Some(ordinal) {
+                        return Err(error(ErrorKind::Conflict, "context_install_basis_changed"));
+                    }
+                    let state = load_turn(inner, &transaction, id, &request.turn)?;
+                    let outcome = state.outcome().ok_or_else(|| error(ErrorKind::Conflict, "context_outcome_missing"))?;
+                    if outcome.status != OutcomeStatus::Succeeded || Fingerprint::of(outcome)? != expected {
+                        return Err(error(ErrorKind::Conflict, "context_outcome_changed"));
+                    }
+                    false
+                }
+                ContextProof::SettledTurn(expected) => {
+                    if latest_history_turn_in(&transaction, id)?.as_ref() != Some(&request.turn)
+                        || has_live_session_owner(inner, id)?
+                    {
+                        return Err(error(ErrorKind::Conflict, "context_install_basis_changed"));
+                    }
+                    let has_input: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM submissions WHERE session=?1 AND turn=?2 AND state='completed')",
+                        params![id.as_str(), request.turn.as_str()], |row| row.get(0),
+                    ).map_err(database_error)?;
+                    let state = load_turn(inner, &transaction, id, &request.turn)?;
+                    if !has_input || state.outcome().is_none() {
+                        return Err(error(ErrorKind::Conflict, "context_outcome_missing"));
+                    }
+                    let checkpoint = state.checkpoint().map(Fingerprint::of).transpose()?;
+                    if checkpoint != Some(expected) {
+                        return Err(error(ErrorKind::Conflict, "context_checkpoint_changed"));
+                    }
+                    true
+                }
+            };
             let (context, before) = context_view(&transaction, id, Some(request.turn))?;
             let through = match &request.covered_through {
                 Some(turn) => transaction.query_row(
@@ -223,11 +308,12 @@ impl SqliteStore {
             let history = read_view(&transaction, id, session.revision, context, before, &|_| Vec::new())?;
             require_basis(&history.basis, &request.expected_context)?;
             let seed = seed_bytes(&request.replacement)?;
-            let through = through.ok_or_else(|| error(ErrorKind::Conflict, "context_coverage_boundary_changed"))?;
+            let through = through.filter(|through| !settled_turn || *through < ordinal)
+                .ok_or_else(|| error(ErrorKind::Conflict, "context_coverage_boundary_changed"))?;
             transaction.execute(
                 "INSERT INTO context_replacements(session,view,turn_ordinal,through_ordinal,seed,identity)
                  VALUES(?1,?2,?3,?4,?5,?6)",
-                params![id.as_str(), view, ordinal, through, seed, identity.bytes().as_slice()],
+                params![id.as_str(), view, ordinal, through, seed, request.identity.bytes().as_slice()],
             ).map_err(database_error)?;
             commit(inner, transaction)?;
             Ok(())

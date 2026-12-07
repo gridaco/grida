@@ -49,7 +49,7 @@ use grida_agent_master::{
     approval_review, lifecycle_hooks, pending_retry_not_before, read_account, subagents,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -150,6 +150,7 @@ struct ScriptProvider {
     calls: AtomicUsize,
     requests: Mutex<Vec<InferenceRequest>>,
     measurements: AtomicUsize,
+    measurement: Mutex<Option<InputMeasurement>>,
     authority: Mutex<AuthorityBinding>,
     capabilities: Mutex<ModelCapabilities>,
     prepare_failure: Mutex<Option<Error>>,
@@ -158,10 +159,10 @@ struct ScriptProvider {
 impl Provider for ScriptProvider {
     fn measure_input(&self, _: &PreparedRequest) -> Result<InputMeasurement> {
         self.measurements.fetch_add(1, Ordering::SeqCst);
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            "input_measurement_unavailable",
-        ))
+        self.measurement
+            .lock()
+            .unwrap()
+            .ok_or_else(|| Error::new(ErrorKind::Unsupported, "input_measurement_unavailable"))
     }
 
     fn capabilities(&self, _: &ModelId) -> Result<ModelCapabilities> {
@@ -764,6 +765,7 @@ impl Fixture {
             calls: AtomicUsize::new(0),
             requests: Mutex::new(vec![]),
             measurements: AtomicUsize::new(0),
+            measurement: Mutex::new(None),
             authority: Mutex::new(authority()),
             capabilities: Mutex::new(ModelCapabilities {
                 revision: BindingId::new("script-v1").unwrap(),
@@ -4015,6 +4017,55 @@ async fn foreground_inference_does_not_require_a_provider_token_count() {
         .unwrap();
     assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.provider.measurements.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn exact_input_budget_reserves_output_once_and_retains_rejected_input() {
+    for (tokens, expected_calls) in [(8_976, 1), (8_977, 0)] {
+        let fixture = Fixture::new(Script::Answer);
+        *fixture.provider.measurement.lock().unwrap() = Some(InputMeasurement {
+            tokens,
+            kind: MeasurementKind::Exact,
+        });
+        let limits = grida_agent_master::compaction::ContextLimits {
+            window: NonZeroU64::new(10_000),
+            auto_compact: NonZeroU64::new(8_000),
+        };
+        let store = fixture.store();
+        let claim = fixture.claim(&store).await;
+        let opened = fixture.runtime().open(claim.lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(4, "Be concise")
+            .with_auto_compaction(limits.auto_compact)
+            .with_context_window(limits, None)
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected settlement")
+        };
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+        assert_eq!(
+            fixture.provider.calls.load(Ordering::SeqCst),
+            expected_calls
+        );
+        let account = store
+            .inspect_turn_with(session_id(), turn_id(), |state| {
+                assert!(
+                    state
+                        .history()
+                        .records()
+                        .contains(&HistoryRecord::Message(input().remove(0)))
+                );
+                read_account(state.outcome().unwrap().account.as_ref().unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            account.inference_failure.map(|failure| failure.kind),
+            (expected_calls == 0).then_some(FailureKind::ContextLimit),
+        );
+    }
 }
 
 #[tokio::test]

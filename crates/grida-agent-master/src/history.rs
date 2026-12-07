@@ -9,6 +9,14 @@ use agent_kit_core::messages::{
 use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnState};
 use std::collections::{BTreeMap, BTreeSet};
 
+const ROUTE_PORTABLE_SOURCE: &str = "retained_model_context";
+
+/// Whether route conversion has already replaced this message's provider representation.
+pub fn is_route_portable(message: &Message) -> bool {
+    message.provenance.kind == ProvenanceKind::Transformed
+        && message.provenance.source == ROUTE_PORTABLE_SOURCE
+}
+
 /// Render prior assistant and tool messages for a different model. Preserve
 /// visible facts while omitting private reasoning and provider continuation state.
 pub fn portable_message(mut message: Message) -> Option<Message> {
@@ -55,7 +63,7 @@ pub fn portable_message(mut message: Message) -> Option<Message> {
     }
     message.role = Role::Assistant;
     message.provenance = Provenance {
-        source: "retained_model_context".into(),
+        source: ROUTE_PORTABLE_SOURCE.into(),
         kind: ProvenanceKind::Transformed,
         fingerprint: None,
     };
@@ -80,6 +88,13 @@ pub const RESUMED_GUIDANCE: &str = "The user paused the previous response and th
 /// [`RESUMED_GUIDANCE`]; a stopped turn ends with [`INTERRUPTED_GUIDANCE`].
 /// The transcript keeps showing the interrupted text.
 pub fn model_context(state: &TurnState) -> Vec<HistoryRecord> {
+    model_context_with(state, crate::compaction::inline_context(state).as_ref())
+}
+
+pub(super) fn model_context_with(
+    state: &TurnState,
+    compacted: Option<&crate::compaction::InlineContext>,
+) -> Vec<HistoryRecord> {
     let records = project(state);
     let interrupted = interrupted_responses(state);
     let mut output = Vec::with_capacity(records.len() + 1);
@@ -119,12 +134,12 @@ pub fn model_context(state: &TurnState) -> Vec<HistoryRecord> {
             output.push(note);
         }
     }
-    if let Some(compacted) = crate::compaction::inline_context(state)
+    if let Some(compacted) = compacted
         && let Some(last) = output
             .iter()
             .rposition(|record| compacted.covered.contains(&message(record).id))
     {
-        output[last] = HistoryRecord::Message(compacted.summary);
+        output[last] = HistoryRecord::Message(compacted.summary.clone());
         output.retain(|record| !compacted.covered.contains(&message(record).id));
     }
     output

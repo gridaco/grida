@@ -1,6 +1,6 @@
 use super::*;
 use agent_kit_core::turn::TurnState;
-use agent_kit_store_sqlite::context::{ContextInstall, UnpromptedClaim};
+use agent_kit_store_sqlite::context::{ContextInstall, TurnContextInstall, UnpromptedClaim};
 
 fn project(state: &TurnState) -> Vec<HistoryRecord> {
     state.history().records().to_vec()
@@ -211,4 +211,174 @@ async fn history_revision_selects_surviving_compaction_and_compacts_its_inherite
         [retained_summary, annotation]
     );
     assert_eq!(store.history(session(), None).await.unwrap(), [original]);
+}
+
+#[tokio::test]
+async fn ordinary_turn_hands_off_only_its_verified_earlier_prefix() {
+    let (directory, store) = store().await;
+    let older = history_message("older", "old authored input");
+    let older_turn = finish_history_turn(&store, session(), "older", vec![older.clone()]).await;
+    let suffix = history_message("suffix", "recent committed input");
+    finish_history_turn(&store, session(), "suffix", vec![suffix.clone()]).await;
+    let expected_context = store
+        .context_history_with(session(), None, project)
+        .await
+        .unwrap()
+        .basis;
+    let producer = submission("producer", "continue");
+    store.submit(session(), producer.clone()).await.unwrap();
+    let owner = claim(&store, "claim-producer", vec![producer.id]).await;
+    let producer = owner.lease.binding().turn.clone();
+    assert_eq!(
+        store
+            .context_history_with(session(), Some(producer.clone()), project)
+            .await
+            .unwrap()
+            .basis,
+        expected_context
+    );
+    let summary = history_message("installed", "retained context summary");
+    let checkpoint = payload("active turn accepted the replacement");
+    let install = TurnContextInstall {
+        session: session(),
+        turn: producer.clone(),
+        expected_context,
+        expected_checkpoint: Fingerprint::of(&checkpoint).unwrap(),
+        replacement: HistorySeed {
+            records: vec![summary.clone()],
+            provenance: payload("summary"),
+        },
+        covered_through: older_turn,
+    };
+    assert_error(
+        store.install_settled_turn_context(install.clone()).await,
+        ErrorKind::Conflict,
+        "context_install_basis_changed",
+    );
+    let tail = history_message("tail", "newer input recorded in the producing turn");
+    commit(
+        &owner,
+        "finish-producer",
+        vec![
+            JournalAction::SetCheckpoint(checkpoint),
+            JournalAction::AppendHistory(vec![tail.clone()]),
+            JournalAction::Settle(TurnOutcome {
+                status: OutcomeStatus::Failed,
+                account: None,
+                evidence: vec![],
+            }),
+        ],
+    )
+    .await;
+    assert_error(
+        store.install_settled_turn_context(install.clone()).await,
+        ErrorKind::Conflict,
+        "context_install_basis_changed",
+    );
+    drop(owner);
+
+    assert_error(
+        store
+            .install_settled_turn_context(TurnContextInstall {
+                expected_checkpoint: Fingerprint::of(&payload("stale checkpoint")).unwrap(),
+                ..install.clone()
+            })
+            .await,
+        ErrorKind::Conflict,
+        "context_checkpoint_changed",
+    );
+    assert_error(
+        store
+            .install_settled_turn_context(TurnContextInstall {
+                covered_through: producer.clone(),
+                ..install.clone()
+            })
+            .await,
+        ErrorKind::Conflict,
+        "context_coverage_boundary_changed",
+    );
+
+    // A restart after settlement has the exact checkpoint and no pending window index row.
+    drop(store);
+    let store = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    let waiting = submission("waiting", "accepted before the handoff");
+    store.submit(session(), waiting.clone()).await.unwrap();
+    let before = store.inspect(session()).await.unwrap();
+    store
+        .install_settled_turn_context(install.clone())
+        .await
+        .unwrap();
+    store
+        .install_settled_turn_context(install.clone())
+        .await
+        .unwrap();
+    assert_eq!(store.inspect(session()).await.unwrap(), before);
+    assert_error(
+        store
+            .install_settled_turn_context(TurnContextInstall {
+                replacement: HistorySeed {
+                    records: vec![history_message("different", "changed summary")],
+                    ..install.replacement.clone()
+                },
+                ..install.clone()
+            })
+            .await,
+        ErrorKind::Conflict,
+        "context_replacement_identity_reused",
+    );
+    assert_eq!(
+        store
+            .context_history_with(session(), Some(producer.clone()), project)
+            .await
+            .unwrap()
+            .into_records(),
+        [older.clone(), suffix.clone()]
+    );
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [summary, suffix.clone(), tail.clone()]
+    );
+    assert_eq!(
+        store.history(session(), None).await.unwrap(),
+        [older.clone(), suffix.clone(), tail]
+    );
+
+    store
+        .control(ControlRequest {
+            id: change("withdraw-waiting"),
+            session: session(),
+            expected_revision: before.revision,
+            action: SessionControl::WithdrawQueued { input: waiting.id },
+        })
+        .await
+        .unwrap();
+    let branch = current_history(&store, session()).await;
+    store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session(),
+                request: change("revise-producer"),
+                expected_revision: branch.session_revision,
+                expected_history: branch.basis,
+                intent: Fingerprint::of(&"discard producing turn").unwrap(),
+                replacement: submission("edited", "replacement input"),
+            },
+            producer,
+            project,
+        )
+        .await
+        .unwrap();
+    store.install_settled_turn_context(install).await.unwrap();
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [older, suffix]
+    );
 }

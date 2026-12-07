@@ -1269,10 +1269,7 @@ impl Host {
             false,
             InputAuthority::RequireCaptured,
         )?;
-        let history = history::PriorContext {
-            messages: Vec::new(),
-            disclosure: None,
-        };
+        let history = history::PriorContext::default();
         let ClaimOutcome::Acquired(claim) = self.store.claim_from_operation(request).await? else {
             return Ok(None);
         };

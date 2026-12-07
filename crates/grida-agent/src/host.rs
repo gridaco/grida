@@ -737,7 +737,11 @@ enum Launch {
     Queued(Option<Acceptance>, Option<SessionRevision>),
     Sponsored(Box<sponsorship::SponsoredClaim>),
     Delegated(Box<agent_kit_store_sqlite::OperationClaim>),
-    Compact(ChangeId, Option<u64>),
+    Compact {
+        request: ChangeId,
+        revision: Option<u64>,
+        focus: Option<grida_agent_master::compaction::SummaryFocus>,
+    },
     RecoverCompaction(RecoveryRequest),
     Resume(ClaimRequest),
     ResumeSponsored(sponsorship::SponsoredWake),
@@ -1730,6 +1734,7 @@ impl Host {
                 host.wake_ready().await;
             }
             let mut completion_tx = Some(completion_tx);
+            let conversation = matches!(&admitted.work, TurnWork::Conversation { .. });
             let automatic_compaction = matches!(&admitted.work, TurnWork::Compaction(_))
                 && compaction::is_automatic_turn(&worker_turn);
             let mut result = match admitted.work {
@@ -1784,6 +1789,18 @@ impl Host {
                 }
             };
             let settled = matches!(&result, Ok(RunResult::Settled(_)));
+            if conversation
+                && settled
+                && let Err(error) = host
+                    .publish_conversation_context(&worker_session, &worker_turn)
+                    .await
+            {
+                // A subsequent admission will finish the same durable handoff.
+                eprintln!(
+                    "[agent] settled context publication deferred ({})",
+                    error.code
+                );
+            }
             if settled || result.is_err() {
                 if let Err(error) = host
                     .finish_worker_resources(&worker_session, &mut completion_tx)
@@ -1876,6 +1893,15 @@ impl Host {
         if self.work.lock().await.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
+        if matches!(
+            &launch,
+            Launch::Prompt { .. }
+                | Launch::Identified { .. }
+                | Launch::Queued(..)
+                | Launch::Compact { .. }
+        ) {
+            self.restore_compaction_context(session).await?;
+        }
         let launch = match launch {
             Launch::Sponsored(request) => return self.admit_sponsored(*request).await,
             Launch::Delegated(request) => return self.admit_delegated(*request).await,
@@ -1924,9 +1950,13 @@ impl Host {
             return Ok(admitted);
         }
         let maintenance_claim = match &launch {
-            Launch::Compact(request, revision) => {
+            Launch::Compact {
+                request,
+                revision,
+                focus,
+            } => {
                 return self
-                    .admit_compaction(session, turn, request.clone(), *revision)
+                    .admit_compaction(session, turn, request.clone(), *revision, focus.as_ref())
                     .await;
             }
             Launch::Resume(request) => Some(WorkerClaim::Select(request.clone())),
@@ -2013,7 +2043,6 @@ impl Host {
             }
             Launch::Queued(direct, _) => {
                 require_idle(&view)?;
-                self.install_pending_automatic_compaction(&view).await?;
                 if let Some(accepted) = &direct
                     && view.queued.first().map(|head| &head.input.id) != Some(&accepted.input)
                 {
@@ -2104,7 +2133,7 @@ impl Host {
                     .await?;
                 (WorkerClaim::Recover(request), None, None, history)
             }
-            Launch::Compact(..) | Launch::RecoverCompaction(_) => {
+            Launch::Compact { .. } | Launch::RecoverCompaction(_) => {
                 return Err(problem(ErrorKind::InvalidState, "compaction_plan_missing"));
             }
             Launch::Sponsored(_) | Launch::Delegated(_) | Launch::Identified { .. } => {
@@ -2734,7 +2763,9 @@ impl Host {
                     && prepared.goal.is_none()
                     && prepared.effort.is_none()
                     && !self.inference_only
-            }));
+            }))
+            .with_context_window(prepared.context_limits, history.window)
+            .with_compaction_progress(history.progress);
         if let Some(catalog) = discovery {
             master = master.with_discovery(catalog);
         }

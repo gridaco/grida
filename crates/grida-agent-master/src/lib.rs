@@ -113,6 +113,25 @@ pub struct MasterConfig {
     pub request_options: agent_kit_core::inference::RequestOptions,
 }
 
+impl MasterConfig {
+    pub fn instruction_message(&self) -> Result<Option<Message>> {
+        if self.instructions.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Message {
+            id: MessageId::new("grida-system")?,
+            role: Role::System,
+            phase: None,
+            content: vec![Content::Text(self.instructions.clone())],
+            provenance: Provenance {
+                source: "product-instructions".into(),
+                kind: ProvenanceKind::Supplied,
+                fingerprint: Some(Fingerprint::of(&self.instructions)?),
+            },
+        }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub text: String,
@@ -196,6 +215,9 @@ pub struct Master {
     authority: MasterAuthority,
     history: Vec<Message>,
     auto_compact_token_limit: Option<NonZeroU64>,
+    context_window: Option<NonZeroU64>,
+    history_window: Option<compaction::HistoryWindow>,
+    compaction_progress: Option<compaction::CompactionProgress>,
     retained_file_check: Option<Box<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>>,
     effort: Option<effort::Policy>,
     delegation: Option<delegation::Policy>,
@@ -267,11 +289,25 @@ struct Continuation {
     discovered: BTreeSet<ToolId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compacted: Option<compaction::InlineContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    historical_compaction: Option<compaction::HistoricalReplacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compaction_progress: Option<compaction::CompactionProgress>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     compaction_activity: Vec<compaction::InlineCompaction>,
 }
 
 impl Continuation {
+    fn to_envelope(&self) -> Result<Envelope> {
+        let version = if self.historical_compaction.is_some() || self.compaction_progress.is_some()
+        {
+            3
+        } else {
+            2
+        };
+        encode_version(CONTINUATION_SCHEMA, version, self)
+    }
+
     fn pending_retry(&self) -> Option<&retry::AdmissionRetry> {
         self.retry.as_ref().filter(|retry| retry.step == self.step)
     }
@@ -335,6 +371,9 @@ impl Master {
             authority,
             history: Vec::new(),
             auto_compact_token_limit: None,
+            context_window: None,
+            history_window: None,
+            compaction_progress: None,
             retained_file_check: None,
             effort: None,
             delegation: None,
@@ -395,6 +434,26 @@ impl Master {
     /// Check captured context pressure before a continuation after tool use.
     pub fn with_auto_compaction(mut self, limit: Option<NonZeroU64>) -> Self {
         self.auto_compact_token_limit = limit;
+        self
+    }
+
+    /// Attach the captured boundaries of the history already supplied to the master.
+    pub fn with_context_window(
+        mut self,
+        limits: compaction::ContextLimits,
+        source: Option<compaction::HistoryWindow>,
+    ) -> Self {
+        self.context_window = limits.window;
+        self.history_window = source;
+        self
+    }
+
+    /// Carry the last compatible automatic attempt into newly accepted work.
+    pub fn with_compaction_progress(
+        mut self,
+        progress: Option<compaction::CompactionProgress>,
+    ) -> Self {
+        self.compaction_progress = progress;
         self
     }
 
@@ -705,7 +764,12 @@ impl Master {
             let prepared = delay.and(checked).and_then(|_| {
                 let request = match &continuation.request {
                     Some(request) => request.clone(),
-                    None => self.prepare(&input_view, &continuation.discovered)?,
+                    None => self.prepare(
+                        &input_view,
+                        &continuation.discovered,
+                        continuation.historical_compaction.as_ref(),
+                        continuation.compacted.as_ref(),
+                    )?,
                 };
                 if let Some(retry) = retry {
                     retry.verify_request(&request)?;
@@ -737,22 +801,37 @@ impl Master {
                     continuation.outcome = Some(outcome);
                     turn.checkpoint(
                         OperationKey::new(format!("{step_key}/input-rejected"))?,
-                        encode(CONTINUATION_SCHEMA, &continuation)?,
+                        continuation.to_envelope()?,
                     )
                     .await?;
                     continue;
                 }
             };
-            if continuation.request.is_none()
-                && retry.is_none()
-                && continuation.step > 0
-                && self
-                    .compact_after_tools(&mut turn, &mut continuation, &input_view, &request)
+            if continuation.request.is_none() && retry.is_none() {
+                match self
+                    .check_context(&mut turn, &mut continuation, &input_view, &request)
                     .await?
-            {
-                // Prepare against the newly installed model context. The
-                // durable history and operation receipts still describe the original tool work.
-                continue;
+                {
+                    compaction::ContextDecision::Continue => {}
+                    compaction::ContextDecision::Refresh => continue,
+                    compaction::ContextDecision::Limit => {
+                        let failure = InferenceFailure {
+                            kind: FailureKind::ContextLimit,
+                            code: "context_limit".into(),
+                            retry_after_ms: None,
+                            dispatch: None,
+                        };
+                        continuation.outcome = Some(self.account(
+                            &turn,
+                            OutcomeStatus::Failed,
+                            continuation.step,
+                            "The conversation exceeds the selected model's context limit. Start a new chat or send a shorter message.",
+                            None,
+                            Some(&failure),
+                        )?);
+                        continue;
+                    }
+                }
             }
             if continuation.request.is_none() {
                 continuation.request_history = Some(input_view.state.history().position());
@@ -763,7 +842,7 @@ impl Master {
                 continuation.request = Some(request.clone());
                 turn.checkpoint(
                     OperationKey::new(format!("{step_key}/request"))?,
-                    encode(CONTINUATION_SCHEMA, &continuation)?,
+                    continuation.to_envelope()?,
                 )
                 .await?;
             }
@@ -841,7 +920,7 @@ impl Master {
                         continuation.outcome = Some(outcome);
                         turn.checkpoint(
                             OperationKey::new(format!("{step_key}/execution-rejected"))?,
-                            encode(CONTINUATION_SCHEMA, &continuation)?,
+                            continuation.to_envelope()?,
                         )
                         .await?;
                         continue;
@@ -1047,7 +1126,7 @@ impl Master {
             turn.publish_continuation(
                 OperationKey::new(format!("{step_key}/result"))?,
                 history,
-                encode(CONTINUATION_SCHEMA, &continuation)?,
+                continuation.to_envelope()?,
             )
             .await?;
         }
@@ -1194,6 +1273,8 @@ impl Master {
                 effort: self.effort.clone(),
                 discovered: BTreeSet::new(),
                 compacted: None,
+                historical_compaction: None,
+                compaction_progress: self.compaction_progress.clone(),
                 compaction_activity: Vec::new(),
             }),
             Some(envelope) => {
@@ -1282,7 +1363,7 @@ impl Master {
             .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "request_generation_overflow"))?;
         turn.checkpoint(
             OperationKey::new(format!("{key}/retired"))?,
-            encode(CONTINUATION_SCHEMA, continuation)?,
+            continuation.to_envelope()?,
         )
         .await?;
         Ok(RequestRefresh::Retired)
@@ -1296,21 +1377,15 @@ impl Master {
         Ok(offers)
     }
 
-    fn prepare(&self, view: &TurnView, discovered: &BTreeSet<ToolId>) -> Result<PreparedRequest> {
+    fn prepare(
+        &self,
+        view: &TurnView,
+        discovered: &BTreeSet<ToolId>,
+        historical: Option<&compaction::HistoricalReplacement>,
+        inline: Option<&compaction::InlineContext>,
+    ) -> Result<PreparedRequest> {
         let mut messages = Vec::new();
-        if !self.config.instructions.is_empty() {
-            messages.push(Message {
-                id: MessageId::new("grida-system")?,
-                role: Role::System,
-                phase: None,
-                content: vec![Content::Text(self.config.instructions.clone())],
-                provenance: Provenance {
-                    source: "product-instructions".into(),
-                    kind: ProvenanceKind::Supplied,
-                    fingerprint: Some(Fingerprint::of(&self.config.instructions)?),
-                },
-            });
-        }
+        messages.extend(self.config.instruction_message()?);
         if let Some(policy) = &self.delegation {
             let evidence = policy.evidence(&view.state, &self.authority.tools)?;
             if let Some(text) = evidence.pending_hint()? {
@@ -1363,12 +1438,26 @@ impl Master {
                 });
             }
         }
-        messages.extend(self.history.iter().cloned());
+        if let Some(replacement) = historical {
+            let offset = self
+                .history_window
+                .as_ref()
+                .filter(|source| source.source == replacement.source)
+                .and_then(|source| source.end(&replacement.covered_through))
+                .filter(|offset| *offset <= self.history.len())
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::Conflict, "compaction_history_window_changed")
+                })?;
+            messages.push(replacement.message().clone());
+            messages.extend(self.history[offset..].iter().cloned());
+        } else {
+            messages.extend(self.history.iter().cloned());
+        }
         // Model context replaces a response the person interrupted with a
         // note; see history::model_context.
         let current_messages = messages.len();
         messages.extend(
-            history::model_context(&view.state)
+            history::model_context_with(&view.state, inline)
                 .into_iter()
                 .map(|HistoryRecord::Message(message)| message),
         );
@@ -1494,7 +1583,7 @@ impl Master {
             turn.publish_continuation(
                 OperationKey::new(format!("{key}/result"))?,
                 records.unwrap_or_default(),
-                encode(CONTINUATION_SCHEMA, continuation)?,
+                continuation.to_envelope()?,
             )
             .await?;
         }
@@ -1590,7 +1679,7 @@ impl Master {
                             "delegation/continue/{}",
                             Fingerprint::of(&outcome)?.to_hex()
                         ))?,
-                        encode(CONTINUATION_SCHEMA, continuation)?,
+                        continuation.to_envelope()?,
                     )
                     .await?;
                     return Ok(None);
@@ -1676,7 +1765,7 @@ impl Master {
                                 "hook/continue/{}",
                                 Fingerprint::of(&outcome)?.to_hex()
                             ))?,
-                            encode(CONTINUATION_SCHEMA, continuation)?,
+                            continuation.to_envelope()?,
                         )
                         .await?;
                         return Ok(None);
@@ -1883,7 +1972,7 @@ impl Master {
             .try_suspend(SuspensionDraft {
                 expected_control: basis.state.controls().revision,
                 expected_history: basis.state.history().position(),
-                checkpoint: Some(encode(CONTINUATION_SCHEMA, continuation)?),
+                checkpoint: Some(continuation.to_envelope()?),
             })
             .await?
         {
@@ -1929,17 +2018,17 @@ fn update_account(outcome: &mut TurnOutcome, change: impl FnOnce(&mut Account)) 
 }
 
 fn current_schema_version(schema: &str) -> u32 {
-    if schema == CONTINUATION_SCHEMA { 2 } else { 1 }
+    if schema == CONTINUATION_SCHEMA { 3 } else { 1 }
 }
 
 fn encode<T: Serialize>(schema: &str, value: &T) -> Result<Envelope> {
+    encode_version(schema, current_schema_version(schema), value)
+}
+
+fn encode_version<T: Serialize>(schema: &str, version: u32, value: &T) -> Result<Envelope> {
     let bytes = serde_json::to_vec(value)
         .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid_master_state"))?;
-    Envelope::new(
-        SchemaId::new(schema)?,
-        current_schema_version(schema),
-        bytes,
-    )
+    Envelope::new(SchemaId::new(schema)?, version, bytes)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(schema: &str, envelope: &Envelope) -> Result<T> {

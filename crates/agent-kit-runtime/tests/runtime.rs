@@ -1010,6 +1010,7 @@ struct FaultJournal {
 #[derive(Clone, Copy)]
 enum RacePoint {
     Boundary,
+    Checkpoint,
     Start,
     DelayStartUntil(Instant),
     Reject,
@@ -1031,6 +1032,7 @@ impl TurnJournal for FaultJournal {
                     RacePoint::Boundary => {
                         matches!(action, JournalAction::Settle(_) | JournalAction::Suspend)
                     }
+                    RacePoint::Checkpoint => matches!(action, JournalAction::SetCheckpoint(_)),
                     RacePoint::Start | RacePoint::DelayStartUntil(_) => {
                         matches!(action, JournalAction::StartAttempt { .. })
                     }
@@ -1176,6 +1178,86 @@ async fn start_attempt_does_not_rebase_across_a_coalesced_pause_and_resume() {
         .unwrap();
     assert_eq!(fresh.status, InferenceStatus::Completed);
     assert_eq!(provider.starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn checkpoint_stays_bound_to_its_history_and_controls_after_a_race() {
+    let tool = CounterTool::new(None);
+    let runtime = runtime(
+        ScriptedProvider::complete(),
+        &tool,
+        Arc::new(Allow),
+        Authority::allowed(),
+    );
+    let (lease, _) = fault_lease(0, false, Some(RacePoint::Checkpoint));
+    let mut turn = runtime.open(lease).await.unwrap().turn;
+    let candidate = OperationKey::new("candidate").unwrap();
+    let checkpoint = envelope("replacement context");
+    let before = turn.view();
+    let stale_control = turn
+        .checkpoint_at(
+            candidate.clone(),
+            before.state.controls().revision,
+            before.state.history().position(),
+            checkpoint.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale_control.code, "stale_checkpoint_basis");
+    let resumed = turn.view();
+    assert!(resumed.state.controls().admits_work());
+    assert!(resumed.state.checkpoint().is_none());
+
+    turn.append_history(
+        OperationKey::new("new-input").unwrap(),
+        vec![HistoryRecord::Message(Message {
+            id: MessageId::new("new-input").unwrap(),
+            role: Role::User,
+            phase: None,
+            content: vec![Content::Text("Keep this newly accepted input.".into())],
+            provenance: Provenance {
+                source: "fixture".into(),
+                kind: ProvenanceKind::Supplied,
+                fingerprint: None,
+            },
+        })],
+    )
+    .await
+    .unwrap();
+    let stale_history = turn
+        .checkpoint_at(
+            candidate.clone(),
+            resumed.state.controls().revision,
+            resumed.state.history().position(),
+            checkpoint.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale_history.code, "stale_checkpoint_basis");
+    let current = turn.view();
+    assert!(current.state.checkpoint().is_none());
+
+    let accepted = turn
+        .checkpoint_at(
+            candidate.clone(),
+            current.state.controls().revision,
+            current.state.history().position(),
+            checkpoint.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        turn.checkpoint_at(
+            candidate,
+            current.state.controls().revision,
+            current.state.history().position(),
+            checkpoint.clone(),
+        )
+        .await
+        .unwrap(),
+        accepted
+    );
+    assert_eq!(turn.view().state.checkpoint(), Some(&checkpoint));
 }
 
 #[tokio::test]

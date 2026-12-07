@@ -746,6 +746,7 @@ mod tests {
                     session,
                     request: ChangeId::new("compact-after-answer").unwrap(),
                     recover: false,
+                    instructions: None,
                 })
                 .await
             }

@@ -205,7 +205,13 @@ clients can open side chats too.
 In an idle chat with nothing queued, send **`/compact`** on its own to
 summarize earlier material for future model requests. Grida can also compact
 automatically before a message or between tool exchanges during a turn.
-Current user messages stay in context.
+Automatic compaction keeps the latest completed turn and current user input
+in context. It can summarize older completed tool exchanges while keeping
+recent results available. When you run **`/compact`** yourself, Grida can
+also summarize the latest completed turn if it contains no protected
+evidence. Images and recorded answers needed for the conversation can limit
+how much Grida summarizes. Earlier messages, images, and tool activity
+remain available in the transcript.
 
 The chat shows **Compacting context** while it runs. When the summary is
 installed, **Context compacted** appears at that point in the transcript.
@@ -213,3 +219,9 @@ After a turn finishes, expand its **Worked** section to see the markers
 from that turn. Compaction between turns has its own marker in the
 transcript. Open a marker to read the summary when available. Use the
 composer's main button to pause the work.
+
+During a turn, Grida keeps the previous context if the replacement fails to
+reduce the foreground request. A request that still fits within the model's
+window can continue above the automatic threshold without compacting the same
+material again. If the request cannot fit, the turn reports a context limit.
+Reopening uses the latest valid summary and the material it left in context.

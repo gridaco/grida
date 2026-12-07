@@ -812,25 +812,46 @@ coexist with running work and that settlement clears it. Desktop verifies
 the corresponding [notification routing](../../../desktop/src/main/agent-notifications.test.ts)
 and [main and side chat interactions](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx).
 The [built-process compaction cases](../tests/process/compaction.rs) verify
-that automatic compaction has its own settlement and that reopening keeps
-installed summaries in the transcript without replaying settlements. A held
-manual summary also proves that start returns on durable admission, follow-up
-input can queue before completion, and exact retries through another
+that compaction before a queued input has its own settlement and that reopening
+keeps installed summaries in the transcript without replaying settlements.
+A held manual summary verifies that start returns on durable admission,
+follow-up input can queue before completion, and exact retries through another
 attachment and after restart return the same turn. The
 [notification routing test](../../../desktop/src/main/agent-notifications.test.ts)
 exercises an unfocused workspace. Automatic compaction stays silent on
 success and failure, while the following reply and manual compaction notify.
+Compare compaction requests with the same route, historical prefix,
+protected suffix and budget to verify that manual and automatic selection use
+the same source and produce the same omission accounting. An idle manual
+request can cover the latest eligible completed turn, including in a chat
+with one turn. Exercise portable history after a model switch, an older
+workspace or library preview whose description remains available, and required
+media or an interactive answer that stays outside the covered prefix.
+
+For a focused manual request, check that negotiated `compact` and `compact/start`
+send a separate instruction to the compactor with the same fixed rules,
+source, and coverage as the default request. The focus itself stays out of
+foreground requests and transcript records. Exercise old clients omitting
+the field, whitespace normalization, and the byte limit. Reconnect, retry,
+and recover with the original normalized value. Changed or omitted focus on
+the same request ID must fail before another provider call or context write.
+
 The [context limits cases](../tests/process/compaction/limits.rs) exercise the
 exact threshold for both built-in and explicit defaults, the context window
 ceiling, a model downshift, and queued work accepted before a settings
 reload. A one-shot run with an existing session checks that its foreground
 request follows the maintenance attempt and uses the installed summary or
-the retained original after failure. When an earlier tool result puts the
-current turn over its threshold,
-a summary can replace that result in model context while the reopened
-transcript retains the original. The compactor receives the active request
-and the tool call paired with its result. The active request also remains in foreground context. If the
-summary fails, the next request still receives the original result. A
+the retained original after failure. When a tool result puts the current turn
+over its threshold, a summary can replace an older committed prefix or a
+completed exchange. The current request and protected call/result pairs stay
+in foreground context. The reopened transcript retains the original media
+and tool activity. Compare complete foreground requests and reported usage to
+verify that the same ineffective source triggers no further summaries.
+Exercise both safe continuation and a terminal context limit. A failed
+before-turn summary must not repeat when the foreground turn starts under the
+same pressure. After a provider context rejection without assistant output,
+the next input must still respect the recorded attempt. Verify that a second
+compaction can follow real relief and subsequent growth. A
 same-turn summary produces no additional lifecycle settlement. The
 compaction item regression covers multiple starts and completions in the
 same foreground turn, clearing an unsuccessful attempt, and preserving
@@ -840,6 +861,12 @@ as live publication. Resuming after an interrupted summary keeps one
 failed item and issues no new summary request. The headless transcript
 projection verifies that replay merges items by identity and preserves
 their interleaving with other work.
+The [SQLite lineage case](../../agent-kit-store-sqlite/tests/store/context_lineage.rs)
+verifies that only the settled turn's accepted checkpoint can publish its
+historical prefix, and that a retry after a rewind cannot reintroduce a
+replacement removed from the current view. The next foreground request must
+use the retained replacement across a restart while preserving the queued
+input, original transcript and uncovered suffix.
 The [queue recovery case](../tests/process/lifecycle.rs) also reopens a
 previously accepted input from the retired hard-cap format and verifies that
 it generates after Resume Queue without an input-count request.
@@ -1223,16 +1250,16 @@ from the terminal and Desktop clients.
 The complete input budget, error classification, and recovery path need explicit
 contracts even when the happy path is one model request.
 
-| Pressure case                                            | Required result                                                                                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Messages fit but tool schemas/framing exceed the budget  | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                |
-| Rate limiting includes retry-delay advice                | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                    |
-| A connection fails before the provider receives input    | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence. |
-| Authentication, quota, or refusal prevents a request     | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                          |
-| A stream fails after one of its tools ran                | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.    |
-| A model emits malformed arguments or an unavailable tool | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                    |
-| Compaction finishes after input or lineage changes       | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.               |
-| Compaction fails or still leaves input too large         | Retain previous context and stop after bounded recovery with a clear explanation.                                                    |
+| Pressure case                                            | Required result                                                                                                                                                                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Messages fit but tool schemas/framing exceed the budget  | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                                                                           |
+| Rate limiting includes retry-delay advice                | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                                                                               |
+| A connection fails before the provider receives input    | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence.                                                            |
+| Authentication, quota, or refusal prevents a request     | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                                                                                     |
+| A stream fails after one of its tools ran                | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.                                                               |
+| A model emits malformed arguments or an unavailable tool | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                                                                               |
+| Compaction finishes after input or lineage changes       | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.                                                                          |
+| Compaction fails or frees too little space               | Preserve the last usable context. Continue if the request fits, and avoid retrying the same ineffective coverage. If it cannot fit, settle with a context-limit outcome after bounded recovery. |
 
 Counting the provider representation of the complete request, and classifying
 a retryable failure separately from the wait that reports progress and handles

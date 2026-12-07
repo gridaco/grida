@@ -913,7 +913,8 @@ fact after reconnecting.
 | `revision-target`                        | `sessionId`, visible `messageId`, and `expectedSessionRevision`. Read the original editable text, its effort and reasoning level, exact current basis and anchor, and subsequent visible message count.         |
 | `fork`                                   | `sessionId`, `requestId`, `expectedHistory`, and `anchor`. Return the independent `sessionId` for a committed prefix through that message.                                                                      |
 | `revise`                                 | Fork parameters plus `expectedSessionRevision`, `replacementInputId`, ACP `prompt`, and optional `effort` and `reasoning`. Return the installed view and accepted input.                                        |
-| `compact`                                | `sessionId`, `requestId`, and optional `recover`. Run or inspect one retained context compaction. Return its status and available usage/failure evidence.                                                       |
+| `compact`                                | `sessionId`, `requestId`, optional `recover`, and optional `instructions`. Run or inspect one retained context compaction. Return its status and available usage/failure evidence.                              |
+| `compact/start`                          | `sessionId`, `requestId`, and optional `instructions`. Return the durable admission while the compaction worker continues. Requires its own version 1 capability.                                               |
 | `skills`                                 | `sessionId`. Read names, descriptions, sources, and versioned ACP resource-link URIs for available skills.                                                                                                      |
 | `processes`                              | `sessionId`. Read the chat's command processes: running ones first, then ended ones the model has not read yet. Requires `co.grida/session/processes` on private stdio.                                         |
 | `stop-processes`                         | `sessionId`, optional `processIds` (1 to 64 distinct positive numbers; omitted stops all). Stop them, wait a bounded time for each to end, and return the `stopped` numbers that have ended.                    |
@@ -1042,8 +1043,10 @@ setup. An exact bare `/compact` or `/fork` in `session/prompt` runs the same
 host control and returns its result under the negotiated key in `_meta`.
 Identified control requests support exact retries across reconnects.
 
+### Compact model context
+
 An attached client can negotiate `co.grida/session/compact/start` version 1
-and call `_co.grida/session/compact/start` with `{sessionId, requestId}`.
+and call `_co.grida/session/compact/start` with `sessionId` and `requestId`.
 The reply reports admission while the compaction worker continues:
 
 - `{requestId, status: "admitted", turnId}` identifies the durable manual
@@ -1060,6 +1063,22 @@ Read the current session snapshot after admission and use the existing
 compaction items and lifecycle events to observe progress and settlement.
 Clients that need the outcome as a reply can use
 `_co.grida/session/compact` with its original capability.
+
+Both Grida extensions accept an optional `instructions` string on an
+authorized attachment over either supported transport. It gives the summary
+a focus, such as preserving decisions and open questions for the next task.
+The fixed summary rules, eligible history, and evidence protections still
+apply. The host trims surrounding whitespace and treats an empty result as
+omission. A trimmed value over 4,096 UTF-8 bytes returns
+`compaction_focus_too_long`. The focus is sent only to the compactor. Later
+model requests and transcript records can contain the resulting summary.
+Omit `instructions` when calling older hosts. The bare `/compact` command
+through ACP `session/prompt` uses the default summary rules.
+
+Send the same normalized `instructions` with the original `requestId` when
+retrying, observing, or recovering a focused attempt, including when switching
+between `compact/start` and `compact`. Changing or omitting a retained focus
+returns `compaction_identity_reused`.
 
 Compaction starts from an idle session with open admission and an empty queue.
 It owns a real turn that can be paused or stopped. New queued input remains
