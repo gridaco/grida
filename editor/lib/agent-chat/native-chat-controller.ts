@@ -477,6 +477,7 @@ type RevisionAttempt = {
   receipt?: NativeChatRevisionReceipt;
   finishing?: Promise<void>;
   queueHeldAfterReceipt?: boolean;
+  refused?: true;
 };
 
 type Scope = {
@@ -8178,7 +8179,7 @@ export class NativeChatController {
     const draft = this.view.revisionDraft;
     if (!scope || !sessionId || !draft) return;
     const attempt = scope.pendingRevision ?? scope.restoringRevision;
-    if (attempt && keepAttempt) {
+    if (attempt && keepAttempt && !attempt.refused) {
       // Main's exact request and receipt belong to this attachment.
       this.revisionDrafts.set(sessionId, {
         draft: { ...draft, unverified: true },
@@ -8254,6 +8255,7 @@ export class NativeChatController {
     const operatingRegime = this.view.operatingRegime;
     let reviewed = draft;
     let stop: "requested" | "accepted" | "settled" | undefined;
+    let dispatched: RevisionAttempt | undefined;
     this.update({ revisionSubmitting: true, error: null });
     try {
       if (draft.pausedTurnId) {
@@ -8328,6 +8330,7 @@ export class NativeChatController {
         },
         resumeAfterStop: reviewed.resumeAfterStop === true,
       });
+      dispatched = attempt;
       const receipt =
         attempt.receipt ??
         (await (attempt.delivery ??= this.bridge
@@ -8340,15 +8343,41 @@ export class NativeChatController {
       attempt.receipt = receipt;
       await (attempt.finishing ??= this.finishRevision(attempt, receipt));
     } catch (error) {
-      if (!this.owns(scope)) return;
+      const current = this.scope;
+      let recipient: Scope | undefined;
+      if (dispatched) {
+        if (
+          current?.pendingRevision === dispatched ||
+          current?.restoringRevision === dispatched
+        )
+          recipient = current;
+      } else if (this.owns(scope)) {
+        recipient = scope;
+      }
+      const retained = this.revisionDrafts.get(attachment.sessionId);
+      if (!recipient && (!dispatched || retained?.attempt !== dispatched))
+        return;
       const reason = error instanceof Error ? error.message : "";
       const unverified =
-        !!scope.pendingRevision &&
+        !!dispatched &&
         (reason.includes("native_chat_revision_unverified") ||
           reason.includes("native_chat_revision_in_progress") ||
           (draft.unverified &&
             reason.includes("native_chat_effort_unavailable")));
-      if (!unverified) scope.pendingRevision = undefined;
+      if (!recipient) {
+        if (!unverified) {
+          this.revisionDrafts.set(attachment.sessionId, {
+            draft: { ...reviewed, unverified: false, reviewExpired: true },
+          });
+          this.detachRevisionAttachment(attachment);
+        }
+        return;
+      }
+      if (!unverified) {
+        recipient.pendingRevision = undefined;
+        if (dispatched && recipient.restoringRevision === dispatched)
+          dispatched.refused = true;
+      }
       const chatChanged =
         revisionChanged(error) || reason.includes("history_basis_changed");
       const reviewExpired =
@@ -8372,7 +8401,7 @@ export class NativeChatController {
         },
         error: message,
       });
-      if (unverified || stop) void this.refresh(scope);
+      if (unverified || stop) void this.refresh(recipient);
     } finally {
       if (this.owns(scope)) this.update({ revisionSubmitting: false });
     }
@@ -8399,10 +8428,14 @@ export class NativeChatController {
       this.revisionDrafts.get(attachment.sessionId)?.attempt === attempt
     ) {
       this.revisionDrafts.delete(attachment.sessionId);
-      this.attachments = this.attachments.then(() =>
-        this.bridge.detach(attachment.attachmentId).catch(() => {})
-      );
+      this.detachRevisionAttachment(attachment);
     }
+  }
+
+  private detachRevisionAttachment(attachment: NativeChatAttachment): void {
+    this.attachments = this.attachments.then(() =>
+      this.bridge.detach(attachment.attachmentId).catch(() => {})
+    );
   }
 
   private async releaseRevisionQueue(
@@ -10575,9 +10608,11 @@ export class NativeChatController {
           attachment.attachmentId === revision.attachment.attachmentId &&
           attachment.sessionId === revision.attachment.sessionId
         ) {
-          scope.pendingRevision = revision;
-          if (revision.queueHeldAfterReceipt !== undefined)
-            void this.presentRevisionReceipt(scope, revision);
+          if (!revision.refused) {
+            scope.pendingRevision = revision;
+            if (revision.queueHeldAfterReceipt !== undefined)
+              void this.presentRevisionReceipt(scope, revision);
+          }
         } else {
           void this.bridge
             .detach(revision.attachment.attachmentId)

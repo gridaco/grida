@@ -4853,6 +4853,71 @@ it.each(["opening", "open"])(
   }
 );
 
+it.each([
+  { phase: "away", unverified: false },
+  { phase: "opening", unverified: false },
+  { phase: "open", unverified: false },
+  { phase: "open", unverified: true },
+])(
+  "reconciles a revision rejection when its chat is $phase (unverified: $unverified)",
+  async ({ phase, unverified }) => {
+    const f = pausedRevisionFixture();
+    const sending = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const reopening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    f.revise.mockImplementationOnce(async () => {
+      sending.resolve();
+      await deliver.promise;
+      throw new Error(
+        unverified
+          ? "native_chat_revision_unverified"
+          : "stale_session_revision"
+      );
+    });
+    try {
+      await f.openEdit();
+      const edited = f.controller.submitRevision(true);
+      await sending.promise;
+      await f.controller.select("other-chat");
+      if (phase === "opening") {
+        f.load.mockImplementationOnce(async (id) => {
+          reopening.resolve();
+          await finishOpening.promise;
+          return { sessionId: id, attachmentId: id };
+        });
+      }
+      const returning =
+        phase === "away" ? undefined : f.controller.select(f.session);
+      if (phase === "opening") await reopening.promise;
+      if (phase === "open") await returning;
+      deliver.resolve();
+      await edited;
+      finishOpening.resolve();
+      await (returning ?? f.controller.select(f.session));
+
+      expect(f.controller.read().revisionDraft).toMatchObject({
+        text: "Edited",
+        unverified,
+        ...(!unverified && { reviewExpired: true }),
+      });
+      expect(f.controller.canResumeQueue).toBe(!unverified);
+      expect(f.editQueue).not.toHaveBeenCalled();
+      f.controller.cancelRevision();
+      const remaining = f.controller.read().revisionDraft;
+      expect(remaining !== null).toBe(unverified);
+      expect(remaining?.unverified ?? false).toBe(unverified);
+      if (unverified) await f.controller.submitRevision();
+      expect(f.revise).toHaveBeenCalledTimes(unverified ? 2 : 1);
+      expect(f.revise.mock.calls.at(-1)).toEqual(f.revise.mock.calls[0]);
+    } finally {
+      deliver.resolve();
+      finishOpening.resolve();
+      f.controller.disconnect();
+    }
+  }
+);
+
 it("holds an intervening queue item until the paused edit finishes", async () => {
   const f = pausedRevisionFixture();
   const recheck = Promise.withResolvers<void>();
