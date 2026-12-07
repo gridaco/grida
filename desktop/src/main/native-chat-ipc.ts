@@ -6,6 +6,7 @@ import type { WorkspaceDirectoryIdentity } from "@grida/daemon/server";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeNestedDeckGrant } from "./native-workspace-catalog";
 import {
+  NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   NativeEditorSelection,
   NativeEditorSurfaces,
   NativeEditorSvgText,
@@ -96,7 +97,7 @@ import {
 } from "./native-chat-selections";
 import type { DesktopBrowserTools } from "./desktop-browser-tools";
 
-const MAX_ATTACHMENTS = 16;
+const MAX_ATTACHMENTS = NATIVE_CHAT_MAX_SESSION_ATTACHMENTS;
 const MAX_ARCHIVE_UNDOS = 16;
 const ARCHIVE_UNDO_TTL_MS = 60_000;
 const MAX_OBSERVATIONS = 16;
@@ -2148,7 +2149,7 @@ export class NativeChatIpc {
     sessionId: string
   ): Promise<NativeChatAttachment> {
     return ChatStartupTiming.measure("session-attach", () =>
-      this.attach(event, (chat) => chat.load(sessionId))
+      this.attach(event, (chat) => chat.load(sessionId), sessionId)
     );
   }
 
@@ -4794,11 +4795,20 @@ export class NativeChatIpc {
     open: (
       chat: ActiveNativeChat["chat"],
       check: () => void
-    ) => Promise<NativeChatSession>
+    ) => Promise<NativeChatSession>,
+    sessionId?: string
   ): Promise<NativeChatAttachment> {
     const owner = this.owner(event);
-    if (owner.pending + owner.attachments.size >= MAX_ATTACHMENTS)
-      throw new Error("native_chat_attachment_limit");
+    if (owner.pending + owner.attachments.size >= MAX_ATTACHMENTS) {
+      const existing = [...owner.attachments.values()].find(
+        (entry) => !entry.sideOf && entry.session.id === sessionId
+      );
+      if (!existing) throw new Error("native_chat_attachment_limit");
+      const chat = owner.active.chat;
+      if (chat.ownsSession && !chat.ownsSession(existing.session))
+        throw new Error("native_chat_session_deleted");
+      return { attachmentId: existing.id, sessionId: existing.session.id };
+    }
     owner.pending += 1;
     try {
       const session = await open(owner.active.chat, () =>

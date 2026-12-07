@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { NATIVE_CHAT_MAX_SESSION_ATTACHMENTS } from "@grida/desktop-bridge";
 import type {
   DesktopNativeChat,
   NativeChatPermissionMode,
@@ -49,6 +50,29 @@ const UPDATE = {
   offsetBytes: 0,
   replace: true,
 } as const;
+
+it("reopens an admitted attachment at the frame limit without admitting a new chat", async () => {
+  const { ipc, first, second } = setup();
+  const retained = await ipc.load(first.event, "retained-session");
+  const other = await ipc.load(second.event, retained.sessionId);
+  expect(other.attachmentId).not.toBe(retained.attachmentId);
+  const remaining = await Promise.all(
+    Array.from(
+      { length: NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 1 },
+      (_, index) => ipc.load(first.event, `pending-session-${index}`)
+    )
+  );
+  await expect(ipc.load(first.event, "new-session")).rejects.toThrow(
+    "native_chat_attachment_limit"
+  );
+  await expect(ipc.load(first.event, retained.sessionId)).resolves.toEqual(
+    retained
+  );
+  ipc.detach(first.event, remaining[0].attachmentId);
+  await expect(ipc.load(first.event, "new-session")).resolves.toMatchObject({
+    sessionId: "new-session",
+  });
+});
 
 const HOOK = {
   id: "inspect",

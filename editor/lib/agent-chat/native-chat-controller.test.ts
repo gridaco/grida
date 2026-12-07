@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { NATIVE_CHAT_MAX_SESSION_ATTACHMENTS } from "@grida/desktop-bridge";
 import { ComposerDraftBinding } from "./composer-draft-binding";
 import type {
   NativeChatAcceptance,
@@ -4558,6 +4559,7 @@ it.each([false, true])(
       ]);
       expect(f.state.held).toBe(held);
       expect(f.controller.read().revisionDraft).toBeNull();
+      expect(f.controller.canResumeQueue).toBe(held);
     } finally {
       f.controller.disconnect();
     }
@@ -4661,6 +4663,101 @@ it("retries the same dispatched edit on return after switching chats before losi
   }
 });
 
+it("keeps navigation and exact retry available when parked edits reach their limit", async () => {
+  const { bridge, controller, transcripts } = fixture();
+  const attached = new Set<string>();
+  const detach = bridge.detach.bind(bridge);
+  bridge.load = async (id) => {
+    if (
+      !attached.has(id) &&
+      attached.size >= NATIVE_CHAT_MAX_SESSION_ATTACHMENTS
+    )
+      throw new Error("native_chat_attachment_limit");
+    attached.add(id);
+    return { sessionId: id, attachmentId: id };
+  };
+  bridge.detach = async (id) => {
+    attached.delete(id);
+    await detach(id);
+  };
+  const observe = bridge.observe.bind(bridge);
+  bridge.observe = async (id) => {
+    const observed = await observe(id);
+    return {
+      ...observed,
+      snapshot: {
+        ...observed.snapshot,
+        historyRevisionAvailable: true,
+        ...(id === "next-edit" && {
+          current: {
+            turnId: "still-paused",
+            epoch: 1,
+            journalPosition: 1,
+            historyPosition: 1,
+            controlRevision: 1,
+            paused: true,
+            cancelled: false,
+            disposition: "suspended" as const,
+            status: null,
+          },
+        }),
+      },
+    };
+  };
+  bridge.goal = async () => ({ observationId: null, goal: null });
+  const stop = vi.spyOn(bridge, "control");
+  bridge.prepareRevision = async (attachmentId, _, messageId) => ({
+    reviewId: attachmentId,
+    historyView: 1,
+    messageId,
+    text: "Original",
+    subsequentMessages: 1,
+  });
+  const revise = vi.fn<NonNullable<DesktopNativeChat["revise"]>>(async () => {
+    throw new Error("native_chat_revision_unverified");
+  });
+  bridge.revise = revise;
+  const openEdit = async (id: string) => {
+    transcripts.set(id, [{ messageId: id, role: "user", text: "Original" }]);
+    await controller.select(id);
+    await controller.prepareRevision(id);
+    controller.changeRevisionText("Revision");
+  };
+  const parkedLimit = NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 2;
+  try {
+    for (let index = 0; index < parkedLimit; index++) {
+      await openEdit(`parked-${index}`);
+      await controller.submitRevision();
+      expect(controller.read().revisionDraft?.unverified).toBe(true);
+    }
+    await openEdit("next-edit");
+    expect(controller.hasPausedTurn).toBe(true);
+    await controller.submitRevision(true);
+    expect(revise).toHaveBeenCalledTimes(parkedLimit);
+    expect(stop).not.toHaveBeenCalled();
+    expect(controller.read().error).toContain("Retry a pending edit");
+    expect(controller.read().revisionDraft).toBeNull();
+    await controller.select("another-chat");
+    expect(controller.read().selected).toBe("another-chat");
+    expect(attached.has("another-chat")).toBe(true);
+    expect(attached.size).toBe(parkedLimit + 1);
+
+    await controller.select("parked-0");
+    expect(controller.read().revisionDraft?.unverified).toBe(true);
+    revise.mockResolvedValueOnce({
+      sessionId: "parked-0",
+      inputId: "edited",
+      inputPosition: 3,
+      view: 3,
+    });
+    await controller.submitRevision();
+    expect(revise.mock.calls.at(-1)).toEqual(revise.mock.calls[0]);
+    expect(controller.read().revisionDraft).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it.each([
   { held: false, interveningInput: false },
   { held: true, interveningInput: false },
@@ -4731,8 +4828,12 @@ it.each(["opening", "open"])(
         });
       }
       const returning = f.controller.select(f.session);
-      if (phase === "opening") await reopening.promise;
-      else await returning;
+      await (phase === "opening" ? reopening.promise : returning);
+      expect(f.controller.canResumeQueue).toBe(false);
+      await expect(f.controller.editQueue({ action: "resume" })).resolves.toBe(
+        false
+      );
+      expect(f.editQueue).not.toHaveBeenCalled();
       const retry =
         phase === "open" ? f.controller.submitRevision() : undefined;
       deliver.resolve();
@@ -5936,6 +6037,8 @@ it("keeps ordered Library references in the draft and retries the same request a
     bridge.submit(attachment, request.inputId, request.text);
   bridge.acceptsLibrarySelection = async () => true;
   bridge.acceptsLibraryReferences = async () => true;
+  bridge.goal = async () => ({ observationId: null, goal: null });
+  bridge.startGoal = vi.fn<NonNullable<DesktopNativeChat["startGoal"]>>();
   bridge.submitWithLibrarySelection = bridge.submit;
   bridge.librarySelections = async () =>
     waiting.size
@@ -5988,6 +6091,59 @@ it("keeps ordered Library references in the draft and retries the same request a
     expect(controller.read().draftMessageContext?.libraryReferences).toEqual([
       references[1],
     ]);
+    controller.selectGoalIntent(true);
+    expect(controller.read().goalIntent).toBe(true);
+    expect(controller.canRemoveLibraryReferences).toBe(true);
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      false
+    );
+    controller.removeLibraryReference(scope, second);
+    expect(controller.read().draftMessageContext).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("reuses an unconfirmed send when the same Library reference is picked again", async () => {
+  const { bridge } = fixture();
+  const controller = new NativeChatController(
+    bridge,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const references = [
+    {
+      id,
+      title: "Paper",
+      mime: "image/png",
+      href: `https://grida.test/library/o/${id}`,
+    },
+  ];
+  bridge.acceptsLibraryReferences = async () => true;
+  const send = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+    (attachment, request) =>
+      bridge.submit(attachment, request.inputId, request.text)
+  );
+  send.mockRejectedValueOnce(new Error("lost Library receipt"));
+  bridge.submitMessage = send;
+  try {
+    await controller.select("chat-a");
+    const { scope } = controller.read();
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    await expect(controller.submit("Use this reference.")).rejects.toThrow(
+      "lost Library receipt"
+    );
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    await controller.submit("Use this reference.");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   } finally {
     controller.disconnect();
   }

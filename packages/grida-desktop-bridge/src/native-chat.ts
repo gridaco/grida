@@ -292,6 +292,8 @@ export type NativeChatFileReferenceInput = Readonly<{
 export const NATIVE_CHAT_MAX_ATTACHMENTS = 8;
 /** Total selected original raster bytes per negotiated attachment batch. */
 export const NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES = 64 * 1024 * 1024;
+/** Maximum number of native chat sessions attached to one Desktop frame. */
+export const NATIVE_CHAT_MAX_SESSION_ATTACHMENTS = 16;
 
 /** One explicitly selected item, in the order shown in the composer. */
 export type NativeChatAttachmentInput = Readonly<

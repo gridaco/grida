@@ -467,7 +467,7 @@ export function NativeChatComposerPane({
                       <MessageContextParts
                         parts={draftDisplayParts}
                         onRemoveLibraryReference={
-                          controller.canRemoveMessageContext
+                          controller.canRemoveLibraryReferences
                             ? (id) =>
                                 controller.removeLibraryReference(
                                   state.scope,

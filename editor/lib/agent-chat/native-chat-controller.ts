@@ -75,6 +75,7 @@ import {
   isValidNativeChatRevisionText,
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
+  NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   parseNativeChatMessageContext,
 } from "@grida/desktop-bridge";
 import { attachedChatActivity } from "./native-chat-activity";
@@ -1367,7 +1368,8 @@ export class NativeChatController {
       !this.owns(scope) ||
       scope.id !== scopeId ||
       !this.view.libraryReferencesInput ||
-      !this.canEditLibraryReferences()
+      this.view.goalIntent ||
+      !this.canChangeLibraryReferences()
     )
       return false;
     const incoming = DesktopLibrary.parseReferences(references);
@@ -1389,11 +1391,19 @@ export class NativeChatController {
       });
       return false;
     }
+    if (
+      JSON.stringify(updated.libraryReferences) ===
+      JSON.stringify(context?.libraryReferences)
+    ) {
+      this.update({ attachmentNotice: null });
+      return true;
+    }
     if (scope.pending) await this.discardPending(scope);
     if (
       !this.owns(scope) ||
       scope.messageContext !== context ||
-      !this.canEditLibraryReferences()
+      this.view.goalIntent ||
+      !this.canChangeLibraryReferences()
     )
       return false;
     this.setDraftMessageContext(scope, updated);
@@ -1401,9 +1411,16 @@ export class NativeChatController {
     return true;
   }
 
+  get canRemoveLibraryReferences(): boolean {
+    return (
+      !!this.scope?.messageContext?.libraryReferences?.length &&
+      this.canChangeLibraryReferences()
+    );
+  }
+
   removeLibraryReference(scopeId: number, id: string): void {
     const scope = this.scope;
-    if (!scope || scope.id !== scopeId || !this.canEditLibraryReferences())
+    if (!scope || scope.id !== scopeId || !this.canRemoveLibraryReferences)
       return;
     const context = scope.messageContext;
     if (!context?.libraryReferences?.some((ref) => ref.id === id)) return;
@@ -1420,7 +1437,7 @@ export class NativeChatController {
     );
   }
 
-  private canEditLibraryReferences(): boolean {
+  private canChangeLibraryReferences(): boolean {
     return (
       !this.view.loading &&
       !this.view.profileBusy &&
@@ -1428,7 +1445,7 @@ export class NativeChatController {
       !this.view.acting &&
       !this.view.submitting &&
       !this.view.steering &&
-      !this.view.goalIntent
+      !this.scope?.pendingGoalStart
     );
   }
 
@@ -8005,6 +8022,20 @@ export class NativeChatController {
     );
   }
 
+  private admitNewRevision(): boolean {
+    // Leave room for the selected attachment and the next navigation.
+    if (
+      [...this.revisionDrafts.values()].filter(({ attempt }) => !!attempt)
+        .length <
+      NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 2
+    )
+      return true;
+    this.update({
+      error: "Retry a pending edit in another chat before starting this edit.",
+    });
+    return false;
+  }
+
   /** The native host checks the exact target after this local filter. */
   static isRevisionCandidate(message: NativeChatMessage): boolean {
     return (
@@ -8036,6 +8067,7 @@ export class NativeChatController {
       )
     )
       return;
+    if (!this.admitNewRevision()) return;
     this.update({ revisionSubmitting: true, error: null });
     try {
       const target = await this.bridge.prepareRevision(
@@ -8200,6 +8232,7 @@ export class NativeChatController {
       this.update({ error: "Resolve the current work before resubmitting." });
       return;
     }
+    if (!scope.pendingRevision && !this.admitNewRevision()) return;
     if (!isValidNativeChatRevisionText(draft.text)) {
       this.update({
         error: revisionError(new Error("native_chat_revision_text_invalid")),
@@ -9334,7 +9367,7 @@ export class NativeChatController {
     const snapshot = this.view.observation?.snapshot;
     return (
       !this.view.connectionRecovery &&
-      !this.view.revisionSubmitting &&
+      !this.revisionBlocksQueueResume &&
       !!this.bridge.editQueue &&
       !!snapshot &&
       !snapshot.current &&
@@ -9344,6 +9377,14 @@ export class NativeChatController {
 
   async editQueue(action: NativeChatQueueAction): Promise<boolean> {
     return this.applyQueueChange(action);
+  }
+
+  private get revisionBlocksQueueResume(): boolean {
+    return (
+      this.view.revisionSubmitting ||
+      !!this.scope?.pendingRevision ||
+      !!this.scope?.restoringRevision
+    );
   }
 
   private async applyQueueChange(
@@ -9356,7 +9397,7 @@ export class NativeChatController {
       !this.bridge.editQueue ||
       this.view.connectionRecovery ||
       this.view.acting ||
-      (action.action === "resume" && this.view.revisionSubmitting) ||
+      (action.action === "resume" && this.revisionBlocksQueueResume) ||
       ((action.action === "replace" || action.action === "replaceText") &&
         scope.observation.snapshot.pendingGoalId === action.inputId)
     )
