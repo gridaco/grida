@@ -87,6 +87,7 @@ import type {
   NativeEditorSurfaceSelection,
 } from "./native-editor-surfaces";
 import { NativeAgentDeletion } from "./native-agent-deletion";
+import { NativeAgentRevisions } from "./native-agent-revisions";
 import { RetainedFileExport } from "./retained-file-export";
 import { NativeChatProfiles } from "./native-chat-profiles";
 import {
@@ -2355,7 +2356,8 @@ export class NativeChatIpc {
       attachment.session,
       snapshot,
       messageId,
-      (expected) => this.revalidateRevision(owner, attachment, expected)
+      (expected) =>
+        this.revalidateRevision(owner, attachment, "prepare", expected)
     );
   }
 
@@ -2390,7 +2392,8 @@ export class NativeChatIpc {
           operatingRegime,
           ...(effort && { effort }),
         },
-        (expected) => this.revalidateRevision(owner, attachment, expected)
+        (expected) =>
+          this.revalidateRevision(owner, attachment, "apply", expected)
       )
     );
   }
@@ -4882,6 +4885,7 @@ export class NativeChatIpc {
   private revalidateRevision(
     owner: Owner,
     attachment: Attachment,
+    phase: "prepare" | "apply",
     expected?: number
   ): void {
     this.revalidate(owner, attachment);
@@ -4889,7 +4893,10 @@ export class NativeChatIpc {
     const latest = attachment.latestObservation;
     if (latest?.sessionRevision !== expected)
       throw new Error("stale_session_revision");
-    if (latest.current || latest.queuedInputs)
+    if (
+      !NativeAgentRevisions.canPrepare(latest) ||
+      (phase === "apply" && latest.current)
+    )
       throw new Error("history_revision_requires_idle");
   }
 

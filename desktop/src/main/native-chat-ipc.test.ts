@@ -751,6 +751,97 @@ it("keeps an edit review on the current frame and latest observed revision", asy
   await expect(waiting).rejects.toThrow("stale_session_revision");
 });
 
+it("allows a paused revision review while requiring a fresh idle review to apply it", async () => {
+  const { ipc, chat, first } = setup();
+  const { attachmentId } = await ipc.load(first.event, "chat-a");
+  const observe = chat.observe.bind(chat);
+  let paused = true;
+  let checkout = false;
+  chat.observe = async (session) => {
+    const snapshot = await observe(session);
+    return {
+      ...snapshot,
+      current:
+        paused && snapshot.current
+          ? { ...snapshot.current, disposition: "suspended", paused: true }
+          : null,
+      sessionRevision: paused ? 4 : 6,
+      admissionPaused: !paused,
+      ...(checkout && {
+        queueCheckout: { checkoutId: "checkout", inputId: "waiting" },
+      }),
+    };
+  };
+  const reviews = new Map<string, number>();
+  chat.prepareRevision = async (
+    _attachment,
+    _session,
+    snapshot,
+    messageId,
+    check
+  ) => {
+    check(snapshot.sessionRevision);
+    const reviewId = randomUUID();
+    reviews.set(reviewId, snapshot.sessionRevision);
+    return {
+      reviewId,
+      messageId,
+      text: "Original",
+      subsequentMessages: 1,
+      historyView: 1,
+    };
+  };
+  const accepted = vi.fn<() => void>();
+  chat.revise = async (_attachment, session, input, check) => {
+    check(reviews.get(input.reviewId));
+    accepted();
+    return {
+      sessionId: session.id,
+      view: 7,
+      inputId: "replacement",
+      inputPosition: 1,
+    };
+  };
+  const review = async () => {
+    const { observationId } = await ipc.observe(first.event, attachmentId);
+    return ipc.prepareRevision(
+      first.event,
+      attachmentId,
+      observationId,
+      "message"
+    );
+  };
+  const apply = (reviewId: string) =>
+    ipc.revise(first.event, attachmentId, {
+      reviewId,
+      text: "Edited",
+      operatingRegime: "act",
+    });
+
+  const firstReview = await review();
+  await expect(apply(firstReview.reviewId)).rejects.toThrow(
+    "history_revision_requires_idle"
+  );
+  paused = false;
+  const latestReview = await review();
+  expect(latestReview.historyView).toBe(firstReview.historyView);
+  await expect(apply(firstReview.reviewId)).rejects.toThrow(
+    "stale_session_revision"
+  );
+  checkout = true;
+  await expect(review()).rejects.toThrow("history_revision_requires_idle");
+  await expect(apply(latestReview.reviewId)).rejects.toThrow(
+    "history_revision_requires_idle"
+  );
+  expect(accepted).not.toHaveBeenCalled();
+  checkout = false;
+  const ready = await review();
+  await expect(apply(ready.reviewId)).resolves.toMatchObject({
+    inputId: "replacement",
+  });
+  expect(accepted).toHaveBeenCalledTimes(1);
+});
+
 function windowAt(url = WORKSPACE_URL) {
   let loading = false;
   const frame = {

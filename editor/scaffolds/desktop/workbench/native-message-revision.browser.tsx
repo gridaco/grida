@@ -2,10 +2,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { TooltipProvider } from "@app/ui/components/tooltip";
 import type {
   DesktopNativeChat,
   NativeChatMessage,
   NativeChatRevisionReceipt,
+  NativeChatTurn,
 } from "@grida/desktop-bridge";
 import { NativeAgentPane } from "./native-agent-pane";
 import "@/app/ui.css";
@@ -24,13 +26,28 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function setup() {
+async function setup({ paused = false, withDraft = true } = {}) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   await page.viewport(860, 800);
   const chat = crypto.randomUUID();
   let revision = 1;
+  let historyView = 1;
+  let admissionPaused = false;
+  const pausedTurn: NativeChatTurn = {
+    turnId: "paused-turn",
+    epoch: 1,
+    historyPosition: 4,
+    journalPosition: 4,
+    controlRevision: 1,
+    paused: true,
+    cancelled: false,
+    disposition: "suspended",
+    status: null,
+  };
+  let current = paused ? pausedTurn : null;
+  let latest: NativeChatTurn | null = null;
   const retained: NativeChatMessage[] = [
     {
       messageId: "earlier-user",
@@ -73,12 +90,32 @@ async function setup() {
   ];
   const receipt: NativeChatRevisionReceipt = {
     sessionId: chat,
-    view: 2,
+    view: paused ? 3 : 2,
     inputId: "revised-user",
     inputPosition: 3,
   };
+  const events: string[] = [];
+  let heldReplacement: string | null = null;
+  const queue = () => ({
+    items:
+      heldReplacement === null
+        ? []
+        : [{ inputId: receipt.inputId, preview: heldReplacement }],
+    offset: 0,
+    previousOffset: null,
+    nextOffset: null,
+  });
   const revise = vi.fn<NonNullable<DesktopNativeChat["revise"]>>(
-    async () => receipt
+    async (_attachment, input) => {
+      if (paused) {
+        events.push("revise");
+        revision = receipt.view;
+        historyView = receipt.view;
+        heldReplacement = input.text;
+        messages = retained;
+      }
+      return receipt;
+    }
   );
   const bridge: DesktopNativeChat = {
     status: async () => "native-ready",
@@ -96,34 +133,22 @@ async function setup() {
       snapshot: {
         sessionId: id,
         sessionRevision: revision,
-        queuedInputs: 0,
-        admissionPaused: false,
-        current: null,
-        latest:
-          revision > 1
-            ? {
-                turnId: "accepted-revision-turn",
-                epoch: 1,
-                historyPosition: 3,
-                journalPosition: 3,
-                controlRevision: 0,
-                paused: false,
-                cancelled: false,
-                disposition: "settled",
-                status: "succeeded",
-              }
-            : null,
+        queuedInputs: queue().items.length,
+        queuePreview: queue(),
+        admissionPaused,
+        current,
+        latest,
         historyRevisionAvailable: true,
       },
     }),
     transcript: async () => messages,
     transcriptPage: async () => ({
-      view: revision,
+      view: historyView,
       older: null,
       messages,
       turns: [
         { turnId: "earlier-turn", status: "succeeded", startedAtMs: 1 },
-        ...(revision === 1
+        ...(historyView === 1
           ? [
               {
                 turnId: "original-turn",
@@ -134,16 +159,77 @@ async function setup() {
           : []),
       ],
     }),
-    control: vi.fn<DesktopNativeChat["control"]>(),
+    control: vi.fn<DesktopNativeChat["control"]>(async (_attachment, input) => {
+      events.push(input.action);
+      revision++;
+      if (input.action === "resume") {
+        current = { ...pausedTurn, paused: false, disposition: "running" };
+        return { action: "resume", turn: current };
+      }
+      if (input.action !== "stop") throw new Error("Unexpected fixture action");
+      current = null;
+      latest = {
+        ...pausedTurn,
+        cancelled: true,
+        disposition: "settled",
+        status: "cancelled",
+      };
+      admissionPaused = true;
+      return {
+        action: "stop",
+        receipt: {
+          sessionId: chat,
+          turnId: pausedTurn.turnId,
+          requestId: input.requestId,
+          sessionRevision: revision,
+          journalPosition: pausedTurn.journalPosition,
+        },
+      };
+    }),
+    queue: async () => queue(),
+    editQueue: vi.fn<NonNullable<DesktopNativeChat["editQueue"]>>(
+      async (_attachment, change) => {
+        events.push("resume queue");
+        if (change.action !== "resume" || heldReplacement === null)
+          throw new Error("Expected to resume the queued replacement");
+        admissionPaused = false;
+        revision++;
+        current = {
+          ...pausedTurn,
+          turnId: "accepted-revision-turn",
+          paused: false,
+          disposition: "running",
+        };
+        messages = [
+          ...retained,
+          {
+            messageId: receipt.inputId,
+            turnId: current.turnId,
+            role: "user",
+            text: heldReplacement,
+          },
+        ];
+        heldReplacement = null;
+        return {
+          sessionId: chat,
+          requestId: change.requestId,
+          sessionRevision: revision,
+        };
+      }
+    ),
     subscribe: async () => "subscription",
     unsubscribe: async () => {},
     prepareRevision: vi.fn<NonNullable<DesktopNativeChat["prepareRevision"]>>(
-      async (_attachment, _observation, messageId) => ({
-        reviewId: "exact-review",
-        messageId,
-        text: "Original request",
-        subsequentMessages: 1,
-      })
+      async (_attachment, _observation, messageId) => {
+        events.push("prepare");
+        return {
+          reviewId: `exact-review-${revision}`,
+          messageId,
+          text: "Original request",
+          subsequentMessages: latest?.turnId === pausedTurn.turnId ? 2 : 1,
+          historyView,
+        };
+      }
     ),
     revise,
   };
@@ -154,11 +240,13 @@ async function setup() {
   roots.push(root);
   await act(async () =>
     root.render(
-      <NativeAgentPane
-        bridge={bridge}
-        initialSession={chat}
-        sideChatPlacement={{ present() {}, withdraw() {} }}
-      />
+      <TooltipProvider>
+        <NativeAgentPane
+          bridge={bridge}
+          initialSession={chat}
+          sideChatPlacement={{ present() {}, withdraw() {} }}
+        />
+      </TooltipProvider>
     )
   );
   await expect
@@ -170,15 +258,25 @@ async function setup() {
   const composer = container.querySelector<HTMLElement>(
     '[contenteditable="true"]'
   )!;
-  await act(async () => userEvent.fill(composer, "Unsent composer draft"));
+  if (withDraft)
+    await act(async () => userEvent.fill(composer, "Unsent composer draft"));
   return {
     bridge,
     revise,
     container,
     composer,
     receipt,
+    events,
     replaceTranscript(text: string) {
       revision++;
+      historyView = revision;
+      latest = {
+        ...pausedTurn,
+        turnId: "accepted-revision-turn",
+        paused: false,
+        disposition: "settled",
+        status: "succeeded",
+      };
       messages = [
         ...retained,
         { messageId: "revised-user", role: "user", text },
@@ -231,6 +329,78 @@ describe("Native message inline revision", () => {
     ).toBeNull();
     expect(f.composer.textContent).toBe("Unsent composer draft");
     expect(f.revise).not.toHaveBeenCalled();
+  });
+
+  it("leaves the paused turn resumable when the keyboard confirmation and edit are cancelled", async () => {
+    const f = await setup({ paused: true, withDraft: false });
+    await openEdit();
+    const replacement = page.getByRole("textbox", {
+      name: "Replacement message",
+    });
+    await act(async () => {
+      await replacement.fill("Try another layout");
+      await userEvent.keyboard("{Enter}");
+    });
+    const dialog = page.getByRole("alertdialog", {
+      name: "Stop the paused turn?",
+    });
+    await expect.element(dialog).toBeVisible();
+    expect(f.events).toEqual(["prepare"]);
+    await click("Keep editing");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(replacement).toHaveValue("Try another layout");
+    await expect.element(replacement).toHaveFocus();
+    await click("Cancel");
+    await expect
+      .element(page.getByText("Original request", { exact: true }))
+      .toBeVisible();
+    expect(f.events).toEqual(["prepare"]);
+    await click("Resume");
+    expect(f.events).toEqual(["prepare", "resume"]);
+  });
+
+  it("stops the paused turn and starts exactly one replacement after Send is confirmed", async () => {
+    const f = await setup({ paused: true });
+    await openEdit();
+    await act(async () =>
+      page
+        .getByRole("textbox", { name: "Replacement message" })
+        .fill("Try another layout")
+    );
+    await act(async () =>
+      page
+        .getByTestId("chat-message-editor")
+        .getByRole("button", { name: "Send", exact: true })
+        .click()
+    );
+    await expect
+      .element(page.getByRole("alertdialog", { name: "Stop the paused turn?" }))
+      .toBeVisible();
+    expect(f.events).toEqual(["prepare"]);
+    await click("Stop and send");
+    await expect
+      .element(page.getByText("Try another layout", { exact: true }))
+      .toBeVisible();
+    expect(f.events).toEqual([
+      "prepare",
+      "stop",
+      "prepare",
+      "revise",
+      "resume queue",
+    ]);
+    expect(f.revise).toHaveBeenCalledExactlyOnceWith(f.receipt.sessionId, {
+      reviewId: "exact-review-2",
+      text: "Try another layout",
+      operatingRegime: "act",
+    });
+    await expect
+      .element(page.getByText("Read the context note", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("Original request", { exact: true }))
+      .not.toBeInTheDocument();
+    expect(f.composer.textContent).toBe("Unsent composer draft");
+    expect(f.bridge.submit).not.toHaveBeenCalled();
   });
 
   it("keeps receipt recovery inline after the accepted edit replaces its original message", async () => {

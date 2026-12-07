@@ -1,18 +1,18 @@
 // GRIDA-SEC-004 — Main captures and owns each exact attached history revision.
 import { randomUUID } from "node:crypto";
-import type {
-  NativeChatEffort,
-  NativeChatOperatingRegime,
-  NativeChatRevisionReceipt,
-  NativeChatRevisionTarget,
-  NativeChatSnapshot,
+import {
+  isValidNativeChatRevisionText,
+  type NativeChatEffort,
+  type NativeChatOperatingRegime,
+  type NativeChatRevisionReceipt,
+  type NativeChatRevisionTarget,
+  type NativeChatSnapshot,
 } from "@grida/desktop-bridge";
 import type { NativeChatSession } from "./native-agent-chat";
 import { NativeAgentHistory } from "./native-agent-history";
 
 const TARGET = "co.grida/session/revision-target";
 const REVISE = "co.grida/session/revise";
-const MAX_TEXT_BYTES = 512 * 1024;
 const { anchor, basis, identity, object, revision } = NativeAgentHistory;
 const UNVERIFIED = new Set([
   "native_agent_request_timeout",
@@ -68,6 +68,15 @@ export class NativeAgentRevisions {
   static readonly capabilities = { [TARGET]: 1, [REVISE]: 1 } as const;
   private readonly captures = new WeakMap<object, Capture>();
 
+  static canPrepare(snapshot: NativeChatSnapshot): boolean {
+    if (snapshot.queuedInputs || snapshot.queueCheckout) return false;
+    const turn = snapshot.current;
+    return (
+      !turn ||
+      (turn.disposition === "suspended" && turn.paused && !turn.cancelled)
+    );
+  }
+
   constructor(
     private readonly request: (
       method: string,
@@ -84,7 +93,7 @@ export class NativeAgentRevisions {
   ): Promise<NativeChatRevisionTarget> {
     if (!identity(messageId) || snapshot.sessionId !== session.id)
       throw new Error("native_chat_revision_target_invalid");
-    if (snapshot.current || snapshot.queuedInputs)
+    if (!NativeAgentRevisions.canPrepare(snapshot))
       throw new Error("history_revision_requires_idle");
     const previous = this.captures.get(attachment);
     requireResolved(previous);
@@ -112,7 +121,7 @@ export class NativeAgentRevisions {
       !revision(reply.subsequentMessages) ||
       (reply.effort !== undefined && reply.effort !== "ultra") ||
       (reply.reasoning !== undefined && !REASONING.has(reply.reasoning)) ||
-      !validText(reply.text)
+      !isValidNativeChatRevisionText(reply.text)
     )
       throw new Error("native_chat_revision_target_invalid");
     const target = Object.freeze({
@@ -120,6 +129,7 @@ export class NativeAgentRevisions {
       messageId,
       text: reply.text,
       subsequentMessages: reply.subsequentMessages,
+      historyView: expectedHistory.view,
       ...(reply.effort === "ultra" && { effort: "ultra" as const }),
     });
     this.captures.set(attachment, {
@@ -147,7 +157,8 @@ export class NativeAgentRevisions {
     const capture = this.captures.get(attachment);
     if (capture?.target.reviewId !== reviewId || capture.session !== session)
       throw new Error("native_chat_revision_target_changed");
-    if (!validText(text)) throw new Error("native_chat_revision_text_invalid");
+    if (!isValidNativeChatRevisionText(text))
+      throw new Error("native_chat_revision_text_invalid");
     const selectedEffort = effort?.selection ?? capture.target.effort;
     let attempt = capture.attempt;
     if (attempt) {
@@ -223,14 +234,4 @@ export class NativeAgentRevisions {
 function requireResolved(capture: Capture | undefined): void {
   if (capture?.attempt && !capture.attempt.receipt)
     throw new Error("native_chat_revision_unverified");
-}
-
-function validText(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    !!value.trim() &&
-    Buffer.byteLength(value) <= MAX_TEXT_BYTES &&
-    Buffer.byteLength(JSON.stringify([{ kind: "text", text: value }])) <=
-      MAX_TEXT_BYTES
-  );
 }

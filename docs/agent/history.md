@@ -148,12 +148,12 @@ data does not reset a connection.
   Both chats work on the same project files.
 - Hover an earlier message that started a turn and choose **Edit and resubmit** to
   revise the conversation from that point. The panel shows how many later
-  messages the edit replaces. Choose **Send** to submit it. The chat must be
-  idle, with no waiting or paused messages and no unfinished goal. Editing is
-  not available on a message that included an attachment or started a goal.
-  Sending the edit replaces that turn and the turns after it. Earlier turns
-  keep their messages and tool activity when you reopen the chat.
-  Earlier file changes stay in their files; undo them in the file's editor.
+  messages the edit replaces. The chat must be idle or have a paused turn, with
+  an empty queue and no unfinished goal. Editing is available for text messages
+  that started an ordinary turn. Choose **Send** to replace that turn and the
+  turns after it. If a turn is paused, confirm with **Stop and send**.
+  Earlier turns keep their messages and tool activity when you reopen
+  the chat. Use the file's editor to undo earlier file changes.
 
 ## Ask a side question
 

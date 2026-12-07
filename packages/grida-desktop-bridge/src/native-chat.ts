@@ -524,8 +524,26 @@ export type NativeChatRevisionTarget = Readonly<{
   messageId: string;
   text: string;
   subsequentMessages: number;
+  /** Identifies the reviewed history view independently of turn controls. */
+  historyView?: number;
   effort?: "ultra";
 }>;
+
+const NATIVE_CHAT_MAX_REVISION_TEXT_BYTES = 512 * 1024;
+const revisionTextEncoder = new TextEncoder();
+
+/** Validate the authored and encoded text limits before a revision is sent. */
+export function isValidNativeChatRevisionText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= NATIVE_CHAT_MAX_REVISION_TEXT_BYTES &&
+    !!value.trim() &&
+    revisionTextEncoder.encode(value).length <=
+      NATIVE_CHAT_MAX_REVISION_TEXT_BYTES &&
+    revisionTextEncoder.encode(JSON.stringify([{ kind: "text", text: value }]))
+      .length <= NATIVE_CHAT_MAX_REVISION_TEXT_BYTES
+  );
+}
 
 export type NativeChatRevisionInput = Readonly<{
   reviewId: string;

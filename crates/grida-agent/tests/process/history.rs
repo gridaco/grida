@@ -1,8 +1,8 @@
 //! GRIDA-SEC-004 coverage for retained history access and authority.
 
 use super::lifecycle::{
-    prompt_request, session_snapshot, task_basis, terminate_shared_server, wait_for_partial_prompt,
-    wait_for_snapshot,
+    prompt_request, queue_basis, queue_ids, session_snapshot, task_basis, terminate_shared_server,
+    wait_for_partial_prompt, wait_for_snapshot,
 };
 use super::*;
 use futures_util::{SinkExt, StreamExt};
@@ -1392,6 +1392,160 @@ async fn repeated_revision_replays_original_tool_turns_across_pages_and_reopen()
     assert_eq!(current["result"]["basis"]["view"], current_view);
     assert!(endpoint.requests.try_recv().is_err());
     reopened.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+async fn revising_after_a_paused_turn_stops_releases_only_the_accepted_replacement() {
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Finished("Retained answer."),
+        Reply::Finished("Answer to replace."),
+        Reply::Hold("Before pause."),
+        Reply::Finished("Revised answer."),
+    ])
+    .await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url, true).await;
+    let session = create(&mut socket, workspace.path()).await;
+    for (id, input, text) in [
+        (4, "retain", "Keep the layout."),
+        (5, "edit", "Use a list."),
+    ] {
+        let submitted = after_owner_release(
+            &mut socket,
+            id,
+            "_co.grida/session/submit",
+            prompt_request(&session, input, text),
+            "session_prompt_in_progress",
+        )
+        .await;
+        assert!(submitted.get("result").is_some(), "{submitted}");
+        endpoint.request().await;
+        wait_for_snapshot(&mut socket, &session, |snapshot| {
+            snapshot["current"].is_null()
+        })
+        .await;
+    }
+
+    wait_for_partial_prompt(&mut socket, &session).await;
+    endpoint.request().await;
+    let running = session_snapshot(&mut socket, &session).await;
+    let pause = ws_rpc(
+        &mut socket,
+        6,
+        "_co.grida/session/pause",
+        task_basis(&running, &session, "pause-before-edit"),
+    )
+    .await;
+    assert!(pause.get("result").is_some(), "{pause}");
+    let paused = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"]["disposition"] == "suspended" && snapshot["current"]["paused"] == true
+    })
+    .await;
+    assert_eq!(paused["admissionPaused"], false);
+    let paused_history = page(&mut socket, &session, None).await;
+    let reviewed = revision_target(&mut socket, &session, &paused_history, 2).await;
+    let reviewed = &reviewed["result"];
+    assert_eq!(reviewed["text"], "Use a list.", "{reviewed}");
+    assert_eq!(session_snapshot(&mut socket, &session).await, paused);
+
+    let stop = ws_rpc(
+        &mut socket,
+        7,
+        "_co.grida/session/stop",
+        task_basis(&paused, &session, "stop-before-edit"),
+    )
+    .await;
+    assert!(stop.get("result").is_some(), "{stop}");
+    let stopped = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null()
+    })
+    .await;
+    assert_eq!(stopped["latest"]["turnId"], paused["current"]["turnId"]);
+    assert_eq!(stopped["latest"]["disposition"], "settled");
+    assert_eq!(stopped["latest"]["cancelled"], true);
+    assert_eq!(stopped["latest"]["status"], "cancelled");
+    assert_eq!(stopped["admissionPaused"], true);
+
+    let mut revision = json!({
+        "sessionId":session,"requestId":"rewind-stopped-chat","replacementInputId":"replacement",
+        "expectedSessionRevision":reviewed["sessionRevision"],
+        "expectedHistory":reviewed["basis"],"anchor":reviewed["anchor"],
+        "prompt":[{"type":"text","text":"Use a grid."}],
+    });
+    let stale = after_owner_release(
+        &mut socket,
+        8,
+        "_co.grida/session/revise",
+        revision.clone(),
+        "history_revision_requires_idle",
+    )
+    .await;
+    assert_eq!(stale["error"]["data"], "stale_session_revision", "{stale}");
+
+    let stopped_history = page(&mut socket, &session, None).await;
+    let fresh = revision_target(&mut socket, &session, &stopped_history, 2).await;
+    let fresh = &fresh["result"];
+    assert_eq!(fresh["anchor"], reviewed["anchor"]);
+    assert_eq!(fresh["basis"]["view"], reviewed["basis"]["view"]);
+    // Stopping seals the cutoff reply as part of the discarded suffix.
+    assert_eq!(reviewed["subsequentMessages"], 2);
+    assert_eq!(fresh["subsequentMessages"], 3);
+    revision["expectedSessionRevision"] = fresh["sessionRevision"].clone();
+    revision["expectedHistory"] = fresh["basis"].clone();
+    let revised = ws_rpc(&mut socket, 9, "_co.grida/session/revise", revision.clone()).await;
+    assert_eq!(revised["result"]["inputId"], "replacement", "{revised}");
+    let retried = ws_rpc(&mut socket, 10, "_co.grida/session/revise", revision).await;
+    assert_eq!(retried["result"], revised["result"], "{retried}");
+    let held = session_snapshot(&mut socket, &session).await;
+    assert!(held["current"].is_null());
+    assert_eq!(held["admissionPaused"], true);
+    assert_eq!(held["sessionRevision"], revised["result"]["view"]);
+    assert_eq!(queue_ids(&held), ["replacement"]);
+    assert_eq!(
+        previews(&page(&mut socket, &session, None).await),
+        ["Keep the layout.", "Retained answer."]
+    );
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let resumed = ws_rpc(
+        &mut socket,
+        11,
+        "_co.grida/session/resume-queue",
+        queue_basis(&held, &session, "release-replacement"),
+    )
+    .await;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    let request = endpoint.request().await;
+    let conversation: Vec<_> = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user" || message["role"] == "assistant")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        conversation,
+        ["Keep the layout.", "Retained answer.", "Use a grid."]
+    );
+    wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && queue_ids(snapshot).is_empty()
+    })
+    .await;
+    assert_eq!(
+        previews(&page(&mut socket, &session, None).await),
+        [
+            "Keep the layout.",
+            "Retained answer.",
+            "Use a grid.",
+            "Revised answer."
+        ]
+    );
+    drop(socket);
+    terminate_shared_server(host).await;
     endpoint.done().await;
 }
 

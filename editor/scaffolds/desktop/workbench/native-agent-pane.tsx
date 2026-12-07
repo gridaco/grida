@@ -1104,7 +1104,9 @@ function NativeChatPane({
       disconnected={!!state.connectionRecovery}
       onChange={(text) => controller.changeRevisionText(text)}
       onCancel={() => controller.cancelRevision()}
-      onSubmit={() => void controller.submitRevision()}
+      onSubmit={(confirmPaused) =>
+        void controller.submitRevision(confirmPaused)
+      }
     />
   );
   const readState = state.selected

@@ -910,10 +910,16 @@ replacement. Enter sends the edit; Shift+Enter inserts a new line. Your unsent
 composer draft stays in place.
 
 Editing is available for retained text messages without attachments, in an idle
-chat with an empty queue and a resolved Goal. When you edit an eligible message,
-any guidance supplied automatically with it stays with the revised request.
-A message that started a Goal cannot be edited. While sending the edit, its text
-and Cancel action are locked.
+chat or a chat with a paused turn. The queue must be empty and any Goal must be
+resolved. A message that started a Goal cannot be edited. Opening or cancelling
+an edit leaves a paused turn resumable. Choose **Stop and send** to confirm.
+If the edit fails after Stop, your text stays available. If you switch chats
+while sending, return to the original chat to review your text again. A
+successful edit releases the queue hold introduced by stopping for that edit
+when the replacement is the only waiting message. Use **Resume queue** if it
+remains held. Guidance supplied automatically with the original message stays
+with the revised request. While sending the edit, its text and Cancel action
+are locked.
 If the reply cannot be confirmed, **Retry edit** checks the same request; keep
 using that action until the outcome is known. The host keeps the view an edit
 replaced; ACP history can read it, and Desktop does not show it.
@@ -923,8 +929,8 @@ a separate chat from that prefix while the source can continue running. Open
 the new chat to send its first prompt. The copied context includes portable text
 and reports omitted media, tool material, and provider continuation.
 
-Revising an earlier text message requires an idle chat and an empty queue. The
-host retains the original turns before the selected turn and accepts the
+An ACP revision requires an idle chat and an empty queue. The host retains the
+original turns before the selected turn and accepts the
 replacement with fresh input settings and permissions. The previous view
 remains readable. The transcript keeps earlier tools and compaction activity.
 The model uses the retained turns under the selected connection's context rules.

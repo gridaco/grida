@@ -4362,6 +4362,329 @@ it("revises the exact earlier message and keeps the same receipt request after a
   controller.disconnect();
 });
 
+function pausedRevisionFixture() {
+  const { bridge, controller, transcripts } = fixture();
+  const session = "paused-chat";
+  const state = {
+    revision: 5,
+    historyView: 2,
+    current: {
+      turnId: "paused-turn",
+      epoch: 1,
+      journalPosition: 2,
+      historyPosition: 2,
+      controlRevision: 1,
+      paused: true,
+      cancelled: false,
+      disposition: "suspended",
+      status: null,
+    } as NativeChatTurn | null,
+    latest: null as NativeChatTurn | null,
+    held: false,
+    queue: [] as string[],
+  };
+  const calls: string[] = [];
+  const original = {
+    messageId: "earlier",
+    role: "user",
+    text: "Original",
+  } as const;
+  transcripts.set(session, [original]);
+  const queue = () => ({
+    items: state.queue.map((inputId) => ({ inputId, preview: inputId })),
+    offset: 0,
+    previousOffset: null,
+    nextOffset: null,
+  });
+  bridge.queue = async () => queue();
+  const observe = bridge.observe.bind(bridge);
+  bridge.observe = async (id) =>
+    id === session
+      ? {
+          observationId: `observed-${state.revision}`,
+          snapshot: {
+            sessionId: session,
+            sessionRevision: state.revision,
+            historyRevisionAvailable: true,
+            admissionPaused: state.held,
+            queuedInputs: state.queue.length,
+            queuePreview: queue(),
+            current: state.current,
+            latest: state.latest,
+          },
+        }
+      : observe(id);
+  const control = vi.fn<NonNullable<DesktopNativeChat["control"]>>(
+    async (id, input) => {
+      expect(input.action).toBe("stop");
+      expect(input.observationId).toBe("observed-5");
+      calls.push("stop");
+      state.latest = {
+        ...state.current!,
+        disposition: "settled",
+        cancelled: true,
+        status: "cancelled",
+      };
+      state.current = null;
+      state.held = true;
+      return {
+        action: "stop",
+        receipt: {
+          sessionId: id,
+          turnId: "paused-turn",
+          requestId: input.requestId,
+          sessionRevision: ++state.revision,
+          journalPosition: 3,
+        },
+      };
+    }
+  );
+  bridge.control = control;
+  const prepare = vi.fn<NonNullable<DesktopNativeChat["prepareRevision"]>>(
+    async (_id, observationId, messageId) => {
+      calls.push(`prepare:${observationId}`);
+      expect(messageId).toBe(original.messageId);
+      return {
+        reviewId: `review-${state.revision}`,
+        historyView: state.historyView,
+        messageId,
+        text: original.text,
+        subsequentMessages: 1,
+      };
+    }
+  );
+  bridge.prepareRevision = prepare;
+  const commit = async () => {
+    const inputId = "replacement";
+    state.queue.push(inputId);
+    return {
+      sessionId: session,
+      view: ++state.revision,
+      inputId,
+      inputPosition: 3,
+    };
+  };
+  const revise = vi.fn<NonNullable<DesktopNativeChat["revise"]>>(
+    async (_id, input) => {
+      calls.push("revise");
+      expect(input).toMatchObject({ reviewId: "review-6", text: "Edited" });
+      return commit();
+    }
+  );
+  bridge.revise = revise;
+  const editQueue = vi.fn<NonNullable<DesktopNativeChat["editQueue"]>>(
+    async (id, input) => {
+      calls.push(input.action);
+      expect(input.observationId).toBe("observed-7");
+      expect(state.queue).toEqual(["replacement"]);
+      state.held = false;
+      return {
+        sessionId: id,
+        requestId: input.requestId,
+        sessionRevision: ++state.revision,
+      };
+    }
+  );
+  bridge.editQueue = editQueue;
+  const openEdit = async () => {
+    await controller.select(session);
+    await controller.prepareRevision(original.messageId);
+    controller.changeRevisionText("Edited");
+  };
+  return {
+    controller,
+    session,
+    state,
+    calls,
+    openEdit,
+    control,
+    prepare,
+    revise,
+    commit,
+    editQueue,
+  };
+}
+
+it.each([false, true])(
+  "confirms the paused edit and releases only its own queue hold (already held: %s)",
+  async (held) => {
+    const f = pausedRevisionFixture();
+    f.state.held = held;
+    try {
+      await f.openEdit();
+      expect(f.controller.read().revisionDraft?.pausedTurnId).toBe(
+        "paused-turn"
+      );
+      await f.controller.submitRevision();
+      expect(f.control).not.toHaveBeenCalled();
+      f.controller.changeRevisionText("x".repeat(512 * 1024 + 1));
+      await f.controller.submitRevision(true);
+      expect(f.control).not.toHaveBeenCalled();
+      f.controller.changeRevisionText("Edited");
+      await f.controller.submitRevision(true);
+      expect(f.calls).toEqual([
+        "prepare:observed-5",
+        "stop",
+        "prepare:observed-6",
+        "revise",
+        ...(held ? [] : ["resume"]),
+      ]);
+      expect(f.state.held).toBe(held);
+      expect(f.controller.read().revisionDraft).toBeNull();
+    } finally {
+      f.controller.disconnect();
+    }
+  }
+);
+
+it("leaves a different paused turn resumable after the original review changes", async () => {
+  const f = pausedRevisionFixture();
+  try {
+    await f.openEdit();
+    f.state.current = { ...f.state.current!, turnId: "different-paused-turn" };
+    f.state.revision++;
+    await f.controller.repair();
+    await f.controller.submitRevision(true);
+    expect(f.control).not.toHaveBeenCalled();
+    expect(f.revise).not.toHaveBeenCalled();
+    expect(f.controller.hasPausedTurn).toBe(true);
+    expect(f.controller.read().revisionDraft).toMatchObject({
+      text: "Edited",
+      reviewExpired: true,
+    });
+  } finally {
+    f.controller.disconnect();
+  }
+});
+
+it("keeps the paused edit in its original chat when switching during Stop", async () => {
+  const f = pausedRevisionFixture();
+  const stop = f.control.getMockImplementation()!;
+  const stopping = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  f.control.mockImplementationOnce(async (...args) => {
+    const receipt = await stop(...args);
+    stopping.resolve();
+    await deliver.promise;
+    return receipt;
+  });
+  try {
+    await f.openEdit();
+    const edited = f.controller.submitRevision(true);
+    await stopping.promise;
+    await f.controller.select("other-chat");
+    expect(f.controller.read().selected).toBe("other-chat");
+    expect(f.controller.read().revisionDraft).toBeNull();
+    deliver.resolve();
+    await edited;
+    await f.controller.select(f.session);
+    expect(f.controller.read().revisionSubmitting).toBe(false);
+    expect(f.controller.read().revisionDraft).toMatchObject({
+      text: "Edited",
+      reviewExpired: true,
+    });
+    await f.controller.submitRevision(true);
+    expect(f.control).toHaveBeenCalledTimes(1);
+    expect(f.revise).not.toHaveBeenCalled();
+  } finally {
+    deliver.resolve();
+    f.controller.disconnect();
+  }
+});
+
+it("holds an intervening queue item until the paused edit finishes", async () => {
+  const f = pausedRevisionFixture();
+  const recheck = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  try {
+    await f.openEdit();
+    const prepare = f.prepare.getMockImplementation()!;
+    f.prepare.mockImplementationOnce(async (...args) => {
+      const target = await prepare(...args);
+      recheck.resolve();
+      await deliver.promise;
+      return target;
+    });
+    const edited = f.controller.submitRevision(true);
+    await recheck.promise;
+    f.state.queue.push("newly-queued");
+    f.state.revision++;
+    await f.controller.repair();
+    expect(f.controller.canResumeQueue).toBe(false);
+    await expect(f.controller.editQueue({ action: "resume" })).resolves.toBe(
+      false
+    );
+    deliver.resolve();
+    await edited;
+    expect(f.revise).not.toHaveBeenCalled();
+    expect(f.editQueue).not.toHaveBeenCalled();
+    expect(f.state.queue).toEqual(["newly-queued"]);
+    expect(f.controller.canResumeQueue).toBe(true);
+  } finally {
+    deliver.resolve();
+    f.controller.disconnect();
+  }
+});
+
+it.each(["queue", "history"])(
+  "keeps the edit when %s changes after Stop",
+  async (changed) => {
+    const f = pausedRevisionFixture();
+    const stop = f.control.getMockImplementation()!;
+    f.control.mockImplementationOnce(async (...args) => {
+      const receipt = await stop(...args);
+      if (changed === "queue") f.state.queue.push("newly-queued");
+      else f.state.historyView++;
+      f.state.revision++;
+      return receipt;
+    });
+    try {
+      await f.openEdit();
+      await f.controller.submitRevision(true);
+      expect(f.state.held).toBe(true);
+      expect(f.state.queue).toEqual(
+        changed === "queue" ? ["newly-queued"] : []
+      );
+      expect(f.revise).not.toHaveBeenCalled();
+      expect(f.editQueue).not.toHaveBeenCalled();
+      expect(f.controller.read().error).toContain("The paused turn stopped.");
+      expect(f.controller.read().revisionDraft).toMatchObject({
+        text: "Edited",
+        reviewExpired: true,
+      });
+    } finally {
+      f.controller.disconnect();
+    }
+  }
+);
+
+it("checks the same paused edit after a lost receipt and holds intervening inputs", async () => {
+  const f = pausedRevisionFixture();
+  f.revise.mockImplementationOnce(async () => {
+    const receipt = await f.commit();
+    f.revise.mockResolvedValueOnce(receipt);
+    throw new Error("native_chat_revision_unverified");
+  });
+  try {
+    await f.openEdit();
+    await f.controller.submitRevision(true);
+    expect(f.controller.read().revisionDraft?.unverified).toBe(true);
+    expect(f.editQueue).not.toHaveBeenCalled();
+    f.state.queue.push("intervening");
+    f.state.revision++;
+    await f.controller.submitRevision();
+    expect(f.control).toHaveBeenCalledTimes(1);
+    expect(f.revise.mock.calls[1]).toEqual(f.revise.mock.calls[0]);
+    expect(f.editQueue).not.toHaveBeenCalled();
+    expect(f.state.queue).toEqual(["replacement", "intervening"]);
+    expect(f.state.held).toBe(true);
+    expect(f.controller.read().revisionDraft).toBeNull();
+    expect(f.controller.read().error).toContain("Your edit was accepted.");
+  } finally {
+    f.controller.disconnect();
+  }
+});
+
 function manualCompactionFixture() {
   const f = fixture();
   const { bridge } = f;
