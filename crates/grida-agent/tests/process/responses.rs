@@ -2739,7 +2739,7 @@ mod subscription_history {
         assert!(!portable.contains("encrypted_content"));
         assert!(!portable.contains(&format!("private-{SECOND}")));
 
-        let before = another_provider.idle(&session).await;
+        another_provider.idle(&session).await;
         let history = another_provider
             .request("_co.grida/session/history", json!({"sessionId":session}))
             .await;
@@ -2763,13 +2763,25 @@ mod subscription_history {
             )
             .await;
         assert_eq!(changed["result"]["sessionId"], session, "{changed}");
-        another_provider
-            .wait_for_snapshot(&session, |view| {
-                view["current"].is_null()
-                    && view["latest"].is_object()
-                    && view["latest"]["turnId"] != before["latest"]["turnId"]
-            })
-            .await;
+        assert_eq!(changed["result"]["inputId"], "revised-compatible-input");
+        // Rewinding can expose an earlier settled turn before the replacement is claimed.
+        timeout(WAIT, async {
+            loop {
+                let input = another_provider
+                    .request(
+                        "_co.grida/session/input",
+                        json!({"sessionId":session,"inputId":"revised-compatible-input"}),
+                    )
+                    .await;
+                assert!(input.get("error").is_none(), "{input}");
+                if input["result"]["receipt"]["disposition"] == "completed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the revised input should settle on the selected provider");
         assert_eq!(another_provider.requests.len(), 2);
         let revised = another_provider.requests[1]["messages"].as_array().unwrap();
         assert!(
