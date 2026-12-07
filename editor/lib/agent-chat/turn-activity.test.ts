@@ -293,6 +293,61 @@ function turn(id: string, answer = `Answer ${id}`): NativeChatMessage[] {
 }
 
 describe("turn_activity.group", () => {
+  it("keeps a saved steer after earlier assistant text live and after replay", () => {
+    const turnId = "a";
+    const prompt: NativeChatMessage = {
+      messageId: "prompt",
+      turnId,
+      role: "user",
+      text: "List the fixture files",
+      activityOrder: 1,
+    };
+    const before: NativeChatMessage = {
+      messageId: "before",
+      turnId,
+      role: "assistant",
+      text: "I’ll list the fixture files.",
+      activityOrder: 2,
+    };
+    const steer: NativeChatMessage = {
+      ...prompt,
+      messageId: "steer",
+      text: "Return just the total",
+      activityOrder: 3,
+    };
+    const tools: NativeChatMessage = {
+      ...before,
+      messageId: "command",
+      text: "",
+      activityOrder: undefined,
+      activity: [{ ...command, activityOrder: 4 }],
+    };
+    const after: NativeChatMessage = {
+      ...before,
+      messageId: "after",
+      text: "I’ll count them.",
+      activityOrder: 5,
+    };
+    for (const [messages, status] of [
+      [[prompt, steer, before, tools, after], null],
+      [[prompt, before, tools, steer, after], "succeeded"],
+    ] as const) {
+      const [block] = turn_activity.group(
+        messages,
+        [{ turnId, status, startedAtMs: 0 }],
+        status ? null : { turnId }
+      );
+      if (block.kind !== "turn") throw new Error("expected a turn");
+      expect(block.requests).toEqual([prompt]);
+      expect(turn_activity.merge(block.work, [], turnId).work).toEqual([
+        { kind: "commentary", message: before },
+        { kind: "commentary", message: steer },
+        { kind: "activity", key: command.callId, calls: tools.activity },
+        { kind: "commentary", message: after },
+      ]);
+    }
+  });
+
   it("collapses each finished turn and keeps its answer outside the work", () => {
     const blocks = turn_activity.group(
       [...turn("a"), ...turn("b")],
