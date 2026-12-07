@@ -1,21 +1,47 @@
-import { CommentGeometry } from "./comment-geometry.mjs";
+import type { EditorViewSnapshot } from "@nothing-sdk/n4-editor/viewer";
+import type { CommentAnchor } from "./comment-capture";
+import {
+  CommentGeometry,
+  type CommentBounds,
+  type CommentBox,
+  type CommentPoint,
+} from "./comment-geometry";
 
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+type FrameIdentity = Pick<
+  EditorViewSnapshot,
+  "sessionId" | "revision" | "frame"
+>;
+type OverlayDraft = { anchor: CommentAnchor; snapshot: FrameIdentity };
+type DragDirection = [rightward: boolean, downward: boolean];
 
-function clampPoint([x, y], bounds) {
+const clamp = (value: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, value));
+
+function clampPoint([x, y]: CommentPoint, bounds: CommentBounds): CommentPoint {
   return [
     clamp(x, bounds.left, bounds.right),
     clamp(y, bounds.top, bounds.bottom),
   ];
 }
 
-function preferredPosition(preferred, alternate, min, max) {
+function preferredPosition(
+  preferred: number,
+  alternate: number,
+  min: number,
+  max: number
+) {
   if (preferred >= min && preferred <= max) return preferred;
   return alternate >= min && alternate <= max ? alternate : preferred;
 }
 
-export function mountCommentOverlay(shell, inspect, signal) {
-  const query = (role) => shell.querySelector(`[data-role="${role}"]`);
+export function mountCommentOverlay(
+  shell: HTMLElement,
+  inspect: { preview(): FrameIdentity | undefined },
+  signal: AbortSignal
+) {
+  // The mounted video editor provides all overlay and preview elements.
+  const query = (role: string) =>
+    shell.querySelector<HTMLElement>(`[data-role="${role}"]`)!;
   const overlay = query("comment-overlay");
   const composer = query("comment-composer");
   const marker = query("comment-mark");
@@ -23,14 +49,14 @@ export function mountCommentOverlay(shell, inspect, signal) {
   const regionOrigin = query("comment-region-origin");
   const picture = query("preview");
   const viewport = query("viewport");
-  let draft;
+  let draft: OverlayDraft | undefined;
 
-  function position(element, x, y) {
+  function position(element: HTMLElement, x: number, y: number) {
     element.style.left = `${x}px`;
     element.style.top = `${y}px`;
   }
 
-  function showRegion(box, start) {
+  function showRegion(box: CommentBox | undefined, start?: CommentPoint) {
     region.hidden = !box;
     regionOrigin.hidden = !box || !start;
     if (!box) return;
@@ -40,7 +66,11 @@ export function mountCommentOverlay(shell, inspect, signal) {
     if (start) position(regionOrigin, ...start);
   }
 
-  function placeComposer([x, y], bounds, direction) {
+  function placeComposer(
+    [x, y]: CommentPoint,
+    bounds: CommentBox,
+    direction?: DragDirection
+  ) {
     const gap = 8;
     composer.style.maxWidth = `${Math.max(0, bounds.width - gap * 2)}px`;
     const { offsetWidth: width, offsetHeight: height } = composer;
@@ -89,14 +119,14 @@ export function mountCommentOverlay(shell, inspect, signal) {
     const shellBounds = shell.getBoundingClientRect();
     const { at, pictureSize, point, region: pixels, end } = draft.anchor;
     let anchor = at;
-    let outline;
-    let regionStart;
-    let direction;
-    let visible = true;
+    let outline: CommentBox | undefined;
+    let regionStart: CommentPoint | undefined;
+    let direction: DragDirection | undefined;
+    let visible: boolean | undefined = true;
     if (pictureSize) {
       const frame = picture.getBoundingClientRect();
       const viewportBounds = viewport.getBoundingClientRect();
-      const toClient = ([x, y]) => [
+      const toClient = ([x, y]: CommentPoint): CommentPoint => [
         frame.left + (x * frame.width) / pictureSize[0],
         frame.top + (y * frame.height) / pictureSize[1],
       ];
@@ -164,7 +194,7 @@ export function mountCommentOverlay(shell, inspect, signal) {
   );
 
   return {
-    showDraft(value) {
+    showDraft(value?: OverlayDraft) {
       draft = value;
       composer.hidden = !draft;
       if (draft) {
@@ -174,7 +204,7 @@ export function mountCommentOverlay(shell, inspect, signal) {
         overlay.hidePopover();
       }
     },
-    drawRegion(box, start) {
+    drawRegion(box: CommentBox, start?: CommentPoint) {
       composer.hidden = marker.hidden = true;
       showOverlay();
       showRegion(box, start);

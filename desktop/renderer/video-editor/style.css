@@ -315,20 +315,3 @@ body:has(.video-export-dialog[data-state="open"])
 .video-preview-zoom-menu .n4-resize-mode {
   @apply h-7 w-full cursor-pointer truncate rounded-md border border-input bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50;
 }
-
-.video-timeline-options .n4-timeline-header {
-  position: static;
-  height: auto;
-  flex-wrap: wrap;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.video-timeline-options .n4-timeline-actions {
-  @apply w-full flex-wrap gap-1;
-}
-
-.video-timeline-options .n4-timeline-action {
-  @apply h-5 rounded-md bg-transparent px-1.5 text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset;
-}

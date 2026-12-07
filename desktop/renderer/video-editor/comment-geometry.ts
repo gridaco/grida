@@ -1,9 +1,23 @@
+export type CommentPoint = [number, number];
+export type CommentRegion = [number, number, number, number];
+export type CommentBounds = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+};
+export type CommentBox = CommentBounds & { width: number; height: number };
+
 export const CommentGeometry = {
-  contains({ left, right, top, bottom }, [x, y]) {
+  contains({ left, right, top, bottom }: CommentBounds, [x, y]: CommentPoint) {
     return x >= left && x < right && y >= top && y < bottom;
   },
 
-  clip(start, end, bounds) {
+  clip(
+    start: CommentPoint,
+    end: CommentPoint,
+    bounds: CommentBounds
+  ): CommentBox | undefined {
     const left = Math.max(bounds.left, Math.min(start[0], end[0]));
     const top = Math.max(bounds.top, Math.min(start[1], end[1]));
     const right = Math.min(bounds.right, Math.max(start[0], end[0]));
@@ -20,7 +34,12 @@ export const CommentGeometry = {
   },
 
   /** The selection may extend off stage, but must contain visible stage area. */
-  stageRegion(start, end, viewport, picture) {
+  stageRegion(
+    start: CommentPoint,
+    end: CommentPoint,
+    viewport: CommentBounds,
+    picture: CommentBounds
+  ) {
     const box = CommentGeometry.clip(start, end, viewport);
     if (
       box &&

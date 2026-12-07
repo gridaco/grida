@@ -1,10 +1,113 @@
-import { sameEditorTarget } from "@nothing-sdk/n4-editor/types";
-import { CommentGeometry } from "./comment-geometry.mjs";
-import { captureCommentImage } from "./comment-image.mjs";
+import {
+  sameEditorTarget,
+  type EditorTarget,
+  type MediaKind,
+} from "@nothing-sdk/n4-editor/types";
+import type {
+  Inspection,
+  TimelineController,
+} from "@nothing-sdk/n4-editor/timeline";
+import type {
+  EditorPreviewSnapshot,
+  EditorViewInspection,
+  EditorViewSnapshot,
+} from "@nothing-sdk/n4-editor/viewer";
+import {
+  CommentGeometry,
+  type CommentBounds,
+  type CommentPoint,
+  type CommentRegion,
+} from "./comment-geometry";
+import { captureCommentImage } from "./comment-image";
+import type { MediaTarget } from "./media-browser";
 
-/** @typedef {Pick<import("@nothing-sdk/n4-editor/timeline").Inspection, "placements" | "definitions">} TimelineSources */
+type TimelineSources = Pick<Inspection, "placements" | "definitions">;
+type TargetDescription = NonNullable<
+  ReturnType<TimelineController["describeTarget"]>
+>;
+type TrackTarget = Extract<EditorTarget, { kind: "track" }> & {
+  name: string;
+  file?: string;
+};
+type CommentTarget =
+  | TargetDescription
+  | TrackTarget
+  | { kind: "timeline"; name: string; file?: string }
+  | { kind: "folder"; name: string; source: string }
+  | {
+      kind: "media";
+      name: string;
+      source: string;
+      mediaKind: MediaKind;
+      sourceFrame?: number;
+    };
 
-export function timelineCommentAt(inspect, start, sidebar) {
+export type VideoCommentSurface = "preview" | "timeline" | "media";
+
+export type CommentAnchor =
+  | {
+      at: CommentPoint;
+      pictureSize?: never;
+      point?: never;
+      region?: never;
+      end?: never;
+    }
+  | {
+      at: CommentPoint;
+      pictureSize: CommentPoint;
+      point: CommentPoint;
+      region?: never;
+      end?: never;
+    }
+  | {
+      at: CommentPoint;
+      pictureSize: CommentPoint;
+      point: CommentPoint;
+      region: CommentRegion;
+      end: CommentPoint;
+    };
+
+export type CapturedVideoComment = {
+  snapshot: EditorViewSnapshot;
+  label: string;
+  context: string;
+  image?: File;
+  anchor: CommentAnchor;
+};
+
+type CommentDetail = {
+  pictureSize?: CommentPoint;
+  region?: CommentRegion;
+  point?: CommentPoint;
+  timelineFrame?: number;
+};
+
+type CommentContext = CommentDetail & {
+  version: 1;
+  project?: string;
+  surface: VideoCommentSurface;
+  sessionId: string;
+  revision: number;
+  scope?: string;
+  projectFrame?: number;
+  fps: EditorViewSnapshot["fps"];
+  targets: CommentTarget[];
+  omittedTargets?: number;
+};
+
+type TimelineCommentTarget =
+  | NonNullable<ReturnType<EditorViewInspection["timelineAt"]>>
+  | {
+      document: EditorViewSnapshot;
+      hit?: undefined;
+      frame?: undefined;
+    };
+
+export function timelineCommentAt(
+  inspect: Pick<EditorViewInspection, "timelineAt" | "document">,
+  start: CommentPoint,
+  sidebar: boolean
+): TimelineCommentTarget | undefined {
   const at = inspect.timelineAt(start);
   if (at) {
     const { hit } = at;
@@ -23,7 +126,12 @@ export function timelineCommentAt(inspect, start, sidebar) {
   return document && { document };
 }
 
-function pictureRegion(snapshot, viewport, start, end) {
+function pictureRegion(
+  snapshot: EditorPreviewSnapshot,
+  viewport: CommentBounds,
+  start: CommentPoint,
+  end: CommentPoint
+): { region: CommentRegion; end: CommentPoint } | undefined {
   const box = CommentGeometry.stageRegion(
     start,
     end,
@@ -44,7 +152,11 @@ function pictureRegion(snapshot, viewport, start, end) {
   };
 }
 
-function describeTargets(timeline, hit, selections) {
+function describeTargets(
+  timeline: Pick<TimelineController, "describeTarget">,
+  hit: EditorTarget | undefined,
+  selections: readonly EditorTarget[]
+) {
   if (!hit) return [];
   const match = selections.some(
     (target) =>
@@ -63,24 +175,34 @@ function describeTargets(timeline, hit, selections) {
 }
 
 /** Find the authored file of a nested timeline from the public inspection. */
-function scopeFile(inspection, scope, projectEntry) {
+function scopeFile(
+  inspection: TimelineSources | undefined,
+  scope: string,
+  projectEntry?: string
+) {
   if (!scope || scope === "root") return projectEntry;
   const pending = [...(inspection?.placements ?? [])];
   while (pending.length) {
-    const placement = pending.pop();
+    const placement = pending.pop()!;
     if (placement.path === scope)
-      return inspection.definitions?.[placement.definition]?.file;
+      return placement.definition === undefined
+        ? undefined
+        : inspection?.definitions?.[placement.definition]?.file;
     pending.push(...(placement.children ?? []));
   }
 }
 
 const textEncoder = new TextEncoder();
 
-function boundContext({ targets, ...context }) {
+function boundContext({ targets, ...context }: CommentContext) {
   // Chat embeds this JSON as text. Leave room for its escaping, the
   // display chip, and first-message guidance within the 16 KiB limit.
-  const bounded = { ...context, targets: [], omittedTargets: targets.length };
-  const byteLength = (value) =>
+  const bounded: CommentContext = {
+    ...context,
+    targets: [],
+    omittedTargets: targets.length,
+  };
+  const byteLength = (value: CommentContext | CommentTarget) =>
     textEncoder.encode(JSON.stringify(JSON.stringify(value))).byteLength;
   const limit = 12 * 1024;
   let remaining = limit - byteLength(bounded);
@@ -95,8 +217,9 @@ function boundContext({ targets, ...context }) {
     bounded.targets.push(target);
     remaining -= bytes;
   }
-  bounded.omittedTargets -= bounded.targets.length;
-  if (!bounded.omittedTargets) delete bounded.omittedTargets;
+  const omittedTargets = targets.length - bounded.targets.length;
+  if (omittedTargets) bounded.omittedTargets = omittedTargets;
+  else delete bounded.omittedTargets;
   return bounded;
 }
 
@@ -108,14 +231,14 @@ function commentLabel({
   point,
   timelineFrame,
   projectFrame,
-}) {
+}: CommentContext) {
   const [target] = targets;
   const targetName = target?.name?.trim().slice(0, 160);
   if (surface === "media") {
     const count = targets.length + omittedTargets;
     if (count > 1) return `${count} selected items`;
     const name = targetName || "Media";
-    return target.sourceFrame === undefined
+    return target.kind !== "media" || target.sourceFrame === undefined
       ? name
       : `${name} · Source frame ${target.sourceFrame}`;
   }
@@ -137,59 +260,78 @@ function commentLabel({
 export async function captureVideoComment({
   inspect,
   timeline,
-  mediaTargets = /** @type {import("./media-pane").MediaContext["targets"]} */ ([]),
+  mediaTargets = [],
   project,
-  projectEntry = /** @type {string | undefined} */ (undefined),
-  inspection = /** @type {TimelineSources | undefined} */ (undefined),
+  projectEntry,
+  inspection,
   surface,
   start,
   end,
   preview,
-  viewport = /** @type {DOMRectReadOnly | undefined} */ (undefined),
-  background = /** @type {string | undefined} */ (undefined),
+  viewport,
+  background,
   timelineSidebar = false,
-  timelineTarget = /** @type {ReturnType<typeof timelineCommentAt>} */ (
-    undefined
-  ),
-}) {
-  let snapshot;
-  let detail;
-  let image;
-  let targets = [];
-  let anchor = { at: start };
+  timelineTarget,
+}: {
+  inspect: EditorViewInspection;
+  timeline: Pick<TimelineController, "describeTarget">;
+  mediaTargets?: readonly MediaTarget[];
+  project?: string;
+  projectEntry?: string;
+  inspection?: TimelineSources;
+  surface: VideoCommentSurface;
+  start: CommentPoint;
+  end?: CommentPoint;
+  preview?: EditorPreviewSnapshot;
+  viewport?: CommentBounds;
+  background?: string;
+  timelineSidebar?: boolean;
+  timelineTarget?: TimelineCommentTarget;
+}): Promise<CapturedVideoComment | undefined> {
+  let snapshot: EditorViewSnapshot | undefined;
+  let detail: CommentDetail | undefined;
+  let image: File | undefined;
+  let targets: CommentTarget[] = [];
+  let anchor: CommentAnchor = { at: start };
 
   if (surface === "preview") {
-    snapshot = preview ?? inspect.preview();
-    if (!snapshot || !inspect.isCurrent(snapshot)) return;
-    const { picture, selections } = snapshot;
-    const size = snapshot.pictureSize ?? [picture.width, picture.height];
+    const frame = preview ?? inspect.preview();
+    if (!frame || !inspect.isCurrent(frame)) return;
+    snapshot = frame;
+    const { picture, selections } = frame;
+    const size: CommentPoint = frame.pictureSize ?? [
+      picture.width,
+      picture.height,
+    ];
     if (end) {
       const capturedRegion = pictureRegion(
-        snapshot,
-        viewport ?? snapshot.bounds,
+        frame,
+        viewport ?? frame.bounds,
         start,
         end
       );
       if (!capturedRegion) return;
-      const point = snapshot.toPicture(start);
+      const point = frame.toPicture(start);
       const { region, end: regionEnd } = capturedRegion;
       detail = { pictureSize: size, region };
       anchor = { at: start, pictureSize: size, point, region, end: regionEnd };
-    } else if (!CommentGeometry.contains(snapshot.bounds, start)) {
+    } else if (!CommentGeometry.contains(frame.bounds, start)) {
       detail = { pictureSize: size };
     } else {
-      const point = snapshot.toPicture(start);
-      const result = await inspect.hitPreview(snapshot, point);
+      const point = frame.toPicture(start);
+      const result = await inspect.hitPreview(frame, point);
       if (!result) return;
       const layer = result.hits[0];
-      const hit = layer
+      const hit: EditorTarget | undefined = layer
         ? { kind: "layer", ...layer }
-        : result.fallbackPlacement && {
-            kind: "placement",
-            occurrence: result.fallbackPlacement,
-          };
+        : result.fallbackPlacement
+          ? { kind: "placement", occurrence: result.fallbackPlacement }
+          : undefined;
       targets = describeTargets(timeline, hit, selections);
-      detail = { pictureSize: size, point: point.map(Math.floor) };
+      detail = {
+        pictureSize: size,
+        point: [Math.floor(point[0]), Math.floor(point[1])],
+      };
       anchor = { at: start, pictureSize: size, point };
     }
     image = await captureCommentImage(picture, {

@@ -1,6 +1,6 @@
 import type { SkimHold } from "./skim-hold";
 
-type Backdrop = EventTarget & { hidden: boolean };
+type Backdrop = EventTarget & Pick<HTMLElement, "hidden">;
 type Point = [number, number];
 type ContextKind = "comment" | "media";
 type Context = {

@@ -1,8 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { Placement } from "@nothing-sdk/n4-editor/timeline";
-import type { EditorViewInspection } from "@nothing-sdk/n4-editor/viewer";
+import type {
+  Placement,
+  TimelineController,
+} from "@nothing-sdk/n4-editor/timeline";
+import type { EditorTarget, Picture } from "@nothing-sdk/n4-editor/types";
+import type {
+  EditorPreviewSnapshot,
+  EditorViewInspection,
+  EditorViewSnapshot,
+} from "@nothing-sdk/n4-editor/viewer";
 import { FilmChatContext } from "../../../editor/lib/desktop/film-chat-context";
-import { captureVideoComment, timelineCommentAt } from "./comment-capture.mjs";
+import { captureVideoComment, timelineCommentAt } from "./comment-capture";
+import type { CommentPoint } from "./comment-geometry";
 
 vi.mock("@nothing-sdk/n4-editor/preview", () => ({
   imageData: (picture: unknown) => picture,
@@ -10,7 +19,7 @@ vi.mock("@nothing-sdk/n4-editor/preview", () => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
-const snapshot = {
+const snapshot: EditorViewSnapshot = {
   sessionId: "n4-session",
   revision: 3,
   scope: "root",
@@ -18,6 +27,32 @@ const snapshot = {
   fps: [24, 1],
   selections: [],
 };
+
+const emptyTimeline = { describeTarget: () => undefined };
+
+function picture(width: number, height: number): Picture {
+  return {
+    width,
+    height,
+    rgba: new Uint8Array(),
+    generation: 1,
+    frame: snapshot.frame,
+    revision: snapshot.revision,
+  };
+}
+
+function inspection(
+  methods: Partial<EditorViewInspection> = {}
+): EditorViewInspection {
+  return {
+    document: () => undefined,
+    preview: () => undefined,
+    timelineAt: () => undefined,
+    hitPreview: async () => undefined,
+    isCurrent: () => true,
+    ...methods,
+  };
+}
 
 function mockPictureCapture() {
   vi.stubGlobal(
@@ -57,17 +92,18 @@ function mockPictureCapture() {
 
 it("keeps the authored comment region and crops the fitted raster", async () => {
   const decode = mockPictureCapture();
-  const preview = {
+  const preview: EditorPreviewSnapshot = {
     ...snapshot,
-    picture: { width: 480, height: 270 },
+    picture: picture(480, 270),
     pictureSize: [1920, 1080],
     bounds: new DOMRect(0, 0, 480, 270),
-    toPicture: ([x, y]: number[]) => [x * 4, y * 4],
+    toPicture: ([x, y]) => [x * 4, y * 4],
+    pixel: 4,
   };
   const capture = await captureVideoComment({
     preview,
-    inspect: { isCurrent: () => true },
-    timeline: undefined,
+    inspect: inspection(),
+    timeline: emptyTimeline,
     project: "Film",
     surface: "preview",
     start: [350, 200],
@@ -108,19 +144,19 @@ it("captures the whole displayed frame from the preview margin without picking a
   const decode = mockPictureCapture();
   const hitPreview = vi.fn<EditorViewInspection["hitPreview"]>();
   const toPicture = vi.fn<(point: [number, number]) => [number, number]>();
-  const preview = {
+  const preview: EditorPreviewSnapshot = {
     ...snapshot,
     frame: 42,
-    picture: { width: 480, height: 270 },
+    picture: picture(480, 270),
     pictureSize: [1920, 1080],
     bounds: new DOMRect(50, 20, 480, 270),
-    selections: [{ kind: "track", track: "V1" }],
+    selections: [{ kind: "track", scope: snapshot.scope, track: "V1" }],
     toPicture,
+    pixel: 4,
   };
-  const inspect = { isCurrent: () => true, hitPreview };
-  const options = {
-    inspect,
-    timeline: undefined,
+  const options: Parameters<typeof captureVideoComment>[0] = {
+    inspect: inspection({ hitPreview }),
+    timeline: emptyTimeline,
     project: "Film",
     surface: "preview",
     start: [20, 100],
@@ -165,16 +201,17 @@ it("captures the whole displayed frame from the preview margin without picking a
 it("keeps the signed region and drag direction when the selection crosses the stage edge", async () => {
   const decode = mockPictureCapture();
   const hitPreview = vi.fn<EditorViewInspection["hitPreview"]>();
-  const preview = {
+  const preview: EditorPreviewSnapshot = {
     ...snapshot,
-    picture: { width: 480, height: 270 },
+    picture: picture(480, 270),
     pictureSize: [1920, 1080],
     bounds: new DOMRect(50, 20, 480, 270),
-    toPicture: ([x, y]: number[]) => [(x - 50) * 4, (y - 20) * 4],
+    toPicture: ([x, y]) => [(x - 50) * 4, (y - 20) * 4],
+    pixel: 4,
   };
   const capture = await captureVideoComment({
-    inspect: { isCurrent: () => true, hitPreview },
-    timeline: undefined,
+    inspect: inspection({ hitPreview }),
+    timeline: emptyTimeline,
     project: "Film",
     surface: "preview",
     preview,
@@ -210,23 +247,31 @@ it("keeps the signed region and drag direction when the selection crosses the st
 });
 
 it("sends a nested clip's authored target and the clicked film frame", async () => {
-  const target = {
-    kind: "placement",
-    occurrence: "cut/2",
-    name: "Forest",
-    track: "Video 1",
-    project: [20, 52],
-    inpoint: 9,
-  };
+  const target: NonNullable<ReturnType<TimelineController["describeTarget"]>> =
+    {
+      kind: "placement",
+      occurrence: "cut/2",
+      name: "Forest",
+      track: "Video 1",
+      project: [20, 52],
+      inpoint: 9,
+    };
   const capture = await captureVideoComment({
-    inspect: {
-      isCurrent: () => true,
+    inspect: inspection({
       timelineAt: () => ({
         document: { ...snapshot, scope: "cut" },
         frame: 28,
-        hit: { kind: "clip", clip: { placement: { path: target.occurrence } } },
+        hit: {
+          kind: "clip",
+          clip: {
+            placement: placement(target.occurrence, "forest"),
+            x: 0,
+            right: 52,
+            changedRanges: [],
+          },
+        },
       }),
-    },
+    }),
     timeline: { describeTarget: () => target },
     project: "Film",
     surface: "timeline",
@@ -247,15 +292,14 @@ it("sends a nested clip's authored target and the clicked film frame", async () 
 
 it("sends only the clicked frame for a timeline ruler comment", async () => {
   const capture = await captureVideoComment({
-    inspect: {
-      isCurrent: () => true,
+    inspect: inspection({
       timelineAt: () => ({
         document: { ...snapshot, frame: 107 },
         frame: 19,
         hit: { kind: "time", frame: 19 },
       }),
-    },
-    timeline: undefined,
+    }),
+    timeline: emptyTimeline,
     project: "Film",
     surface: "timeline",
     start: [10, 10],
@@ -269,14 +313,17 @@ it("sends only the clicked frame for a timeline ruler comment", async () => {
   expect(capture?.label).toBe("Timeline · Frame 19");
 });
 
-const timelineSidebar = {
+const timelineSidebar: Omit<
+  Parameters<typeof captureVideoComment>[0],
+  "inspect"
+> = {
   surface: "timeline",
   start: [10, 100],
   end: undefined,
   preview: undefined,
   project: "Film",
   projectEntry: "composition.timeline",
-  timeline: undefined,
+  timeline: emptyTimeline,
   timelineSidebar: true,
 };
 
@@ -297,7 +344,7 @@ function placement(
 }
 
 it("captures the clicked track header using its authored track identity", async () => {
-  const target = { kind: "track", scope: "V1/cut", track: "A2" };
+  const target: EditorTarget = { kind: "track", scope: "V1/cut", track: "A2" };
   const capture = await captureVideoComment({
     ...timelineSidebar,
     inspection: {
@@ -306,14 +353,28 @@ it("captures the clicked track header using its authored track identity", async 
         cut: { file: "sequences/cut/composition.timeline", layers: [] },
       },
     },
-    inspect: {
-      isCurrent: () => true,
+    inspect: inspection({
       timelineAt: () => ({
         document: { ...snapshot, scope: target.scope },
         frame: 0,
-        hit: { kind: "row", row: { target, label: "A2" } },
+        hit: {
+          kind: "row",
+          row: {
+            target,
+            id: "A2",
+            kind: "lane",
+            label: "A2",
+            depth: 0,
+            top: 0,
+            height: 56,
+            expandable: false,
+            expanded: false,
+            clips: [],
+            keys: [],
+          },
+        },
       }),
-    },
+    }),
   });
   expect(capture?.label).toBe("A2");
   const context = JSON.parse(capture!.context);
@@ -327,14 +388,14 @@ it("captures the clicked track header using its authored track identity", async 
 });
 
 it("keeps the same timeline hit from the original pointer position through capture", async () => {
-  const at = {
+  const at: NonNullable<ReturnType<EditorViewInspection["timelineAt"]>> = {
     document: snapshot,
     hit: { kind: "time", frame: 18 },
     frame: 18,
   };
-  const timelineAt = vi.fn<(point: number[]) => typeof at>(() => at);
-  const inspect = { isCurrent: () => true, timelineAt };
-  const start = [500, 30];
+  const timelineAt = vi.fn<EditorViewInspection["timelineAt"]>(() => at);
+  const inspect = inspection({ timelineAt });
+  const start: CommentPoint = [500, 30];
   const timelineTarget = timelineCommentAt(inspect, start, false);
   const capture = await captureVideoComment({
     ...timelineSidebar,
@@ -349,20 +410,16 @@ it("keeps the same timeline hit from the original pointer position through captu
 
 it("rejects timeline controls as comment targets even inside the sidebar", () => {
   const document = vi.fn<() => typeof snapshot>(() => snapshot);
-  const inspect = {
+  const inspect = inspection({
     document,
-    timelineAt: () => ({ document: snapshot, hit: { kind: "fit" } }),
-  };
+    timelineAt: () => ({ document: snapshot, frame: 0, hit: { kind: "fit" } }),
+  });
   expect(timelineCommentAt(inspect, [10, 20], true)).toBeUndefined();
   expect(document).not.toHaveBeenCalled();
 });
 
 it("targets the authored timeline file from empty sidebar space only", async () => {
-  const inspect = {
-    isCurrent: () => true,
-    document: () => snapshot,
-    timelineAt: () => undefined,
-  };
+  const inspect = inspection({ document: () => snapshot });
   expect(
     await captureVideoComment({
       ...timelineSidebar,
@@ -402,8 +459,8 @@ it("targets the authored timeline file from empty sidebar space only", async () 
 
 it("sends a skimmed media source frame with a separate visible label", async () => {
   const capture = await captureVideoComment({
-    inspect: { isCurrent: () => true, document: () => snapshot },
-    timeline: undefined,
+    inspect: inspection({ document: () => snapshot }),
+    timeline: emptyTimeline,
     mediaTargets: [
       {
         item: { name: "Forest", source: "media/forest.mp4", kind: "movie" },
@@ -449,8 +506,8 @@ it.each([
   "sends $name as Media directory context",
   async ({ name, source, contextSource }) => {
     const capture = await captureVideoComment({
-      inspect: { isCurrent: () => true, document: () => snapshot },
-      timeline: undefined,
+      inspect: inspection({ document: () => snapshot }),
+      timeline: emptyTimeline,
       mediaTargets: [{ item: { kind: "folder", name, source } }],
       project: "Film",
       surface: "media",
@@ -469,8 +526,8 @@ it.each([
 
 it("attaches all selected Media folders and assets to one comment", async () => {
   const capture = await captureVideoComment({
-    inspect: { isCurrent: () => true, document: () => snapshot },
-    timeline: undefined,
+    inspect: inspection({ document: () => snapshot }),
+    timeline: emptyTimeline,
     mediaTargets: [
       { item: { kind: "folder", name: "B-Roll", source: "assets/B-Roll" } },
       {
@@ -500,18 +557,30 @@ it("attaches all selected Media folders and assets to one comment", async () => 
 it("keeps the preview point and complete targets that fit the Chat context", async () => {
   const occurrence = "shot/1";
   const large = {
-    kind: "layer",
+    kind: "layer" as const,
     occurrence,
     layers: [1],
+    name: "Ground",
     file: "森".repeat(4096),
   };
-  const small = { kind: "layer", occurrence, layers: [2], name: "Sky" };
+  const small = {
+    kind: "layer" as const,
+    occurrence,
+    layers: [2],
+    name: "Sky",
+  };
   const capture = await captureVideoComment({
-    inspect: {
-      isCurrent: () => true,
-      hitPreview: async () => ({ hits: [large] }),
+    inspect: inspection({
+      hitPreview: async () => ({ hits: [large], indeterminate: false }),
+    }),
+    timeline: {
+      describeTarget: (target) =>
+        target.kind === "layer"
+          ? target.layers[0] === 1
+            ? large
+            : { ...small, file: undefined }
+          : undefined,
     },
-    timeline: { describeTarget: (target: typeof large) => target },
     project: "Film",
     surface: "preview",
     start: [10, 20],
@@ -519,9 +588,21 @@ it("keeps the preview point and complete targets that fit the Chat context", asy
     preview: {
       ...snapshot,
       selections: [large, small],
-      picture: { width: 100, height: 100 },
-      bounds: { left: 0, top: 0, right: 100, bottom: 100 },
-      toPicture: (point: number[]) => point,
+      picture: picture(100, 100),
+      bounds: {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 100,
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        toJSON: () => ({}),
+      },
+      pictureSize: [100, 100],
+      pixel: 1,
+      toPicture: (point) => point,
     },
   });
 
@@ -537,8 +618,8 @@ it("keeps the preview point and complete targets that fit the Chat context", asy
 it("refuses a media comment when its source cannot fit in Chat context", async () => {
   await expect(
     captureVideoComment({
-      inspect: { isCurrent: () => true, document: () => snapshot },
-      timeline: undefined,
+      inspect: inspection({ document: () => snapshot }),
+      timeline: emptyTimeline,
       mediaTargets: [
         {
           item: { name: "Forest", source: "森".repeat(4096), kind: "movie" },

@@ -1,14 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
-import { mountCommentOverlay } from "./comment-overlay.mjs";
-import { mountVideoComments } from "./comments.mjs";
+import { mountCommentOverlay } from "./comment-overlay";
+import { mountVideoComments } from "./comments";
 import {
   VideoContextDismissal,
   type VideoContextRetarget,
 } from "./context-dismissal";
 import { SkimHold } from "./skim-hold";
 
-vi.mock("./comment-overlay.mjs", () => ({
+vi.mock("./comment-overlay", () => ({
   mountCommentOverlay: vi.fn<typeof mountCommentOverlay>(),
 }));
 
@@ -127,14 +127,18 @@ function editor({ mediaSkimming = false } = {}) {
     mediaSkimming = false;
   });
   const comments = mountVideoComments({
-    shell,
+    shell: shell as unknown as HTMLElement,
     session: {
-      document: { snapshot: { name: "Example" } },
+      document: {
+        snapshot: { name: "Example", placements: [], definitions: {} },
+      },
       state: { playing: true },
       pause,
     },
     projectEntry: "composition.timeline",
     inspect: {
+      document: () => undefined,
+      hitPreview: async () => undefined,
       preview: () =>
         mediaSkimming
           ? undefined
@@ -146,8 +150,17 @@ function editor({ mediaSkimming = false } = {}) {
               fps: [24, 1],
               bounds: new DOMRect(50, 20, 480, 270),
               selections: [],
-              picture: { width: 480, height: 270 },
-              toPicture: ([x, y]: number[]) => [x - 50, y - 20],
+              picture: {
+                width: 480,
+                height: 270,
+                frame: 17,
+                generation: 0,
+                revision: 1,
+                rgba: new Uint8Array(),
+              },
+              pictureSize: [480, 270],
+              pixel: 1,
+              toPicture: ([x, y]) => [x - 50, y - 20],
             },
       timelineAt: ([frame]: number[]) => ({
         document: {
@@ -155,13 +168,16 @@ function editor({ mediaSkimming = false } = {}) {
           revision: 1,
           scope: "root",
           fps: [24, 1],
+          frame,
+          selections: [],
         },
         hit: { kind: "time", frame },
+        frame,
       }),
       isCurrent: () => true,
     },
-    timeline: undefined,
-    media: { clearSkim: clearMediaSkim },
+    timeline: { describeTarget: () => undefined },
+    media: { clearSkim: clearMediaSkim, contextFor: () => undefined },
     contextDismissal,
     editingText: () => false,
     submitComment: vi.fn<VideoWorkspaceController["trySubmitComment"]>(),

@@ -1,7 +1,11 @@
 const marker = "data-hide-playback-focus-ring";
 
-export function bindPlaybackFocusRing(view, signal, usesOwnSpace) {
-  let clickedControl;
+export function bindPlaybackFocusRing(
+  view: Window,
+  signal: AbortSignal,
+  usesOwnSpace: (event: MouseEvent) => boolean
+) {
+  let clickedControl: Element | undefined;
   let playbackSpaceUsed = false;
   const clearControl = () => {
     clickedControl?.removeAttribute(marker);

@@ -1,8 +1,14 @@
 import { imageData } from "@nothing-sdk/n4-editor/preview";
 
-/** @typedef {readonly [number, number, number, number]} Region */
+type Picture = Parameters<typeof imageData>[0];
+type PictureSize = readonly [number, number];
+type Region = readonly [number, number, number, number];
 
-function rasterRegion(picture, size, [x, y, width, height]) {
+function rasterRegion(
+  picture: Picture,
+  size: PictureSize,
+  [x, y, width, height]: Region
+) {
   const scaleX = picture.width / size[0];
   const scaleY = picture.height / size[1];
   const left = Math.floor(x * scaleX);
@@ -15,16 +21,19 @@ function rasterRegion(picture, size, [x, y, width, height]) {
 /**
  * Encode a frame or a region in authored coordinates. The portion outside the
  * stage uses the preview background and an outline of the stage edge.
- * @param {Parameters<typeof imageData>[0]} picture
- * @param {{ pictureSize?: readonly [number, number], region?: Region, background?: string, outline?: string }} [options]
  */
 export async function captureCommentImage(
-  picture,
+  picture: Picture,
   {
     pictureSize = [picture.width, picture.height],
     region,
     background = "#808080",
     outline = "#e0e0e0",
+  }: {
+    pictureSize?: PictureSize;
+    region?: Region;
+    background?: string;
+    outline?: string;
   } = {}
 ) {
   let padded = false;
@@ -101,7 +110,7 @@ export async function captureCommentImage(
   } finally {
     bitmap.close();
   }
-  const image = await new Promise((resolve) =>
+  const image = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, "image/jpeg", 0.8)
   );
   if (image?.type === "image/jpeg" && image.size > 0 && image.size <= 300_000)

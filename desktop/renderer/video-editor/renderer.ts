@@ -1,41 +1,60 @@
 import { Editor } from "@nothing-sdk/n4-editor/viewer";
+import type {
+  TimelineController,
+  TimelineTimeUnit,
+} from "@nothing-sdk/n4-editor/timeline";
+import type {
+  ViewerBridge,
+  ViewerDocument,
+} from "@nothing-sdk/n4-editor/types";
 // The SDK uses these styles for the source picture and drop ghost in the preview.
 import "@nothing-sdk/n4-editor/media.css";
 import "@nothing-sdk/n4-editor/timeline.css";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
+import type { VideoHostBridge } from "../../src/bridge/video-comment";
+import type { VideoWorkspaceController } from "../video-workspace-controller";
 import { VideoEditorLayout } from "./editor-layout";
-import { mountVideoComments } from "./comments.mjs";
+import { mountVideoComments } from "./comments";
 import { mountVideoMediaPane } from "./media-pane";
 import { mountPreviewZoom } from "./preview-zoom";
-import { mountTimelineTime } from "./timeline-time.mjs";
-import { bindVideoPlaybackShortcut } from "./playback-shortcut.mjs";
+import { mountTimelineTime } from "./timeline-time";
+import { bindVideoPlaybackShortcut } from "./playback-shortcut";
 import { SkimHold } from "./skim-hold";
 import { VideoContextDismissal } from "./context-dismissal";
 
-function errorMessage(error) {
+function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function mountVideoEditor(
-  shell,
-  bridge,
-  projectId,
-  projectRoot,
-  projectEntry,
-  viewer,
-  submitComment,
-  onCommentDraftChange,
-  onReady
+  shell: HTMLElement,
+  bridge: VideoHostBridge,
+  projectId: string,
+  projectRoot: string | undefined,
+  projectEntry: string | undefined,
+  viewer: ViewerBridge | undefined,
+  submitComment: VideoWorkspaceController["trySubmitComment"] | undefined,
+  onCommentDraftChange: (
+    draft: { label: string; signal: AbortSignal } | undefined
+  ) => void,
+  onReady: (projectId: string | undefined) => void
 ) {
-  const element = (role) => shell.querySelector(`[data-role="${role}"]`);
+  function element<T extends HTMLElement = HTMLElement>(role: string): T {
+    const node = shell.querySelector<T>(`[data-role="${role}"]`);
+    if (!node) throw new Error(`Missing video editor element: ${role}`);
+    return node;
+  }
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const skimHold = new SkimHold();
   const backdrop = element("context-dismissal");
-  let media;
-  let session;
+  let media: ReturnType<typeof mountVideoMediaPane> | undefined;
+  // The local SDK checkout can provide timeline skim retargeting before the pinned SDK does.
+  let session:
+    | (Editor & { setTimelineSkim?(at: [number, number] | null): void })
+    | undefined;
   const contextDismissal = new VideoContextDismissal(
     backdrop,
     skimHold,
@@ -58,30 +77,32 @@ export function mountVideoEditor(
       }
     }
   );
-  let layout;
+  let layout: Root | undefined;
   const defaultMediaWidth = () =>
     Math.min(244, Math.max(152, shell.clientWidth * 0.2));
   const timelineHeight = Math.min(
     380,
     Math.max(155, shell.clientHeight * 0.35)
   );
-  let mediaPanel;
-  const mediaPanelRef = (panel) => {
+  let mediaPanel: { resize(size: number): void } | null = null;
+  const mediaPanelRef = (panel: typeof mediaPanel) => {
     mediaPanel = panel;
   };
-  let timelineTime;
-  const onTimelineUnitChange = (unit) => timelineTime?.setUnit(unit);
-  let comments;
-  const readMediaContext = (target, at) => media?.contextFor(target, at);
-  const renderLayout = (mediaWidth, timelineHeader) =>
+  let timelineTime: ReturnType<typeof mountTimelineTime> | undefined;
+  const onTimelineUnitChange = (unit: TimelineTimeUnit) =>
+    timelineTime?.setUnit(unit);
+  let comments: ReturnType<typeof mountVideoComments> | undefined;
+  const readMediaContext = (target: Element, at?: [number, number]) =>
+    media?.contextFor(target, at);
+  const renderLayout = (mediaWidth?: number, timeline?: TimelineController) =>
     flushSync(() =>
-      layout.render(
+      layout?.render(
         createElement(VideoEditorLayout, {
           mediaWidth,
           projectRoot,
           mediaPanelRef,
           timelineHeight,
-          timelineHeader,
+          timeline,
           onTimelineUnitChange,
           readMediaContext,
           prepareMediaComment: comments?.prepareMediaComment,
@@ -89,18 +110,18 @@ export function mountVideoEditor(
         })
       )
     );
-  let status;
-  let unsubscribeDocument;
-  let unsubscribeState;
-  let previewZoom;
-  let mediaResize;
+  let status: HTMLElement;
+  let unsubscribeDocument: (() => void) | undefined;
+  let unsubscribeState: (() => void) | undefined;
+  let previewZoom: ReturnType<typeof mountPreviewZoom> | undefined;
+  let mediaResize: ResizeObserver | undefined;
   let closed = false;
-  const setStatus = (message, isError = false) => {
+  const setStatus = (message: string, isError = false) => {
     if (closed) return;
     status.toggleAttribute("data-error", isError);
     status.textContent = message;
   };
-  const report = (error) => setStatus(errorMessage(error), true);
+  const report = (error: unknown) => setStatus(errorMessage(error), true);
   const closeSession = async (closeViewer = true) => {
     unsubscribeDocument?.();
     unsubscribeDocument = undefined;
@@ -150,16 +171,16 @@ export function mountVideoEditor(
     layout = createRoot(element("editor-layout"));
     renderLayout();
     status = element("editor-status");
-    const playback = element("playback");
+    const playback = element<HTMLButtonElement>("playback");
     const timelinePane = element("timeline");
     let mounted = false;
-    let previewFrame;
+    let previewFrame: number | undefined;
     let readyReported = false;
     let editingText = false;
-    let title;
+    let title: string;
 
     const togglePlayback = () => {
-      if (closed) return;
+      if (closed || !session) return;
       if (session.state.playing) session.pause();
       else void session.play().catch(report);
     };
@@ -176,6 +197,7 @@ export function mountVideoEditor(
       (event) => {
         if (
           (event.key === "Delete" || event.key === "Backspace") &&
+          event.target instanceof Node &&
           !shell.contains(event.target)
         )
           event.stopPropagation();
@@ -205,12 +227,13 @@ export function mountVideoEditor(
 
     try {
       if (!viewer) throw new Error("The N4 viewer is unavailable.");
-      session = await Editor.open(viewer);
+      const editor = await Editor.open(viewer);
       if (closed) {
-        await session.close();
+        await editor.close();
         return;
       }
-      const showDocument = (doc) => {
+      session = editor;
+      const showDocument = (doc: ViewerDocument) => {
         const name = doc.snapshot.name;
         if (title === name) return;
         title = name;
@@ -220,8 +243,8 @@ export function mountVideoEditor(
       showDocument(session.document);
       unsubscribeDocument = session.subscribe(showDocument);
       const preview = await session.mountPreview({
-        preview: element("preview"),
-        hud: element("hud"),
+        preview: element<HTMLCanvasElement>("preview"),
+        hud: element<HTMLCanvasElement>("hud"),
         onPicture: (frame) => {
           previewFrame = frame;
           timelineTime?.refresh();
@@ -259,17 +282,18 @@ export function mountVideoEditor(
         timelineSkimHold: skimHold,
       });
       if (closed) return;
-      const { marker, header } = mountTimelineChrome(shell, timelinePane);
+      const marker = mountTimelineChrome(shell, timelinePane);
       timelineTime = mountTimelineTime(
-        element("timeline-position"),
+        element<HTMLInputElement>("timeline-position"),
         timeline,
         () => previewFrame,
-        (frame) => session.seek(frame)
+        (frame: number) => editor.seek(frame)
       );
       previewZoom = mountPreviewZoom(
         element("preview-zoom"),
         preview.zoom,
-        element("resize-mode") ?? undefined
+        shell.querySelector<HTMLSelectElement>('[data-role="resize-mode"]') ??
+          undefined
       );
       mounted = true;
       if (media) {
@@ -308,10 +332,9 @@ export function mountVideoEditor(
           report,
         });
       }
-      if (header || comments)
-        renderLayout(media ? mediaWidth : undefined, header);
+      renderLayout(media ? mediaWidth : undefined, timeline);
 
-      const showPlayback = ({ playing }) => {
+      const showPlayback = ({ playing }: Editor["state"]) => {
         const label = playing ? "Pause" : "Play";
         if (playback.getAttribute("aria-label") === label) return;
         playback.setAttribute("aria-label", label);
@@ -343,16 +366,16 @@ export function mountVideoEditor(
             return;
 
           const command = event.metaKey || event.ctrlKey;
-          if (command && session.document.editable) {
+          if (command && editor.document.editable) {
             if (event.code === "KeyZ") {
               event.preventDefault();
               if (!event.repeat) {
-                const edit = event.shiftKey ? session.redo() : session.undo();
+                const edit = event.shiftKey ? editor.redo() : editor.undo();
                 void edit.catch(report);
               }
             } else if (event.code === "KeyY" && !event.shiftKey) {
               event.preventDefault();
-              if (!event.repeat) void session.redo().catch(report);
+              if (!event.repeat) void editor.redo().catch(report);
             }
           } else if (
             !command &&
@@ -389,23 +412,27 @@ export function mountVideoEditor(
   }
 }
 
-function mountTimelineChrome(shell, timelinePane) {
+function mountTimelineChrome(shell: HTMLElement, timelinePane: HTMLElement) {
   // The kit owns these controls and updates them as the timeline changes.
-  const transport = shell.querySelector('[data-role="timeline-transport"]');
+  const transport = shell.querySelector<HTMLElement>(
+    '[data-role="timeline-transport"]'
+  );
   const time = timelinePane.querySelector('[data-role="timeline-time"]');
-  const header = timelinePane.querySelector(".n4-timeline-header");
-  const marker = timelinePane.querySelector('[data-role="add-marker"]');
+  const marker = timelinePane.querySelector<HTMLButtonElement>(
+    '[data-role="add-marker"]'
+  );
 
-  if (time) {
+  if (time && transport) {
     time.replaceWith(transport);
     transport.hidden = false;
   }
-  if (marker) {
+  const icon = shell.querySelector('[data-role="marker-icon"] svg');
+  const commentTools = shell.querySelector('[data-role="comment-tools"]');
+  if (marker && icon && commentTools) {
     marker.className = "";
     marker.setAttribute("aria-keyshortcuts", "M");
-    const icon = shell.querySelector('[data-role="marker-icon"] svg');
     marker.replaceChildren(icon.cloneNode(true));
-    shell.querySelector('[data-role="comment-tools"]').after(marker);
+    commentTools.after(marker);
   }
-  return { marker, header };
+  return marker;
 }

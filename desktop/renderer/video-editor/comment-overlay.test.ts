@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { mountCommentOverlay } from "./comment-overlay.mjs";
+import { mountCommentOverlay } from "./comment-overlay";
 
 class Rect {
   constructor(
@@ -58,7 +58,7 @@ test("keeps a committed off-stage region and its endpoints in the viewport as th
   const lifetime = new AbortController();
   try {
     const overlay = mountCommentOverlay(
-      shell,
+      shell as unknown as HTMLElement,
       { preview: () => frame },
       lifetime.signal
     );
