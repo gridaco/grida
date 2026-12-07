@@ -252,11 +252,13 @@ remaining retained turns. Transcript reads and queued submissions retain their
 existing records.
 
 A bounded context-prefix read can return an older complete-turn prefix when
-the ordinary context projection would exceed its record or byte limit. It
-identifies the last projected turn and retains the exact basis of the full
-source for claim and installation. All later turns remain outside the
-projection. The full snapshot scan keeps its existing bounds and refuses
-malformed snapshots even in the unprojected suffix.
+the ordinary context projection would exceed its record, byte or snapshot
+scan limit. It identifies the last projected turn. Claim and installation
+verify the exact basis, including later turn heads, without assembling the
+omitted snapshots. The basis read still enforces turn and head scan bounds
+and refuses malformed turn identities. An eligible idle annotation can mark
+the coverage boundary when the preceding replacement already covered its
+anchor turn.
 
 Caller-owned pure projections can inspect a committed turn or transform each
 turn's history within those bounded reads. They acquire no execution lease.

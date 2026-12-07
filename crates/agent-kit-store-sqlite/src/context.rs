@@ -2,7 +2,8 @@
 
 use super::history::{
     HistoryBasis, HistorySeed, HistorySelection, RetainedHistory, View, latest_history_turn_in,
-    read_view, read_view_projection, require_basis, seed_bytes, select_view, stored_identity,
+    read_view, read_view_annotations, read_view_projection, read_view_through, require_basis,
+    seed_bytes, select_view, stored_identity,
 };
 use super::{
     Acquired, ClaimRecord, MAX_HISTORY_BYTES, PreparedClaim, SqliteStore, bump_revision, commit,
@@ -96,10 +97,41 @@ impl SqliteStore {
         .await
     }
 
-    /// Project a complete-turn context prefix within the ordinary record and
-    /// byte bounds. If the projection exceeds its budget before a nonempty
-    /// turn fits, refuse. The history basis still covers the entire source
-    /// under the normal scan cap.
+    /// Read the exact model-context basis without loading its turn snapshots.
+    pub async fn context_basis(
+        &self,
+        session: SessionId,
+        before_turn: Option<TurnId>,
+    ) -> Result<HistoryBasis> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            let revision = load_session(connection, &session)?.revision;
+            let (view, before) = context_view(connection, &session, before_turn)?;
+            Ok(read_view_annotations(connection, &session, revision, view, before)?.basis)
+        })
+        .await
+    }
+
+    /// Project records through an already observed turn, keeping the full context basis.
+    pub async fn context_history_through_with(
+        &self,
+        session: SessionId,
+        before_turn: Option<TurnId>,
+        through: TurnId,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+    ) -> Result<RetainedHistory> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            let revision = load_session(connection, &session)?.revision;
+            let (view, before) = context_view(connection, &session, before_turn)?;
+            read_view_through(
+                connection, &session, revision, view, before, &through, &project,
+            )
+        })
+        .await
+    }
+
+    /// Project a complete-turn context prefix within the ordinary projection and
+    /// snapshot scan budgets. If no nonempty turn fits, refuse. Bounded reads of
+    /// the remaining turn heads verify the basis of the entire source.
     pub async fn context_prefix_with(
         &self,
         session: SessionId,
@@ -170,7 +202,8 @@ impl SqliteStore {
             if queued.as_deref() != head.as_ref().map(ChangeId::as_str) {
                 return Err(error(ErrorKind::Conflict, "session_queue_waiting"));
             }
-            let history = read_context(&transaction, id, session.revision, None, &|_| Vec::new())?;
+            let (view, before) = context_view(&transaction, id, None)?;
+            let history = read_view_annotations(&transaction, id, session.revision, view, before)?;
             require_basis(&history.basis, &request.expected_context)?;
             require_new_turn(&transaction, id, &request.turn)?;
             let mut state = TurnState::with_driver_state(TurnBinding {
@@ -302,11 +335,19 @@ impl SqliteStore {
                     params![id.as_str(), turn.as_str()],
                     |row| row.get(0),
                 ).optional().map_err(database_error)?
-                    .filter(|ordinal| context_contains_turn(&context, before, *ordinal)),
-                None => Some(ordinal),
+                    .map(|ordinal| (ordinal, context_contains_turn(&context, before, ordinal))),
+                None => Some((ordinal, true)),
             };
-            let history = read_view(&transaction, id, session.revision, context, before, &|_| Vec::new())?;
+            let history = read_view_annotations(&transaction, id, session.revision, context, before)?;
             require_basis(&history.basis, &request.expected_context)?;
+            let through = through
+                .filter(|(_, retained)| {
+                    // A prior replacement can trim a turn but keep an idle annotation after it.
+                    *retained || history.records.iter().any(|record| {
+                        Some(&record.turn) == request.covered_through.as_ref()
+                    })
+                })
+                .map(|(ordinal, _)| ordinal);
             let seed = seed_bytes(&request.replacement)?;
             let through = through.filter(|through| !settled_turn || *through < ordinal)
                 .ok_or_else(|| error(ErrorKind::Conflict, "context_coverage_boundary_changed"))?;

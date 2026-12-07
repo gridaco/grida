@@ -93,6 +93,7 @@ pub struct ConversationDerivation {
 
 #[derive(Default)]
 pub(super) struct PriorContext {
+    pub(super) basis: Option<HistoryBasis>,
     pub(super) messages: Vec<Message>,
     pub(super) disclosure: Option<String>,
     pub(super) window: Option<grida_agent_master::compaction::HistoryWindow>,
@@ -339,7 +340,8 @@ impl Host {
                     .await?,
             )
         };
-        let view = retained.basis.view;
+        let basis = retained.basis.clone();
+        let view = basis.view;
         let predecessor = retained.basis.tail.as_ref().map(|tail| tail.turn.clone());
         let (messages, omissions, _) = context_material(retained)?;
         if let Some(window) = &mut window {
@@ -374,6 +376,7 @@ impl Host {
             messages.insert(inherited, grida_agent_master::side_chat::boundary()?);
         }
         Ok(PriorContext {
+            basis: Some(basis),
             messages,
             disclosure: omissions.context_disclosure(),
             window,
@@ -396,29 +399,37 @@ impl Host {
                 _ => turns.push((record.turn.clone(), end)),
             }
         }
-        let first_protected_turn = if retained.records.iter().any(|record| {
-            let HistoryRecord::Message(message) = &record.record;
-            grida_agent_master::history::is_route_portable(message)
-        }) {
+        let first_protected_turn = if let Some(last) = retained.records.last()
+            && retained.records.iter().any(|record| {
+                let HistoryRecord::Message(message) = &record.record;
+                grida_agent_master::history::is_route_portable(message)
+            }) {
             // Route portability can flatten a protected tool result to text.
             // Read its original turn boundary without exposing the original
-            // result to the selected provider or to the summary seed.
+            // result to the selected provider or to the summary seed. A
+            // bounded prefix cannot require assembling its omitted suffix.
             let protection = self
                 .store
-                .context_history_with(session.clone(), before_turn.cloned(), |state| {
-                    model_context(state)
-                        .into_iter()
-                        .find_map(|HistoryRecord::Message(mut message)| {
-                            lower_historical_tool_images(&mut message);
-                            if !grida_agent_master::compaction::has_protected_evidence(&message) {
-                                return None;
-                            }
-                            message.content.clear();
-                            Some(HistoryRecord::Message(message))
-                        })
-                        .into_iter()
-                        .collect()
-                })
+                .context_history_through_with(
+                    session.clone(),
+                    before_turn.cloned(),
+                    last.turn.clone(),
+                    |state| {
+                        model_context(state)
+                            .into_iter()
+                            .find_map(|HistoryRecord::Message(mut message)| {
+                                lower_historical_tool_images(&mut message);
+                                if !grida_agent_master::compaction::has_protected_evidence(&message)
+                                {
+                                    return None;
+                                }
+                                message.content.clear();
+                                Some(HistoryRecord::Message(message))
+                            })
+                            .into_iter()
+                            .collect()
+                    },
+                )
                 .await?;
             if protection.basis != retained.basis {
                 return Err(problem(ErrorKind::Conflict, "history_basis_changed"));

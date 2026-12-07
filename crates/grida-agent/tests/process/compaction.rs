@@ -1139,6 +1139,207 @@ async fn manual_compaction_recovers_a_chat_beyond_the_context_projection_limit()
 }
 
 #[tokio::test]
+async fn manual_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limit() {
+    recover_a_revised_chat_beyond_the_snapshot_scan_limit(false).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limit() {
+    recover_a_revised_chat_beyond_the_snapshot_scan_limit(true).await;
+}
+
+async fn recover_a_revised_chat_beyond_the_snapshot_scan_limit(automatic: bool) {
+    use agent_kit_core::messages::{
+        Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role,
+    };
+    use agent_kit_core::turn::{JournalAction, JournalChange, TurnOutcome};
+    use agent_kit_core::{ChangeId, Envelope, Fingerprint, MessageId, SchemaId, SessionId, TurnId};
+    use agent_kit_sessions::{ClaimOutcome, ClaimRequest, SessionStore, Submission, TurnSelection};
+    use agent_kit_store_sqlite::history::{HistoryRevision, HistorySelection};
+
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let summary = "Retained decisions after the edit.";
+    let answer = "Continued after recovery.";
+    let (release, held) = tokio::sync::oneshot::channel();
+    let compaction = if automatic {
+        Reply::Release(summary, held)
+    } else {
+        Reply::Finished(summary)
+    };
+    let mut endpoint = Endpoint::start(vec![compaction, Reply::Finished(answer)]).await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    let session = create(&mut socket, workspace.path()).await;
+    drop(socket);
+    terminate_shared_server(host).await;
+
+    let original = seed_oversized_context(&state, &session, 2, Vec::new()).await;
+    let session_id = SessionId::new(session.clone()).unwrap();
+    let database = state.join(grida_agent::host::DATABASE_FILE);
+    let store = grida_agent::host::open_store(&database).unwrap();
+    let view = store
+        .retained_history_with(session_id.clone(), HistorySelection::Current, |state| {
+            state.history().records().to_vec()
+        })
+        .await
+        .unwrap();
+    let replacement = "Revised latest message.";
+    let input = Submission {
+        id: ChangeId::new("edited-input").unwrap(),
+        payload: Envelope::new(SchemaId::new("fixture.history").unwrap(), 1, Vec::new()).unwrap(),
+    };
+    let revised = store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session_id.clone(),
+                request: ChangeId::new("edit").unwrap(),
+                expected_revision: view.session_revision,
+                expected_history: view.basis,
+                intent: Fingerprint::of(&replacement).unwrap(),
+                replacement: input.clone(),
+            },
+            TurnId::new("recent").unwrap(),
+            |state| state.history().records().to_vec(),
+        )
+        .await
+        .unwrap();
+    let ClaimOutcome::Acquired(owner) = store
+        .claim(ClaimRequest {
+            id: ChangeId::new("claim-edit").unwrap(),
+            session: session_id.clone(),
+            expected_revision: revised.view,
+            selection: TurnSelection::New {
+                turn: TurnId::new("edited").unwrap(),
+                inputs: vec![input.id],
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected edited turn ownership");
+    };
+    let journal = owner.lease.journal();
+    let turn = journal.load().await.unwrap();
+    journal
+        .commit(
+            JournalChange::new(
+                ChangeId::new("finish-edit").unwrap(),
+                turn.binding().clone(),
+                turn.position(),
+                turn.controls().revision,
+                vec![
+                    JournalAction::AppendHistory(vec![HistoryRecord::Message(Message {
+                        id: MessageId::new("edited-user-message").unwrap(),
+                        role: Role::User,
+                        phase: None,
+                        content: vec![Content::Text(replacement.into())],
+                        provenance: Provenance {
+                            source: "fixture".into(),
+                            kind: ProvenanceKind::Supplied,
+                            fingerprint: None,
+                        },
+                    })]),
+                    JournalAction::Settle(TurnOutcome {
+                        status: OutcomeStatus::Succeeded,
+                        account: None,
+                        evidence: Vec::new(),
+                    }),
+                ],
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    drop(store);
+    // Exercise the full-snapshot scan budget without building a 132 MiB fixture.
+    let db = rusqlite::Connection::open(&database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET stored_bytes=CASE WHEN id='edited' THEN 12 ELSE 60 END * 1024 * 1024
+         WHERE session=?1 AND id IN ('older', 'middle', 'edited')",
+            [session_id.as_str()],
+        )
+        .unwrap(),
+        3
+    );
+    drop(db);
+
+    let mut expected: Vec<_> = original[..2_002]
+        .iter()
+        .cloned()
+        .chain([replacement.into()])
+        .collect();
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        expected
+    );
+    let overflow = prompt(&mut socket, 3, &session, "Before repair.").await;
+    assert_eq!(
+        overflow["error"]["data"], "history_projection_limit",
+        "{overflow}"
+    );
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let followup = "After repair.";
+    if automatic {
+        let accepted = ws_rpc(
+            &mut socket,
+            4,
+            "_co.grida/session/submit",
+            prompt_request(&session, "queued-repair-scan", followup),
+        )
+        .await;
+        assert_eq!(accepted["result"]["disposition"], "queued", "{accepted}");
+    } else {
+        let repaired = ws_rpc(
+            &mut socket,
+            4,
+            "_co.grida/session/compact",
+            compact(&session, "repair-scan"),
+        )
+        .await;
+        assert_eq!(repaired["result"]["status"], "installed", "{repaired}");
+    }
+    let helper = endpoint.request().await["messages"].to_string();
+    assert!(helper.contains("Original older-0."));
+    assert!(!helper.contains(replacement));
+
+    if automatic {
+        release.send(()).unwrap();
+    } else {
+        assert_eq!(
+            load(&mut socket, &session, workspace.path()).await,
+            expected
+        );
+        let continued = prompt(&mut socket, 5, &session, followup).await;
+        assert_eq!(continued["result"]["stopReason"], "end_turn", "{continued}");
+    }
+    let output = endpoint.request().await["messages"].to_string();
+    assert!(output.contains(summary));
+    assert!(output.contains(replacement));
+    assert!(output.contains(followup));
+    assert!(!output.contains("Original older-0."));
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+    })
+    .await;
+    assert_eq!(settled["latest"]["status"], "succeeded");
+    expected.extend([followup.to_owned(), answer.to_owned()]);
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        expected
+    );
+    drop(socket);
+    terminate_shared_server(host).await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn automatic_compaction_recovers_queued_work_from_one_projectable_turn() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
@@ -1297,17 +1498,20 @@ async fn recover_from_overflow_with_tool_image(locator: &str, can_reclaim: bool)
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
     load(&mut socket, &session, workspace.path()).await;
-    let reply = ws_rpc(
-        &mut socket,
-        3,
-        "_co.grida/session/submit",
-        prompt_request(&session, "after-tool-image", FOLLOWUP),
-    )
-    .await;
-    assert_eq!(reply["result"]["disposition"], "queued", "{reply}");
+    let submit = prompt_request(&session, "after-tool-image", FOLLOWUP);
+    let reply = ws_rpc(&mut socket, 3, "_co.grida/session/submit", submit.clone()).await;
     if !can_reclaim {
+        assert_eq!(
+            reply["error"]["data"], "history_projection_limit",
+            "{reply}"
+        );
+        let retry = ws_rpc(&mut socket, 4, "_co.grida/session/submit", submit).await;
+        assert_eq!(
+            retry["error"]["data"], "history_projection_limit",
+            "{retry}"
+        );
         let retained = session_snapshot(&mut socket, &session).await;
-        assert_eq!(retained["queuedInputs"], 1);
+        assert_eq!(retained["queuedInputs"], 0);
         assert_eq!(retained["latest"]["turnId"], "recent");
         assert!(retained["current"].is_null());
         drop(socket);
@@ -1315,6 +1519,7 @@ async fn recover_from_overflow_with_tool_image(locator: &str, can_reclaim: bool)
         endpoint.done().await;
         return;
     }
+    assert_eq!(reply["result"]["disposition"], "queued", "{reply}");
     let summary = endpoint.request().await;
     let source = summary["messages"][1]["content"].as_str().unwrap();
     assert!(source.contains(&original[0]));

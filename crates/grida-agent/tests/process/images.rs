@@ -734,10 +734,24 @@ async fn library_reference_answer_keeps_a_batch_and_resolves_explicitly_after_re
     let sha256 =
         agent_kit_core::Fingerprint::from_bytes(sha2::Sha256::digest(SVG.as_bytes()).into())
             .to_hex();
-    let references = json!([
+    let mut references = json!([
         {"id":SVG_ID,"title":"First study","mime":"image/svg+xml","href":format!("https://library.example/library/o/{SVG_ID}"),"sha256":sha256},
         {"id":OTHER_ID,"title":"Second study","mime":"image/png","href":format!("https://library.example/library/o/{OTHER_ID}"),"preview":{"url":"https://library.example/preview"}}
-    ]);
+    ]).as_array().unwrap().clone();
+    // A near-limit answer retains its full private receipt while sending the
+    // smaller reference identities to the model.
+    for index in 1..=6 {
+        let id = uuid::Uuid::from_u128(index);
+        references.push(json!({
+            "id": id,
+            "title": "🖼".repeat(120),
+            "mime": "image/png",
+            "href": format!("https://library.example/library/o/{id}"),
+            "preview": {"url": format!("https://library.example/preview/{}", "a".repeat(1240))},
+        }));
+    }
+    let references = json!(references);
+    assert!((11 * 1024..=12 * 1024).contains(&references.to_string().len()));
     answer["answer"] = json!({"kind":"references", "references":references});
     let mut duplicate = answer.clone();
     duplicate["answer"]["references"][1] = references[0].clone();
@@ -792,6 +806,9 @@ async fn library_reference_answer_keeps_a_batch_and_resolves_explicitly_after_re
 
     let picked = endpoint.request().await.to_string();
     assert!(picked.contains(SVG_ID) && picked.contains(OTHER_ID));
+    for reference in references.as_array().unwrap() {
+        assert!(picked.contains(reference["id"].as_str().unwrap()));
+    }
     assert!(picked.find(SVG_ID).unwrap() < picked.find(OTHER_ID).unwrap());
     assert!(picked.contains(&format!("https://library.example/library/o/{SVG_ID}")));
     assert!(picked.contains("image/svg+xml"));
@@ -832,6 +849,38 @@ async fn library_reference_answer_keeps_a_batch_and_resolves_explicitly_after_re
         "succeeded"
     );
     recovered.close().await;
+    let store =
+        grida_agent::host::open_store(&state.join(grida_agent::host::DATABASE_FILE)).unwrap();
+    let choice = store
+        .inspect_turn_with(
+            SessionId::new(session).unwrap(),
+            agent_kit_core::TurnId::new(turn).unwrap(),
+            |state| {
+                use agent_kit_core::turn::{OperationInput, OperationOutcome};
+
+                Ok(state.operations().values().find_map(|operation| {
+                    let OperationInput::Tool(invocation) = &operation.record.input else {
+                        return None;
+                    };
+                    if invocation.definition().id.as_str() != "design_search" {
+                        return None;
+                    }
+                    match operation.outcome()? {
+                        OperationOutcome::Tool(outcome) => Some(outcome.clone()),
+                        _ => None,
+                    }
+                }))
+            },
+        )
+        .await
+        .unwrap()
+        .expect("recorded Library choice");
+    assert!(!choice.truncated);
+    let receipt: Value = serde_json::from_slice(choice.receipt.unwrap().bytes()).unwrap();
+    assert!(
+        receipt["references"] == references,
+        "the private receipt retains all selected references"
+    );
     endpoint.done().await;
 }
 

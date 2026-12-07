@@ -1018,9 +1018,13 @@ fn original_prefix(
         session,
         request.expected_revision,
         view,
-        project,
+        Some(project),
         ProjectionRange {
-            records_before: Some(if previous_reply.is_some() { cutoff } else { 1 }),
+            records_through: Some(if previous_reply.is_some() {
+                cutoff - 1
+            } else {
+                0
+            }),
             ..ProjectionRange::default()
         },
     )?;
@@ -1253,7 +1257,7 @@ pub(super) fn read_view_projection(
         session,
         session_revision,
         view,
-        project,
+        Some(project),
         ProjectionRange {
             before,
             allow_prefix,
@@ -1262,12 +1266,61 @@ pub(super) fn read_view_projection(
     )
 }
 
+/// Read a projection through the indicated turn while keeping the full basis.
+pub(super) fn read_view_through(
+    connection: &Connection,
+    session: &SessionId,
+    session_revision: SessionRevision,
+    view: View,
+    before: Option<i64>,
+    through: &TurnId,
+    project: &TurnProjection<'_>,
+) -> Result<RetainedHistory> {
+    let through = ordinal(connection, session, through)?
+        .ok_or_else(|| error(ErrorKind::InvalidInput, "turn_missing"))?;
+    project_view(
+        connection,
+        session,
+        session_revision,
+        view,
+        Some(project),
+        ProjectionRange {
+            before,
+            records_through: Some(through),
+            ..ProjectionRange::default()
+        },
+    )
+    .map(|(history, _)| history)
+}
+
+/// Read the full basis and its annotations without assembling turn snapshots.
+pub(super) fn read_view_annotations(
+    connection: &Connection,
+    session: &SessionId,
+    session_revision: SessionRevision,
+    view: View,
+    before: Option<i64>,
+) -> Result<RetainedHistory> {
+    project_view(
+        connection,
+        session,
+        session_revision,
+        view,
+        None,
+        ProjectionRange {
+            before,
+            ..ProjectionRange::default()
+        },
+    )
+    .map(|(history, _)| history)
+}
+
 #[derive(Default)]
 struct ProjectionRange {
     before: Option<i64>,
     allow_prefix: bool,
-    /// Keep the whole basis but read only turn heads from this point onward.
-    records_before: Option<i64>,
+    /// Later turn heads still contribute to the basis.
+    records_through: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1281,7 +1334,7 @@ fn project_view(
     session: &SessionId,
     session_revision: SessionRevision,
     view: View,
-    project: &TurnProjection<'_>,
+    project: Option<&TurnProjection<'_>>,
     range: ProjectionRange,
 ) -> Result<(RetainedHistory, Option<TurnId>)> {
     let mut query = connection.prepare(
@@ -1307,9 +1360,11 @@ fn project_view(
     let mut snapshots = Vec::new();
     let mut unprojected_suffix_after = None;
     let mut scanned_turns = 0;
-    let mut scanned_bytes = 0;
+    let mut head_bytes = 0;
+    let mut snapshot_bytes = 0usize;
     for span in &view.spans {
         if unprojected_suffix_after.is_none()
+            && range.records_through.is_none_or(|end| span.after <= end)
             && let Some(additions) = annotations.remove(&unsigned(span.after)?)
         {
             budget.add(&additions)?;
@@ -1347,14 +1402,32 @@ fn project_view(
                 .as_blob()
                 .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
             scanned_turns += 1;
-            scanned_bytes += stored_bytes(row.get(3).map_err(database_error)?)?;
-            if scanned_turns > MAX_HISTORY_TURNS || scanned_bytes > MAX_HISTORY_SCAN_BYTES {
+            head_bytes += head.len();
+            if scanned_turns > MAX_HISTORY_TURNS || head_bytes > MAX_HISTORY_SCAN_BYTES {
                 return Err(projection_limit());
             }
-            if range
-                .records_before
-                .is_some_and(|end| signed_ordinal >= end)
-            {
+
+            let in_range = range
+                .records_through
+                .is_none_or(|end| signed_ordinal <= end);
+            let mut project_turn =
+                project.filter(|_| in_range && unprojected_suffix_after.is_none());
+            if project_turn.is_some() {
+                let stored = stored_bytes(row.get(3).map_err(database_error)?)?;
+                snapshot_bytes = snapshot_bytes.saturating_add(stored);
+                if snapshot_bytes > MAX_HISTORY_SCAN_BYTES {
+                    if !range.allow_prefix {
+                        return Err(projection_limit());
+                    }
+                    let last = records.last().ok_or_else(projection_limit)?;
+                    unprojected_suffix_after = Some(last.turn.clone());
+                    project_turn = None;
+                }
+            }
+            let (position, epoch, mut projected) = if let Some(project) = project_turn {
+                let state = decode_turn(connection, head, session, &turn)?;
+                (state.position(), state.binding().epoch, project(&state))
+            } else {
                 let head: BasisHead = decode(head)?;
                 if &head.binding.session != session || head.binding.turn != turn {
                     return Err(error(
@@ -1362,20 +1435,9 @@ fn project_view(
                         "stored_turn_binding_mismatch",
                     ));
                 }
-                snapshots.push((
-                    HistoryTail {
-                        turn,
-                        ordinal,
-                        position: head.position,
-                    },
-                    head.binding.epoch,
-                ));
-                continue;
-            }
-            let state = decode_turn(connection, head, session, &turn)?;
-            let position = state.position();
-            if unprojected_suffix_after.is_none() {
-                let mut projected = project(&state);
+                (head.position, head.binding.epoch, Vec::new())
+            };
+            if in_range && unprojected_suffix_after.is_none() {
                 if let Some(additions) = annotations.remove(&ordinal) {
                     projected.extend(additions);
                 }
@@ -1400,7 +1462,7 @@ fn project_view(
                     ordinal,
                     position,
                 },
-                state.binding().epoch,
+                epoch,
             ));
         }
     }

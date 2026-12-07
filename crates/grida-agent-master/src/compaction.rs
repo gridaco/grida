@@ -272,6 +272,9 @@ pub struct CompactionProgress {
     /// The first foreground usage on this window can replace an estimate.
     remaining: u64,
     measurement: MeasurementKind,
+    /// A measurement only proves headroom if it also leaves room for output.
+    #[serde(default)]
+    fits_window: bool,
     reclaimable: u64,
     control: agent_kit_core::turn::ControlRevision,
     settled_step: Option<(u64, u32)>,
@@ -302,6 +305,7 @@ impl CompactionProgress {
             step: 0,
             remaining: 0,
             measurement: MeasurementKind::Estimate,
+            fits_window: false,
             reclaimable,
             control: state.controls().revision,
             settled_step: Some((state.binding().epoch, 0)),
@@ -320,7 +324,10 @@ impl CompactionProgress {
         if context_route(request).ok() != Some(self.route) || recovered {
             return true;
         }
-        if self.measurement != MeasurementKind::Estimate && self.remaining < threshold.get() {
+        if self.fits_window
+            && self.measurement != MeasurementKind::Estimate
+            && self.remaining < threshold.get()
+        {
             return true;
         }
         if covered_through.is_some() && covered_through == self.covered_through.as_ref() {
@@ -1229,12 +1236,14 @@ impl Master {
     fn fits_context(&self, request: &PreparedRequest, pressure: InputMeasurement) -> bool {
         // A high estimate or upper bound cannot prove that the payload
         // exceeds the hard limit. It may get one ordinary foreground attempt.
+        pressure.kind != MeasurementKind::Exact || self.within_window(request, pressure.tokens)
+    }
+
+    fn within_window(&self, request: &PreparedRequest, tokens: u64) -> bool {
         self.context_window.is_none_or(|window| {
-            pressure.kind != MeasurementKind::Exact
-                || pressure.tokens
-                    <= window
-                        .get()
-                        .saturating_sub(request.request().max_output_tokens.unwrap_or(0))
+            tokens
+                .checked_add(request.request().max_output_tokens.unwrap_or(0))
+                .is_some_and(|total| total <= window.get())
         })
     }
 
@@ -1245,15 +1254,18 @@ impl Master {
         view: &TurnView,
         request: &PreparedRequest,
     ) -> Result<ContextDecision> {
-        let Some(threshold) = self.auto_compact_token_limit else {
+        if self.auto_compact_token_limit.is_none() && self.context_window.is_none() {
             return Ok(ContextDecision::Continue);
-        };
+        }
         let (pressure, recovered) = self.pressure(view, request, continuation.request_history);
         let hard_fit = self.fits_context(request, pressure);
         let unchanged = if hard_fit {
             ContextDecision::Continue
         } else {
             ContextDecision::Limit
+        };
+        let Some(threshold) = self.auto_compact_token_limit else {
+            return Ok(unchanged);
         };
         if pressure.tokens < threshold.get() && hard_fit {
             if recovered || pressure.kind == MeasurementKind::Exact {
@@ -1309,6 +1321,19 @@ impl Master {
             .compaction_activity
             .iter()
             .position(|item| item.step == step && item.epoch == epoch);
+        if replaying
+            && continuation
+                .compaction_progress
+                .as_ref()
+                .is_some_and(|prior| {
+                    prior.attempt != attempt || prior.control != view.state.controls().revision
+                })
+        {
+            return Ok(unchanged);
+        }
+        let already_started = replaying
+            && (activity.is_some()
+                || continuation.compaction_activity.len() >= MAX_COMPACTION_ACTIVITY);
         let pending = CompactionProgress {
             route,
             covered_through: plan.summary.covered_through.clone(),
@@ -1317,6 +1342,7 @@ impl Master {
             step,
             remaining: pressure.tokens,
             measurement: pressure.kind,
+            fits_window: self.within_window(request, pressure.tokens),
             reclaimable: plan.reclaimable,
             control: view.state.controls().revision,
             settled_step: None,
@@ -1339,14 +1365,6 @@ impl Master {
                     &request.binding().provider,
                     &request.binding().authority,
                 )
-                || replaying
-                    && continuation
-                        .compaction_progress
-                        .as_ref()
-                        .is_some_and(|prior| {
-                            prior.attempt != attempt
-                                || prior.control != view.state.controls().revision
-                        })
                 || activity.is_none() && failed
             {
                 return Ok(unchanged);
@@ -1359,29 +1377,33 @@ impl Master {
             prepared
         };
 
-        let mut started = continuation.clone();
-        started.compaction_progress = Some(pending.clone());
-        if activity.is_none() && started.compaction_activity.len() < MAX_COMPACTION_ACTIVITY {
-            activity = Some(started.compaction_activity.len());
-            started.compaction_activity.push(InlineCompaction {
-                step,
-                epoch,
-                started_at_ms: now_ms(),
-                finished_at_ms: None,
-                status: CompactionActivityStatus::Running,
-            });
+        // Foreground pressure can change while the recorded summary is still
+        // usable. Reuse its immutable start and settle it against the fresh view.
+        if !already_started {
+            let mut started = continuation.clone();
+            started.compaction_progress = Some(pending.clone());
+            if activity.is_none() && started.compaction_activity.len() < MAX_COMPACTION_ACTIVITY {
+                activity = Some(started.compaction_activity.len());
+                started.compaction_activity.push(InlineCompaction {
+                    step,
+                    epoch,
+                    started_at_ms: now_ms(),
+                    finished_at_ms: None,
+                    status: CompactionActivityStatus::Running,
+                });
+            }
+            if !save_basis(
+                turn,
+                view,
+                format!("conversation/{step}/compacting/{epoch}"),
+                &started,
+            )
+            .await?
+            {
+                return Ok(ContextDecision::Refresh);
+            }
+            *continuation = started;
         }
-        if !save_basis(
-            turn,
-            view,
-            format!("conversation/{step}/compacting/{epoch}"),
-            &started,
-        )
-        .await?
-        {
-            return Ok(ContextDecision::Refresh);
-        }
-        *continuation = started;
 
         let result = match retained {
             Some(result) => Some(result),
@@ -1469,6 +1491,7 @@ impl Master {
                 next.compaction_progress = Some(CompactionProgress {
                     remaining: after.tokens,
                     measurement: after.kind,
+                    fits_window: self.within_window(&candidate, after.tokens),
                     reclaimable: 0,
                     ..progress.clone()
                 });

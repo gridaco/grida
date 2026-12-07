@@ -1904,6 +1904,7 @@ impl Host {
         ) {
             self.restore_compaction_context(session).await?;
         }
+        let mut identified_history = None;
         let launch = match launch {
             Launch::Sponsored(request) => return self.admit_sponsored(*request).await,
             Launch::Delegated(request) => return self.admit_delegated(*request).await,
@@ -1923,6 +1924,19 @@ impl Host {
                 }
                 let title = self.title_candidate(&view, &parts, initial_title)?;
                 let input = self.capture_input(&view, id, parts, policy).await?;
+                let side = session_configuration(&view)?.side.is_some();
+                match self.provider_history(session.clone(), None, side).await {
+                    Ok(history) => identified_history = Some(history),
+                    // A bounded maintenance read can succeed even when the
+                    // full foreground context cannot be projected yet.
+                    Err(error)
+                        if error.code == "history_projection_limit"
+                            && self
+                                .prepare_automatic_compaction(&view, &input)
+                                .await?
+                                .is_some() => {}
+                    Err(error) => return Err(error),
+                }
                 let accepted = self
                     .accept_with_title(session.clone(), input, Some(view.revision), title)
                     .await?
@@ -2059,7 +2073,15 @@ impl Host {
                         next
                     }
                 };
-                let history = self.provider_history(session.clone(), None, side).await?;
+                let history = match identified_history {
+                    Some(history)
+                        if history.basis.as_ref()
+                            == Some(&self.store.context_basis(session.clone(), None).await?) =>
+                    {
+                        history
+                    }
+                    _ => self.provider_history(session.clone(), None, side).await?,
+                };
                 let mut selected = Vec::new();
                 if subagent.is_some() {
                     selected.extend(
@@ -3119,10 +3141,13 @@ impl Host {
         let context_limits = execution.context_limits(&configuration);
         let child_work = subagent.is_some();
         let library_references = allow_library_selection && library_references;
+        let has_composer_references = !message_context::library_references(&parts).is_empty();
         let unavailable_library_selection_requested =
             allow_library_selection && !library_references && !execution.tool_result_images;
         if (allow_library_selection && child_work)
             || (unavailable_library_selection_requested && !self.has_routes())
+            || ((library_references || has_composer_references)
+                && execution.retained_inputs.is_none())
         {
             return Err(problem(
                 ErrorKind::Unsupported,
@@ -3197,8 +3222,7 @@ impl Host {
             optional_skills.push(crate::skills::BROWSER_EXTENSION.to_owned());
         }
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
-        let allow_image_reference = (allow_library_selection
-            || !message_context::library_references(&parts).is_empty())
+        let allow_image_reference = (allow_library_selection || has_composer_references)
             && desktop_image_generation.is_some()
             && self
                 .desktop_image_generation

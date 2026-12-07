@@ -220,6 +220,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn library_references_require_retained_storage_before_input_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = fixture_host(&root.path().join("state"), "fixture");
+        Arc::get_mut(host.execution.as_mut().unwrap())
+            .unwrap()
+            .retained_inputs = None;
+        let session = host
+            .new_session(root.path().canonicalize().unwrap())
+            .await
+            .unwrap();
+        let view = host.store.inspect(session.clone()).await.unwrap();
+        let id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+        for composer in [false, true] {
+            let mut prompt = fixture_prompt(&session, "library-request");
+            let mut policy = host.submission_policy(&prompt, false).unwrap();
+            if composer {
+                prompt.parts.push(PromptPart::MessageContext {
+                    context: serde_json::from_value(serde_json::json!({
+                        "modelText": "",
+                        "displayParts": [],
+                        "libraryReferences": [{
+                            "id": id,
+                            "title": "Fixture",
+                            "mime": "image/png",
+                            "href": format!("https://library.example/library/o/{id}"),
+                        }],
+                    }))
+                    .unwrap(),
+                });
+            } else {
+                policy.allow_library_selection = true;
+                policy.library_references = true;
+            }
+            let result = host
+                .capture_input(&view, prompt.id, prompt.parts, policy)
+                .await;
+            assert_eq!(result.unwrap_err().code, "library_selection_unavailable");
+        }
+        let plain = fixture_prompt(&session, "plain-request");
+        let policy = host.submission_policy(&plain, false).unwrap();
+        assert!(
+            host.capture_input(&view, plain.id, plain.parts, policy)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
     async fn settled_worker_keeps_the_next_queued_input_scheduled_during_handoff() {
         let root = tempfile::tempdir().unwrap();
         let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

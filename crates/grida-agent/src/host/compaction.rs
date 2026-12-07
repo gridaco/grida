@@ -486,7 +486,11 @@ impl Host {
         {
             return None;
         }
-        let (turn, plan) = self.prepare_automatic_compaction(&view).await.ok()??;
+        let head = &view.queued.first()?.input;
+        let (turn, plan) = self
+            .prepare_automatic_compaction(&view, head)
+            .await
+            .ok()??;
         let mut work = self.work.lock().await;
         if work.closed {
             return None;
@@ -500,13 +504,11 @@ impl Host {
         Some((turn, plan))
     }
 
-    async fn prepare_automatic_compaction(
+    pub(super) async fn prepare_automatic_compaction(
         &self,
         view: &SessionView,
+        head: &Submission,
     ) -> Result<Option<(TurnId, AutomaticCompaction)>> {
-        let Some(head) = view.queued.first().map(|entry| &entry.input) else {
-            return Ok(None);
-        };
         let configuration = session_configuration(view)?;
         let side = configuration.side.is_some();
         if self.inference_only
@@ -798,9 +800,8 @@ impl Host {
         };
         let source = self
             .store
-            .context_history_with(session.clone(), Some(turn.clone()), |_| Vec::new())
-            .await?
-            .basis;
+            .context_basis(session.clone(), Some(turn.clone()))
+            .await?;
         if Fingerprint::of(&source)? != candidate.source {
             return Ok(());
         }

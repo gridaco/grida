@@ -382,3 +382,97 @@ async fn ordinary_turn_hands_off_only_its_verified_earlier_prefix() {
         [older, suffix]
     );
 }
+
+#[tokio::test]
+async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
+    let (_directory, store) = store().await;
+    let original = history_message("original", "the first turn");
+    let first = finish_history_turn(&store, session(), "first", vec![original.clone()]).await;
+    let first_summary = history_message("first-summary", "summary of the first turn");
+    let installed = compacted_turn(&store, "compaction", first_summary.clone(), None).await;
+    let boundary = installed.turn.clone();
+    store.install_context(installed).await.unwrap();
+
+    let annotation = history_message("annotation", "added immediately after compaction");
+    let added = annotation.clone();
+    store
+        .annotate_context(session(), first.clone(), change("annotation"), move |_| {
+            Ok(added)
+        })
+        .await
+        .unwrap();
+    let suffix = history_message("suffix", "retained newer input");
+    finish_history_turn(&store, session(), "suffix", vec![suffix.clone()]).await;
+    let prior = store
+        .context_history_with(session(), None, project)
+        .await
+        .unwrap();
+    assert_eq!(prior.records[0].turn, boundary);
+    assert_eq!(prior.records[0].record, annotation);
+    let expected_context = prior.basis.clone();
+    assert_eq!(
+        prior.into_records(),
+        [first_summary, annotation, suffix.clone()]
+    );
+
+    let input = submission("producer", "continue");
+    store.submit(session(), input.clone()).await.unwrap();
+    let owner = claim(&store, "claim-producer", vec![input.id]).await;
+    let producing_turn = owner.lease.binding().turn.clone();
+    let checkpoint = payload("verified producing checkpoint");
+    let output = history_message("output", "new turn output");
+    commit(
+        &owner,
+        "settle-producer",
+        vec![
+            JournalAction::SetCheckpoint(checkpoint.clone()),
+            JournalAction::AppendHistory(vec![output.clone()]),
+            JournalAction::Settle(TurnOutcome {
+                status: OutcomeStatus::Succeeded,
+                account: None,
+                evidence: vec![],
+            }),
+        ],
+    )
+    .await;
+    drop(owner);
+    let summary = history_message("summary", "compacted annotation and earlier summary");
+    let install = TurnContextInstall {
+        session: session(),
+        turn: producing_turn,
+        expected_context,
+        expected_checkpoint: Fingerprint::of(&checkpoint).unwrap(),
+        replacement: HistorySeed {
+            records: vec![summary.clone()],
+            provenance: payload("summary"),
+        },
+        covered_through: boundary,
+    };
+    assert_error(
+        store
+            .install_settled_turn_context(TurnContextInstall {
+                covered_through: first,
+                ..install.clone()
+            })
+            .await,
+        ErrorKind::Conflict,
+        "context_coverage_boundary_changed",
+    );
+    store
+        .install_settled_turn_context(install.clone())
+        .await
+        .unwrap();
+    store.install_settled_turn_context(install).await.unwrap();
+    assert_eq!(
+        store
+            .context_history_with(session(), None, project)
+            .await
+            .unwrap()
+            .into_records(),
+        [summary, suffix.clone(), output.clone()]
+    );
+    assert_eq!(
+        store.history(session(), None).await.unwrap(),
+        [original, suffix, output]
+    );
+}
