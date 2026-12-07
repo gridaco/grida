@@ -748,6 +748,10 @@ keeps action admission, suspension and final accounting separate from the
 provider transport. See the [native command owner](crates/grida-agent/src/command.rs)
 and [native sandbox](crates/agent-kit-sandbox/src/lib.rs).
 
+The Apple Silicon command profile permits the Apple GPU user client and
+the Metal shader compiler service by exact name. The captured scope governs
+file and network access.
+
 The TypeScript command execution and its SRT worker were removed. Retained
 file/media services use a separate native Seatbelt or bubblewrap/seccomp
 launch; they receive no model command executor.

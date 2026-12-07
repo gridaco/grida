@@ -1390,6 +1390,11 @@ macOS and bubblewrap plus a trusted seccomp helper on Linux. The raw-command
 profile denies direct networking. Ordinary Act commands on a managed profile receive the proxy at launch. A connection needs a destination decision. Native Windows raw execution is deferred behind
 capability checks.
 
+On Apple Silicon, an offscreen Metal command must complete through the real
+Seatbelt profile. The native probe checks shader compilation and readback
+alongside the existing protected-file, IPC, and networking cases. The packaged
+Film Chat check verifies one rendered frame on a runner with Metal.
+
 | Pressure case                                              | Required result                                                                                                                                                                                             |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Two concurrent children have different filesystem grants   | Each execution retains its own scope, including after either grant changes.                                                                                                                                 |

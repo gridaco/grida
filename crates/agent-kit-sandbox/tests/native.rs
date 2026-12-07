@@ -365,6 +365,65 @@ async fn native_scope_confines_files_ipc_network_and_environment() {
     assert!(fs::read_dir(&fixture.temporary).unwrap().next().is_none());
 }
 
+// Grida's design workflows need GPU-backed tools in Chat under Default
+// access. Keep this probe independent of Film so it verifies GPU execution
+// at the native sandbox boundary.
+// https://github.com/gridaco/grida/issues/1232
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+#[ignore = "requires native Seatbelt and a Metal-capable Apple Silicon host"]
+async fn macos_scope_runs_metal_work() {
+    let fixture = Fixture::new();
+    let probe = fixture.workspace.join("metal-probe");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/metal_probe.m");
+    let build = std::process::Command::new("/usr/bin/clang")
+        .args([
+            "-fobjc-arc",
+            "-framework",
+            "Foundation",
+            "-framework",
+            "Metal",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&probe)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+
+    // Establish host availability before applying Seatbelt. A sandboxed probe
+    // that loses its device is a test failure, even if it exits with the same code.
+    let host = std::process::Command::new(&probe)
+        .arg("--detect")
+        .output()
+        .unwrap();
+    if host.status.code() == Some(77) {
+        eprintln!("Metal compatibility not exercised: the host has no Metal device");
+        return;
+    }
+    assert!(host.status.success(), "{host:?}");
+
+    let mut spec = fixture.command("exec ./metal-probe");
+    spec.timeout = Duration::from_secs(20);
+    let evidence = fixture
+        .sandbox()
+        .prepare(spec, fixture.scope())
+        .unwrap()
+        .spawn(CancellationToken::new())
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(evidence.support.backend, Backend::Seatbelt);
+    assert_eq!(
+        evidence.completion,
+        Completion::Exited(0),
+        "{evidence:?} stderr={}",
+        String::from_utf8_lossy(&evidence.stderr)
+    );
+    assert_eq!(evidence.stdout, b"Metal compute completed\n");
+}
+
 #[tokio::test]
 #[ignore = "requires native Seatbelt or bubblewrap and working namespaces"]
 async fn protected_paths_inside_a_writable_root_stay_unwritable() {
