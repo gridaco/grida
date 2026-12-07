@@ -197,6 +197,12 @@ drops handled by the editor are not forwarded a second time. Internal image,
 text and link drags keep their existing behavior. Keep the overlay presentation
 in the kit so refinements apply to every surface.
 
+A pane can accept same-window pointer drags carrying workspace-relative
+references through `onReferenceDrop`. The drag source resolves the hovered
+pane with `ComposerReferenceDrop` and clears the drag when it ends. The pane
+supplies eligibility and insertion. Both paths share the overlay, and the
+caller retains ownership of workspace validation and draft binding.
+
 By default the overlay follows the drop area's bounds. If the drop area is a
 scroll container with a pinned viewport, use a children function to place the
 supplied overlay inside that viewport. The outer area still handles the drop.

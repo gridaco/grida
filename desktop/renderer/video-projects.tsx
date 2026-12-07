@@ -156,6 +156,14 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
               Videos is still in development. You may encounter bugs, and
               features may change between releases.
             </AlertDescription>
+            <a
+              href="https://grida.co/docs/editor/video/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-block text-sm underline underline-offset-4"
+            >
+              Read the Videos guide
+            </a>
           </div>
         </Alert>
 

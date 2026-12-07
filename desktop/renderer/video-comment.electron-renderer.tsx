@@ -33,6 +33,11 @@ const submission = new VideoCommentSubmission(
   }
 );
 
+const item = {
+  kind: "movie",
+  source: "interview.mp4",
+  name: "Interview clip",
+} as const;
 const mount = document.getElementById("root")!;
 flushSync(() => {
   createRoot(mount).render(
@@ -41,6 +46,11 @@ flushSync(() => {
       <VideoCommentNotice submission={submission} />
       <VideoMediaContextMenu
         projectRoot="/projects/film"
+        readContext={(target) =>
+          tile.contains(target)
+            ? { card: tile, targets: [{ item }] }
+            : undefined
+        }
         prepareComment={async () => ({
           label: "Interview clip",
           send: (text) =>
@@ -59,8 +69,8 @@ flushSync(() => {
 const tile = document.createElement("button");
 tile.type = "button";
 tile.dataset.role = "video-media-item";
-tile.dataset.source = "interview.mp4";
-tile.textContent = "Interview clip";
+tile.dataset.source = item.source;
+tile.textContent = item.name;
 mount.querySelector('[data-role="media"]')!.append(tile);
 
 window.filmCommentTest = {

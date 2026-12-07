@@ -87,25 +87,12 @@ reach only the files within the deck.
 
 ## Send a Film comment
 
-Open a project from **Videos**. A new Film chat receives guidance for working
-on the film throughout the conversation. The first message identifies the
-active project’s entry file. You can start with a message in Chat or a comment
-from the editor.
+In **Videos**, point to a frame, clip, or media item and send it to the agent
+with an optional note. Chat shows the target beside the message. The first
+message in a new project chat also identifies the active project’s entry
+file so the agent can work on the film.
 
-1. Select **Comment** in the Film toolbar. Click the preview to mark a
-   point, drag across it to select a region, or click a timeline clip,
-   timeline frame, or Media item. Skim a Media item to pick a source frame.
-2. Add text if you like, then select **Send to Chat**. The comment box closes
-   while Grida sends the capture. The target chip appears beside the sent
-   message. A preview comment can include a still of the frame or selected
-   region.
-
-If Grida can’t confirm the send, look for the notice above the editor while
-the project is open. Use **Retry** when the original chat is available, or
-**Dismiss** to clear the notice.
-
-The comment goes to the conversation you have open in Film’s Chat pane or
-its pop-out. [Open a chat in its own window](./history.md#open-a-chat-in-its-own-window)
+[Send video comments to Chat](../editor/video/comments.md)
 
 ## Continue from a suggested prompt
 
@@ -148,6 +135,9 @@ the order shown in the composer. Use the × on a card to remove that item.
 In a project chat you can send images by themselves. Add a prompt when the
 message also includes a file or folder.
 
+To send a project image as pixels, choose **+ → Image**. Dropping a project
+image from the file manager inserts an inline project reference.
+
 On a model that takes images, the first request includes actual prepared
 pixels. An image picked from disk also includes its verified original path;
 a pasted image without a disk origin has a retained snapshot identity instead.
@@ -168,6 +158,9 @@ the model saw, so its resolution can be lower than the original.
 [Inspect and save results](./results.md)
 
 ## Attach a file
+
+Drop a file from the open project anywhere in its chat pane to insert an
+inline reference, just like mentioning it with `@`.
 
 Choose **+ → Files**, or drop or paste files into the composer. A file from
 disk is a reference: the agent receives its verified path, name, type and size
@@ -192,10 +185,10 @@ protected data cannot be attached.
 
 ## Attach a folder
 
-Drop a folder from your file manager onto the chat pane or composer. Grida
-attaches a reference with the folder's name, location and type. Its card has
-no total size or media preview. Attaching it does not copy, list or archive
-its contents.
+Drop a folder from your file manager onto the chat pane or composer. A folder
+inside the open project appears as an inline reference. An external folder
+appears as a card with its name, location and type. Attaching it does not copy,
+list or archive its contents.
 
 The agent uses its existing permissions to inspect the folder. In Plan it
 can run confined commands to find or search files within its read scope.

@@ -272,12 +272,8 @@ body:has(.video-export-dialog[data-state="open"])
     @apply text-destructive;
   }
 
-  .editor-shell[data-commenting] .viewport canvas,
-  .editor-shell[data-commenting]
-    [data-role="timeline"]
-    :is(.n4-timeline-labels, .n4-timeline-plot)
-    *,
-  .editor-shell[data-commenting] [data-role="media"] * {
+  .editor-shell[data-comment-target],
+  .editor-shell[data-comment-target] * {
     cursor: crosshair !important;
   }
 

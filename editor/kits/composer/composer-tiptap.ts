@@ -385,6 +385,28 @@ export namespace ComposerTiptap {
     }
   }
 
+  /** Append one group of workspace mentions without replacing selected text. */
+  export function appendWorkspaceMentions(
+    state: EditorState,
+    references: readonly WorkspaceMention.Reference[]
+  ) {
+    if (
+      !references.length ||
+      references.some(({ path }) => !WorkspaceMention.isPath(path))
+    )
+      return;
+
+    const content: JSONContent[] = [];
+    for (const { kind, path } of references) {
+      if (content.length) content.push({ type: "text", text: " " });
+      content.push({
+        type: "composerMention",
+        attrs: { kind, path, id: path, label: WorkspaceMention.name(path) },
+      });
+    }
+    return appendDocument(state, [{ type: "paragraph", content }]);
+  }
+
   export function extensions(input: { placeholder: string }) {
     return [
       StarterKit.configure({

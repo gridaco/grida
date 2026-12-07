@@ -1,80 +1,47 @@
-import { imageData } from "@nothing-sdk/n4-editor/preview";
 import { sameEditorTarget } from "@nothing-sdk/n4-editor/types";
+import { CommentGeometry } from "./comment-geometry.mjs";
+import { captureCommentImage } from "./comment-image.mjs";
 
-export function pictureContains(snapshot, [x, y]) {
-  const { left, right, top, bottom } = snapshot.bounds;
-  return x >= left && x < right && y >= top && y < bottom;
-}
+/** @typedef {Pick<import("@nothing-sdk/n4-editor/timeline").Inspection, "placements" | "definitions">} TimelineSources */
 
-export function commentRegion(start, end, bounds) {
-  const left = Math.max(bounds.left, Math.min(start[0], end[0]));
-  const top = Math.max(bounds.top, Math.min(start[1], end[1]));
-  const right = Math.min(bounds.right, Math.max(start[0], end[0]));
-  const bottom = Math.min(bounds.bottom, Math.max(start[1], end[1]));
-  if (left < right && top < bottom)
-    return new DOMRect(left, top, right - left, bottom - top);
-}
-
-function pictureRegion(snapshot, size, start, end) {
-  const box = commentRegion(start, end, snapshot.bounds);
-  if (!box) return;
-  const from = [box.left, box.top];
-  const to = [box.right, box.bottom];
-  const [x1, y1] = snapshot.toPicture(from).map(Math.floor);
-  const [x2, y2] = snapshot.toPicture(to).map(Math.ceil);
-  const x = Math.max(0, x1);
-  const y = Math.max(0, y1);
-  const width = Math.min(size[0], x2) - x;
-  const height = Math.min(size[1], y2) - y;
-  if (width > 0 && height > 0)
-    return {
-      region: [x, y, width, height],
-      end: snapshot.toPicture([
-        end[0] < start[0] ? box.left : box.right,
-        end[1] < start[1] ? box.top : box.bottom,
-      ]),
-    };
-}
-
-function rasterRegion(picture, size, [x, y, width, height]) {
-  const scaleX = picture.width / size[0];
-  const scaleY = picture.height / size[1];
-  const left = Math.floor(x * scaleX);
-  const top = Math.floor(y * scaleY);
-  const right = Math.min(picture.width, Math.ceil((x + width) * scaleX));
-  const bottom = Math.min(picture.height, Math.ceil((y + height) * scaleY));
-  return [left, top, right - left, bottom - top];
-}
-
-async function captureImage(picture, region) {
-  const [x, y, width, height] = region ?? [0, 0, picture.width, picture.height];
-  const scale = Math.min(1, 640 / Math.max(width, height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(height * scale));
-  const graphics = canvas.getContext("2d");
-  if (!graphics) return;
-  const bitmap = await createImageBitmap(
-    imageData(picture),
-    x,
-    y,
-    width,
-    height,
-    {
-      resizeWidth: canvas.width,
-      resizeHeight: canvas.height,
-    }
-  );
-  try {
-    graphics.drawImage(bitmap, 0, 0);
-  } finally {
-    bitmap.close();
+export function timelineCommentAt(inspect, start, sidebar) {
+  const at = inspect.timelineAt(start);
+  if (at) {
+    const { hit } = at;
+    if (hit.kind === "clip" || hit.kind === "edge" || hit.kind === "time")
+      return at;
+    if (
+      sidebar &&
+      hit.kind === "row" &&
+      (hit.row.target?.kind === "track" || hit.row.target?.kind === "layer")
+    )
+      return at;
+    return;
   }
-  const image = await new Promise((resolve) =>
-    canvas.toBlob(resolve, "image/jpeg", 0.8)
+  if (!sidebar) return;
+  const document = inspect.document();
+  return document && { document };
+}
+
+function pictureRegion(snapshot, viewport, start, end) {
+  const box = CommentGeometry.stageRegion(
+    start,
+    end,
+    viewport,
+    snapshot.bounds
   );
-  if (image?.type === "image/jpeg" && image.size > 0 && image.size <= 300_000)
-    return new File([image], "Video frame.jpg", { type: image.type });
+  if (!box) return;
+  const [x, y] = snapshot.toPicture([box.left, box.top]).map(Math.floor);
+  const [right, bottom] = snapshot
+    .toPicture([box.right, box.bottom])
+    .map(Math.ceil);
+  return {
+    region: [x, y, right - x, bottom - y],
+    end: snapshot.toPicture([
+      end[0] < start[0] ? box.left : box.right,
+      end[1] < start[1] ? box.top : box.bottom,
+    ]),
+  };
 }
 
 function describeTargets(timeline, hit, selections) {
@@ -93,6 +60,18 @@ function describeTargets(timeline, hit, selections) {
     const detail = timeline.describeTarget(target);
     return detail ? [detail] : [];
   });
+}
+
+/** Find the authored file of a nested timeline from the public inspection. */
+function scopeFile(inspection, scope, projectEntry) {
+  if (!scope || scope === "root") return projectEntry;
+  const pending = [...(inspection?.placements ?? [])];
+  while (pending.length) {
+    const placement = pending.pop();
+    if (placement.path === scope)
+      return inspection.definitions?.[placement.definition]?.file;
+    pending.push(...(placement.children ?? []));
+  }
 }
 
 const textEncoder = new TextEncoder();
@@ -123,6 +102,7 @@ function boundContext({ targets, ...context }) {
 
 function commentLabel({
   targets,
+  omittedTargets = 0,
   surface,
   region,
   point,
@@ -132,6 +112,8 @@ function commentLabel({
   const [target] = targets;
   const targetName = target?.name?.trim().slice(0, 160);
   if (surface === "media") {
+    const count = targets.length + omittedTargets;
+    if (count > 1) return `${count} selected items`;
     const name = targetName || "Media";
     return target.sourceFrame === undefined
       ? name
@@ -142,22 +124,33 @@ function commentLabel({
     : point
       ? "Picture point"
       : "Timeline";
+  if (surface === "preview" && !point && !region)
+    return `Frame ${projectFrame}`;
   const name =
     targets.length > 1
       ? `${targets.length} selected items`
       : targetName || fallback;
-  return `${name} · Frame ${timelineFrame ?? projectFrame}`;
+  const frame = timelineFrame ?? projectFrame;
+  return frame === undefined ? name : `${name} · Frame ${frame}`;
 }
 
 export async function captureVideoComment({
   inspect,
   timeline,
-  mediaItem,
+  mediaTargets = /** @type {import("./media-pane").MediaContext["targets"]} */ ([]),
   project,
+  projectEntry = /** @type {string | undefined} */ (undefined),
+  inspection = /** @type {TimelineSources | undefined} */ (undefined),
   surface,
   start,
   end,
   preview,
+  viewport = /** @type {DOMRectReadOnly | undefined} */ (undefined),
+  background = /** @type {string | undefined} */ (undefined),
+  timelineSidebar = false,
+  timelineTarget = /** @type {ReturnType<typeof timelineCommentAt>} */ (
+    undefined
+  ),
 }) {
   let snapshot;
   let detail;
@@ -167,24 +160,25 @@ export async function captureVideoComment({
 
   if (surface === "preview") {
     snapshot = preview ?? inspect.preview();
-    if (
-      !snapshot ||
-      !inspect.isCurrent(snapshot) ||
-      !pictureContains(snapshot, start)
-    )
-      return;
+    if (!snapshot || !inspect.isCurrent(snapshot)) return;
     const { picture, selections } = snapshot;
     const size = snapshot.pictureSize ?? [picture.width, picture.height];
-    const point = snapshot.toPicture(start);
-    let crop;
     if (end) {
-      const capturedRegion = pictureRegion(snapshot, size, start, end);
+      const capturedRegion = pictureRegion(
+        snapshot,
+        viewport ?? snapshot.bounds,
+        start,
+        end
+      );
       if (!capturedRegion) return;
+      const point = snapshot.toPicture(start);
       const { region, end: regionEnd } = capturedRegion;
       detail = { pictureSize: size, region };
       anchor = { at: start, pictureSize: size, point, region, end: regionEnd };
-      crop = rasterRegion(picture, size, region);
+    } else if (!CommentGeometry.contains(snapshot.bounds, start)) {
+      detail = { pictureSize: size };
     } else {
+      const point = snapshot.toPicture(start);
       const result = await inspect.hitPreview(snapshot, point);
       if (!result) return;
       const layer = result.hits[0];
@@ -198,13 +192,32 @@ export async function captureVideoComment({
       detail = { pictureSize: size, point: point.map(Math.floor) };
       anchor = { at: start, pictureSize: size, point };
     }
-    image = await captureImage(picture, crop).catch(() => undefined);
+    image = await captureCommentImage(picture, {
+      pictureSize: size,
+      region: detail.region,
+      background,
+    }).catch(() => undefined);
   } else if (surface === "timeline") {
-    const at = inspect.timelineAt(start);
+    const at =
+      timelineTarget ?? timelineCommentAt(inspect, start, timelineSidebar);
     if (!at) return;
     snapshot = at.document;
     const hit = at.hit;
-    if (hit.kind === "clip" || hit.kind === "edge") {
+    if (!hit) {
+      const file = scopeFile(inspection, snapshot.scope, projectEntry);
+      targets = [
+        { kind: "timeline", name: file?.split("/").at(-1) || "Timeline", file },
+      ];
+    } else if (hit.kind === "row") {
+      const { row } = hit;
+      if (row.target?.kind === "track") {
+        const file = scopeFile(inspection, row.target.scope, projectEntry);
+        targets = [{ ...row.target, name: row.label, file }];
+      } else if (row.target?.kind === "layer") {
+        targets = describeTargets(timeline, row.target, snapshot.selections);
+      }
+      if (!targets.length) return;
+    } else if (hit.kind === "clip" || hit.kind === "edge") {
       targets = describeTargets(
         timeline,
         { kind: "placement", occurrence: hit.clip.placement.path },
@@ -215,19 +228,20 @@ export async function captureVideoComment({
       detail = { timelineFrame: hit.frame };
     } else return;
   } else if (surface === "media") {
-    const at = mediaItem;
     snapshot = inspect.document();
-    if (!at || !snapshot) return;
-    const { source, name: itemName, kind } = at.item;
-    targets = [
-      {
-        kind: "media",
-        source,
-        name: itemName,
-        mediaKind: kind,
-        sourceFrame: at.sourceFrame,
-      },
-    ];
+    if (!mediaTargets.length || !snapshot) return;
+    targets = mediaTargets.map(
+      ({ item: { source, name, kind }, sourceFrame }) =>
+        kind === "folder"
+          ? { kind: "folder", source: source || ".", name }
+          : {
+              kind: "media",
+              source,
+              name,
+              mediaKind: kind,
+              sourceFrame,
+            }
+    );
   }
 
   if (!snapshot || !inspect.isCurrent(snapshot)) return;

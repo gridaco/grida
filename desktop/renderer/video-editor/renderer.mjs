@@ -11,6 +11,8 @@ import { mountVideoMediaPane } from "./media-pane";
 import { mountPreviewZoom } from "./preview-zoom";
 import { mountTimelineTime } from "./timeline-time.mjs";
 import { bindVideoPlaybackShortcut } from "./playback-shortcut.mjs";
+import { SkimHold } from "./skim-hold";
+import { VideoContextDismissal } from "./context-dismissal";
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -21,6 +23,7 @@ export function mountVideoEditor(
   bridge,
   projectId,
   projectRoot,
+  projectEntry,
   viewer,
   submitComment,
   onCommentDraftChange,
@@ -29,6 +32,32 @@ export function mountVideoEditor(
   const element = (role) => shell.querySelector(`[data-role="${role}"]`);
   const lifetime = new AbortController();
   const { signal } = lifetime;
+  const skimHold = new SkimHold();
+  const backdrop = element("context-dismissal");
+  let media;
+  let session;
+  const contextDismissal = new VideoContextDismissal(
+    backdrop,
+    skimHold,
+    signal,
+    ([x, y]) =>
+      document
+        .elementsFromPoint(x, y)
+        .find(
+          (target) =>
+            target !== backdrop && target !== shell && shell.contains(target)
+        ) ?? null,
+    (target, at) => {
+      if (!(target instanceof Element)) return;
+      if (target.closest('[data-role="timeline"]')) {
+        media?.clearSkim();
+        session?.setTimelineSkim?.(at);
+      } else if (target.closest('[data-role="media"]')) {
+        session?.setTimelineSkim?.(null);
+        media?.skimAt(target, at);
+      }
+    }
+  );
   let layout;
   const defaultMediaWidth = () =>
     Math.min(244, Math.max(152, shell.clientWidth * 0.2));
@@ -43,6 +72,7 @@ export function mountVideoEditor(
   let timelineTime;
   const onTimelineUnitChange = (unit) => timelineTime?.setUnit(unit);
   let comments;
+  const readMediaContext = (target, at) => media?.contextFor(target, at);
   const renderLayout = (mediaWidth, timelineHeader) =>
     flushSync(() =>
       layout.render(
@@ -53,17 +83,17 @@ export function mountVideoEditor(
           timelineHeight,
           timelineHeader,
           onTimelineUnitChange,
+          readMediaContext,
           prepareMediaComment: comments?.prepareMediaComment,
+          contextDismissal,
         })
       )
     );
   let status;
-  let session;
   let unsubscribeDocument;
   let unsubscribeState;
   let previewZoom;
   let mediaResize;
-  let media;
   let closed = false;
   const setStatus = (message, isError = false) => {
     if (closed) return;
@@ -202,14 +232,19 @@ export function mountVideoEditor(
         },
         onZoom: (zoom) => previewZoom?.show(zoom),
         onEditorFeedback: (feedback) => report(feedback.message),
-        onNotice: setStatus,
+        onNotice: (message) => console.warn("[N4]", message),
         onError: report,
       });
       if (closed) return;
       let mediaWidth = defaultMediaWidth();
       if (preview.media) {
         renderLayout(mediaWidth);
-        media = mountVideoMediaPane(element("media"), preview.media, report);
+        media = mountVideoMediaPane(
+          element("media"),
+          preview.media,
+          report,
+          skimHold
+        );
       }
       const stage = element("editor-stage");
       const gutterWidth = () =>
@@ -221,6 +256,7 @@ export function mountVideoEditor(
         timeline: timelinePane,
         timelineGutterWidth: media ? gutterWidth() : undefined,
         timelineHeights: { ruler: 32 },
+        timelineSkimHold: skimHold,
       });
       if (closed) return;
       const { marker, header } = mountTimelineChrome(shell, timelinePane);
@@ -261,9 +297,11 @@ export function mountVideoEditor(
         comments = mountVideoComments({
           shell,
           session,
+          projectEntry,
           inspect: preview.inspect,
           timeline,
           media,
+          contextDismissal,
           editingText: () => editingText,
           submitComment,
           onDraftChange: onCommentDraftChange,

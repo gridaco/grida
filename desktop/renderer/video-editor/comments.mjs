@@ -1,16 +1,15 @@
-import {
-  captureVideoComment,
-  commentRegion,
-  pictureContains,
-} from "./comment-capture.mjs";
+import { captureVideoComment, timelineCommentAt } from "./comment-capture.mjs";
+import { CommentGeometry } from "./comment-geometry.mjs";
 import { mountCommentOverlay } from "./comment-overlay.mjs";
 
 export function mountVideoComments({
   shell,
   session,
+  projectEntry,
   inspect,
   timeline,
   media,
+  contextDismissal,
   editingText,
   submitComment,
   onDraftChange,
@@ -35,26 +34,31 @@ export function mountVideoComments({
   let gesture;
   let draft;
   let draftLifetime;
+  let pendingContext;
+  let draftContext;
   let attempt = 0;
   let capturing = false;
   let commentKeyHeld = false;
   let returnFocus;
+  let cursor;
 
-  function releaseGesture(keepOutline = false) {
+  function releaseGesture(commit = false) {
     if (!gesture) return;
-    const { pane, pointerId } = gesture;
+    const { pane, pointerId, context } = gesture;
     gesture = undefined;
     if (pane.hasPointerCapture(pointerId))
       pane.releasePointerCapture(pointerId);
-    if (!keepOutline) overlay.showDraft(draft);
+    if (commit) return context;
+    context.release();
+    overlay.showDraft(draft);
   }
 
   function setActive(value) {
     active = value;
     selectTool.setAttribute("aria-pressed", String(!value));
     commentTool.setAttribute("aria-pressed", String(value));
-    shell.toggleAttribute("data-commenting", value);
     releaseGesture();
+    updateCommentCursor();
   }
 
   function rememberFocus() {
@@ -67,6 +71,10 @@ export function mountVideoComments({
     attempt++;
     capturing = false;
     draft = undefined;
+    pendingContext?.();
+    pendingContext = undefined;
+    draftContext?.();
+    draftContext = undefined;
     draftLifetime?.abort();
     draftLifetime = undefined;
     onDraftChange(undefined);
@@ -84,15 +92,22 @@ export function mountVideoComments({
     if (
       surface === "timeline" &&
       target instanceof Element &&
-      target.closest(".timeline-transport")
+      target.closest('.timeline-transport, [data-role="timeline-track-toggle"]')
     )
       return;
     if (
-      surface === "preview" &&
       target instanceof Element &&
-      target.closest("button, input, select, textarea, [contenteditable]")
-    )
-      return;
+      (surface === "preview" || surface === "media")
+    ) {
+      const control = target.closest(
+        "button, input, select, textarea, [contenteditable]"
+      );
+      if (
+        control &&
+        !(surface === "media" && control.matches('button[role="option"]'))
+      )
+        return;
+    }
     return entry;
   }
 
@@ -100,20 +115,56 @@ export function mountVideoComments({
     return [event.clientX, event.clientY];
   }
 
+  function updateCommentCursor() {
+    let canComment = false;
+    if (active && cursor && !editingText()) {
+      const { target, at } = cursor;
+      const hit = contextDismissal.owns(target)
+        ? contextDismissal.hitTest(at)
+        : target;
+      canComment = !!gesture || !!targetAt(hit, at);
+    }
+    shell.toggleAttribute("data-comment-target", canComment);
+  }
+
+  function rememberCursor(event) {
+    if (event.pointerType === "touch") return;
+    cursor = { target: event.target, at: point(event) };
+    if (active) updateCommentCursor();
+  }
+
   function isRegion(from, to) {
     return Math.hypot(to[0] - from[0], to[1] - from[1]) >= 4;
   }
 
-  function capture(surface, start, end, preview, mediaItem) {
+  function dragRegion({ preview, start, viewport }, end) {
+    if (!preview || !isRegion(start, end)) return;
+    return CommentGeometry.stageRegion(start, end, viewport, preview.bounds);
+  }
+
+  function capture(
+    { surface, start, preview, pane, viewport, mediaTargets, timelineTarget },
+    end
+  ) {
+    const inspection = session.document.snapshot;
+    const background =
+      end && pane?.parentElement
+        ? getComputedStyle(pane.parentElement).backgroundColor
+        : undefined;
     return captureVideoComment({
       inspect,
       timeline,
-      mediaItem,
-      project: session.document.snapshot.name,
+      mediaTargets,
+      project: inspection.name,
+      projectEntry,
+      inspection,
       surface,
       start,
       end,
       preview,
+      viewport,
+      background,
+      timelineTarget,
     });
   }
 
@@ -128,63 +179,135 @@ export function mountVideoComments({
     });
   }
 
-  async function select(surface, start, end, preview) {
+  function beginContext() {
+    return contextDismissal.begin({
+      kind: "comment",
+      readText: () => input.value,
+      dismiss: () => {
+        if (!input.value.trim()) closeDraft();
+      },
+      close: () => closeDraft(false),
+    });
+  }
+
+  function openContext(context = beginContext()) {
+    context.show();
+    return context.release;
+  }
+
+  async function select(selection, end, intent, gestureContext) {
     const id = ++attempt;
     capturing = true;
+    if (!intent) {
+      const release = openContext(gestureContext);
+      pendingContext?.();
+      pendingContext = release;
+    }
     try {
-      const captured = await capture(
-        surface,
-        start,
-        end,
-        preview,
-        surface === "media" ? media?.itemAt(start) : undefined
-      );
+      const mediaTargets =
+        selection.surface === "media"
+          ? media?.contextFor(selection.target, intent?.at)?.targets
+          : undefined;
+      const captured = await capture({ ...selection, mediaTargets }, end);
       if (signal.aborted || id !== attempt) return;
       if (!captured) {
         overlay.showDraft(draft);
         return;
       }
-      draft = captured;
-      draftLifetime?.abort();
-      draftLifetime = new AbortController();
-      onDraftChange({ label: captured.label, signal: draftLifetime.signal });
-      status.textContent = "";
-      overlay.showDraft(draft);
-      input.focus({ preventScroll: true });
+      const show = (text) => {
+        const context = intent ? openContext() : pendingContext;
+        if (intent) pendingContext?.();
+        draftContext?.();
+        draftContext = context;
+        pendingContext = undefined;
+        draft = captured;
+        if (text !== undefined) input.value = text;
+        draftLifetime?.abort();
+        draftLifetime = new AbortController();
+        onDraftChange({ label: captured.label, signal: draftLifetime.signal });
+        status.textContent = "";
+        overlay.showDraft(draft);
+        input.focus({ preventScroll: true });
+      };
+      if (intent) intent.moveTo("comment", show);
+      else show();
     } catch (error) {
       if (!signal.aborted && id === attempt) {
         overlay.showDraft(draft);
         report(error);
       }
     } finally {
-      if (id === attempt) capturing = false;
+      if (id === attempt) {
+        pendingContext?.();
+        pendingContext = undefined;
+        capturing = false;
+      }
     }
   }
 
-  function previewAt(coords) {
+  function targetAt(target, start) {
+    const entry = surfaceAt(target);
+    if (!entry) return;
+    const [surface, pane] = entry;
+    const timelineSidebar =
+      surface === "timeline" &&
+      target instanceof Element &&
+      !!target.closest('[data-role="timeline-sidebar"]');
+    const timelineTarget =
+      surface === "timeline"
+        ? timelineCommentAt(inspect, start, timelineSidebar)
+        : undefined;
+    if (surface === "timeline" && !timelineTarget) return;
+    return {
+      target,
+      pane,
+      surface,
+      start,
+      timelineTarget,
+    };
+  }
+
+  function commentAt(target, start, intent) {
+    const selection = targetAt(target, start);
+    if (selection?.surface !== "preview") return selection;
+    // N4 exposes the film snapshot only while the Media overlay is cleared.
+    if (intent) media?.clearSkim();
+    const preview = inspect.preview();
+    if (!preview) return;
     if (session.state.playing) session.pause();
-    const snapshot = inspect.preview();
-    return snapshot && pictureContains(snapshot, coords) ? snapshot : undefined;
+    return { ...selection, preview };
+  }
+
+  function requestComment(target, at, intent) {
+    if (gesture || (!intent && capturing) || editingText()) return false;
+    const toolClick = intent?.input === "click";
+    if (toolClick && !active) return false;
+    const selection = commentAt(target, at, intent);
+    if (!selection || (selection.surface === "media" && !toolClick))
+      return false;
+    if (!draft && !intent) rememberFocus();
+    void select(selection, undefined, intent);
+    return true;
   }
 
   tools.hidden = false;
   selectTool.addEventListener("click", () => setActive(false), { signal });
   commentTool.addEventListener("click", () => setActive(!active), { signal });
+  for (const type of ["pointerover", "pointermove"]) {
+    window.addEventListener(type, rememberCursor, { signal, capture: true });
+  }
+  signal.addEventListener(
+    "abort",
+    contextDismissal.onRetarget((intent) =>
+      requestComment(intent.target, intent.at, intent)
+    ),
+    { once: true }
+  );
   shell.addEventListener(
     "contextmenu",
     (event) => {
-      if (event.defaultPrevented || capturing || editingText()) return;
-      const target = surfaceAt(event.target);
-      if (!target) return;
-      const [surface] = target;
-      const at = point(event);
-      const preview = surface === "preview" ? previewAt(at) : undefined;
-      if (surface === "preview" && !preview) return;
-      if (surface === "timeline" && !inspect.timelineAt(at)) return;
-      if (surface === "media") return;
-      event.preventDefault();
-      rememberFocus();
-      void select(surface, at, undefined, preview);
+      if (!event.defaultPrevented && requestComment(event.target, point(event)))
+        event.preventDefault();
     },
     { signal }
   );
@@ -192,6 +315,7 @@ export function mountVideoComments({
   document.addEventListener(
     "pointerdown",
     (event) => {
+      if (contextDismissal.owns(event.target)) return;
       if (!form.hidden && !form.contains(event.target) && !input.value.trim())
         closeDraft(false);
       if (
@@ -202,34 +326,45 @@ export function mountVideoComments({
         event.button !== 0
       )
         return;
-      const target = surfaceAt(event.target);
-      if (!target) return;
-      const [surface, pane] = target;
       const start = point(event);
-      const preview = surface === "preview" ? previewAt(start) : undefined;
-      if (surface === "preview" && !preview) return;
-      if (surface === "timeline" && !inspect.timelineAt(start)) return;
-      if (surface === "media" && !media?.itemAt(start)) return;
+      const selection = commentAt(event.target, start);
+      if (!selection) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       rememberFocus();
-      gesture = { pointerId: event.pointerId, pane, surface, start, preview };
-      pane.setPointerCapture(event.pointerId);
+      if (selection.preview)
+        selection.viewport = selection.pane.getBoundingClientRect();
+      gesture = {
+        pointerId: event.pointerId,
+        pane: selection.pane,
+        selection,
+        context: beginContext(),
+      };
+      try {
+        selection.pane.setPointerCapture(event.pointerId);
+      } catch (error) {
+        releaseGesture();
+        report(error);
+      }
     },
     { signal, capture: true }
   );
+
+  function showGestureRegion(box) {
+    if (box) {
+      overlay.drawRegion(box, gesture.selection.start);
+    } else {
+      overlay.showDraft(draft);
+    }
+  }
+
   document.addEventListener(
     "pointermove",
     (event) => {
       if (gesture?.pointerId !== event.pointerId) return;
       event.stopImmediatePropagation();
-      const { start, preview } = gesture;
-      if (!preview) return;
-      const end = point(event);
-      const box =
-        isRegion(start, end) && commentRegion(start, end, preview.bounds);
-      if (box) overlay.drawRegion(box, start);
-      else overlay.showDraft(draft);
+      if (gesture.selection.preview)
+        showGestureRegion(dragRegion(gesture.selection, point(event)));
     },
     { signal, capture: true }
   );
@@ -239,14 +374,16 @@ export function mountVideoComments({
       if (gesture?.pointerId !== event.pointerId) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      const { surface, start, preview } = gesture;
+      const { selection } = gesture;
+      const { start } = selection;
       const end = point(event);
       const moved = isRegion(start, end);
-      const box = preview && moved && commentRegion(start, end, preview.bounds);
-      if (box) overlay.drawRegion(box, start);
-      releaseGesture(Boolean(box));
-      if (box || !moved)
-        void select(surface, start, box ? end : undefined, preview);
+      const box = dragRegion(selection, end);
+      if (box) showGestureRegion(box);
+      const commit = Boolean(box) || !moved;
+      const context = releaseGesture(commit);
+      if (commit)
+        void select(selection, box ? end : undefined, undefined, context);
     },
     { signal, capture: true }
   );
@@ -262,7 +399,7 @@ export function mountVideoComments({
   query("viewport").addEventListener(
     "wheel",
     (event) => {
-      if (!gesture?.preview) return;
+      if (!gesture?.selection.preview) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     },
@@ -272,7 +409,9 @@ export function mountVideoComments({
     "blur",
     () => {
       commentKeyHeld = false;
+      cursor = undefined;
       releaseGesture();
+      updateCommentCursor();
     },
     { signal }
   );
@@ -343,14 +482,12 @@ export function mountVideoComments({
     { signal }
   );
   return {
-    async prepareMediaComment(tile, at) {
-      const captured = await capture(
-        "media",
-        at,
-        undefined,
-        undefined,
-        media?.itemFor(tile)
-      );
+    async prepareMediaComment(targets, at) {
+      const captured = await capture({
+        surface: "media",
+        start: at,
+        mediaTargets: targets,
+      });
       if (!captured)
         throw new Error("The media target is no longer available.");
       return {

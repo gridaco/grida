@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ComposerDropZone } from "./composer-drop-zone";
 import { ComposerDropArea, ComposerDropOverlay } from "./composer-drop-area";
+import {
+  ComposerReferenceDrop,
+  type ComposerReferenceReceiver,
+} from "./composer-reference-drop";
 import type { ComposerTransfer } from "./composer-transfer";
 
 function fileItem(file: File, directory = false): DataTransferItem {
@@ -47,6 +51,61 @@ function fixture() {
 }
 
 describe("ComposerDropZone", () => {
+  it("routes a workspace drop over the transcript through the pane's target", () => {
+    const { zone, received } = fixture();
+    const pane = { parentElement: null } as unknown as Element;
+    const transcript = {
+      parentElement: pane,
+      closest: () => null,
+    } as unknown as Element;
+    const receive = vi.fn<ComposerReferenceReceiver["receive"]>(() => true);
+    const disconnect = ComposerReferenceDrop.bind(pane, {
+      accepts: () => true,
+      receive,
+      hover: zone.setReferenceOver,
+    });
+    const drag = new ComposerReferenceDrop();
+    const references = [{ kind: "file", path: "assets/clip.mp4" }] as const;
+
+    expect(drag.update(transcript)).toBe(true);
+    expect(zone.getSnapshot()).toBe(true);
+    expect(drag.drop(references)).toBe(true);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(references);
+    expect(zone.getSnapshot()).toBe(false);
+    expect(received).toEqual([]);
+    disconnect();
+  });
+
+  it("uses the same highlight state for a workspace reference drag", () => {
+    const { zone, window, received } = fixture();
+    const changes = vi.fn<() => void>();
+    zone.subscribe(changes);
+
+    zone.setReferenceOver(true);
+    zone.setReferenceOver(true);
+    expect(zone.getSnapshot()).toBe(true);
+    window.dispatchEvent(new Event("blur"));
+    expect(zone.getSnapshot()).toBe(false);
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([]);
+  });
+
+  it("preserves OS file hover independently of workspace reference hover", () => {
+    const { zone, surface, received } = fixture();
+    const file = new File(["a"], "a.txt");
+    const data = osFiles(file);
+
+    zone.setReferenceOver(true);
+    surface.dispatchEvent(drag("dragenter", data));
+    zone.setReferenceOver(false);
+    expect(zone.getSnapshot()).toBe(true);
+    surface.dispatchEvent(drag("drop", data));
+    expect(zone.getSnapshot()).toBe(false);
+    expect(received).toEqual([
+      { source: "drop", resources: [{ kind: "file", file }] },
+    ]);
+  });
+
   it("stays active while an OS file drag moves across child elements", () => {
     const { zone, surface } = fixture();
     const data = osFiles(new File(["a"], "a.txt"));

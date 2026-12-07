@@ -1,6 +1,13 @@
-import { commentRegion, pictureContains } from "./comment-capture.mjs";
+import { CommentGeometry } from "./comment-geometry.mjs";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+function clampPoint([x, y], bounds) {
+  return [
+    clamp(x, bounds.left, bounds.right),
+    clamp(y, bounds.top, bounds.bottom),
+  ];
+}
 
 function preferredPosition(preferred, alternate, min, max) {
   if (preferred >= min && preferred <= max) return preferred;
@@ -88,11 +95,7 @@ export function mountCommentOverlay(shell, inspect, signal) {
     let visible = true;
     if (pictureSize) {
       const frame = picture.getBoundingClientRect();
-      const bounds = commentRegion(
-        [frame.left, frame.top],
-        [frame.right, frame.bottom],
-        viewport.getBoundingClientRect()
-      );
+      const viewportBounds = viewport.getBoundingClientRect();
       const toClient = ([x, y]) => [
         frame.left + (x * frame.width) / pictureSize[0],
         frame.top + (y * frame.height) / pictureSize[1],
@@ -105,32 +108,34 @@ export function mountCommentOverlay(shell, inspect, signal) {
         current.frame === draft.snapshot.frame;
       if (pixels) {
         const [x, y, width, height] = pixels;
-        anchor = toClient(end);
+        anchor = clampPoint(toClient(end), viewportBounds);
         direction = [end[0] >= point[0], end[1] >= point[1]];
-        if (onFrame && bounds) {
-          outline = commentRegion(
+        if (onFrame) {
+          outline = CommentGeometry.stageRegion(
             toClient([x, y]),
             toClient([x + width, y + height]),
-            bounds
+            viewportBounds,
+            frame
           );
-          const start = toClient(point);
-          if (pictureContains({ bounds }, start)) regionStart = start;
+          if (outline)
+            regionStart = clampPoint(toClient(point), viewportBounds);
         }
         visible = Boolean(outline);
       } else {
+        const bounds = CommentGeometry.clip(
+          [frame.left, frame.top],
+          [frame.right, frame.bottom],
+          viewportBounds
+        );
         anchor = toClient(point);
-        visible = onFrame && bounds && pictureContains({ bounds }, anchor);
+        visible = onFrame && bounds && CommentGeometry.contains(bounds, anchor);
+        if (bounds) anchor = clampPoint(anchor, bounds);
       }
-      if (bounds)
-        anchor = [
-          clamp(anchor[0], bounds.left, bounds.right),
-          clamp(anchor[1], bounds.top, bounds.bottom),
-        ];
     }
 
     showRegion(outline, regionStart);
     marker.hidden =
-      !visible || !pictureContains({ bounds: shellBounds }, anchor);
+      !visible || (!pixels && !CommentGeometry.contains(shellBounds, anchor));
     position(marker, ...anchor);
     placeComposer(anchor, shellBounds, direction);
   }

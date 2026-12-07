@@ -99,6 +99,7 @@ export type AgentComposerDraft = Pick<
   | "restoreDocument"
   | "recordHistoryEffect"
 > & {
+  appendWorkspaceMentions?: ComposerController["appendWorkspaceMentions"];
   /** Read the live document only if this composer is bound to that draft. */
   readDraftDocument(target: ComposerDraftBinding.Target): unknown;
 };
@@ -373,11 +374,40 @@ function AgentComposerInner({
     [prediction, submissionScope]
   );
 
+  const editingId = editing?.id;
+  const [submission] = useState(() => new AgentComposerSubmission());
+  const submitScope = useMemo(
+    () => ({}),
+    [submissionScope, draftKey, draftStore, bindingRevision, editingId]
+  );
+  const submitScopeRef = useRef(submitScope);
+  submitScopeRef.current = submitScope;
+  const ownsDraft = useCallback(
+    () =>
+      submitScopeRef.current === submitScope &&
+      isDraftBound() &&
+      (editingId === undefined || editSession.owns(editingId, editOwner)),
+    [submitScope, isDraftBound, editingId, editSession, editOwner]
+  );
+  const pendingSubmission = useSyncExternalStore(
+    submission.subscribe,
+    submission.read,
+    noSuggestion
+  );
+  const isQueueing = pendingSubmission?.scope === submitScope;
+  const readOnly = inputReadOnly || (editingId !== undefined && isQueueing);
+  useLayoutEffect(submission.mount, [submission]);
+
   useImperativeHandle(
     draftRef,
     () => ({
       ready: composer.ready,
       appendText: composer.appendText,
+      appendWorkspaceMentions:
+        composer.ready && !readOnly
+          ? (references) =>
+              ownsDraft() && composer.appendWorkspaceMentions(references)
+          : undefined,
       focus: composer.focus,
       readDocument,
       readDraftDocument: (target) =>
@@ -388,29 +418,16 @@ function AgentComposerInner({
     [
       composer.ready,
       composer.appendText,
+      composer.appendWorkspaceMentions,
       composer.focus,
       composer.recordHistoryEffect,
       binding,
       readDocument,
       restoreDocument,
+      ownsDraft,
+      readOnly,
     ]
   );
-
-  const [submission] = useState(() => new AgentComposerSubmission());
-  const submitScope = useMemo(
-    () => ({}),
-    [submissionScope, draftKey, draftStore, bindingRevision, editing?.id]
-  );
-  const submitScopeRef = useRef(submitScope);
-  submitScopeRef.current = submitScope;
-  const pendingSubmission = useSyncExternalStore(
-    submission.subscribe,
-    submission.read,
-    noSuggestion
-  );
-  const isQueueing = pendingSubmission?.scope === submitScope;
-  const readOnly = inputReadOnly || (!!editing && isQueueing);
-  useLayoutEffect(submission.mount, [submission]);
 
   // Minimal, neutral inline feedback for cases that would otherwise do nothing
   // visible, such as an unconfirmed send.
@@ -483,10 +500,6 @@ function AgentComposerInner({
     });
   });
 
-  const ownsDraft = () =>
-    submitScopeRef.current === submitScope &&
-    isDraftBound() &&
-    (!editing || editSession.owns(editing.id, editOwner));
   const submitIntent: AgentComposerSubmission.Request = {
     scope: submitScope,
     isCurrent: ownsDraft,

@@ -12,6 +12,7 @@ automatable: false
 covered_by:
   - editor/kits/composer/composer-drop-zone.test.tsx
   - editor/kits/composer/composer-drop-area.browser.tsx
+  - editor/scaffolds/desktop/workbench/workspace-composer-drop.test.ts
 ---
 
 ## Behavior
@@ -24,16 +25,15 @@ overlay disappears when the drag leaves the pane, on drop, when the drag is
 cancelled with Escape, and when the window loses focus.
 
 A drop anywhere in the pane takes the same intake as a drop on the composer
-text, so the same single-attachment, host-capability and readiness checks
-apply. A folder becomes a reference with no size or preview; it is never read
-as an empty file. A drop on the composer text is handled once, never twice. Text
-drags and drags that start inside the app (for example a slide or an image in
-the transcript) do not show the overlay and keep their existing behaviour.
+text. Files and folders from the open project appear inline in the draft.
+External files and folders follow the usual attachment checks and appear in the
+attachment strip. A drop on the composer text is handled once. Text drags and
+transcript image drags keep their existing behavior.
 
 ## Steps
 
 1. Open Grida Desktop with a workspace and the native agent chat open.
-2. From Finder, drag a `.txt` file over the transcript, move it over the chat
+2. From Finder, drag a `.txt` file from outside the project over the transcript, move it over the chat
    header and over the composer, then back out of the window.
    - Expected: the overlay appears on entering the pane, stays steady while
      moving across those areas, and disappears on leaving.
@@ -43,12 +43,12 @@ the transcript) do not show the overlay and keep their existing behaviour.
    - Expected: the same single chip appears.
 5. Remove it, then drop the file on the composer text.
    - Expected: exactly one chip, with no duplicate notice or second attempt.
-6. Drop a folder on the transcript.
+6. Drop a folder from outside the project on the transcript.
    - Expected: one folder-reference chip appears with no size or preview.
      Repeat on the header and composer: each drop is handled once. On an older
      Main build without folder-reference support, the draft and current
      attachment remain and an unsupported/update notice appears.
-7. Drop a `.jpg` on the transcript.
+7. Drop a `.jpg` from outside the project on the transcript.
    - Expected: it follows the explicit raster-image intake in
      TC-DESKTOP-AGENT-CHAT-021, including draft-preserving refusal on a model
      without image input.
@@ -58,9 +58,11 @@ the transcript) do not show the overlay and keep their existing behaviour.
    - Expected: no overlay.
 10. Open a side chat tab and repeat steps 2–3 there.
     - Expected: the same overlay and intake in the side chat pane.
-11. Drop a file and folder together while a draft and attachment are present.
-    - Expected: the one-attachment notice preserves both; no folder is read
-      and neither attachment is replaced.
+11. Drop a file and folder from inside the project together with an external
+    file while a draft and attachment are present.
+    - Expected: the project items appear as inline references in one group,
+      the external file follows the usual attachment checks, and the existing
+      draft text and attachment remain. Repeat over the composer text.
 
 12. Return to Home and drag a file over the gallery, workspace picker and
     composer, including when the composer is docked at the bottom.

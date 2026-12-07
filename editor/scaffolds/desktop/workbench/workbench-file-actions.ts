@@ -66,7 +66,17 @@ export async function copyAbsolutePath(
   workspace: Pick<Workspace, "root">,
   relPath: string
 ): Promise<void> {
-  await writeClipboard(absolutePathFor(workspace, relPath));
+  await copyAbsolutePaths(workspace, [relPath]);
+}
+
+/** Copy absolute paths together, one per line, in a single clipboard write. */
+export async function copyAbsolutePaths(
+  workspace: Pick<Workspace, "root">,
+  relPaths: readonly string[]
+): Promise<void> {
+  await writeClipboard(
+    relPaths.map((path) => absolutePathFor(workspace, path)).join("\n")
+  );
 }
 
 /** Copy the workspace root path to the system clipboard. */

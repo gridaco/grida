@@ -24,13 +24,17 @@ import {
   VideoMediaContextMenu,
   type PrepareMediaComment,
 } from "./media-context-menu";
+import type { MediaContext } from "./media-pane";
+import type { VideoContextDismissal } from "./context-dismissal";
 
 type TimelineTimeUnit = "milliseconds" | "frames";
 
 export function VideoEditorLayout({
   mediaWidth,
   projectRoot,
+  readMediaContext,
   prepareMediaComment,
+  contextDismissal,
   mediaPanelRef,
   timelineHeight,
   timelineHeader,
@@ -38,7 +42,12 @@ export function VideoEditorLayout({
 }: {
   mediaWidth?: number;
   projectRoot?: string;
+  readMediaContext(
+    target: Element,
+    at?: [number, number]
+  ): MediaContext | undefined;
   prepareMediaComment?: PrepareMediaComment;
+  contextDismissal: VideoContextDismissal;
   mediaPanelRef: ComponentProps<typeof ResizablePanel>["panelRef"];
   timelineHeight: number;
   timelineHeader?: HTMLElement;
@@ -63,7 +72,9 @@ export function VideoEditorLayout({
               >
                 <VideoMediaContextMenu
                   projectRoot={projectRoot}
+                  readContext={readMediaContext}
                   prepareComment={prepareMediaComment}
+                  contextDismissal={contextDismissal}
                 />
               </ResizablePanel>
               <ResizableHandle

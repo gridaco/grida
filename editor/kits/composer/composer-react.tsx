@@ -37,6 +37,7 @@ import { ComposerTiptap } from "./composer-tiptap";
 import { ComposerTiptapHistory } from "./composer-tiptap-history";
 import type { ComposerHistory } from "./composer-history";
 import { ComposerTransfer } from "./composer-transfer";
+import type { WorkspaceMention } from "./workspace-mention";
 import "@/components/chat-web-link.css";
 import "./composer-content.css";
 
@@ -78,6 +79,9 @@ export type ComposerController = {
   restoreDocument: (doc: unknown) => boolean;
   /** Append saved blocks to the current document. */
   appendDocument: (blocks: readonly unknown[]) => boolean;
+  appendWorkspaceMentions: (
+    references: readonly WorkspaceMention.Reference[]
+  ) => boolean;
   /** `onHistoryChange` receives true on append or redo, and false on undo. */
   appendText: (
     text: string,
@@ -235,6 +239,18 @@ export function useComposer() {
         const transaction = ComposerTiptap.appendDocument(editor.state, blocks);
         if (!transaction) return false;
         editor.view.dispatch(transaction);
+        return true;
+      },
+      appendWorkspaceMentions(references) {
+        if (!editor?.isEditable || editor.isDestroyed || editor.view.composing)
+          return false;
+        const transaction = ComposerTiptap.appendWorkspaceMentions(
+          editor.state,
+          references
+        );
+        if (!transaction) return false;
+        editor.view.dispatch(transaction);
+        editor.commands.focus("end");
         return true;
       },
       appendText(text, maxBytes, placement, onHistoryChange) {

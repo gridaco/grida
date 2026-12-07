@@ -6,11 +6,12 @@ import { ComposerTransfer } from "./composer-transfer";
  * forwards them through the same {@link ComposerTransfer} intake as the editor.
  *
  * Rules:
- * - Only drags that carry OS files (`DataTransfer.types` includes `"Files"`)
- *   are accepted. Text, HTML, link and element drags are ignored.
+ * - Browser drag events must carry OS files (`DataTransfer.types` includes
+ *   `"Files"`). Text, HTML, link and element drags are ignored.
  * - Drags that began inside this document (`dragstart` seen on the window) are
  *   ignored even when they advertise `"Files"`, because Chromium does so for
- *   in-page image drags. In-app drag sources therefore keep their behaviour.
+ *   in-page image drags. In-app workspace reference drags use the same
+ *   highlight through {@link ComposerDropZone.setReferenceOver}.
  * - Hover is tracked as a dragenter/dragleave depth, so moving across child
  *   elements does not flicker the highlight.
  * - The highlight clears on leave, drop, drag end (Escape/cancel) and window
@@ -26,6 +27,7 @@ export class ComposerDropZone {
   static readonly FILES_TYPE = "Files";
 
   private depth = 0;
+  private referenceOver = false;
   private active = false;
   private internalDrag = false;
   private readonly listeners = new Set<() => void>();
@@ -47,7 +49,7 @@ export class ComposerDropZone {
     };
   };
 
-  /** Whether an accepted file drag is currently over the surface. */
+  /** Whether an accepted file or workspace reference drag is over the surface. */
   readonly getSnapshot = (): boolean => this.active;
 
   /** Whether this drag is one the zone owns. */
@@ -77,8 +79,13 @@ export class ComposerDropZone {
   leave(event: ComposerDropZone.DragLike): void {
     if (!this.accepts(event) || this.depth === 0) return;
     this.depth -= 1;
-    if (this.depth === 0) this.setActive(false);
+    if (this.depth === 0) this.setActive(this.referenceOver);
   }
+
+  readonly setReferenceOver = (over: boolean): void => {
+    this.referenceOver = over;
+    this.setActive(over || this.depth > 0);
+  };
 
   /**
    * Forward an accepted drop. Returns the forwarded transfer, or null when the
@@ -112,6 +119,7 @@ export class ComposerDropZone {
   /** Clear the highlight without changing drag provenance (e.g. window blur). */
   reset(): void {
     this.depth = 0;
+    this.referenceOver = false;
     this.setActive(false);
   }
 
