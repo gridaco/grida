@@ -6,6 +6,7 @@ export class AgentComposerEditSession {
     id: string;
     owner: unknown;
     document: unknown | null;
+    focusPending: boolean;
   } | null = null;
 
   sync(
@@ -31,7 +32,10 @@ export class AgentComposerEditSession {
       }
       this.active = null;
     }
-    if (this.active?.id === edit?.id) return "unchanged";
+    if (this.active?.id === edit?.id) {
+      this.focusEdit(editor);
+      return "unchanged";
+    }
     if (!editor.ready) return "pending";
     if (this.active) {
       editor.clear();
@@ -59,10 +63,20 @@ export class AgentComposerEditSession {
         if (document !== null) editor.restoreDocument(document);
         return "rejected";
       }
-      this.active = { id: edit.id, owner, document };
+      this.active = { id: edit.id, owner, document, focusPending: true };
+      this.focusEdit(editor);
+    } else {
+      editor.focus();
     }
-    editor.focus();
     return "changed";
+  }
+
+  private focusEdit(editor: AgentComposerEditSession.Editor): void {
+    const edit = this.active;
+    // The checkout can supply text before the composer becomes editable.
+    if (!edit?.focusPending || !editor.ready || editor.readOnly) return;
+    edit.focusPending = false;
+    editor.focus();
   }
 
   /** Autosave always sees the ordinary draft while the editor holds an edit. */
@@ -96,6 +110,7 @@ export class AgentComposerEditSession {
 export namespace AgentComposerEditSession {
   export type Editor = Readonly<{
     ready: boolean;
+    readOnly: boolean;
     readDocument(): unknown | null;
     restoreDocument(document: unknown): boolean;
     clear(): void;

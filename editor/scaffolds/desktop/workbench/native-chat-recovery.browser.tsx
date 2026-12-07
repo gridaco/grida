@@ -30,7 +30,10 @@ afterEach(() => {
 });
 
 // Keep retained state across mounts while giving each observer a new attachment.
-async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
+async function setup(
+  predictPrompt?: DesktopNativeChat["predictPrompt"],
+  refreshAfterCheckout?: Promise<void>
+) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +48,7 @@ async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
   let revision = 0;
   let admissionPaused = false;
   let hostAvailable = true;
+  let queueCheckout: { checkoutId: string; inputId: string } | undefined;
   const retired = new Set<string>();
   const publish = (update: NativeChatUpdate) => {
     for (const receive of subscribers.values()) receive(update);
@@ -102,7 +106,11 @@ async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
       revision++;
       const inputPosition = messages.length + waiting.length + 1;
       if (action === "enqueue") {
-        waiting.push({ inputId, preview: text });
+        waiting.push({
+          inputId,
+          preview: text,
+          ...(refreshAfterCheckout && { checkoutable: true }),
+        });
         return {
           sessionId: chat,
           inputId,
@@ -160,6 +168,7 @@ async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
     observe: async (attachment) => {
       if (retired.has(attachment))
         throw new Error("native_chat_attachment_unavailable");
+      if (queueCheckout) await refreshAfterCheckout;
       return {
         observationId: `observation-${revision}`,
         snapshot: {
@@ -167,6 +176,7 @@ async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
           sessionRevision: revision,
           queuedInputs: waiting.length,
           ...(waiting.length > 0 && { queuePreview: queuePage() }),
+          ...(queueCheckout && { queueCheckout }),
           admissionPaused,
           current,
           latest,
@@ -203,6 +213,23 @@ async function setup(predictPrompt?: DesktopNativeChat["predictPrompt"]) {
         };
       }
     ),
+    queueCheckout: refreshAfterCheckout && {
+      async checkout(_, { inputId }) {
+        const index = waiting.findIndex((item) => item.inputId === inputId);
+        const text = waiting[index]?.preview;
+        if (typeof text !== "string") throw new Error("fixture_input_missing");
+        waiting.splice(index, 1);
+        revision++;
+        queueCheckout = { checkoutId: crypto.randomUUID(), inputId };
+        return {
+          checkoutId: queueCheckout.checkoutId,
+          message: { inputId, text, textEditable: true, textOnly: true },
+        };
+      },
+      async reinsert() {
+        throw new Error("fixture_unexpected_queue_reinsert");
+      },
+    },
     subscribe: async (attachment, receive) => {
       subscribers.set(attachment, receive);
       return attachment;
@@ -574,6 +601,34 @@ it("offers an explicit way to end interrupted work while keeping its queue held"
     "enqueue",
   ]);
   expect(f.bridge.editQueue).not.toHaveBeenCalled();
+});
+
+it("returns focus to a recalled queue edit once checkout refresh finishes", async () => {
+  const refresh = Promise.withResolvers<void>();
+  const f = await setup(undefined, refresh.promise);
+  const text = "Check the spacing.";
+  await send("Compare the layouts.");
+  await send(text);
+  await expect
+    .element(page.getByTestId("native-composer-queue").getByText(text))
+    .toBeVisible();
+
+  const input = composer()!;
+  await act(async () => {
+    input.focus();
+    await userEvent.keyboard("{ArrowUp}");
+  });
+  await expect.poll(() => input.textContent).toBe(text);
+  expect(input.isContentEditable).toBe(false);
+  // Let the editor's frame-scheduled focus run while it is still read-only.
+  await act(async () => new Promise(requestAnimationFrame));
+  await act(async () => refresh.resolve());
+
+  await expect.poll(composer).toBe(input);
+  await expect.poll(() => document.activeElement === input).toBe(true);
+  await act(async () => userEvent.keyboard(" Keep the margins."));
+  expect(input.textContent).toBe(`${text} Keep the margins.`);
+  expect(f.submit).toHaveBeenCalledTimes(2);
 });
 
 it("keeps typed queue edits through reconnect and saves them only when asked", async () => {

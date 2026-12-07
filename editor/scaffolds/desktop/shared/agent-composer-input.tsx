@@ -441,12 +441,21 @@ function AgentComposerInner({
     const result = editSession.sync(
       editing,
       editOwner,
-      { ...composer, clear: composer.clearForHistory },
+      { ...composer, clear: composer.clearForHistory, readOnly },
       !!draft && binding.owns(draft)
     );
     if (result === "changed" || result === "rejected") notify(null);
     if (result === "rejected") editing?.onCancel();
-  }, [editSession, editing, editOwner, composer, notify, draft, binding]);
+  }, [
+    editSession,
+    editing,
+    editOwner,
+    composer,
+    notify,
+    draft,
+    binding,
+    readOnly,
+  ]);
   useLayoutEffect(() => {
     composer.configureHistory({
       scope: historyScope,
