@@ -129,9 +129,9 @@ preview is unavailable.
 ## Attach an image
 
 Choose **+ → Image**, or drop or paste PNG, JPEG, WebP or GIF images into the
-composer, then describe what you want. In a project chat, **+ → Library**
-adds a selected image. A message can include up to eight attachments, in
-the order shown in the composer. Use the × on a card to remove that item.
+composer, then describe what you want. A message can include up to eight
+attachments, in the order shown in the composer. Use the × on a card to remove
+that item.
 In a project chat you can send images by themselves. Add a prompt when the
 message also includes a file or folder.
 
@@ -144,6 +144,12 @@ a pasted image without a disk origin has a retained snapshot identity instead.
 You can ask what the image shows without first asking the agent to open it.
 An incompatible model or older host keeps the entire draft unsent so you can
 choose a compatible model or remove the image.
+
+In a project chat, **+ → Library** adds one or more catalog references. Each
+card opens the Library item and shows a preview when one is available. The
+agent can inspect a selected raster image or SVG during the task. Other item
+types can be shared as catalog links. If an item changes or becomes
+unavailable, choose it again or pick a replacement.
 
 Raster sources can be up to 20 MiB, within decoded-image limits. Grida keeps
 the exact original and prepares a bounded PNG for the model, up to 2,048 pixels

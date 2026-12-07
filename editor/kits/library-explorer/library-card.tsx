@@ -1,13 +1,50 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, FileIcon, PlusIcon } from "lucide-react";
 import { cn } from "@app/ui/lib/utils";
+import { LibraryStorage } from "@/lib/library/storage";
 import type { LibraryExplorerItem } from "./library-explorer";
 import type { LibraryFocusFeedback } from "./library-focus-feedback";
 
 // Let the initial "Added" acknowledgement settle before collapsing to the icon.
 const ADDED_LABEL_HANDOFF_MS = 100;
+
+/** The catalog is an intentional browse surface and may show an image original. */
+export function LibraryBrowseImage({
+  item,
+  className,
+  loading,
+}: {
+  item: LibraryExplorerItem;
+  className?: string;
+  loading?: "lazy";
+}) {
+  const thumbnail = item.preview?.url;
+  const src =
+    thumbnail && LibraryStorage.isPublicAssetUrl(thumbnail)
+      ? thumbnail
+      : !item.mime || item.mime.startsWith("image/")
+        ? item.url
+        : undefined;
+  return src ? (
+    // eslint-disable-next-line @next/next/no-img-element -- Library catalog media.
+    <img
+      src={src}
+      alt={item.title}
+      width={item.width}
+      height={item.height}
+      draggable={false}
+      loading={loading}
+      className={className}
+    />
+  ) : (
+    <span className="flex size-full min-h-36 min-w-36 flex-col items-center justify-center gap-2 bg-muted/60 px-3 text-center text-xs text-muted-foreground">
+      <FileIcon aria-hidden className="size-5" />
+      <span className="line-clamp-2">{item.title}</span>
+    </span>
+  );
+}
 
 export function LibrarySelectionAction({
   selected,
@@ -138,12 +175,9 @@ export function LibraryCard({
         aria-label={`View more like ${item.title}`}
         className="absolute inset-0 block size-full overflow-hidden rounded-[inherit] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={item.url}
-          alt={item.title}
+        <LibraryBrowseImage
+          item={item}
           loading="lazy"
-          draggable={false}
           className={cn(
             "size-full select-none object-cover transition",
             selected && "brightness-90"

@@ -7,6 +7,9 @@ export type LibraryExplorerItem = Readonly<{
   width?: number;
   height?: number;
   mime?: string;
+  href?: string;
+  sha256?: string;
+  preview?: Readonly<{ url: string }>;
 }>;
 
 export type LibraryExplorerSource =

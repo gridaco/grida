@@ -10,10 +10,11 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import type {
-  DesktopNativeChat,
-  NativeChatProfileSelection,
-  NativeChatTurn,
+import {
+  DesktopLibrary,
+  type DesktopNativeChat,
+  type NativeChatProfileSelection,
+  type NativeChatTurn,
 } from "@grida/desktop-bridge";
 import { PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import { Button } from "@app/ui/components/button";
@@ -29,6 +30,7 @@ import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-
 import { AttachmentBatch } from "@/lib/agent-chat/attachment-batch";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
 import { encodeLibraryPng } from "@/lib/agent-chat/image-attachment";
+import { LibraryReferenceDisplay } from "@/lib/agent-chat/library-reference-display";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { useDesktopBridge } from "@/lib/desktop/bridge";
 import { DesktopLibraryClient } from "@/lib/desktop/library-client";
@@ -156,6 +158,11 @@ export function NativeChatComposerPane({
   const pngPicker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const [libraryScope, setLibraryScope] = useState<number | null>(null);
+  const canPickLibrary =
+    (workspaceId || libraryRequestSource) &&
+    (state.libraryReferencesInput
+      ? !queueEdit
+      : state.imageInput && (!queueEdit || canStageQueuedAttachment));
   const desktop = useDesktopBridge();
   const preferences = predictionPreferences ?? desktop?.composerPredictions;
   const prediction = controller.composerPrediction;
@@ -180,6 +187,13 @@ export function NativeChatComposerPane({
   const resumable = canResume && !(goalTurn && state.goal?.goal?.paused);
   const unconfirmedQueueChange = !!state.queueEditRecovery;
   const librarySelection = state.librarySelection;
+  const draftMessageContext = state.draftMessageContext;
+  const draftDisplayParts = draftMessageContext
+    ? LibraryReferenceDisplay.parts(draftMessageContext)
+    : [];
+  const hasOtherMessageContext =
+    !!draftMessageContext?.modelText ||
+    !!draftMessageContext?.displayParts.length;
   const queued = state.observation?.snapshot.queuedInputs ?? 0;
   const streamingControlsOnly = running && !bridge.enqueue;
   const selectedProfile =
@@ -449,27 +463,38 @@ export function NativeChatComposerPane({
               <>
                 {state.draftMessageContext && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {state.draftMessageContext.displayParts.length ? (
+                    {draftDisplayParts.length ? (
                       <MessageContextParts
-                        parts={state.draftMessageContext.displayParts}
+                        parts={draftDisplayParts}
+                        onRemoveLibraryReference={
+                          controller.canRemoveMessageContext
+                            ? (id) =>
+                                controller.removeLibraryReference(
+                                  state.scope,
+                                  id
+                                )
+                            : undefined
+                        }
                       />
                     ) : (
                       <span className="text-xs text-muted-foreground">
                         Message context
                       </span>
                     )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Remove message context"
-                      disabled={!controller.canRemoveMessageContext}
-                      onClick={() =>
-                        controller.removeMessageContext(state.scope)
-                      }
-                    >
-                      <XIcon className="size-3.5" />
-                    </Button>
+                    {hasOtherMessageContext && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Remove message context"
+                        disabled={!controller.canRemoveMessageContext}
+                        onClick={() =>
+                          controller.removeMessageContext(state.scope)
+                        }
+                      >
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 )}
                 {state.batchAttachments?.map((entry) => (
@@ -599,15 +624,12 @@ export function NativeChatComposerPane({
                 onSelect: () => pngPicker.current?.click(),
               }
             : undefined,
-          library:
-            (workspaceId || libraryRequestSource) && state.imageInput
-              ? {
-                  disabled: queueEdit
-                    ? !canStageQueuedAttachment
-                    : !!homeInput || state.acting || state.goalIntent,
-                  onSelect: () => setLibraryScope(state.scope),
-                }
-              : undefined,
+          library: canPickLibrary
+            ? {
+                disabled: !!homeInput || state.acting || state.goalIntent,
+                onSelect: () => setLibraryScope(state.scope),
+              }
+            : undefined,
           goal: {
             active: !queueEdit && state.goalIntent,
             offered: !!bridge.startGoal && controller.offers("goals"),
@@ -669,41 +691,56 @@ export function NativeChatComposerPane({
             : (effort) => controller.selectEffort(effort),
         }}
       />
-      {(workspaceId || libraryRequestSource) &&
-        (!queueEdit || canStageQueuedAttachment) &&
-        state.imageInput &&
-        libraryScope === state.scope && (
-          <AgentLibraryAttachmentPicker
-            open
-            single
-            loadPage={libraryRequestSource?.loadPage}
-            onOpenChange={(open) => {
-              if (!open) setLibraryScope(null);
-            }}
-            onAttach={([pin]) => {
-              if (!pin) return;
-              const readPng = libraryRequestSource?.readPng ?? readLibraryPng;
-              const name = `Library: ${pin.title}`;
-              void controller.pickLibraryImage(state.scope, name, (maxBytes) =>
-                readPng(pin.id, maxBytes)
-              );
-            }}
-          />
-        )}
+      {canPickLibrary && libraryScope === state.scope && (
+        <AgentLibraryAttachmentPicker
+          open
+          referenceMode={state.libraryReferencesInput}
+          error={state.libraryReferencesInput ? state.attachmentNotice : null}
+          loadPage={libraryRequestSource?.loadPage}
+          onOpenChange={(open) => {
+            if (!open) setLibraryScope(null);
+          }}
+          onAttach={(pins) => {
+            if (state.libraryReferencesInput) {
+              const references = DesktopLibrary.parseReferences(pins);
+              return references
+                ? controller.pickLibraryReferences(state.scope, references)
+                : false;
+            }
+            const [pin] = pins;
+            if (!pin) return;
+            const readPng = libraryRequestSource?.readPng ?? readLibraryPng;
+            const name = `Library: ${pin.title}`;
+            void controller.pickLibraryImage(state.scope, name, (maxBytes) =>
+              readPng(pin.id, maxBytes)
+            );
+          }}
+        />
+      )}
       {librarySelection &&
         libraryRequest?.scope === state.scope &&
         libraryRequest.selectionId === librarySelection.selectionId && (
           <AgentLibraryAttachmentPicker
             key={librarySelection.selectionId}
             open
-            single
+            referenceMode={librarySelection.references}
             loadPage={libraryRequestSource?.loadPage}
             onOpenChange={(open) => {
               if (!open) onDismissLibraryRequest();
             }}
-            onAttach={([pin]) => {
+            onAttach={(pins) => {
+              if (librarySelection.references) {
+                const references = DesktopLibrary.parseReferences(pins);
+                return references
+                  ? controller.answerLibrarySelection(
+                      librarySelection.selectionId,
+                      { references }
+                    )
+                  : false;
+              }
+              const [pin] = pins;
               if (pin)
-                void controller.answerLibrarySelection(
+                return controller.answerLibrarySelection(
                   librarySelection.selectionId,
                   {
                     id: pin.id,

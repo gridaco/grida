@@ -69,6 +69,7 @@ import type {
   NativeSubagentClient,
 } from "@grida/desktop-bridge";
 import {
+  DesktopLibrary,
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
   parseNativeChatMessageContext,
@@ -89,6 +90,7 @@ import { NativeBackgroundProcessController } from "./native-background-process-c
 import { NativeChatOutgoing } from "./native-chat-outgoing";
 import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
 import { AttachmentBatch } from "./attachment-batch";
+import { LibraryReferenceDisplay } from "./library-reference-display";
 import { SkillMentions } from "./skill-mentions";
 
 /** Composer choices made before opening a workspace; all execution uses existing APIs. */
@@ -383,6 +385,7 @@ export type NativeChatView = Readonly<{
   questionReady: boolean;
   questionError: string | null;
   librarySelection: NativeChatLibrarySelection | null;
+  libraryReferencesInput: boolean;
   librarySelectionError: string | null;
   librarySelectionRetry: boolean;
   queue: NativeChatQueuePage | null;
@@ -757,6 +760,7 @@ const EMPTY: NativeChatView = Object.freeze({
   questionReady: false,
   questionError: null,
   librarySelection: null,
+  libraryReferencesInput: false,
   librarySelectionError: null,
   librarySelectionRetry: false,
   queue: null,
@@ -1314,7 +1318,93 @@ export class NativeChatController {
     const scope = this.scope;
     if (!scope || scope.id !== scopeId || !this.canRemoveMessageContext) return;
     void this.discardPending(scope).catch(() => {});
-    this.setDraftMessageContext(scope, undefined);
+    const { libraryReferences } = scope.messageContext ?? {};
+    this.setDraftMessageContext(
+      scope,
+      libraryReferences
+        ? {
+            modelText: "",
+            displayParts: [],
+            libraryReferences,
+          }
+        : undefined
+    );
+  }
+
+  async pickLibraryReferences(
+    scopeId: number,
+    references: readonly DesktopLibrary.Reference[]
+  ): Promise<boolean> {
+    const scope = this.scope;
+    if (scope?.draftReady && !scope.draftRestored) await scope.draftReady;
+    if (
+      !scope ||
+      !this.owns(scope) ||
+      scope.id !== scopeId ||
+      !this.view.libraryReferencesInput ||
+      !this.canEditLibraryReferences()
+    )
+      return false;
+    const incoming = DesktopLibrary.parseReferences(references);
+    const context = scope.messageContext;
+    const selected = new Map(
+      context?.libraryReferences?.map((ref) => [ref.id, ref])
+    );
+    if (incoming) for (const ref of incoming) selected.set(ref.id, ref);
+    const updated =
+      incoming &&
+      parseNativeChatMessageContext({
+        modelText: context?.modelText ?? "",
+        displayParts: context?.displayParts ?? [],
+        libraryReferences: [...selected.values()],
+      });
+    if (!updated) {
+      this.update({
+        attachmentNotice: "Choose up to eight Library references.",
+      });
+      return false;
+    }
+    if (scope.pending) await this.discardPending(scope);
+    if (
+      !this.owns(scope) ||
+      scope.messageContext !== context ||
+      !this.canEditLibraryReferences()
+    )
+      return false;
+    this.setDraftMessageContext(scope, updated);
+    this.update({ attachmentNotice: null });
+    return true;
+  }
+
+  removeLibraryReference(scopeId: number, id: string): void {
+    const scope = this.scope;
+    if (!scope || scope.id !== scopeId || !this.canEditLibraryReferences())
+      return;
+    const context = scope.messageContext;
+    if (!context?.libraryReferences?.some((ref) => ref.id === id)) return;
+    const { libraryReferences, ...rest } = context;
+    const remaining = libraryReferences.filter((ref) => ref.id !== id);
+    void this.discardPending(scope).catch(() => {});
+    this.setDraftMessageContext(
+      scope,
+      remaining.length
+        ? { ...rest, libraryReferences: remaining }
+        : rest.modelText.trim()
+          ? rest
+          : undefined
+    );
+  }
+
+  private canEditLibraryReferences(): boolean {
+    return (
+      !this.view.loading &&
+      !this.view.profileBusy &&
+      !this.view.queueDraft &&
+      !this.view.acting &&
+      !this.view.submitting &&
+      !this.view.steering &&
+      !this.view.goalIntent
+    );
   }
 
   /** Bring back one complete retry capture before accepting another send. */
@@ -3466,7 +3556,10 @@ export class NativeChatController {
         ({ input }) => input?.kind === "image" || input?.kind === "png"
       );
     return (
-      !!messageContext && (!!messageContext.displayParts.length || !!attachment)
+      !!messageContext &&
+      (!!messageContext.displayParts.length ||
+        !!messageContext.libraryReferences?.length ||
+        !!attachment)
     );
   }
 
@@ -4514,6 +4607,7 @@ export class NativeChatController {
       attachmentBatches,
       permissionMode,
       draftAutomaticReview,
+      libraryReferences,
     ] = await Promise.all([
       this.bridge.submitImage &&
         this.bridge.acceptsPng?.(attachment?.attachmentId).catch(() => false),
@@ -4543,6 +4637,9 @@ export class NativeChatController {
       !this.fixed &&
         !attachment &&
         this.bridge.acceptsAutomaticApprovalReview?.().catch(() => false),
+      this.libraryPicker &&
+        this.bridge.submitMessage &&
+        this.bridge.acceptsLibraryReferences?.().catch(() => false),
     ]);
     if (
       !this.owns(scope) ||
@@ -4563,6 +4660,7 @@ export class NativeChatController {
       selectedImageInput: image === true,
       fileInput: file === true,
       attachmentBatches: attachmentBatches === true,
+      libraryReferencesInput: libraryReferences === true,
       fileReferenceInput: reference === true,
       directoryReferenceInput: directoryAvailable,
       ...(directoryAvailable &&
@@ -6323,7 +6421,7 @@ export class NativeChatController {
     };
     const displayParts = SkillMentions.display(
       skills,
-      messageContext?.displayParts
+      messageContext ? LibraryReferenceDisplay.parts(messageContext) : undefined
     );
     const outgoing: Outgoing = {
       view: {
@@ -6402,6 +6500,9 @@ export class NativeChatController {
           ? `${guidance}\n\n${messageContext.modelText}`
           : guidance,
         displayParts: messageContext?.displayParts ?? [],
+        ...(messageContext?.libraryReferences && {
+          libraryReferences: messageContext.libraryReferences,
+        }),
       }) ?? undefined
     );
   }
@@ -9916,6 +10017,7 @@ export class NativeChatController {
     choice:
       | "skip"
       | "retry"
+      | { references: readonly DesktopLibrary.Reference[] }
       | { id: string; readPng: (maxBytes: number) => Promise<ArrayBuffer> }
   ): Promise<boolean> {
     const scope = this.scope;
@@ -9939,7 +10041,14 @@ export class NativeChatController {
       let pending = scope.pendingLibraryAnswer;
       if (!pending && choice !== "retry") {
         let answer: NativeChatLibrarySelectionAnswer = { kind: "skipped" };
-        if (choice !== "skip") {
+        if (choice !== "skip" && "references" in choice) {
+          const references = DesktopLibrary.parseReferences(choice.references);
+          if (!selection.references || !references)
+            throw new Error("library_selection_answer_invalid");
+          answer = { kind: "references", references };
+        } else if (choice !== "skip") {
+          if (selection.references)
+            throw new Error("library_selection_answer_invalid");
           const bytes = await choice.readPng(MAX_ATTACHMENT_BYTES);
           if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES)
             throw new Error("image_size_limit");
@@ -9978,9 +10087,22 @@ export class NativeChatController {
       return true;
     } catch (error) {
       if (owns()) {
+        const rejected = scope.pendingLibraryAnswer?.answer;
+        const missing =
+          rejected?.kind === "references" && error instanceof Error
+            ? /library_reference_unavailable:([a-f0-9,-]+)/
+                .exec(error.message)?.[1]
+                ?.split(",")
+            : undefined;
+        const unavailable =
+          rejected?.kind === "references" && missing
+            ? rejected.references
+                .filter(({ id }) => missing.includes(id))
+                .map(({ title }) => title)
+            : [];
         if (
           error instanceof Error &&
-          /library_selection_(no_longer_answerable|unavailable|answer_invalid)|invalid_png_image|image_size_limit|stale_(session|control)_revision|request_identity_reused/.test(
+          /library_selection_(no_longer_answerable|unavailable|answer_invalid)|library_reference_unavailable|invalid_png_image|image_size_limit|stale_(session|control)_revision|request_identity_reused/.test(
             error.message
           )
         ) {
@@ -9992,7 +10114,9 @@ export class NativeChatController {
           librarySelectionRetry: retry,
           librarySelectionError: retry
             ? "Couldn't confirm the Library answer. Retry the same answer."
-            : "Couldn't use this Library choice. Review the request and try again.",
+            : unavailable.length
+              ? `Unavailable in Library: ${unavailable.join(", ")}. Remove those items or choose replacements.`
+              : "Couldn't use this Library choice. Review the request and try again.",
         });
       }
       return false;
@@ -12001,6 +12125,8 @@ function describe(error: unknown, fallback: string): string {
     return "Select the editor item again to send this draft.";
   if (error.message.includes("native_chat_message_context_unavailable"))
     return MESSAGE_CONTEXT_UNAVAILABLE;
+  if (error.message.includes("library_reference_unavailable"))
+    return "A Library reference is unavailable. Review the selected items and try again.";
   if (error.message.includes("native_chat_model_change_"))
     return modelChangeRefusal(error);
   if (selectionRouteRefused(error))

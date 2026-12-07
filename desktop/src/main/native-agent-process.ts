@@ -43,6 +43,7 @@ import { NativeQueuedMessages } from "./native-queued-messages";
 import { NativeSubagentActivity } from "./native-subagent-activity";
 import { NativeActivityOrder } from "./native-activity-order";
 import { NativeSelectedImages } from "./native-selected-images";
+import { NativeLibraryReferences } from "./native-library-references";
 import {
   NativeEditorSurfaceEndpoints,
   type NativeEditorSurfaceDelivery,
@@ -151,6 +152,7 @@ export type NativeAgentLaunch = {
   workspace?: NativeWorkspaceSelection;
   imageGeneration?: NativeImageGeneration;
   imagePlacement?: NativeImagePlacement;
+  library?: NativeLibraryReferences.Service;
   reviewImageReference?: ImageReferenceReview;
   capabilities?: Readonly<Record<string, 1>>;
   onSessionUpdate?: (params: unknown) => void;
@@ -228,6 +230,7 @@ export class NativeAgentProcess {
   private imageAttachmentEnabled = false;
   private imageWorkspaceReferenceEnabled = false;
   private librarySelection = false;
+  private libraryReferences = false;
   private fileInput = false;
   private fileReference = false;
   private attachmentBatches = false;
@@ -313,7 +316,8 @@ export class NativeAgentProcess {
     private readonly reviewImageReference?: ImageReferenceReview,
     private readonly gatewayJobBilling?: NativeAgentLaunch["gatewayJobBilling"],
     private readonly providerRoutes?: NativeProviderRoutes,
-    workspaceRoot?: string
+    workspaceRoot?: string,
+    private readonly library?: NativeLibraryReferences
   ) {
     this.editorEndpoints = new NativeEditorSurfaceEndpoints(workspaceRoot);
     if (permissions) {
@@ -368,7 +372,11 @@ export class NativeAgentProcess {
   }
 
   get acceptsLibrarySelection(): boolean {
-    return this.connected && this.librarySelection;
+    return this.connected && (this.librarySelection || this.libraryReferences);
+  }
+
+  get acceptsLibraryReferences(): boolean {
+    return this.connected && this.libraryReferences;
   }
 
   get acceptsTranscriptWindow(): boolean {
@@ -750,7 +758,10 @@ export class NativeAgentProcess {
     }
   }
 
-  static async start(options: NativeAgentLaunch): Promise<NativeAgentProcess> {
+  static async start(
+    options: NativeAgentLaunch,
+    library?: NativeLibraryReferences
+  ): Promise<NativeAgentProcess> {
     const imageGeneration = options.workspace
       ? options.imageGeneration
       : undefined;
@@ -941,7 +952,8 @@ export class NativeAgentProcess {
       reviewImageReference,
       options.gatewayJobBilling,
       providerRoutes,
-      options.workspace?.primary.path
+      options.workspace?.primary.path,
+      library
     );
     try {
       const response = object(
@@ -1012,6 +1024,7 @@ export class NativeAgentProcess {
                   [NativeGatewayConnection.childBillingCapability]: 1,
                 }),
                 ...(options.workspace && LIBRARY_SELECTION_CAPABILITIES),
+                ...(library && { [NativeLibraryReferences.capability]: 1 }),
                 "co.grida/session/selected-file": 1,
                 [NativeFileReference.capability]: 1,
                 [NativeAttachmentBatch.capability]: 1,
@@ -1121,6 +1134,9 @@ export class NativeAgentProcess {
         Object.keys(LIBRARY_SELECTION_CAPABILITIES).every(
           (key) => advertised?.[key] === 1
         );
+      processOwner.libraryReferences =
+        library !== undefined &&
+        advertised?.[NativeLibraryReferences.capability] === 1;
       processOwner.fileInput =
         advertised?.["co.grida/session/selected-file"] === 1;
       processOwner.fileReference =
@@ -1465,6 +1481,7 @@ export class NativeAgentProcess {
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
     this.imagePlacement?.close();
+    this.library?.close();
     this.closeEditorEndpoints();
     this.child.stdin.end();
     const exit = await bounded(this.exited, SHUTDOWN_TIMEOUT_MS);
@@ -1730,6 +1747,26 @@ export class NativeAgentProcess {
         }
         if (
           this.connected &&
+          this.libraryReferences &&
+          this.library &&
+          (message.method === NativeLibraryReferences.readMethod ||
+            message.method === NativeLibraryReferences.releaseMethod)
+        ) {
+          const library = this.library;
+          const params = message.params;
+          this.startEditorRequest<object>(
+            message.id,
+            (signal) =>
+              message.method === NativeLibraryReferences.readMethod
+                ? library.read(params, signal)
+                : library.release(params),
+            () => ({ error: "unavailable" }),
+            () => () => undefined
+          );
+          return;
+        }
+        if (
+          this.connected &&
           this.imageGenerationEnabled &&
           message.method === NativeImageGeneration.method
         ) {
@@ -1944,6 +1981,7 @@ export class NativeAgentProcess {
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
     this.imagePlacement?.close();
+    this.library?.close();
     this.closeEditorEndpoints();
     this.providerRequests.clear();
     for (const pending of this.pending.values()) {

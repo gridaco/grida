@@ -74,6 +74,7 @@ pub(super) fn validate_worker_shape(stored: &StoredPrompt) -> Result<()> {
         || stored.questions
         || stored.allow_wakeups
         || stored.allow_library_selection
+        || stored.library_references
         || stored.allow_reviewer_primary_read
         || stored.host_tools_capture.is_some()
         || stored.desktop_image_generation.is_some()
@@ -1120,6 +1121,7 @@ impl Host {
         captured.questions = false;
         captured.allow_wakeups = false;
         captured.allow_library_selection = false;
+        captured.library_references = false;
         captured.allow_reviewer_primary_read = false;
         captured.host_tools_capture = None;
         captured.desktop_image_generation = None;

@@ -406,6 +406,10 @@ export type DesktopBridge = {
   library?: {
     page: (input: DesktopLibrary.PageRequest) => Promise<DesktopLibrary.Page>;
     attachment: (id: string) => Promise<DesktopLibrary.Attachment | null>;
+    preview?: (
+      id: string,
+      sha256?: string
+    ) => Promise<DesktopLibrary.Attachment | null>;
   };
   /**
    * Purpose-scoped first-run workspace setup owned by Electron main.

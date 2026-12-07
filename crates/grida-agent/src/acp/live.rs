@@ -186,6 +186,7 @@ pub(super) async fn forward(
                             .negotiated
                             .contains(super::extensions::tool_images::CAPABILITY)
                             .then_some(&update.session),
+                        update.library_picks.as_deref(),
                     );
                     if sessions
                         .lock()

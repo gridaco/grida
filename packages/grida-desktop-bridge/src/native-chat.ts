@@ -10,6 +10,7 @@ import type {
   NativeChatSkillReference,
 } from "./native-chat-skills";
 import type { NativeSubagentClient } from "./native-subagents";
+import type { DesktopLibrary } from "./library";
 import type {
   NativeChatDisplayPart,
   NativeChatMessageContext,
@@ -1221,10 +1222,15 @@ export type NativeChatLibrarySelection = Readonly<{
   selectionId: string;
   reviewId: string;
   initialSearchQuery: string;
+  references?: true;
 }>;
 
 export type NativeChatLibrarySelectionAnswer =
   | Readonly<{ kind: "selected"; id: string; png: Uint8Array }>
+  | Readonly<{
+      kind: "references";
+      references: readonly DesktopLibrary.Reference[];
+    }>
   | Readonly<{ kind: "skipped" }>;
 
 export type NativeChatControlResult =
@@ -1571,6 +1577,7 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** Uses the composer's selected model or the attached side chat's inherited model. */
   acceptsPng?(attachmentId?: string): Promise<boolean>;
   acceptsLibrarySelection?(): Promise<boolean>;
+  acceptsLibraryReferences?(): Promise<boolean>;
   submitWithLibrarySelection?(
     attachmentId: string,
     inputId: string,

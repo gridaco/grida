@@ -1,16 +1,15 @@
 /**
  * Transcript record for `design_search` (the gather+curate step). The live pick
  * interaction is pinned above the composer by the chat surface; here we render
- * only the PASSIVE record: while
- * pending, a "gathering" line; once answered, the references the user picked as
- * thumbnails. Library pins are URLs, so thumbnails render straight from `url`.
+ * only the passive record: the pending state or the accepted Library references.
  */
 
 import { getToolName } from "ai";
 import { Loader2Icon } from "lucide-react";
 import { chat_vocabulary } from "@/lib/agent-chat/chat-vocabulary";
-import { FullscreenImagePreview } from "@/kits/image-preview";
+import { LibraryReferenceDisplay } from "@/lib/agent-chat/library-reference-display";
 import type { ToolCallEntry } from "@/lib/agent-chat/types";
+import { LibraryReferenceCard } from "./library-reference-card";
 
 export function isDesignSearchEntry(entry: ToolCallEntry): boolean {
   return getToolName(entry) === chat_vocabulary.TOOL_NAMES.design_search;
@@ -20,25 +19,6 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object"
     ? (value as Record<string, unknown>)
     : {};
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-type Pin = chat_vocabulary.DesignReference;
-
-function pickedPins(entry: ToolCallEntry): Pin[] {
-  const out = asRecord("output" in entry ? entry.output : undefined);
-  if (!Array.isArray(out.picked)) return [];
-  return (out.picked as unknown[])
-    .map((r) => asRecord(r))
-    .filter((r) => str(r.id) && str(r.url))
-    .map((r) => ({
-      id: r.id as string,
-      title: str(r.title) ?? "Untitled",
-      url: r.url as string,
-    }));
 }
 
 export function DesignSearchContent({ entry }: { entry: ToolCallEntry }) {
@@ -68,8 +48,13 @@ export function DesignSearchContent({ entry }: { entry: ToolCallEntry }) {
     );
   }
 
-  const picked = pickedPins(entry);
-  if (picked.length === 0) {
+  const output = asRecord("output" in entry ? entry.output : undefined);
+  const picked = LibraryReferenceDisplay.read(output.picked);
+  // Version-one receipts identify the asset but carry no preview descriptor.
+  const count =
+    picked.length ||
+    (output.status === "selected" && typeof output.id === "string" ? 1 : 0);
+  if (count === 0) {
     return (
       <p className="py-2 text-xs text-muted-foreground">
         No references picked.
@@ -80,27 +65,17 @@ export function DesignSearchContent({ entry }: { entry: ToolCallEntry }) {
   return (
     <div className="py-1">
       <p className="mb-1.5 text-xs text-muted-foreground">
-        Picked {picked.length} reference{picked.length === 1 ? "" : "s"}
+        Picked {count} reference{count === 1 ? "" : "s"}
       </p>
-      <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
-        {picked.map((pin) => (
-          <FullscreenImagePreview
-            key={pin.id}
-            src={pin.url}
-            alt={pin.title}
-            title={pin.title}
-            className="block w-full"
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={pin.url}
-              alt={pin.title}
-              loading="lazy"
-              className="aspect-square w-full rounded-md border border-border object-cover"
-            />
-          </FullscreenImagePreview>
-        ))}
-      </div>
+      {picked.length > 0 && (
+        <ul aria-label="Library references" className="flex flex-wrap gap-1.5">
+          {picked.map((reference) => (
+            <li key={reference.id} className="max-w-full min-w-0">
+              <LibraryReferenceCard reference={reference} />
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

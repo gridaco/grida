@@ -129,6 +129,7 @@ export const IPC_CHANNELS = {
   ACCOUNT_BILLING_SUMMARY: "grida:account:billing-summary",
   LIBRARY_PAGE: "grida:library:page",
   LIBRARY_ATTACHMENT: "grida:library:attachment",
+  LIBRARY_PREVIEW: "grida:library:preview",
   GG_ENSURE_SESSION: "grida:gg:ensure-session",
   GG_CLEAR_SESSION: "grida:gg:clear-session",
   GG_SESSION_STATUS: "grida:gg:session-status",
@@ -238,6 +239,8 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_ACCEPTS_PNG: "grida:native-chat:accepts-png",
   NATIVE_CHAT_ACCEPTS_LIBRARY_SELECTION:
     "grida:native-chat:accepts-library-selection",
+  NATIVE_CHAT_ACCEPTS_LIBRARY_REFERENCES:
+    "grida:native-chat:accepts-library-references",
   NATIVE_CHAT_SUBMIT_LIBRARY_SELECTION:
     "grida:native-chat:submit-library-selection",
   NATIVE_CHAT_ACCEPTS_FILE: "grida:native-chat:accepts-file",

@@ -5,6 +5,7 @@ import type { ChatMessage } from "@/lib/agent-chat/types";
 import { chat_vocabulary } from "@/lib/agent-chat/chat-vocabulary";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { native_tool_parts } from "@/lib/agent-chat/native-tool-parts";
+import { LibraryReferenceDisplay } from "@/lib/agent-chat/library-reference-display";
 import {
   IMAGE_REFERENCE_PART,
   imagesMessageContext,
@@ -20,6 +21,8 @@ import {
   type ChatMessageActions,
 } from "./message";
 import { ToolCardContent } from "./tool-card";
+import { DesignSearchContent } from "./design-search-widget";
+import { MessageContextParts } from "./message-context-parts";
 
 const actions = vi.hoisted(
   () =>
@@ -218,6 +221,130 @@ it("shows the exit status and multiline output of a failed native command", () =
 });
 
 describe("user message attachments", () => {
+  it("uses the same catalog cards for draft, sent message, and ordered Library answer", () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://project.supabase.co");
+    const artId = "584c3d94-0de0-4fd0-9664-63cc7062570c";
+    const reportId = "eadd681e-9179-4c62-bf10-9ce2b29b50b8";
+    const thumbnail =
+      "https://project.supabase.co/storage/v1/object/public/library/thumbnail.png";
+    const original = "https://example.com/original.png";
+    const picked = [
+      {
+        id: artId,
+        title: "Stone garden",
+        mime: "image/png",
+        href: `https://grida.co/library/o/${artId}`,
+        preview: { url: thumbnail },
+        url: original,
+      },
+      {
+        id: reportId,
+        title: "Field report",
+        mime: "application/pdf",
+        href: `https://grida.co/library/o/${reportId}`,
+        preview: { url: original },
+        url: original,
+      },
+    ];
+    const displayParts = [
+      { ...LibraryReferenceDisplay.part, data: { references: picked } },
+    ];
+    const draft = renderToStaticMarkup(
+      <MessageContextParts
+        parts={LibraryReferenceDisplay.parts({
+          modelText: "",
+          displayParts: [],
+          libraryReferences: picked,
+        })}
+        onRemoveLibraryReference={vi.fn<(id: string) => void>()}
+      />
+    );
+    const sent = render(
+      native_message_parts.of({
+        messageId: "library-picks",
+        role: "user",
+        text: "Use these.",
+        displayParts,
+      })
+    );
+    const entry = native_tool_parts.entry({
+      callId: "library-picks",
+      title: "design_search",
+      kind: "other",
+      outcome: "succeeded",
+      output: {
+        text: "",
+        truncated: false,
+        structured: { status: "selected", picked },
+      },
+    });
+    const answer = renderToStaticMarkup(<DesignSearchContent entry={entry} />);
+
+    for (const html of [draft, sent, answer]) {
+      const cards = region(html, 'aria-label="Library references"');
+      expect(cards).toContain("Stone garden");
+      expect(cards).toContain("Field report");
+      expect(cards!.indexOf("Stone garden")).toBeLessThan(
+        cards!.indexOf("Field report")
+      );
+      expect(cards).toContain(`href="https://grida.co/library/o/${reportId}"`);
+      expect(cards).toContain(`src="${thumbnail}"`);
+      expect(cards).not.toContain(original);
+      expect(cards).toContain("Document");
+    }
+    expect(draft).toContain('aria-label="Remove Stone garden"');
+    expect(sent).not.toContain('aria-label="Remove Stone garden"');
+    expect(answer).toContain("Picked 2 references");
+  });
+
+  it("acknowledges an older Library choice without fabricating a preview", () => {
+    const entry = native_tool_parts.entry({
+      callId: "legacy-library-choice",
+      title: "design_search",
+      kind: "other",
+      outcome: "succeeded",
+      output: {
+        text: "",
+        truncated: false,
+        structured: {
+          status: "selected",
+          id: "584c3d94-0de0-4fd0-9664-63cc7062570c",
+        },
+      },
+    });
+    const html = renderToStaticMarkup(<DesignSearchContent entry={entry} />);
+    expect(html).toContain("Picked 1 reference");
+    expect(html).not.toContain("<img");
+  });
+
+  it("does not load a hosted Library preview handle as a network image", () => {
+    const id = "584c3d94-0de0-4fd0-9664-63cc7062570c";
+    const handle = `https://grida.co/desktop/library/preview/${id}`;
+    const html = renderToStaticMarkup(
+      <MessageContextParts
+        parts={[
+          {
+            ...LibraryReferenceDisplay.part,
+            data: {
+              references: [
+                {
+                  id,
+                  title: "Stone garden",
+                  mime: "image/jpeg",
+                  href: `https://grida.co/library/o/${id}`,
+                  preview: { url: handle },
+                },
+              ],
+            },
+          },
+        ]}
+      />
+    );
+    expect(html).toContain("Stone garden");
+    expect(html).not.toContain(handle);
+    expect(html).not.toContain("<img");
+  });
+
   it("keeps workflow references and model-only context out of authored prose", async () => {
     const context = workflowMessageContext([
       {

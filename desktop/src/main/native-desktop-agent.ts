@@ -103,6 +103,7 @@ type WorkspaceActivity = {
 type LaunchOptions = Readonly<{
   provider: NativeDesktopProfile.Provider;
   bundledCommands?: NativeAgentLaunch["bundledCommands"];
+  library?: NativeAgentLaunch["library"];
   openExternal: (url: string) => Promise<void>;
   workspaceCatalogRoot?: string;
   workspaceGrant?: (id: string) => Promise<WorkspaceMediaGrant>;
@@ -173,7 +174,8 @@ export class NativeDesktopAgent {
     private readonly ordinaryWorkspaceChat = false,
     private readonly chatTitles = false,
     private readonly modelCatalogue?: LaunchOptions["modelCatalogue"],
-    private readonly bundledCommands?: LaunchOptions["bundledCommands"]
+    private readonly bundledCommands?: LaunchOptions["bundledCommands"],
+    private readonly library?: LaunchOptions["library"]
   ) {
     if (subscription) {
       const { oauth } = subscription;
@@ -242,6 +244,7 @@ export class NativeDesktopAgent {
       | "chatTitles"
       | "modelCatalogue"
       | "bundledCommands"
+      | "library"
     >
   ) {
     return this.compose(
@@ -303,7 +306,8 @@ export class NativeDesktopAgent {
       ordinaryWorkspaceChat,
       options?.chatTitles,
       options?.modelCatalogue,
-      options?.bundledCommands
+      options?.bundledCommands,
+      options?.library
     );
   }
 
@@ -1660,11 +1664,33 @@ export class NativeDesktopAgent {
   ) {
     const { id, root, identity } = workspace;
     const useWorkspaceServices = this.selectableProfiles && !nestedProtection;
+    const library = nestedProtection ? undefined : this.library;
+    const accountGeneration = this.accountGeneration;
+    const assertLibraryAccount = () => {
+      if (this.closed || accountGeneration !== this.accountGeneration)
+        throw new Error("account_unavailable");
+    };
+    const withLibraryAccount = async <T>(read: () => Promise<T>) => {
+      assertLibraryAccount();
+      const result = await read();
+      assertLibraryAccount();
+      return result;
+    };
     const catalogProtection = this.workspaceCatalogRoot
       ? [this.workspaceCatalogRoot]
       : [];
     return {
       ...this.providerLimits(provider),
+      ...(library && {
+        library: {
+          libraryReferences: (
+            ...args: Parameters<typeof library.libraryReferences>
+          ) => withLibraryAccount(() => library.libraryReferences(...args)),
+          openLibraryReference: (
+            ...args: Parameters<typeof library.openLibraryReference>
+          ) => withLibraryAccount(() => library.openLibraryReference(...args)),
+        },
+      }),
       imagePlacement:
         identity &&
         !nestedProtection &&

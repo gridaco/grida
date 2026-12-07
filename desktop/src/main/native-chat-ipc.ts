@@ -238,6 +238,7 @@ export type ActiveNativeChat = Readonly<{
         | "acceptsAttachments"
         | "submitAttachments"
         | "acceptsLibrarySelection"
+        | "acceptsLibraryReferences"
         | "submitWithLibrarySelection"
         | "librarySelections"
         | "answerLibrarySelection"
@@ -3314,6 +3315,10 @@ export class NativeChatIpc {
     return chat.acceptsLibrarySelection === true;
   }
 
+  acceptsLibraryReferences(event: IpcMainInvokeEvent): boolean {
+    return this.owner(event).active.chat.acceptsLibraryReferences === true;
+  }
+
   async submitWithLibrarySelection(
     event: IpcMainInvokeEvent,
     attachmentId: string,
@@ -4568,11 +4573,11 @@ export class NativeChatIpc {
       reviewId: retainReview(
         attachment.librarySelections,
         review,
-        (left, right) =>
-          left.task.requestId === right.task.requestId &&
-          left.initialSearchQuery === right.initialSearchQuery
+        isDeepStrictEqual,
+        { preserveValue: true }
       ),
       initialSearchQuery: review.initialSearchQuery,
+      ...(review.references && { references: review.references }),
     }));
   }
 
@@ -5294,14 +5299,15 @@ function sameActive(
 function retainReview<T>(
   reviews: Map<string, T>,
   review: T,
-  same: (left: T, right: T) => boolean
+  same: (left: T, right: T) => boolean,
+  { preserveValue = false } = {}
 ): string {
   const existing = [...reviews].find(([, value]) => same(value, review));
   const id = existing?.[0] ?? randomUUID();
   reviews.delete(id);
   const oldest = reviews.keys().next().value;
   if (oldest && reviews.size >= MAX_REVIEWS) reviews.delete(oldest);
-  reviews.set(id, review);
+  reviews.set(id, preserveValue && existing ? existing[1] : review);
   return id;
 }
 

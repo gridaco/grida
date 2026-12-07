@@ -484,11 +484,12 @@ it("binds requested Library selection and its answer to the observed chat frame"
   chat.submitWithLibrarySelection = vi.fn<
     NonNullable<typeof chat.submitWithLibrarySelection>
   >(async (session, inputId) => chat.submit(session, inputId, "Fixture"));
-  chat.librarySelections = vi.fn<NonNullable<typeof chat.librarySelections>>(
+  const selections = vi.fn<NonNullable<typeof chat.librarySelections>>(
     async (session, observed) => [
       {
         initialSearchQuery: "geometric print",
         waitId: "library-selection/fixture",
+        references: true,
         task: {
           sessionId: session.id,
           turnId: observed.current!.turnId,
@@ -499,6 +500,7 @@ it("binds requested Library selection and its answer to the observed chat frame"
       },
     ]
   );
+  chat.librarySelections = selections;
   const answer = vi.fn<NonNullable<typeof chat.answerLibrarySelection>>();
   chat.answerLibrarySelection = answer;
   const attached = await ipc.create(first.event);
@@ -536,6 +538,7 @@ it("binds requested Library selection and its answer to the observed chat frame"
     selectionId: JSON.stringify(["turn", "library-selection/fixture"]),
     reviewId: expect.any(String),
     initialSearchQuery: "geometric print",
+    references: true,
   });
   expect(
     await ipc.librarySelections(
@@ -556,7 +559,41 @@ it("binds requested Library selection and its answer to the observed chat frame"
     )
   ).rejects.toThrow("native_chat_library_selection_unavailable");
   expect(answer).not.toHaveBeenCalled();
+  const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const response = {
+    kind: "references",
+    references: [
+      {
+        id,
+        title: "Geometric print",
+        mime: "image/svg+xml",
+        href: `${ORIGIN}/library/o/${id}`,
+      },
+    ],
+  } as const;
+  answer.mockRejectedValueOnce(new Error("native_agent_request_timeout"));
+  await expect(
+    ipc.answerLibrarySelection(
+      first.event,
+      attached.attachmentId,
+      selection.reviewId,
+      response
+    )
+  ).rejects.toThrow("native_agent_request_timeout");
+  const firstReview = answer.mock.calls[0][1];
+  const refresh = await ipc.observe(first.event, attached.attachmentId);
+  await expect(
+    ipc.librarySelections(
+      first.event,
+      attached.attachmentId,
+      refresh.observationId
+    )
+  ).resolves.toEqual([selection]);
+  expect(await selections.mock.results.at(-1)?.value).not.toContain(
+    firstReview
+  );
   answer.mockImplementationOnce(async (session, review) => {
+    expect(review).toBe(firstReview);
     first.frame.url = `${ORIGIN}/desktop/welcome`;
     return {
       sessionId: session.id,
@@ -571,10 +608,10 @@ it("binds requested Library selection and its answer to the observed chat frame"
       first.event,
       attached.attachmentId,
       selection.reviewId,
-      { kind: "skipped" }
+      response
     )
   ).rejects.toThrow("native_chat_scope_changed");
-  expect(answer).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledTimes(2);
   await expect(
     ipc.answerLibrarySelection(
       first.event,

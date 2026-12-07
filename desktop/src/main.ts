@@ -1049,6 +1049,7 @@ app.on("ready", async () => {
       {
         const options = {
           provider,
+          library: workbenchServices,
           bundledCommands,
           mcp,
           onLifecycle: onNativeLifecycle,
@@ -1176,6 +1177,7 @@ app.on("ready", async () => {
           {
             onLifecycle: onNativeLifecycle,
             bundledCommands,
+            library: workbenchServices,
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             modelCatalogue,

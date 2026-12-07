@@ -70,6 +70,7 @@ import type {
   NativeSubagentCreate,
 } from "@grida/desktop-bridge";
 import {
+  DesktopLibrary,
   NativeChatSkills,
   parseNativeChatHostDisplayParts,
   parseNativeChatMessageContext,
@@ -86,6 +87,7 @@ import { NativeInputImages } from "./native-input-images";
 import { NativeToolImages } from "./native-tool-images";
 import { NativeQueuedMessages } from "./native-queued-messages";
 import { NativeSelectedImages } from "./native-selected-images";
+import { NativeLibraryReferences } from "./native-library-references";
 import { NativeAgentBackgroundProcesses } from "./native-agent-background-processes";
 import { NativeAgentHooks, type NativeHookReview } from "./native-agent-hooks";
 import type { NativeHookInspection } from "@grida/desktop-bridge";
@@ -322,6 +324,7 @@ export type NativeLibrarySelectionReview = Readonly<{
   task: TaskBasis;
   waitId: string;
   initialSearchQuery: string;
+  references?: true;
 }>;
 
 // A retained basis can retry an identical control after the native child is
@@ -388,6 +391,13 @@ export class NativeAgentChat {
   private readonly questionReviews = new WeakSet<NativeQuestionReview>();
   private readonly librarySelectionReviews =
     new WeakSet<NativeLibrarySelectionReview>();
+  private readonly libraryAnswers = new WeakMap<
+    NativeLibrarySelectionReview,
+    {
+      selection: string;
+      references: Promise<readonly DesktopLibrary.Reference[]>;
+    }
+  >();
   private readonly listeners = new Map<
     string,
     Set<(update: NativeChatStreamUpdate) => void>
@@ -519,6 +529,13 @@ export class NativeAgentChat {
     return this.connected && this.process.acceptsLibrarySelection;
   }
 
+  get acceptsLibraryReferences(): boolean {
+    return (
+      this.process.acceptsLibraryReferences &&
+      this.process.acceptsMessageContext
+    );
+  }
+
   get acceptsFile(): boolean {
     return this.connected && this.process.acceptsFile;
   }
@@ -578,7 +595,8 @@ export class NativeAgentChat {
     private readonly referenceDenials?: readonly string[],
     readonly modelId?: string,
     private readonly selectedImages?: NativeSelectedImages,
-    private readonly workspaceId?: string
+    private readonly workspaceId?: string,
+    private readonly library?: NativeLibraryReferences
   ) {}
 
   private readonly lifecycleSeen = new Set<string>();
@@ -597,14 +615,28 @@ export class NativeAgentChat {
     )
       throw new Error("native_chat_workspace_invalid");
     const custodyDenials = launch.workspace?.protectedPaths ?? protectedPaths;
+    const images =
+      custodyDenials === undefined
+        ? undefined
+        : new NativeSelectedImages(
+            path.join(launch.stateDirectory, "desktop-image-custody"),
+            [...custodyDenials, launch.stateDirectory]
+          );
+    const library =
+      launch.library && images && launch.workspace
+        ? new NativeLibraryReferences(launch.library, images)
+        : undefined;
     let client: NativeAgentChat | undefined;
-    const process = await NativeAgentProcess.start({
-      ...launch,
-      capabilities: onLifecycle
-        ? { ...CAPABILITIES, [LIFECYCLE]: 1 }
-        : CAPABILITIES,
-      onSessionUpdate: (params) => client?.publish(params),
-    });
+    const process = await NativeAgentProcess.start(
+      {
+        ...launch,
+        capabilities: onLifecycle
+          ? { ...CAPABILITIES, [LIFECYCLE]: 1 }
+          : CAPABILITIES,
+        onSessionUpdate: (params) => client?.publish(params),
+      },
+      library
+    );
     client = new NativeAgentChat(
       process,
       cwd,
@@ -616,13 +648,9 @@ export class NativeAgentChat {
         launch.stateDirectory,
       ],
       launch.model,
-      custodyDenials !== undefined
-        ? new NativeSelectedImages(
-            path.join(launch.stateDirectory, "desktop-image-custody"),
-            [...custodyDenials, launch.stateDirectory]
-          )
-        : undefined,
-      launch.workspace?.id
+      images,
+      launch.workspace?.id,
+      library
     );
     return client;
   }
@@ -1237,7 +1265,26 @@ export class NativeAgentChat {
       throw new Error("native_chat_message_context_unavailable");
     const context = parseNativeChatMessageContext(value);
     if (!context) throw new Error("native_chat_message_context_invalid");
+    if (context.libraryReferences && !this.acceptsLibraryReferences)
+      throw new Error("native_chat_library_selection_unavailable");
     return context;
+  }
+
+  private async canonicalMessageContext(
+    session: NativeChatSession,
+    context?: NativeChatMessageContext
+  ) {
+    if (!context?.libraryReferences) return context;
+    if (!this.library || !this.acceptsLibraryReferences)
+      throw new Error("native_chat_library_selection_unavailable");
+    const references = await this.library.canonical(context.libraryReferences);
+    this.requireAttached(session);
+    const canonical = parseNativeChatMessageContext({
+      ...context,
+      libraryReferences: references,
+    });
+    if (!canonical) throw new Error("native_chat_message_context_invalid");
+    return canonical;
   }
 
   private skillSelections(
@@ -1657,10 +1704,14 @@ export class NativeAgentChat {
       effort,
       selectionRevision,
       editorContext,
-      messageContext,
+      messageContext: requestedContext,
       skills,
       webSearch,
     } = options;
+    const messageContext = requestedContext?.libraryReferences
+      ? await this.canonicalMessageContext(session, requestedContext)
+      : requestedContext;
+    this.requireAttached(session);
     if (
       webSearch &&
       (!this.process.acceptsTurnCapabilities || selectionRevision === undefined)
@@ -1683,6 +1734,7 @@ export class NativeAgentChat {
         NativeAttachmentBatch.onlyImages(attachments) ||
         (!!messageContext &&
           (!!messageContext.displayParts.length ||
+            !!messageContext.libraryReferences?.length ||
             !!image ||
             !!selectedImage ||
             !!file ||
@@ -2682,6 +2734,16 @@ export class NativeAgentChat {
     request: unknown
   ): Promise<NativeChatAcceptance> {
     const sessionId = this.requireAttached(session);
+    const input = object(request);
+    const context =
+      input.messageContext === undefined
+        ? undefined
+        : this.parseMessageContext(input.messageContext);
+    if (context?.libraryReferences)
+      request = {
+        ...input,
+        messageContext: await this.canonicalMessageContext(session, context),
+      };
     let accepted: unknown;
     try {
       accepted = await this.goals.start(sessionId, identity(inputId), request, {
@@ -3016,6 +3078,10 @@ export class NativeAgentChat {
         task: Object.freeze(task),
         waitId,
         initialSearchQuery,
+        ...(entry.references === true &&
+          this.process.acceptsLibraryReferences && {
+            references: true as const,
+          }),
       });
     });
     if (new Set(reviews.map(({ waitId }) => waitId)).size !== reviews.length)
@@ -3035,12 +3101,44 @@ export class NativeAgentChat {
       !this.librarySelectionReviews.has(review)
     )
       throw new Error("native_chat_library_selection_unavailable");
+    const raw = object(input);
+    let answer;
+    if (raw.kind === "references" && review.references && this.library) {
+      const references = DesktopLibrary.parseReferences(raw.references);
+      if (!references || Object.keys(raw).length !== 2)
+        throw new Error("native_chat_library_selection_answer_invalid");
+      const selection = JSON.stringify(
+        references.map(({ id, sha256 }) => [id, sha256])
+      );
+      const existing = this.libraryAnswers.get(review);
+      if (existing && existing.selection !== selection)
+        throw new Error("native_chat_library_selection_answer_invalid");
+      const canonical = existing ?? {
+        selection,
+        references: this.library.canonical(references),
+      };
+      this.libraryAnswers.set(review, canonical);
+      let verified: readonly DesktopLibrary.Reference[];
+      try {
+        verified = await canonical.references;
+      } catch (error) {
+        if (this.libraryAnswers.get(review) === canonical)
+          this.libraryAnswers.delete(review);
+        throw error;
+      }
+      this.requireAttached(session);
+      answer = { kind: "references", references: verified };
+    } else {
+      if (review.references && raw.kind !== "skipped")
+        throw new Error("native_chat_library_selection_answer_invalid");
+      answer = librarySelectionAnswer(raw);
+    }
     const result = await this.process.request(
       "_co.grida/session/answer-library-selection",
       {
         ...review.task,
         waitId: review.waitId,
-        answer: librarySelectionAnswer(input),
+        answer,
       }
     );
     return controlReceipt(result, review.task);

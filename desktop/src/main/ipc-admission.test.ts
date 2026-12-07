@@ -108,6 +108,7 @@ describe("ipc_admission", () => {
           channel !== IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY &&
           channel !== IPC_CHANNELS.LIBRARY_PAGE &&
           channel !== IPC_CHANNELS.LIBRARY_ATTACHMENT &&
+          channel !== IPC_CHANNELS.LIBRARY_PREVIEW &&
           channel !== IPC_CHANNELS.SERVICE_SET_KEY &&
           channel !== IPC_CHANNELS.SERVICE_DELETE_KEY &&
           channel !== IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION &&

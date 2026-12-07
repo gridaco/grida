@@ -109,6 +109,7 @@ pub(crate) struct TranscriptInputFacts {
     pub(crate) editor_tool_contexts: BTreeSet<MessageId>,
     pub(crate) display_parts: BTreeMap<MessageId, Vec<message_context::DisplayPart>>,
     pub(crate) skill_message_text: BTreeMap<MessageId, String>,
+    pub(crate) library_choices: BTreeMap<TurnId, Vec<library::PublishedChoice>>,
 }
 
 pub(crate) struct TranscriptPage {
@@ -963,6 +964,10 @@ impl TranscriptInputFacts {
     ) -> Result<()> {
         let binding = state.binding();
         let turn = &binding.turn;
+        let choices = library::published_choices(state);
+        if !choices.is_empty() {
+            self.library_choices.insert(turn.clone(), choices);
+        }
         let display = self.add_submissions(turn, source.submissions()?)?;
         for input in source.transferred_input_ids()? {
             let message = super::queue_actions::steering_message_id(&input)?;

@@ -1227,6 +1227,50 @@ selects and normalizes one image with its existing Library attachment owner.
 Main keeps the ACP wait and revision basis behind an opaque review ID tied to
 the attached workbench frame.
 
+Private stdio clients may negotiate
+`co.grida/session/library-references` version 1. It changes newly admitted
+`design_search` requests to accept a bounded, ordered selection of Library
+references. A pending reference request has `references: true` in the
+existing listing. `_co.grida/session/answer-library-selection` accepts
+`{ "kind": "references", "references": [...] }` or `skipped` for this request.
+Earlier requests use their recorded answer version. An exact retry repeats the
+same request identity, revision basis, and ordered references. It returns the
+original receipt without resolving catalog contents.
+
+A reference contains a catalog UUID `id`, `title`, `mime`, `href`, and an
+optional `preview: { url }` and lowercase `sha256`. Desktop submits verified
+catalog metadata. One selection can contain up to eight distinct references.
+
+The tool records the full selection in the durable Library wait receipt. Its
+model-facing structured result publishes `status: "selected"` and
+`references` with the ordered `id`, `href`, and `mime` for each item. The model
+result omits catalog titles, previews, digests, and inline media. For Desktop,
+the native ACP projection reads the matching receipt for the completed tool
+invocation and emits `status: "selected"` and `picked` containing the full
+descriptors as the structured display result. This lets the transcript show
+the saved selection after reopen without another catalog lookup. Shared
+model and history projections use the ordinary tool result.
+
+The same reference records may be sent as `messageContext.libraryReferences`
+on a user message independently of a pending request. The host describes
+those records to the model and projects one `library.references` version 1
+display part with `data.references` for the transcript. The generic client
+display input cannot claim that kind.
+
+`open_library_reference` resolves one catalog ID from the active turn's
+accepted user input or a confirmed Library answer. A reference alone does not
+grant access to URLs or local paths. The host asks Desktop over the private
+`_co.grida/library/read-reference` reverse request for `{ sessionId, requestId,
+id, sha256? }`. Desktop resolves via the selected account's Library service.
+For raster content it returns a `selectedImage` snapshot descriptor under the
+existing private custody root. The host verifies the path, exact bytes, and
+recorded digest when present, and prepares pixels with the normal raster image
+pipeline. A bounded UTF-8 SVG can instead return `{ mime: "image/svg+xml",
+text }`. The host checks its digest when present and presents the SVG as
+untrusted text. Desktop may return `{ error }` with `changed`, `unavailable`,
+or `unsupported`. `_co.grida/library/release-reference` releases temporary
+snapshot custody by `{ sessionId, requestId, id }`.
+
 Private stdio clients may negotiate `co.grida/session/selected-file` version 1
 when the host has retained input storage. Identified Submit and Enqueue then
 accept one `selectedFile` with `name` and standard-base64 `data` alongside a
@@ -1931,6 +1975,12 @@ from that turn's successful Library tool receipt. The worker checks the
 chat-owned bytes and sends one bounded `referencePng` to Main. The media
 service verifies the same provider variant and constructs its inline image
 input. A missing or stale selection fails before generation.
+
+With negotiated Library references, `library_reference_id` can also address an
+accepted composer reference on the current turn. The worker resolves the
+original using the scoped Library read operation and prepares a PNG within the
+generation request's existing size limit. SVG remains available for source
+inspection and does not supply raster pixels to the image generator.
 
 The same reviewed profile can negotiate
 `co.grida/media/attachment-reference` version 1 independently. An ordinary

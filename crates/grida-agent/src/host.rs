@@ -231,6 +231,7 @@ pub struct Host {
     host_tools: Option<Arc<host_tools::HostTools>>,
     pub(crate) editor_surfaces: crate::editor_surfaces::EditorSurfaces,
     pub(crate) desktop_image_generation: Option<image_generation::DesktopImageGeneration>,
+    pub(crate) library_reader: library::Reader,
     subagents_enabled: bool,
     /// Title an untitled chat from its first request (see `titles`).
     chat_titles: bool,
@@ -569,7 +570,9 @@ struct StoredPrompt {
     allow_wakeups: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_library_selection: bool,
-    // The client opted in, but the accepted route cannot return image tool results.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    library_references: bool,
+    // The client requested inline PNG selection and the route cannot return image tool results.
     // Keep the original request distinguishable when replaying its input ID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unavailable_library_selection_requested: bool,
@@ -671,6 +674,7 @@ struct SubmissionPolicy {
     question_batches: bool,
     allow_wakeups: bool,
     allow_library_selection: bool,
+    library_references: bool,
     allow_host_tools: bool,
     desktop_image_generation: Option<BindingId>,
     allow_image_placement: bool,
@@ -798,6 +802,8 @@ struct PreparedInput {
     wait_tools: bool,
     allow_wakeups: bool,
     allow_library_selection: bool,
+    library_references: bool,
+    composer_references: Vec<library::Reference>,
     permission_capture: Option<crate::permissions::PermissionCapture>,
     host_tools: Vec<Arc<host_tools::HostTools>>,
     desktop_context: bool,
@@ -830,6 +836,7 @@ pub(crate) struct SubmissionContext {
     pub selection_revision: Option<u64>,
     pub allow_wakeups: bool,
     pub allow_library_selection: bool,
+    pub library_references: bool,
     pub editor_endpoint: Option<BindingId>,
     pub editor_presentation: bool,
     pub editor_browser_tools: bool,
@@ -1049,6 +1056,7 @@ impl Host {
             permissions: None,
             host_tools: None,
             editor_surfaces: Default::default(),
+            library_reader: Default::default(),
             desktop_image_generation: None,
             subagents_enabled: false,
             chat_titles: false,
@@ -2368,7 +2376,8 @@ impl Host {
             .filter(|image| image.workspace_reference())
             .and(execution.retained_inputs.as_ref())
             .map(|images| {
-                images.workspace_reference_capture(claim.lease.binding().session.clone(), cwd)
+                images
+                    .workspace_reference_capture(claim.lease.binding().session.clone(), cwd.clone())
             });
         if permission_scope.is_some()
             && prepared.operating_regime.is_act()
@@ -2459,6 +2468,21 @@ impl Host {
         } else {
             None
         };
+        let library_scope = (!cancellation_only
+            && (prepared.library_references || !prepared.composer_references.is_empty()))
+        .then(|| {
+            Ok::<_, Error>(library::Scope::new(
+                self.library_reader.clone(),
+                self.store.clone(),
+                claim.lease.binding().clone(),
+                self.state_dir
+                    .clone()
+                    .ok_or_else(images::retained_unavailable)?,
+                std::mem::take(&mut prepared.composer_references),
+                execution.questions.clone(),
+            ))
+        })
+        .transpose()?;
         if let Some(image_generation) = prepared.image_generation.take() {
             let workspace_capture = authority.tools.get(&agent_kit_core::ToolId::new(
                 crate::file_tools::CAPTURE_IMAGE_REFERENCE,
@@ -2468,6 +2492,7 @@ impl Host {
                 execution,
                 claim.lease.binding(),
                 workspace_capture,
+                library_scope.clone(),
             )?);
         }
         let mut host_tools = prepared
@@ -2633,6 +2658,18 @@ impl Host {
         if prepared.allow_library_selection {
             execution.questions.insert_library(
                 operations.clone(),
+                &mut inventory,
+                &mut authority.tools,
+                prepared.library_references,
+            )?;
+        }
+        if let Some(scope) = library_scope {
+            let storage = execution
+                .retained_inputs
+                .clone()
+                .ok_or_else(images::retained_unavailable)?;
+            execution.questions.insert_library_open(
+                library::OpenTool::new(scope, storage, cwd, prepared.image_tool_results)?,
                 &mut inventory,
                 &mut authority.tools,
             )?;
@@ -2950,6 +2987,7 @@ impl Host {
             question_batches: request.questions && request.question_batches,
             allow_wakeups,
             allow_library_selection: false,
+            library_references: false,
             allow_host_tools: true,
             desktop_image_generation: image_owner
                 .and_then(image_generation::DesktopImageGeneration::capture),
@@ -3001,6 +3039,7 @@ impl Host {
             question_batches,
             allow_wakeups,
             allow_library_selection,
+            library_references,
             allow_host_tools,
             desktop_image_generation,
             allow_image_placement,
@@ -3046,8 +3085,9 @@ impl Host {
         let configuration = self.with_configuration(Configuration::snapshot).await?;
         let context_limits = execution.context_limits(&configuration);
         let child_work = subagent.is_some();
+        let library_references = allow_library_selection && library_references;
         let unavailable_library_selection_requested =
-            allow_library_selection && !execution.tool_result_images;
+            allow_library_selection && !library_references && !execution.tool_result_images;
         if (allow_library_selection && child_work)
             || (unavailable_library_selection_requested && !self.has_routes())
         {
@@ -3056,7 +3096,8 @@ impl Host {
                 "library_selection_unavailable",
             ));
         }
-        let allow_library_selection = allow_library_selection && execution.tool_result_images;
+        let allow_library_selection =
+            allow_library_selection && (library_references || execution.tool_result_images);
         if session_config.side.is_some() {
             if allow_wakeups {
                 return Err(side_chats::Refusal::Wakeups.error());
@@ -3123,7 +3164,8 @@ impl Host {
             optional_skills.push(crate::skills::BROWSER_EXTENSION.to_owned());
         }
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
-        let allow_image_reference = allow_library_selection
+        let allow_image_reference = (allow_library_selection
+            || !message_context::library_references(&parts).is_empty())
             && desktop_image_generation.is_some()
             && self
                 .desktop_image_generation
@@ -3235,6 +3277,7 @@ impl Host {
                 wait_tools: true,
                 allow_wakeups,
                 allow_library_selection,
+                library_references,
                 unavailable_library_selection_requested,
                 permission_capture,
                 allow_reviewer_primary_read,
@@ -3307,6 +3350,8 @@ impl Host {
             wait_tools,
             allow_wakeups,
             allow_library_selection,
+            library_references,
+            composer_references,
             permission_capture,
             guidance,
             goal,
@@ -3508,6 +3553,7 @@ impl Host {
                 }
                 if !cancellation_only
                     && stored.allow_library_selection
+                    && !stored.library_references
                     && !execution.tool_result_images
                 {
                     return Err(problem(
@@ -3629,7 +3675,9 @@ impl Host {
                         || stored.allow_wakeups
                         || stored.goal.is_some()
                         || subagent
-                        || (stored.allow_image_reference && !stored.allow_library_selection)
+                        || (stored.allow_image_reference
+                            && !stored.allow_library_selection
+                            && message_context::library_references(&stored.parts).is_empty())
                     {
                         return Err(problem(
                             ErrorKind::InvalidState,
@@ -3791,6 +3839,14 @@ impl Host {
                     stored.wait_tools,
                     !cancellation_only && stored.operating_regime.is_act() && stored.allow_wakeups,
                     !cancellation_only && stored.allow_library_selection,
+                    !cancellation_only
+                        && stored.allow_library_selection
+                        && stored.library_references,
+                    if cancellation_only {
+                        Vec::new()
+                    } else {
+                        message_context::library_references(&stored.parts).to_vec()
+                    },
                     if cancellation_only {
                         None
                     } else {
@@ -3875,6 +3931,8 @@ impl Host {
             wait_tools,
             allow_wakeups,
             allow_library_selection,
+            library_references,
+            composer_references,
             permission_capture,
             host_tools,
             desktop_context,
@@ -4074,6 +4132,7 @@ impl Host {
         policy.request_options = options;
         host.bind_editor(&mut policy, &request, &context)?;
         policy.allow_library_selection = context.allow_library_selection;
+        policy.library_references = context.library_references;
         let result = async {
             let ticket = host
                 .register_prompt(

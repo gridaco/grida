@@ -1154,6 +1154,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_SELECTION, (event) =>
     nativeChat.acceptsLibrarySelection(event)
   );
+  guarded(IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_REFERENCES, (event) =>
+    nativeChat.acceptsLibraryReferences(event)
+  );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_SUBMIT_LIBRARY_SELECTION,
     (
@@ -2271,6 +2274,17 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       workbench.libraryAttachment(id, signal)
     );
   });
+  guarded(
+    IPC_CHANNELS.LIBRARY_PREVIEW,
+    (event, id: unknown, sha256?: unknown) => {
+      if (!workbench) throw new Error("library_preview_unavailable");
+      if (sha256 !== undefined && typeof sha256 !== "string")
+        throw new Error("library_preview_unavailable");
+      return windowRequest(event, "library_preview_unavailable", (signal) =>
+        workbench.libraryPreview(id, signal, sha256)
+      );
+    }
+  );
   guarded(IPC_CHANNELS.GG_ENSURE_SESSION, (event) => {
     if (!workbench) throw new Error("gateway_grant_unavailable");
     return windowRequest(event, "gateway_grant_unavailable", (signal) =>

@@ -27,6 +27,10 @@ The kit owns:
 - masonry scroll anchors and Back restoration;
 - card, object, related-feed, and focus-feedback UI.
 
+Catalog items may supply a Library thumbnail and canonical item link. Browsing
+can show an image original when its thumbnail is absent. Other asset types
+keep a named card with a file icon when they have no preview.
+
 It does not import route actions, workbench state, or the Next.js router.
 Closing the host disposes the whole explorer history.
 

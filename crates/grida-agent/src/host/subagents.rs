@@ -259,6 +259,7 @@ impl Host {
                     question_batches: false,
                     allow_wakeups: false,
                     allow_library_selection: false,
+                    library_references: false,
                     allow_host_tools: false,
                     desktop_image_generation: None,
                     allow_image_placement: false,

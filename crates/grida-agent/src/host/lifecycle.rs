@@ -1366,6 +1366,7 @@ impl Host {
                             question_batches,
                             allow_wakeups: false,
                             allow_library_selection: false,
+                            library_references: false,
                             allow_host_tools,
                             desktop_image_generation,
                             allow_image_placement,

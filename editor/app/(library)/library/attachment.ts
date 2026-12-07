@@ -1,50 +1,120 @@
 "use server";
 
 import { createHash } from "node:crypto";
+import { DesktopLibrary } from "@grida/desktop-bridge";
 import {
   isSupportedImageType,
   LIBRARY_ATTACHMENT_SOURCE_LIMITS,
 } from "@/lib/agent-chat/image-attachment";
+import { LibraryStorage } from "@/lib/library/storage";
 import { createLibraryClient } from "@/lib/supabase/server";
 
-const OBJECT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const LIBRARY_BUCKET = "/storage/v1/object/public/library/";
 const READ_TIMEOUT_MS = 8000;
+const MAX_IMAGE_SIDE = 16_384;
+const MAX_IMAGE_PIXELS = 64 * 1024 * 1024;
+
+type Source = {
+  path: string;
+  mimetype: string;
+  bytes: number;
+  width: number;
+  height: number;
+  sha256: string | null;
+};
+
+type SourceRead = DesktopLibrary.OpenReference | { kind: "signed_out" };
 
 /** Materialize one catalog selection through the Library's public asset owner. */
 export async function readLibraryAttachment(
   id: string
 ): Promise<{ mime: string; bytes: ArrayBuffer } | null> {
-  if (typeof id !== "string" || !OBJECT_ID.test(id)) return null;
+  const input = DesktopLibrary.parseRequest({ kind: "attachment", id });
+  if (input?.kind !== "attachment") return null;
+  const result = await readSource(input.id);
+  return result.kind === "ok"
+    ? { mime: result.mime, bytes: result.bytes }
+    : null;
+}
 
+/** Resolve authenticated catalog bytes for on-demand inspection. SVG stays text. */
+export async function openLibraryReference(
+  input: DesktopLibrary.OpenReferenceRequest,
+  signal: AbortSignal
+): Promise<SourceRead> {
+  const request = DesktopLibrary.parseRequest(input);
+  if (request?.kind !== "open_reference") return { kind: "unavailable" };
+  return readSource(request.id, { ...request, signal });
+}
+
+/** Derive a small PNG from the addressed first-party raster on demand. */
+export async function readLibraryPreview(
+  input: DesktopLibrary.PreviewRequest,
+  signal: AbortSignal
+): Promise<SourceRead> {
+  const request = DesktopLibrary.parseRequest(input);
+  if (request?.kind !== "preview") return { kind: "unavailable" };
+  const result = await readSource(request.id, { ...request, signal });
+  if (result.kind !== "ok") return result;
+  try {
+    signal.throwIfAborted();
+    const { createLibraryPreview } =
+      await import("@/lib/library/preview.server");
+    const bytes = await createLibraryPreview(result.mime, result.bytes);
+    signal.throwIfAborted();
+    return bytes
+      ? { kind: "ok", mime: "image/png", bytes }
+      : { kind: "unavailable" };
+  } catch {
+    return { kind: "unavailable" };
+  }
+}
+
+async function readSource(
+  id: string,
+  request?: {
+    kind: "open_reference" | "preview";
+    sha256?: string;
+    signal: AbortSignal;
+  }
+): Promise<SourceRead> {
   try {
     const client = await createLibraryClient();
     const { data: auth, error: authError } = await client.auth.getUser();
-    if (authError || !auth.user) return null;
-    const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+    if (authError || !auth.user) return { kind: "signed_out" };
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const signal = request
+      ? AbortSignal.any([request.signal, timeout])
+      : timeout;
     const { data: object, error } = await client
       .from("object")
       .select("path,mimetype,bytes,width,height,sha256")
       .eq("id", id)
       .abortSignal(signal)
       .single();
+    if (error || !object) return { kind: "unavailable" };
+    if (request?.sha256 && object.sha256 && request.sha256 !== object.sha256)
+      return { kind: "changed" };
+
+    const svg =
+      request?.kind === "open_reference" && object.mimetype === "image/svg+xml";
+    if (!svg && !isSupportedImageType(object.mimetype))
+      return { kind: "unsupported" };
+    const maxBytes = svg
+      ? DesktopLibrary.maxOpenSvgBytes
+      : request
+        ? DesktopLibrary.maxOpenImageBytes
+        : LIBRARY_ATTACHMENT_SOURCE_LIMITS.bytes;
     if (
-      error ||
-      !object ||
-      !isSupportedImageType(object.mimetype) ||
       !Number.isSafeInteger(object.bytes) ||
       object.bytes <= 0 ||
-      object.bytes > LIBRARY_ATTACHMENT_SOURCE_LIMITS.bytes ||
-      !Number.isSafeInteger(object.width) ||
-      !Number.isSafeInteger(object.height) ||
-      object.width <= 0 ||
-      object.height <= 0 ||
-      object.width * object.height > LIBRARY_ATTACHMENT_SOURCE_LIMITS.pixels
+      object.bytes > maxBytes
     )
-      return null;
+      return { kind: "unavailable" };
+    if (!svg && !validDimensions(object, !!request))
+      return { kind: "unavailable" };
 
-    const url = libraryObjectUrl(object.path);
-    if (!url) return null;
+    const url = libraryObjectUrl(object, request === undefined);
+    if (!url) return { kind: "unavailable" };
     const response = await fetch(url, {
       cache: "no-store",
       credentials: "omit",
@@ -60,39 +130,48 @@ export async function readLibraryAttachment(
       (length !== null && Number(length) !== object.bytes)
     ) {
       void response.body?.cancel().catch(() => undefined);
-      return null;
+      return { kind: "unavailable" };
     }
 
     const bytes = await readBody(response.body, object.bytes, signal);
-    if (
-      !bytes ||
-      (object.sha256 &&
-        createHash("sha256").update(bytes).digest("hex") !== object.sha256)
-    )
-      return null;
-    return { mime, bytes: bytes.buffer };
+    if (!bytes) return { kind: "unavailable" };
+    if (object.sha256 || request?.sha256) {
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (object.sha256 && digest !== object.sha256)
+        return { kind: "unavailable" };
+      if (request?.sha256 && digest !== request.sha256)
+        return { kind: "changed" };
+    }
+    if (svg) new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return { kind: "ok", mime, bytes: bytes.buffer };
   } catch {
-    return null;
+    return { kind: "unavailable" };
   }
 }
 
-function libraryObjectUrl(path: string): URL | null {
-  const base = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "");
-  if (
-    !["https:", "http:"].includes(base.protocol) ||
-    base.username ||
-    base.password ||
-    path.length > 2048 ||
-    /[\\%\p{Cc}]/u.test(path)
-  )
-    return null;
+function validDimensions({ width, height }: Source, inspect: boolean): boolean {
+  return (
+    Number.isSafeInteger(width) &&
+    Number.isSafeInteger(height) &&
+    width > 0 &&
+    height > 0 &&
+    (!inspect || Math.max(width, height) <= MAX_IMAGE_SIDE) &&
+    width * height <=
+      (inspect ? MAX_IMAGE_PIXELS : LIBRARY_ATTACHMENT_SOURCE_LIMITS.pixels)
+  );
+}
+
+function libraryObjectUrl(source: Source, legacy: boolean): URL | null {
+  const { path } = source;
+  if (path.length > 2048 || /[\\%\p{Cc}]/u.test(path)) return null;
   const segments = path.split("/");
   if (segments.some((part) => !part || part === "." || part === ".."))
     return null;
-  return new URL(
-    LIBRARY_BUCKET + segments.map(encodeURIComponent).join("/"),
-    base.origin
-  );
+  // The legacy Desktop operation keeps its original Supabase object identity.
+  const href = legacy
+    ? LibraryStorage.supabaseUrl(path)
+    : LibraryStorage.url(source);
+  return LibraryStorage.isPublicAssetUrl(href) ? new URL(href) : null;
 }
 
 async function readBody(

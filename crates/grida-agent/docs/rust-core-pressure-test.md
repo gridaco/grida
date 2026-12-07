@@ -654,23 +654,27 @@ artifact. It is distinct from a recovery checkpoint for the master program.
 
 ### Rich human results and model input
 
-The Library picker starts from an agent query, but the user can refine the
-search and select a different set of references. The returned value contains
-structured asset identities and URLs. Text questions use another schema.
-The requesting tool therefore owns the wait's response schema. A narrow adapter
-to the existing Runtime wait mechanism supplies correlation, durable receipt,
-and cancellation.
+The Library picker starts from an agent query. The user can refine the search
+and answer with an ordered set of catalog references or skip. The requesting
+tool owns the versioned wait schema and uses the existing Runtime wait
+mechanism for correlation, durable receipt, and cancellation. The Library
+process fixture answers, reopens, and retries the exact selection. A changed
+answer cannot replace an accepted one.
 
-Selected asset titles remain asset-supplied metadata. The user's selection does
-not turn those titles into instructions. Grida's current model projection
-deliberately omits them. The full result and its model-facing projection must
-remain separate.
+The model-facing tool result contains the selected catalog IDs, links, and
+MIME types. Titles, thumbnails, and digests remain in the durable wait
+receipt. The native Desktop transcript reconstructs the richer card from
+that receipt for the matching completed invocation. The live completion after
+the turn resumes and the reopened transcript show the same card. Process
+coverage must verify the model-facing result, exact invocation attribution,
+and the saved card's availability with the Library reader disabled.
 
-Grida also retains image-bearing tool results and derives a provider-compatible
-model input from them. A pressure case must verify that the next inference
-receives actual image content and preserves call/result correlation, rather
-than receiving base64 as text. Image-retention policy belongs to the master,
-and the transformation retains source provenance.
+The reference answer carries metadata. Opening a selected item is a separate
+tool call scoped to the accepting turn. The Desktop process fixture selects
+two items and opens only the raster used for image generation. The native
+fixture also checks explicit SVG source inspection and refuses an unrelated
+catalog ID. Legacy image-bearing results retain their existing replay and
+provider call/result correlation.
 
 ### Paid media, artifact retention, and authority
 

@@ -5424,6 +5424,92 @@ it("retries a Library answer with its original review and exact selected PNG", a
   controller.disconnect();
 });
 
+it("keeps ordered Library references in the draft and retries the same request answer", async () => {
+  const { bridge, waiting } = fixture();
+  const controller = new NativeChatController(
+    bridge,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  const first = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const second = "ff64e8dd-fd7a-4dd6-ae07-e29b47bfbd88";
+  const references = [
+    {
+      id: first,
+      title: "Paper",
+      mime: "image/png",
+      href: `https://grida.test/library/o/${first}`,
+    },
+    {
+      id: second,
+      title: "Drawing",
+      mime: "image/svg+xml",
+      href: `https://grida.test/library/o/${second}`,
+    },
+  ];
+  bridge.submitMessage = (attachment, request) =>
+    bridge.submit(attachment, request.inputId, request.text);
+  bridge.acceptsLibrarySelection = async () => true;
+  bridge.acceptsLibraryReferences = async () => true;
+  bridge.submitWithLibrarySelection = bridge.submit;
+  bridge.librarySelections = async () =>
+    waiting.size
+      ? [
+          {
+            selectionId: "selection",
+            reviewId: "review",
+            initialSearchQuery: "Paper",
+            references: true,
+          },
+        ]
+      : [];
+  const send = vi
+    .fn<NonNullable<DesktopNativeChat["answerLibrarySelection"]>>(
+      async (sessionId) => {
+        waiting.clear();
+        return {
+          sessionId,
+          turnId: `turn-${sessionId}`,
+          requestId: "answer",
+          sessionRevision: 3,
+          journalPosition: 2,
+        };
+      }
+    )
+    .mockRejectedValueOnce(new Error("lost answer"));
+  bridge.answerLibrarySelection = send;
+  waiting.add("chat-a");
+  try {
+    await controller.select("chat-a");
+    const scope = controller.read().scope;
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    expect(controller.read().draftMessageContext?.libraryReferences).toEqual(
+      references
+    );
+    expect(
+      await controller.answerLibrarySelection("selection", { references })
+    ).toBe(false);
+    expect(controller.read().librarySelectionRetry).toBe(true);
+    expect(await controller.answerLibrarySelection("selection", "retry")).toBe(
+      true
+    );
+    expect(send.mock.calls.map((call) => call[2])).toEqual([
+      { kind: "references", references },
+      { kind: "references", references },
+    ]);
+    controller.removeLibraryReference(scope, first);
+    expect(controller.read().draftMessageContext?.libraryReferences).toEqual([
+      references[1],
+    ]);
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("does not send a Library image materialized after changing chats", async () => {
   const { bridge, waiting } = fixture();
   const controller = new NativeChatController(

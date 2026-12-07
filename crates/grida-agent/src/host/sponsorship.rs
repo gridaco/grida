@@ -798,6 +798,7 @@ impl Host {
         captured.goal = None;
         captured.questions = false;
         captured.allow_library_selection = false;
+        captured.library_references = false;
         captured.allow_wakeups = false;
         captured.permission_capture = primary_read;
         if captured.permission_capture.is_none() {
@@ -1599,6 +1600,7 @@ pub(super) mod tests {
                     question_batches: false,
                     allow_wakeups: false,
                     allow_library_selection: false,
+                    library_references: false,
                     allow_host_tools: false,
                     desktop_image_generation: None,
                     allow_image_placement: false,

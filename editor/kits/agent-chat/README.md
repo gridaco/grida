@@ -58,6 +58,10 @@ messages.map((m, i) => (
   presented above the user bubble with their thumbnails when available.
 - **Image references** → clickable thumbnails for selected public Library
   assets, presented above the user bubble.
+- **Library references** → catalog cards shared by the draft, user message, and
+  completed Library request. The card links to the catalog item and shows a
+  verified thumbnail when supplied, or an icon for its type. A hosted preview
+  handle uses the Desktop Library preview bridge when its card comes into view.
 - **Reasoning** parts → not rendered. Chain-of-thought tokens are internal
   transport/session data, not transcript content. While reasoning is the only
   streamed content, the existing compact `Thinking` indicator remains visible.

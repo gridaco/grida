@@ -636,6 +636,7 @@ impl Host {
         captured.parts.clear();
         captured.allow_wakeups = false;
         captured.allow_library_selection = false;
+        captured.library_references = false;
         captured.desktop_image_generation = None;
         captured.allow_image_reference = false;
         captured.allow_attachment_reference = false;

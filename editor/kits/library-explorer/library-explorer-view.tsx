@@ -25,7 +25,11 @@ import {
 import { ArrowLeftIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@app/ui/components/button";
 import { cn } from "@app/ui/lib/utils";
-import { LibraryCard, LibrarySelectionAction } from "./library-card";
+import {
+  LibraryBrowseImage,
+  LibraryCard,
+  LibrarySelectionAction,
+} from "./library-card";
 import {
   LibraryExplorer,
   type LibraryExplorerItem,
@@ -370,13 +374,8 @@ export const LibraryExplorerView = memo(
                         focusedObjectAspect ? "max-w-full" : "w-fit max-w-full"
                       )}
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={route.object.url}
-                        alt={route.object.title}
-                        width={route.object.width}
-                        height={route.object.height}
-                        draggable={false}
+                      <LibraryBrowseImage
+                        item={route.object}
                         className={cn(
                           "block select-none object-contain",
                           focusedObjectAspect

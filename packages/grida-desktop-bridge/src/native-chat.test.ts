@@ -28,6 +28,38 @@ import type {
 } from "./index";
 
 describe("Native chat message context", () => {
+  it("accepts Library reference-only input and reserves its display projection to the host", () => {
+    const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+    const libraryReferences = [
+      {
+        id,
+        title: "Paper",
+        mime: "image/png",
+        href: `https://grida.test/library/o/${id}`,
+      },
+    ];
+    const input = { modelText: "", displayParts: [], libraryReferences };
+    expect(parseNativeChatMessageContext(input)).toEqual(input);
+    expect(
+      parseNativeChatMessageContext({
+        ...input,
+        libraryReferences: [...libraryReferences, ...libraryReferences],
+      })
+    ).toBeNull();
+    expect(
+      parseNativeChatMessageContext({
+        ...input,
+        displayParts: [
+          {
+            kind: "library.references",
+            version: 1,
+            data: { references: libraryReferences },
+          },
+        ],
+      })
+    ).toBeNull();
+  });
+
   it("preserves bounded text and ordered versioned display data", () => {
     const context = {
       modelText: "<sample>Reference evidence</sample>",

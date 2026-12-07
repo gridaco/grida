@@ -1,9 +1,11 @@
 import { NativeChatSkills } from "./native-chat-skills";
+import { DesktopLibrary } from "./library";
 
 /** Passive data accepted with a chat message. All fields are data, including modelText. */
 export type NativeChatMessageContext = Readonly<{
   modelText: string;
   displayParts: readonly NativeChatDisplayPart[];
+  libraryReferences?: readonly DesktopLibrary.Reference[];
 }>;
 
 export type NativeChatDisplayPart = Readonly<{
@@ -32,16 +34,34 @@ export function parseNativeChatMessageContext(
 ): NativeChatMessageContext | null {
   if (
     !record(value) ||
-    Object.keys(value).length !== 2 ||
+    Object.keys(value).some(
+      (key) => !["modelText", "displayParts", "libraryReferences"].includes(key)
+    ) ||
     typeof value.modelText !== "string" ||
-    value.modelText.length > MAX_BYTES ||
-    !value.modelText.trim()
+    value.modelText.length > MAX_BYTES
+  )
+    return null;
+  const libraryReferences = DesktopLibrary.parseReferences(
+    value.libraryReferences
+  );
+  if (
+    (value.libraryReferences !== undefined && !libraryReferences) ||
+    (!value.modelText.trim() && !libraryReferences)
   )
     return null;
   const displayParts = parseNativeChatDisplayParts(value.displayParts);
-  if (!displayParts || displayParts.some(({ kind }) => kind === "skill"))
+  if (
+    !displayParts ||
+    displayParts.some(
+      ({ kind }) => kind === "skill" || kind === "library.references"
+    )
+  )
     return null;
-  const context = { modelText: value.modelText, displayParts };
+  const context = {
+    modelText: value.modelText,
+    displayParts,
+    ...(libraryReferences && { libraryReferences }),
+  };
   return fits(context) ? context : null;
 }
 

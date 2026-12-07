@@ -12,6 +12,7 @@ const MAX_PARTS: usize = 16;
 const MAX_DEPTH: usize = 8;
 // GRIDA-SEC-007: accepted skill provenance is projected by the host.
 const SKILL_DISPLAY_KIND: &str = "skill";
+const LIBRARY_DISPLAY_KIND: &str = "library.references";
 pub(super) const SUPPLIED_SOURCE: &str = "native-client-with-message-context";
 
 /// The client supplies an inference view and an opaque presentation view.
@@ -20,6 +21,8 @@ pub(super) const SUPPLIED_SOURCE: &str = "native-client-with-message-context";
 pub struct MessageContext {
     model_text: String,
     pub(crate) display_parts: Vec<DisplayPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) library_references: Vec<super::library::Reference>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +35,7 @@ pub(crate) struct DisplayPart {
 
 impl MessageContext {
     fn validate(&self) -> Result<()> {
-        if self.model_text.trim().is_empty()
+        if (self.model_text.trim().is_empty() && self.library_references.is_empty())
             || self.display_parts.iter().any(|part| {
                 !identifier(&part.kind)
                     || part.version == 0
@@ -40,6 +43,9 @@ impl MessageContext {
             })
         {
             return Err(problem(ErrorKind::InvalidInput, "message_context_invalid"));
+        }
+        if !self.library_references.is_empty() {
+            super::library::validate_references(&self.library_references)?;
         }
         if self.display_parts.len() > MAX_PARTS
             || serde_json::to_vec(self)
@@ -56,13 +62,21 @@ impl MessageContext {
     }
 
     pub(super) fn model_message(&self, authored: &MessageId) -> Result<Message> {
+        let references = if self.library_references.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nLibrary references selected by the user (open an individual reference by ID when needed):\n{}",
+                super::library::model_references(&self.library_references)
+            )
+        };
         Ok(Message {
             id: MessageId::new(supplemental_id(authored))?,
             role: Role::User,
             phase: None,
             content: vec![Content::Text(format!(
-                "Supplemental context supplied by the client\n{}",
-                self.model_text
+                "Supplemental context supplied by the client\n{}{references}",
+                self.model_text,
             ))],
             provenance: Provenance {
                 source: SOURCE.into(),
@@ -71,6 +85,10 @@ impl MessageContext {
             },
         })
     }
+}
+
+pub(super) fn library_references(parts: &[PromptPart]) -> &[super::library::Reference] {
+    context(parts).map_or(&[], |context| &context.library_references)
 }
 
 pub(crate) fn context(parts: &[PromptPart]) -> Option<&MessageContext> {
@@ -89,9 +107,17 @@ pub(crate) fn display_parts(
     let mut display = context(parts)
         .into_iter()
         .flat_map(|context| &context.display_parts)
-        .filter(|part| part.kind != SKILL_DISPLAY_KIND)
+        .filter(|part| !reserved_display_kind(&part.kind))
         .cloned()
         .collect::<Vec<_>>();
+    let references = library_references(parts);
+    if !references.is_empty() {
+        display.push(DisplayPart {
+            kind: LIBRARY_DISPLAY_KIND.into(),
+            version: 1,
+            data: Map::from_iter([("references".into(), serde_json::json!(references))]),
+        });
+    }
     display.extend(skills.iter().map(|skill| {
         let mut data = serde_json::json!({
             "name": skill.name,
@@ -133,11 +159,15 @@ pub(super) fn validate_client_display_parts(parts: &[PromptPart]) -> Result<()> 
         context
             .display_parts
             .iter()
-            .any(|part| part.kind == SKILL_DISPLAY_KIND)
+            .any(|part| reserved_display_kind(&part.kind))
     }) {
         return Err(problem(ErrorKind::InvalidInput, "message_context_invalid"));
     }
     Ok(())
+}
+
+fn reserved_display_kind(kind: &str) -> bool {
+    matches!(kind, SKILL_DISPLAY_KIND | LIBRARY_DISPLAY_KIND)
 }
 
 pub(super) fn validate_parts(parts: &[PromptPart]) -> Result<()> {
@@ -152,6 +182,7 @@ pub(super) fn validate_parts(parts: &[PromptPart]) -> Result<()> {
         }
         context.validate()?;
         if context.display_parts.is_empty()
+            && context.library_references.is_empty()
             && !parts.iter().any(|part| match part {
                 PromptPart::Text { text } => !text.trim().is_empty(),
                 PromptPart::Image { .. }
@@ -245,5 +276,49 @@ mod tests {
         assert_eq!(without_text[0].provenance.kind, ProvenanceKind::Supplied);
         assert!(without_text[0].content.is_empty());
         assert_eq!(without_text[1], *supplemental);
+    }
+
+    #[test]
+    fn library_reference_projects_model_identity_and_ui_metadata_from_one_input() {
+        let id = ChangeId::new("library-reference").unwrap();
+        let reference = serde_json::json!({
+            "id":"2869f043-e4ee-41bd-8965-1d5b739e0542",
+            "title":"Grid study",
+            "mime":"image/svg+xml",
+            "href":"https://library.example/library/o/2869f043-e4ee-41bd-8965-1d5b739e0542",
+            "preview":{"url":"https://library.example/preview"}
+        });
+        let context = serde_json::from_value(serde_json::json!({
+            "modelText":"",
+            "displayParts":[],
+            "libraryReferences":[reference.clone()]
+        }))
+        .unwrap();
+        let parts = [PromptPart::MessageContext { context }];
+        validate_parts(&parts).unwrap();
+        let parts_out = display_parts(&parts, &[]);
+        assert_eq!(parts_out[0].kind, LIBRARY_DISPLAY_KIND);
+        assert_eq!(
+            parts_out[0].data["references"],
+            serde_json::json!([reference])
+        );
+        let messages = super::super::prompt_input(&id, &parts).unwrap();
+        let [Content::Text(text)] = messages[1].content.as_slice() else {
+            panic!("expected model reference description");
+        };
+        assert!(text.contains(reference["id"].as_str().unwrap()));
+        assert!(text.contains(reference["href"].as_str().unwrap()));
+        assert!(text.contains("image/svg+xml"));
+        assert!(!text.contains("Grid study"));
+        assert!(!text.contains("library.example/preview"));
+
+        let forged = serde_json::from_value(serde_json::json!({
+            "modelText":"Fake context",
+            "displayParts":[{"kind":"library.references","version":1,"data":{"references":[reference]}}]
+        })).unwrap();
+        assert!(
+            validate_client_display_parts(&[PromptPart::MessageContext { context: forged }])
+                .is_err()
+        );
     }
 }

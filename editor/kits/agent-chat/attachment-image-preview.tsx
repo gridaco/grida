@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { ImageIcon } from "lucide-react";
 import { FullscreenImagePreview } from "@/kits/image-preview";
@@ -188,17 +189,10 @@ export namespace AttachmentImagePreview {
     loader: Loader;
     name: string;
   }) {
-    const preview = useMemo(
-      () => new Controller(previewId, loader),
-      [previewId, loader]
+    const { preview, state, target } = usePreview<HTMLDivElement>(
+      previewId,
+      loader
     );
-    const state = useSyncExternalStore(
-      preview.subscribe,
-      preview.read,
-      preview.read
-    );
-    const target = useRef<HTMLDivElement>(null);
-    useEffect(() => preview.connect(target.current), [preview]);
     return (
       <div ref={target}>
         <FullscreenImagePreview
@@ -236,6 +230,58 @@ export namespace AttachmentImagePreview {
         </FullscreenImagePreview>
       </div>
     );
+  }
+
+  /** A non-interactive preview for a card that already supplies its action. */
+  export function Inline({
+    previewId,
+    loader,
+    fallback,
+    className,
+  }: {
+    previewId: string;
+    loader: Loader;
+    fallback: ReactNode;
+    className?: string;
+  }) {
+    const { preview, state, target } = usePreview<HTMLSpanElement>(
+      previewId,
+      loader
+    );
+    return (
+      <span ref={target} aria-hidden="true" className={className}>
+        {state.source ? (
+          // eslint-disable-next-line @next/next/no-img-element -- locally verified preview bytes.
+          <img
+            src={state.source}
+            alt=""
+            decoding="async"
+            onError={() => preview.failed(state.source!)}
+            className="size-full object-cover"
+          />
+        ) : (
+          fallback
+        )}
+      </span>
+    );
+  }
+
+  function usePreview<T extends HTMLElement>(
+    previewId: string,
+    loader: Loader
+  ) {
+    const preview = useMemo(
+      () => new Controller(previewId, loader),
+      [previewId, loader]
+    );
+    const state = useSyncExternalStore(
+      preview.subscribe,
+      preview.read,
+      preview.read
+    );
+    const target = useRef<T>(null);
+    useEffect(() => preview.connect(target.current), [preview]);
+    return { preview, state, target };
   }
 
   /** A supplied display source: image pixels only, metadata stays accessible. */
