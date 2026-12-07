@@ -64,6 +64,7 @@
     "dotenv": "^17.4.2",
     "electron": "^45.5.0",
     "electron-squirrel-startup": "^1.0.1",
+    "mdast-util-from-markdown": "2.0.2",
     "parse5": "7.3.0",
     "react": "19.2.5",
     "react-dom": "19.2.5",

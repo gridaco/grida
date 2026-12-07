@@ -269,7 +269,7 @@ const ComposerLink = Link.extend({
     ];
   },
 }).configure({
-  autolink: false,
+  autolink: true,
   linkOnPaste: false,
   openOnClick: false,
   HTMLAttributes: { class: "composer-link" },
@@ -277,7 +277,8 @@ const ComposerLink = Link.extend({
 
 const markdownMarks = {
   code: defaultMarkdownSerializer.marks.code,
-  link: defaultMarkdownSerializer.marks.link,
+  // The user transcript recognizes labeled Markdown links.
+  link: { ...defaultMarkdownSerializer.marks.link, open: "[" },
   bold: defaultMarkdownSerializer.marks.strong,
   italic: defaultMarkdownSerializer.marks.em,
 };
