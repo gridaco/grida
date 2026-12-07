@@ -3696,6 +3696,9 @@ impl Host {
                 }
                 if let Some(permission) = &stored.permission_capture {
                     config.instructions.push_str(permission.context());
+                    if let Some(instructions) = permission.shell_instructions() {
+                        config.instructions.push_str(instructions);
+                    }
                 }
                 if stored.allow_reviewer_primary_read {
                     config.instructions.push('\n');

@@ -19,9 +19,26 @@ async fn bake(options: &[&str]) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+fn permission_instructions(prompt: &Value) -> Option<&str> {
+    let block = prompt["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|message| message.split_once("<permissions instructions>"))?
+        .1;
+    Some(
+        block
+            .split_once("</permissions instructions>")
+            .expect("closed permission block")
+            .0,
+    )
+}
+
 #[tokio::test]
 async fn offline_bake_matches_the_selected_role_mode_and_question_inventory() {
     let act = bake(&[]).await;
+    assert!(permission_instructions(&act).is_none());
     assert_eq!(
         bake(&[]).await,
         act,
@@ -66,6 +83,63 @@ async fn offline_bake_matches_the_selected_role_mode_and_question_inventory() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("side_chat_delegation_unavailable"));
     assert!(refused.stdout.is_empty());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires the native helper and OS confinement"]
+async fn offline_bake_describes_shell_writable_roots() {
+    use std::fs;
+
+    let fixture = super::approvals::Fixture::new(true);
+    let mut profile: Value = serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+    profile["directories"][0]["commandRead"] = json!("allow");
+    profile["directories"][1]["commandReadWrite"] = json!("deny");
+    profile["allowFullAccess"] = json!(true);
+    let profile_path = fixture.profile.to_str().unwrap();
+
+    for (mode, permission_mode, read_write, has_shared_tmp) in [
+        ("act", "restricted", "allow", true),
+        ("plan", "restricted", "allow", false),
+        ("act", "restricted", "deny", false),
+        ("act", "full_access", "allow", false),
+    ] {
+        profile["initialPermissionMode"] = json!(permission_mode);
+        profile["directories"][0]["commandReadWrite"] = json!(read_write);
+        fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+        let prompt = bake(&["--permission-profile", profile_path, "--mode", mode]).await;
+        assert!(
+            prompt["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["id"] == "exec_command"),
+            "{mode} with {permission_mode} did not offer exec_command"
+        );
+        let block = permission_instructions(&prompt);
+        if permission_mode == "full_access" {
+            assert_eq!(block, None);
+            continue;
+        }
+        let block = block.unwrap_or_else(|| panic!("missing permission instructions in {mode}"));
+        assert!(block.contains("`$TMPDIR`"), "{block}");
+        assert!(block.contains("removed when"), "{block}");
+        assert_eq!(block.contains("`/tmp`"), has_shared_tmp, "{block}");
+        if has_shared_tmp {
+            assert!(block.contains("The writable roots"), "{block}");
+            assert!(block.contains("`read_write`"), "{block}");
+            assert!(block.contains("across commands"), "{block}");
+            assert!(
+                block.contains("With `read` access, only `$TMPDIR`"),
+                "{block}"
+            );
+        } else {
+            assert!(
+                block.contains("The writable root for `exec_command` is `$TMPDIR`"),
+                "{block}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
