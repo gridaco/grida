@@ -371,7 +371,7 @@ async fn native_scope_confines_files_ipc_network_and_environment() {
 // https://github.com/gridaco/grida/issues/1232
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[tokio::test]
-#[ignore = "requires native Seatbelt and a Metal-capable Apple Silicon host"]
+#[ignore = "requires native Seatbelt and Apple Silicon Metal"]
 async fn macos_scope_runs_metal_work() {
     let fixture = Fixture::new();
     let probe = fixture.workspace.join("metal-probe");
@@ -398,7 +398,10 @@ async fn macos_scope_runs_metal_work() {
         .output()
         .unwrap();
     if host.status.code() == Some(77) {
-        eprintln!("Metal compatibility not exercised: the host has no Metal device");
+        eprintln!(
+            "Metal compatibility not exercised: {}",
+            String::from_utf8_lossy(&host.stderr).trim()
+        );
         return;
     }
     assert!(host.status.success(), "{host:?}");

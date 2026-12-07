@@ -74,7 +74,10 @@ it
     let chat: NativeAgentChat | undefined;
     try {
       if (requiresMetal) {
-        skip(!hostHasMetal(scratch), "Host reports no Metal device");
+        skip(
+          !hostHasAppleSiliconMetal(scratch),
+          "Host does not expose native Apple Silicon Metal"
+        );
       }
       await fs.mkdir(cwd, { mode: 0o700 });
       await fs.writeFile(
@@ -171,7 +174,7 @@ function verifyRender({ structured }: CommandOutcome, cwd: string) {
   });
 }
 
-function hostHasMetal(scratch: string) {
+function hostHasAppleSiliconMetal(scratch: string) {
   const source = fileURLToPath(
     new URL(
       "../../../crates/agent-kit-sandbox/tests/fixtures/metal_probe.m",

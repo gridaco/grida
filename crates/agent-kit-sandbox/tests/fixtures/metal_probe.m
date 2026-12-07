@@ -11,6 +11,13 @@ int main(int argc, char **argv) {
             return 77;
         }
         if (argc == 2 && strcmp(argv[1], "--detect") == 0) {
+            // Hosted macOS guests can expose a virtual Metal device with a
+            // different driver. The confined probe exercises native Apple GPU access.
+            if (![device supportsFamily:MTLGPUFamilyApple7]) {
+                fprintf(stderr, "Native Apple Silicon Metal unavailable (device: %s)\n",
+                        device.name.UTF8String);
+                return 77;
+            }
             return 0;
         }
 

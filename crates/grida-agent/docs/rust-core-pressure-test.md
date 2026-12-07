@@ -1393,7 +1393,9 @@ capability checks.
 On Apple Silicon, an offscreen Metal command must complete through the real
 Seatbelt profile. The native probe checks shader compilation and readback
 alongside the existing protected-file, IPC, and networking cases. The packaged
-Film Chat check verifies one rendered frame on a runner with Metal.
+Film Chat check verifies one rendered frame. Both GPU cases require native
+Apple Silicon Metal. Hosted runners exposing only a virtual Metal device
+still run the other confinement and packaged command checks.
 
 | Pressure case                                              | Required result                                                                                                                                                                                             |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
