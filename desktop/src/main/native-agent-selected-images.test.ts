@@ -132,7 +132,8 @@ describe("NativeAgentChat selected-image adapter", () => {
       expect(chat.acceptsSelectedImage).toBe(true);
       expect(chat.acceptsFileReference).toBe(false);
       expect(NativeAgentProcess.start).toHaveBeenCalledExactlyOnceWith(
-        expect.not.objectContaining({ protectedPaths: expect.anything() })
+        expect.not.objectContaining({ protectedPaths: expect.anything() }),
+        undefined
       );
       expect(
         vi.mocked(NativeAgentProcess.start).mock.calls[0][0]
