@@ -1270,31 +1270,6 @@ pub(super) fn read_view_projection(
     )
 }
 
-/// Read a projection through the indicated turn while keeping the full basis.
-pub(super) fn read_view_through(
-    connection: &Connection,
-    session: &SessionId,
-    session_revision: SessionRevision,
-    view: View,
-    before: Option<i64>,
-    through: i64,
-    project: &TurnProjection<'_>,
-) -> Result<RetainedHistory> {
-    project_view(
-        connection,
-        session,
-        session_revision,
-        view,
-        Some(project),
-        ProjectionRange {
-            before,
-            records_through: Some(through),
-            ..ProjectionRange::default()
-        },
-    )
-    .map(|(history, _)| history)
-}
-
 pub(super) fn verify_replacement_projection(
     connection: &Connection,
     session: &SessionId,
@@ -1310,6 +1285,7 @@ pub(super) fn verify_replacement_projection(
         Some(project),
         ProjectionRange {
             reserve_maintenance_turn: true,
+            head_only_recordless_maintenance: true,
             ..ProjectionRange::default()
         },
     )?;
@@ -1339,13 +1315,15 @@ pub(super) fn read_view_annotations(
 }
 
 #[derive(Default)]
-struct ProjectionRange {
-    before: Option<i64>,
-    allow_prefix: bool,
+pub(super) struct ProjectionRange {
+    pub(super) before: Option<i64>,
+    pub(super) allow_prefix: bool,
     /// Later turn heads still contribute to the basis.
-    records_through: Option<i64>,
+    pub(super) records_through: Option<i64>,
+    /// The caller's projector emits no records for successful recordless maintenance.
+    pub(super) head_only_recordless_maintenance: bool,
     /// Leave room for the successful standalone producer of a prospective replacement.
-    reserve_maintenance_turn: bool,
+    pub(super) reserve_maintenance_turn: bool,
 }
 
 #[derive(Deserialize)]
@@ -1354,7 +1332,7 @@ struct BasisHead {
     position: JournalPosition,
 }
 
-fn project_view(
+pub(super) fn project_view(
     connection: &Connection,
     session: &SessionId,
     session_revision: SessionRevision,
@@ -1362,8 +1340,15 @@ fn project_view(
     project: Option<&TurnProjection<'_>>,
     range: ProjectionRange,
 ) -> Result<(RetainedHistory, Option<TurnId>)> {
+    // An installed replacement with no submitted input was verified as a
+    // successful maintenance outcome. A settled ordinary producer needs an input.
     let mut query = connection.prepare(
-        "SELECT ordinal,id,head,stored_bytes FROM turns
+        "SELECT ordinal,id,head,stored_bytes,
+                CASE WHEN ?6 AND history_len=0 AND settled_ms IS NOT NULL
+                THEN EXISTS(SELECT 1 FROM context_replacements WHERE turn_ordinal=turns.ordinal)
+                     AND NOT EXISTS(SELECT 1 FROM submissions WHERE session=turns.session AND turn=turns.id)
+                ELSE 0 END
+         FROM turns
          WHERE session=?1 AND ordinal>?2 AND (?3 IS NULL OR ordinal<=?3) AND (?4 IS NULL OR ordinal<?4)
          ORDER BY ordinal LIMIT ?5",
     ).map_err(database_error)?;
@@ -1385,9 +1370,8 @@ fn project_view(
     let mut snapshots = Vec::new();
     let mut unprojected_suffix_after = None;
     let mut scanned_turns = i64::from(range.reserve_maintenance_turn);
-    let mut head_bytes = 0;
-    let mut snapshot_bytes =
-        usize::from(range.reserve_maintenance_turn) * super::MAX_STORED_TURN_BYTES;
+    let mut head_bytes = usize::from(range.reserve_maintenance_turn) * super::MAX_STORED_TURN_BYTES;
+    let mut snapshot_bytes = 0usize;
     for span in &view.spans {
         if unprojected_suffix_after.is_none()
             && range.records_through.is_none_or(|end| span.after <= end)
@@ -1416,6 +1400,7 @@ fn project_view(
                 span.end,
                 range.before,
                 MAX_HISTORY_TURNS + 1,
+                range.head_only_recordless_maintenance,
             ])
             .map_err(database_error)?;
         while let Some(row) = rows.next().map_err(database_error)? {
@@ -1436,8 +1421,10 @@ fn project_view(
             let in_range = range
                 .records_through
                 .is_none_or(|end| signed_ordinal <= end);
-            let mut project_turn =
-                project.filter(|_| in_range && unprojected_suffix_after.is_none());
+            let recordless_replacement: bool = row.get(4).map_err(database_error)?;
+            let mut project_turn = project.filter(|_| {
+                in_range && unprojected_suffix_after.is_none() && !recordless_replacement
+            });
             if project_turn.is_some() {
                 let stored = stored_bytes(row.get(3).map_err(database_error)?)?;
                 snapshot_bytes = snapshot_bytes.saturating_add(stored);

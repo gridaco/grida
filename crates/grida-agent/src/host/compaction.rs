@@ -13,7 +13,7 @@ use agent_kit_runtime::{
     CompletionDraft, FinishOutcome, OpenedTurn, OperationKey, SuspendOutcome, SuspensionDraft,
 };
 use agent_kit_store_sqlite::context::{
-    ContextInstall, ContextPrefix, TurnContextInstall, UnpromptedClaim,
+    ContextInstall, ContextPrefix, ModelContextSelection, TurnContextInstall, UnpromptedClaim,
 };
 use agent_kit_store_sqlite::history::{HistoryBasis, HistorySeed, RetainedHistory};
 use grida_agent_master::compaction::{
@@ -448,8 +448,9 @@ impl Host {
         model: &ModelId,
     ) -> Result<ContextPrefix> {
         self.store
-            .context_prefix_with(
+            .model_context_with(
                 session.clone(),
+                ModelContextSelection::Prefix,
                 compaction_projection(self.execution()?, model)?,
             )
             .await

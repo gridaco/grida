@@ -1,10 +1,10 @@
 //! Retained model context replacements backed by owned turn records.
 
 use super::history::{
-    HistoryBasis, HistorySeed, HistorySelection, RetainedHistory, View, latest_history_turn_in,
-    ordinal as turn_ordinal, read_view, read_view_annotations, read_view_projection,
-    read_view_through, require_basis, seed_bytes, select_view, stored_identity,
-    verify_replacement_projection,
+    HistoryBasis, HistorySeed, HistorySelection, ProjectionRange, RetainedHistory, View,
+    latest_history_turn_in, ordinal as turn_ordinal, project_view, read_view,
+    read_view_annotations, read_view_projection, require_basis, seed_bytes, select_view,
+    stored_identity, verify_replacement_projection,
 };
 use super::{
     Acquired, ClaimRecord, MAX_HISTORY_BYTES, PreparedClaim, SqliteStore, bump_revision, commit,
@@ -83,7 +83,66 @@ pub struct ContextPrefix {
     pub unprojected_suffix_after: Option<TurnId>,
 }
 
+/// The requested model projection. Every variant verifies the full selected basis.
+pub enum ModelContextSelection {
+    Full {
+        before_turn: Option<TurnId>,
+    },
+    Through {
+        before_turn: Option<TurnId>,
+        turn: TurnId,
+    },
+    Prefix,
+}
+
 impl SqliteStore {
+    /// Read model context with a projector that emits no records for a successful
+    /// standalone maintenance turn with no published history. Installed producers
+    /// of that kind still contribute their verified heads and idle annotations.
+    pub async fn model_context_with(
+        &self,
+        session: SessionId,
+        selection: ModelContextSelection,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+    ) -> Result<ContextPrefix> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            let (before_turn, through, allow_prefix) = match selection {
+                ModelContextSelection::Full { before_turn } => (before_turn, None, false),
+                ModelContextSelection::Through { before_turn, turn } => {
+                    (before_turn, Some(turn), false)
+                }
+                ModelContextSelection::Prefix => (None, None, true),
+            };
+            let revision = load_session(connection, &session)?.revision;
+            let (view, before) = context_view(connection, &session, before_turn)?;
+            let records_through = through
+                .map(|turn| {
+                    context_boundary(connection, &session, &view, before, &turn)?
+                        .ok_or_else(context_boundary_changed)
+                })
+                .transpose()?;
+            let (history, unprojected_suffix_after) = project_view(
+                connection,
+                &session,
+                revision,
+                view,
+                Some(&project),
+                ProjectionRange {
+                    before,
+                    allow_prefix,
+                    records_through,
+                    head_only_recordless_maintenance: true,
+                    ..ProjectionRange::default()
+                },
+            )?;
+            Ok(ContextPrefix {
+                history,
+                unprojected_suffix_after,
+            })
+        })
+        .await
+    }
+
     /// Read the selected history view with its latest eligible context replacement.
     pub async fn context_history_with(
         &self,
@@ -112,29 +171,9 @@ impl SqliteStore {
         .await
     }
 
-    /// Project records through a retained turn or annotation anchor, keeping the full context basis.
-    pub async fn context_history_through_with(
-        &self,
-        session: SessionId,
-        before_turn: Option<TurnId>,
-        through: TurnId,
-        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
-    ) -> Result<RetainedHistory> {
-        execute(Arc::clone(&self.inner), move |_, connection| {
-            let revision = load_session(connection, &session)?.revision;
-            let (view, before) = context_view(connection, &session, before_turn)?;
-            let through = context_boundary(connection, &session, &view, before, &through)?
-                .ok_or_else(context_boundary_changed)?;
-            read_view_through(
-                connection, &session, revision, view, before, through, &project,
-            )
-        })
-        .await
-    }
-
-    /// Check a prospective partial replacement against ordinary projection limits.
-    /// The caller supplies an upper bound for the replacement seed. Leave room
-    /// for a standalone maintenance turn without relying on its provider outcome size.
+    /// Check a prospective partial replacement with the same projector and limits
+    /// as `model_context_with`. Reserve space for the bounded seed and the new
+    /// standalone producer's head. Its unpublished operations are outside the model view.
     pub async fn verify_context_replacement_projection_with(
         &self,
         session: SessionId,

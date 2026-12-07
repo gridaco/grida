@@ -1161,71 +1161,135 @@ async fn automatic_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_l
 
 #[tokio::test]
 async fn automatic_compaction_declines_when_a_safe_cut_leaves_too_many_snapshot_bytes() {
+    automatic_compaction_checks_projectable_snapshot_suffix(false).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_accepts_a_projectable_protected_snapshot_suffix() {
+    automatic_compaction_checks_projectable_snapshot_suffix(true).await;
+}
+
+async fn automatic_compaction_checks_projectable_snapshot_suffix(projectable: bool) {
     use agent_kit_core::messages::{
-        Content, MediaRef, Message, Provenance, ProvenanceKind, Retention, Role,
+        Content, Message, OutcomeStatus, Provenance, ProvenanceKind, ResultContent, Role,
+        ToolArguments, ToolCall, ToolResult,
     };
-    use agent_kit_core::{ArtifactId, BindingId, MessageId};
+    use agent_kit_core::{MessageId, ToolCallId, ToolId};
 
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
-    let mut endpoint = Endpoint::start(vec![Reply::Finished("Older decisions recap.")]).await;
+    let summary = "Older decisions recap.";
+    let answer = "Kept the required answer.";
+    let mut replies = vec![Reply::Finished(summary)];
+    if projectable {
+        replies.push(Reply::Finished(answer));
+    }
+    let mut endpoint = Endpoint::start(replies).await;
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
     let session = create(&mut socket, workspace.path()).await;
     drop(socket);
     terminate_shared_server(host).await;
 
-    let protected = HistoryRecord::Message(Message {
-        id: MessageId::new("protected-image").unwrap(),
-        role: Role::User,
-        phase: None,
-        content: vec![Content::Media(MediaRef {
-            id: ArtifactId::new("protected-image").unwrap(),
-            media_type: "image/png".into(),
-            locator: "external-image:protected".into(),
-            access_scope: BindingId::new("fixture").unwrap(),
-            retention: Retention::Retained,
-        })],
-        provenance: Provenance {
-            source: "fixture".into(),
-            kind: ProvenanceKind::Supplied,
-            fingerprint: None,
-        },
-    });
-    let original = seed_compaction_history(
-        &state,
-        &session,
-        [
-            ("older", 20, 16, Vec::new()),
-            ("protected", 2, 0, vec![protected]),
-            ("next", 2, 0, Vec::new()),
-            ("recent", 2, 0, Vec::new()),
-        ],
-    )
-    .await;
-    // The oldest turn fits in a summary, but removing it still leaves a
-    // 132 MiB scan. The protected turn and all later snapshots must survive.
+    let record = |id, role, content| {
+        HistoryRecord::Message(Message {
+            id: MessageId::new(id).unwrap(),
+            role,
+            phase: None,
+            content: vec![content],
+            provenance: Provenance {
+                source: "fixture".into(),
+                kind: ProvenanceKind::Observed,
+                fingerprint: None,
+            },
+        })
+    };
+    let call = ToolCallId::new("protected-question").unwrap();
+    let evidence = "Use the user's exact answer.";
+    let protected = vec![
+        record(
+            "protected-call",
+            Role::Assistant,
+            Content::ToolCall(ToolCall {
+                id: call.clone(),
+                tool: ToolId::new("ask_user").unwrap(),
+                arguments: ToolArguments::Json(json!({})),
+            }),
+        ),
+        record(
+            "protected-result",
+            Role::Tool,
+            Content::ToolResult(ToolResult {
+                call,
+                status: OutcomeStatus::Succeeded,
+                content: vec![ResultContent::Text(evidence.into())],
+                structured: Some(json!({"wait":"fixture-question","status":"answered"})),
+                truncated: false,
+            }),
+        ),
+    ];
+    let mut turns = vec![
+        ("older", 20, 16, Vec::new()),
+        ("protected", 2, 0, protected),
+    ];
+    if !projectable {
+        turns.push(("next", 2, 0, Vec::new()));
+    }
+    turns.push(("recent", 2, 0, Vec::new()));
+    seed_compaction_history(&state, &session, turns).await;
+    // After compaction the protected suffix is either 88 MiB or 132 MiB.
     let database = state.join(grida_agent::host::DATABASE_FILE);
     let db = rusqlite::Connection::open(database).unwrap();
     assert_eq!(
         db.execute(
-            "UPDATE turns SET stored_bytes=CASE WHEN id='older' THEN 4 ELSE 44 END * 1024 * 1024
-         WHERE session=?1",
-            [&session],
+            "UPDATE turns SET stored_bytes=CASE WHEN id='older' THEN ?2 ELSE 44 END * 1024 * 1024
+             WHERE session=?1",
+            rusqlite::params![session, if projectable { 44 } else { 4 }],
         )
         .unwrap(),
-        4
+        if projectable { 3 } else { 4 }
     );
     drop(db);
 
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
-    assert_eq!(
-        load(&mut socket, &session, workspace.path()).await,
-        original
-    );
-    let request = prompt_request(&session, "insufficient-repair", "Continue after the image.");
+    let mut original = load(&mut socket, &session, workspace.path()).await;
+    let followup = "Continue with the selected answer.";
+    let request = prompt_request(&session, "protected-suffix-repair", followup);
+    if projectable {
+        let accepted = ws_rpc(&mut socket, 3, "_co.grida/session/submit", request).await;
+        assert_eq!(accepted["result"]["disposition"], "queued", "{accepted}");
+        let helper = endpoint.request().await["messages"].to_string();
+        assert!(helper.contains("Original older-0."));
+        assert!(!helper.contains("Original protected-0."));
+        assert!(!helper.contains(evidence));
+        let foreground = endpoint.request().await["messages"].to_string();
+        for text in [
+            summary,
+            evidence,
+            "Original protected-0.",
+            "Original recent-0.",
+            followup,
+        ] {
+            assert!(foreground.contains(text), "missing {text}");
+        }
+        assert!(!foreground.contains("Original older-0."));
+        let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+            snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+        })
+        .await;
+        assert_eq!(settled["latest"]["status"], "succeeded");
+        original.extend([followup.into(), answer.into()]);
+        assert_eq!(
+            load(&mut socket, &session, workspace.path()).await,
+            original
+        );
+        drop(socket);
+        terminate_shared_server(host).await;
+        endpoint.done().await;
+        return;
+    }
     for id in [3, 4] {
         let rejected = ws_rpc(&mut socket, id, "_co.grida/session/submit", request.clone()).await;
         assert_eq!(
@@ -1250,7 +1314,7 @@ async fn automatic_compaction_declines_when_a_safe_cut_leaves_too_many_snapshot_
     let helper = endpoint.request().await["messages"].to_string();
     assert!(helper.contains("Original older-0."));
     assert!(!helper.contains("Original protected-0."));
-    assert!(!helper.contains("external-image:protected"));
+    assert!(!helper.contains(evidence));
     assert_eq!(
         load(&mut socket, &session, workspace.path()).await,
         original

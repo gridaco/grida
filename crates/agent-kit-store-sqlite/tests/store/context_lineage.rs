@@ -1,6 +1,8 @@
 use super::*;
 use agent_kit_core::turn::TurnState;
-use agent_kit_store_sqlite::context::{ContextInstall, TurnContextInstall, UnpromptedClaim};
+use agent_kit_store_sqlite::context::{
+    ContextInstall, ModelContextSelection, TurnContextInstall, UnpromptedClaim,
+};
 
 fn project(state: &TurnState) -> Vec<HistoryRecord> {
     state.history().records().to_vec()
@@ -395,7 +397,14 @@ async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
     for covered in [first.clone(), boundary.clone()] {
         assert_error(
             store
-                .context_history_through_with(session(), None, covered, project)
+                .model_context_with(
+                    session(),
+                    ModelContextSelection::Through {
+                        before_turn: None,
+                        turn: covered,
+                    },
+                    project,
+                )
                 .await,
             ErrorKind::Conflict,
             "context_coverage_boundary_changed",
@@ -420,9 +429,17 @@ async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
     assert_eq!(prior.records[0].record, annotation);
     let expected_context = prior.basis.clone();
     let through = store
-        .context_history_through_with(session(), None, boundary.clone(), project)
+        .model_context_with(
+            session(),
+            ModelContextSelection::Through {
+                before_turn: None,
+                turn: boundary.clone(),
+            },
+            project,
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .history;
     assert_eq!(through.basis, expected_context);
     assert_eq!(
         through.into_records(),
@@ -493,4 +510,81 @@ async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
         store.history(session(), None).await.unwrap(),
         [original, suffix, output]
     );
+}
+
+#[tokio::test]
+async fn installed_recordless_maintenance_contributes_its_head_and_annotation_to_model_context() {
+    let (directory, store) = store().await;
+    let first = history_message("first", "earliest input");
+    let covered = finish_history_turn(&store, session(), "first", vec![first.clone()]).await;
+    let middle = history_message("middle", "required evidence");
+    let source = finish_history_turn(&store, session(), "middle", vec![middle.clone()]).await;
+    let recent = history_message("recent", "recent request");
+    finish_history_turn(&store, session(), "recent", vec![recent.clone()]).await;
+    let summary = history_message("summary", "earlier decisions");
+    let install = compacted_turn(&store, "maintenance", summary.clone(), Some(covered)).await;
+    let producer = install.turn.clone();
+    store.install_context(install).await.unwrap();
+    let annotation = history_message("annotation", "added after maintenance");
+    let added = annotation.clone();
+    store
+        .annotate_context(session(), source, change("annotation"), move |_| Ok(added))
+        .await
+        .unwrap();
+
+    let basis = store.context_basis(session(), None).await.unwrap();
+    assert_eq!(basis.tail.as_ref().unwrap().turn, producer);
+    drop(store);
+    let path = directory.path().join("sessions.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET stored_bytes=44 * 1024 * 1024
+         WHERE session=?1 AND id IN ('middle', 'recent', 'maintenance')",
+            [session().as_str()],
+        )
+        .unwrap(),
+        3
+    );
+    drop(db);
+
+    let store = SqliteStore::open(path).unwrap();
+    assert_error(
+        store.context_history_with(session(), None, project).await,
+        ErrorKind::LimitExceeded,
+        "history_projection_limit",
+    );
+    for selection in [
+        ModelContextSelection::Full { before_turn: None },
+        ModelContextSelection::Through {
+            before_turn: None,
+            turn: producer,
+        },
+        ModelContextSelection::Prefix,
+    ] {
+        let model = store
+            .model_context_with(session(), selection, project)
+            .await
+            .unwrap();
+        assert_eq!(model.history.basis, basis);
+        assert!(model.unprojected_suffix_after.is_none());
+        assert_eq!(
+            model.history.into_records(),
+            [
+                summary.clone(),
+                middle.clone(),
+                recent.clone(),
+                annotation.clone()
+            ]
+        );
+    }
+    let mut replay = store
+        .open_history_replay(session(), project, |_| Ok(0))
+        .await
+        .unwrap();
+    let mut transcript = Vec::new();
+    while let Some(records) = replay.next().await.unwrap() {
+        transcript.extend(records);
+    }
+    assert_eq!(transcript, [first, middle, recent]);
 }

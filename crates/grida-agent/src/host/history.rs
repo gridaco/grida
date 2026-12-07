@@ -5,6 +5,7 @@ use super::*;
 use agent_kit_core::messages::ResultContent;
 use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnState};
 use agent_kit_store_sqlite::catalog_reader::CatalogReader;
+use agent_kit_store_sqlite::context::ModelContextSelection;
 use agent_kit_store_sqlite::history::{
     HistoryBasis, HistoryRevised, HistoryRevision, HistorySeed, HistorySelection, ReplayCursor,
     ReplayTurnSource, ReplayWindow, RetainedHistory, SeededSession,
@@ -312,10 +313,15 @@ impl Host {
         let authority = execution.authority.inference.authority.clone();
         let retained = self
             .store
-            .context_history_with(session.clone(), before_turn.clone(), move |state| {
-                model_context_for_route(state, &model, &capabilities, &authority)
-            })
-            .await?;
+            .model_context_with(
+                session.clone(),
+                ModelContextSelection::Full {
+                    before_turn: before_turn.clone(),
+                },
+                move |state| model_context_for_route(state, &model, &capabilities, &authority),
+            )
+            .await?
+            .history;
         // The boundary follows the records copied from another chat. A
         // revision can fold the side chat's own earlier records into its seed;
         // those keep their origin and stay after the boundary.
@@ -410,10 +416,12 @@ impl Host {
             // bounded prefix cannot require assembling its omitted suffix.
             let protection = self
                 .store
-                .context_history_through_with(
+                .model_context_with(
                     session.clone(),
-                    before_turn.cloned(),
-                    last.turn.clone(),
+                    ModelContextSelection::Through {
+                        before_turn: before_turn.cloned(),
+                        turn: last.turn.clone(),
+                    },
                     |state| {
                         model_context(state)
                             .into_iter()
@@ -430,7 +438,8 @@ impl Host {
                             .collect()
                     },
                 )
-                .await?;
+                .await?
+                .history;
             if protection.basis != retained.basis {
                 return Err(problem(ErrorKind::Conflict, "history_basis_changed"));
             }
@@ -469,10 +478,14 @@ impl Host {
             floor = floor.max(self.processes.issued_numbers(&current));
             let retained = match self
                 .store
-                .context_history_with(current.clone(), None, model_context)
+                .model_context_with(
+                    current.clone(),
+                    ModelContextSelection::Full { before_turn: None },
+                    model_context,
+                )
                 .await
             {
-                Ok(retained) => retained,
+                Ok(retained) => retained.history,
                 // A source chat deleted since the fork shows nothing more.
                 Err(error) if &current != session && error.code == "session_missing" => break,
                 Err(error) => return Err(error),
