@@ -266,7 +266,8 @@ export function mountVideoEditor(
           element("media"),
           preview.media,
           report,
-          skimHold
+          skimHold,
+          contextDismissal
         );
       }
       const stage = element("editor-stage");

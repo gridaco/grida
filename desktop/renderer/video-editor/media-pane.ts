@@ -3,6 +3,7 @@ import { formatElapsedTime } from "@nothing-sdk/n4-editor/timeline";
 import type { MediaItem, MediaPicture } from "@nothing-sdk/n4-editor/types";
 import { ComposerReferenceDrop } from "@/kits/composer/composer-reference-drop";
 import type { WorkspaceMention } from "@/kits/composer/workspace-mention";
+import type { VideoContextDismissal } from "./context-dismissal";
 import {
   MediaBrowser,
   type MediaAsset,
@@ -119,7 +120,8 @@ export function mountVideoMediaPane(
   mount: HTMLElement,
   source: MediaSource,
   onError: (error: unknown) => void,
-  skimHold: SkimHold
+  skimHold: SkimHold,
+  contextDismissal: Pick<VideoContextDismissal, "owns" | "hitTest">
 ) {
   const root = element("div", "relative flex h-full min-h-0 flex-col");
   root.dataset.role = "video-media-pane";
@@ -902,13 +904,20 @@ export function mountVideoMediaPane(
   document.addEventListener(
     "pointerdown",
     (event) => {
-      const { target } = event;
       if (
         drag ||
         marquee ||
         !event.isPrimary ||
         event.button !== 0 ||
-        event.ctrlKey ||
+        event.ctrlKey
+      )
+        return;
+      // The backdrop gets the whole click, but selection follows its hit.
+      const target = contextDismissal.owns(event.target)
+        ? (contextDismissal.hitTest([event.clientX, event.clientY]) ??
+          event.target)
+        : event.target;
+      if (
         !(target instanceof Element) ||
         cardFor(target) ||
         (list.contains(target) && event.pointerType !== "touch") ||
