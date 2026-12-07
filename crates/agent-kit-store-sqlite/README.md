@@ -258,7 +258,10 @@ verify the exact basis, including later turn heads, without assembling the
 omitted snapshots. The basis read still enforces turn and head scan bounds
 and refuses malformed turn identities. An eligible idle annotation can mark
 the coverage boundary when the preceding replacement already covered its
-anchor turn.
+anchor turn. A through-turn read requires a boundary represented in that
+same model context. Before automatic recovery from a projection limit,
+the prospective replacement can be checked against the same limits with
+room for the bounded summary and its durable maintenance turn.
 
 Caller-owned pure projections can inspect a committed turn or transform each
 turn's history within those bounded reads. They acquire no execution lease.

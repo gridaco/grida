@@ -975,7 +975,11 @@ fn latest_in_spans(
     Ok(None)
 }
 
-fn ordinal(connection: &Connection, session: &SessionId, turn: &TurnId) -> Result<Option<i64>> {
+pub(super) fn ordinal(
+    connection: &Connection,
+    session: &SessionId,
+    turn: &TurnId,
+) -> Result<Option<i64>> {
     connection
         .query_row(
             "SELECT ordinal FROM turns WHERE session=?1 AND id=?2",
@@ -1273,11 +1277,9 @@ pub(super) fn read_view_through(
     session_revision: SessionRevision,
     view: View,
     before: Option<i64>,
-    through: &TurnId,
+    through: i64,
     project: &TurnProjection<'_>,
 ) -> Result<RetainedHistory> {
-    let through = ordinal(connection, session, through)?
-        .ok_or_else(|| error(ErrorKind::InvalidInput, "turn_missing"))?;
     project_view(
         connection,
         session,
@@ -1291,6 +1293,27 @@ pub(super) fn read_view_through(
         },
     )
     .map(|(history, _)| history)
+}
+
+pub(super) fn verify_replacement_projection(
+    connection: &Connection,
+    session: &SessionId,
+    session_revision: SessionRevision,
+    view: View,
+    project: &TurnProjection<'_>,
+) -> Result<()> {
+    project_view(
+        connection,
+        session,
+        session_revision,
+        view,
+        Some(project),
+        ProjectionRange {
+            reserve_maintenance_turn: true,
+            ..ProjectionRange::default()
+        },
+    )?;
+    Ok(())
 }
 
 /// Read the full basis and its annotations without assembling turn snapshots.
@@ -1321,6 +1344,8 @@ struct ProjectionRange {
     allow_prefix: bool,
     /// Later turn heads still contribute to the basis.
     records_through: Option<i64>,
+    /// Leave room for the successful standalone producer of a prospective replacement.
+    reserve_maintenance_turn: bool,
 }
 
 #[derive(Deserialize)]
@@ -1359,9 +1384,10 @@ fn project_view(
     let mut records: Vec<RetainedRecord> = Vec::new();
     let mut snapshots = Vec::new();
     let mut unprojected_suffix_after = None;
-    let mut scanned_turns = 0;
+    let mut scanned_turns = i64::from(range.reserve_maintenance_turn);
     let mut head_bytes = 0;
-    let mut snapshot_bytes = 0usize;
+    let mut snapshot_bytes =
+        usize::from(range.reserve_maintenance_turn) * super::MAX_STORED_TURN_BYTES;
     for span in &view.spans {
         if unprojected_suffix_after.is_none()
             && range.records_through.is_none_or(|end| span.after <= end)

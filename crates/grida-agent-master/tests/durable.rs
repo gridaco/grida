@@ -4061,20 +4061,32 @@ async fn foreground_inference_does_not_require_a_provider_token_count() {
 }
 
 #[tokio::test]
-async fn exact_input_budget_reserves_output_once_and_retains_rejected_input() {
-    for (threshold, tokens, expected_calls) in [
-        (Some(8_000), 8_976, 1),
-        (Some(8_000), 8_977, 0),
-        (None, 8_976, 1),
-        (None, 8_977, 0),
-    ] {
-        let fixture = Fixture::new(Script::Answer);
-        *fixture.provider.measurement.lock().unwrap() = Some(InputMeasurement {
+async fn context_budget_reserves_output_once_and_retains_rejected_input() {
+    let exact = |tokens| {
+        Some(InputMeasurement {
             tokens,
             kind: MeasurementKind::Exact,
-        });
+        })
+    };
+    let upper_bound = Some(InputMeasurement {
+        tokens: 9_000,
+        kind: MeasurementKind::UpperBound,
+    });
+    for (window, threshold, measurement, expected_calls) in [
+        (10_000, Some(8_000), exact(8_976), 1),
+        (10_000, Some(8_000), exact(8_977), 0),
+        (10_000, None, exact(8_976), 1),
+        (10_000, None, exact(8_977), 0),
+        (512, None, None, 0),
+        (512, Some(450), None, 0),
+        (512, None, upper_bound, 0),
+        (10_000, None, None, 1),
+        (10_000, None, upper_bound, 1),
+    ] {
+        let fixture = Fixture::new(Script::Answer);
+        *fixture.provider.measurement.lock().unwrap() = measurement;
         let limits = ContextLimits {
-            window: NonZeroU64::new(10_000),
+            window: NonZeroU64::new(window),
             auto_compact: threshold.and_then(NonZeroU64::new),
         };
         let store = fixture.store();

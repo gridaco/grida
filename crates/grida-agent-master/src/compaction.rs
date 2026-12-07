@@ -62,6 +62,35 @@ impl ContextLimits {
             auto_compact: Some(auto_compact),
         }
     }
+
+    fn fits_window(self, request: &InferenceRequest, input_tokens: u64) -> bool {
+        self.window.is_none_or(|window| {
+            input_tokens
+                .checked_add(request.max_output_tokens.unwrap_or(0))
+                .is_some_and(|total| total <= window.get())
+        })
+    }
+
+    fn admits_measurement(self, request: &InferenceRequest, pressure: InputMeasurement) -> bool {
+        // Only exact input proves overflow. The explicit output reservation
+        // still has to fit when the size of the input is uncertain.
+        let minimum_input = if pressure.kind == MeasurementKind::Exact {
+            pressure.tokens
+        } else {
+            0
+        };
+        self.fits_window(request, minimum_input)
+    }
+
+    /// A report from a compatible foreground request demonstrates headroom
+    /// only when its exact input and its reserved output fit the local window.
+    pub fn reported_recovery(self, request: &InferenceRequest, outcome: &InferenceOutcome) -> bool {
+        self.auto_compact
+            .zip(reported_input(outcome))
+            .is_some_and(|(threshold, tokens)| {
+                tokens < threshold.get() && self.fits_window(request, tokens)
+            })
+    }
 }
 
 /// Token estimate for content added since a provider measurement, or for an
@@ -506,6 +535,8 @@ pub fn reclaimable_history(messages: &[Message], window: &HistoryWindow, through
 mod tests {
     use super::*;
     use crate::configuration::UserDefaults;
+    use agent_kit_core::AttemptId;
+    use agent_kit_core::inference::{UsageObservation, usage::INPUT_TOKENS};
 
     #[test]
     fn selects_a_working_window_and_bounds_explicit_overrides() {
@@ -534,6 +565,49 @@ mod tests {
                     auto_compact: NonZeroU64::new(expected_threshold),
                 }
             );
+        }
+    }
+
+    #[test]
+    fn reported_recovery_requires_local_window_headroom_for_reserved_output() {
+        let limits = ContextLimits {
+            window: NonZeroU64::new(10_000),
+            auto_compact: NonZeroU64::new(9_000),
+        };
+        for (input, reserved_output, expected) in [
+            (8_500, 2_000, false),
+            (8_500, 1_000, true),
+            (7_900, 2_000, true),
+            (8_000, 2_000, true),
+            (9_000, 1_000, false),
+        ] {
+            let request = InferenceRequest {
+                model: ModelId::new("test/model").unwrap(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_output_tokens: Some(reserved_output),
+                extension: None,
+                reasoning: Default::default(),
+            };
+            let usage = |category: &str, quantity| UsageObservation {
+                attempt: AttemptId::new("reported-usage").unwrap(),
+                source: "fixture".into(),
+                category: category.into(),
+                unit: TOKENS.into(),
+                revision: 1,
+                quantity,
+                certainty: MeasurementKind::Exact,
+                final_value: true,
+            };
+            let outcome = InferenceOutcome {
+                status: InferenceStatus::Completed,
+                messages: Vec::new(),
+                usage: vec![usage(INPUT_TOKENS, input), usage(OUTPUT_TOKENS, 40)],
+                failure: None,
+                receipt: None,
+                terminal_receipt: None,
+            };
+            assert_eq!(limits.reported_recovery(&request, &outcome), expected);
         }
     }
 
@@ -1219,9 +1293,10 @@ impl Master {
                             })
                         })
             })
-            .and_then(|(_, outcome)| reported_input(outcome))
-            .zip(self.auto_compact_token_limit)
-            .is_some_and(|(tokens, threshold)| tokens < threshold.get());
+            .is_some_and(|(prior, outcome)| {
+                self.context_limits()
+                    .reported_recovery(prior.request(), outcome)
+            });
         let measured = self.provider.measure_input(request).ok();
         (
             foreground_pressure(
@@ -1233,18 +1308,11 @@ impl Master {
         )
     }
 
-    fn fits_context(&self, request: &PreparedRequest, pressure: InputMeasurement) -> bool {
-        // A high estimate or upper bound cannot prove that the payload
-        // exceeds the hard limit. It may get one ordinary foreground attempt.
-        pressure.kind != MeasurementKind::Exact || self.within_window(request, pressure.tokens)
-    }
-
-    fn within_window(&self, request: &PreparedRequest, tokens: u64) -> bool {
-        self.context_window.is_none_or(|window| {
-            tokens
-                .checked_add(request.request().max_output_tokens.unwrap_or(0))
-                .is_some_and(|total| total <= window.get())
-        })
+    fn context_limits(&self) -> ContextLimits {
+        ContextLimits {
+            window: self.context_window,
+            auto_compact: self.auto_compact_token_limit,
+        }
     }
 
     pub(super) async fn check_context(
@@ -1254,17 +1322,21 @@ impl Master {
         view: &TurnView,
         request: &PreparedRequest,
     ) -> Result<ContextDecision> {
-        if self.auto_compact_token_limit.is_none() && self.context_window.is_none() {
+        let limits = self.context_limits();
+        if limits.auto_compact.is_none() && limits.window.is_none() {
             return Ok(ContextDecision::Continue);
         }
+        if !limits.fits_window(request.request(), 0) {
+            return Ok(ContextDecision::Limit);
+        }
         let (pressure, recovered) = self.pressure(view, request, continuation.request_history);
-        let hard_fit = self.fits_context(request, pressure);
+        let hard_fit = limits.admits_measurement(request.request(), pressure);
         let unchanged = if hard_fit {
             ContextDecision::Continue
         } else {
             ContextDecision::Limit
         };
-        let Some(threshold) = self.auto_compact_token_limit else {
+        let Some(threshold) = limits.auto_compact else {
             return Ok(unchanged);
         };
         if pressure.tokens < threshold.get() && hard_fit {
@@ -1342,7 +1414,7 @@ impl Master {
             step,
             remaining: pressure.tokens,
             measurement: pressure.kind,
-            fits_window: self.within_window(request, pressure.tokens),
+            fits_window: limits.fits_window(request.request(), pressure.tokens),
             reclaimable: plan.reclaimable,
             control: view.state.controls().revision,
             settled_step: None,
@@ -1484,14 +1556,14 @@ impl Master {
                 let (after, _) = self.pressure(&current, &candidate, None);
                 if after.kind != before.kind
                     || after.tokens >= before.tokens
-                    || !self.fits_context(&candidate, after)
+                    || !limits.admits_measurement(candidate.request(), after)
                 {
                     break;
                 }
                 next.compaction_progress = Some(CompactionProgress {
                     remaining: after.tokens,
                     measurement: after.kind,
-                    fits_window: self.within_window(&candidate, after.tokens),
+                    fits_window: limits.fits_window(candidate.request(), after.tokens),
                     reclaimable: 0,
                     ..progress.clone()
                 });
@@ -1655,19 +1727,27 @@ impl CompactionAccount {
             .summary
             .as_ref()
             .ok_or_else(|| Error::new(ErrorKind::InvalidState, "compaction_summary_missing"))?;
-        let record = HistoryRecord::Message(Message {
-            id: MessageId::new("grida-context-summary")?,
-            role: Role::Assistant,
-            phase: None,
-            content: vec![Content::Text(format!("{SUMMARY_PREFIX}{summary}"))],
-            provenance: Provenance {
-                source: "context_summary".into(),
-                kind: ProvenanceKind::Transformed,
-                fingerprint: Some(source),
-            },
-        });
-        Ok((vec![record], encode(REPLACEMENT_SCHEMA, &self.coverage)?))
+        replacement_seed(&self.coverage, summary, source)
     }
+}
+
+fn replacement_seed(
+    coverage: &Coverage,
+    summary: &str,
+    source: Fingerprint,
+) -> Result<(Vec<HistoryRecord>, Envelope)> {
+    let record = HistoryRecord::Message(Message {
+        id: MessageId::new("grida-context-summary")?,
+        role: Role::Assistant,
+        phase: None,
+        content: vec![Content::Text(format!("{SUMMARY_PREFIX}{summary}"))],
+        provenance: Provenance {
+            source: "context_summary".into(),
+            kind: ProvenanceKind::Transformed,
+            fingerprint: Some(source),
+        },
+    });
+    Ok((vec![record], encode(REPLACEMENT_SCHEMA, coverage)?))
 }
 
 pub fn replacement_coverage(envelope: &Envelope) -> Result<Option<Coverage>> {
@@ -1681,6 +1761,19 @@ pub struct SummaryRequest {
     pub inference: InferenceRequest,
     pub coverage: Coverage,
     pub covered_through: Option<TurnId>,
+}
+
+impl SummaryRequest {
+    /// Upper bound on the stored replacement. Each NUL byte takes six JSON
+    /// bytes, the maximum escaping overhead for a byte of summary text.
+    pub fn replacement_bound(&self, source: Fingerprint) -> Result<(Vec<HistoryRecord>, Envelope)> {
+        let bytes = self
+            .coverage
+            .input_bytes
+            .saturating_sub(SUMMARY_PREFIX.len() + 1)
+            .min(MAX_SUMMARY_BYTES);
+        replacement_seed(&self.coverage, &"\0".repeat(bytes), source)
+    }
 }
 
 pub fn summary_request(

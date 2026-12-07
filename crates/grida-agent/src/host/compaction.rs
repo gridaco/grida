@@ -19,8 +19,7 @@ use agent_kit_store_sqlite::history::{HistoryBasis, HistorySeed, RetainedHistory
 use grida_agent_master::compaction::{
     CompactionAccount, CompactionActivityStatus, CompactionFailure, CompactionProgress, Coverage,
     HistoricalSuffix, HistoryWindow, SummaryFocus, SummaryRequest, compaction_progress,
-    foreground_pressure, reclaimable_history, reported_input, same_context_scope, select_history,
-    summary_request,
+    foreground_pressure, reclaimable_history, same_context_scope, select_history, summary_request,
 };
 use grida_agent_master::read_account;
 use grida_agent_master::usage::InferenceUsage;
@@ -448,14 +447,11 @@ impl Host {
         session: &SessionId,
         model: &ModelId,
     ) -> Result<ContextPrefix> {
-        let execution = self.execution()?;
-        let capabilities = execution.provider.capabilities(model)?;
-        let authority = execution.authority.inference.authority.clone();
-        let model = model.clone();
         self.store
-            .context_prefix_with(session.clone(), move |state| {
-                super::history::model_context_for_route(state, &model, &capabilities, &authority)
-            })
+            .context_prefix_with(
+                session.clone(),
+                compaction_projection(self.execution()?, model)?,
+            )
             .await
     }
 
@@ -600,16 +596,40 @@ impl Host {
         else {
             return Ok(None);
         };
-        if !has_unprojected_suffix
-            && !self
-                .compaction_pressure(
-                    &input,
-                    messages,
-                    &window,
-                    &summary,
-                    latest.as_ref().map(|turn| (&view.session, turn)),
+        if has_unprojected_suffix {
+            // This plan can admit input whose current context is unreadable.
+            // The proposed cut must also leave room for the installed summary.
+            let Some(boundary) = summary.covered_through.clone() else {
+                return Ok(None);
+            };
+            let (records, provenance) = summary.replacement_bound(source.fingerprint)?;
+            match self
+                .store
+                .verify_context_replacement_projection_with(
+                    view.session.clone(),
+                    source.clone(),
+                    boundary,
+                    HistorySeed {
+                        records,
+                        provenance,
+                    },
+                    compaction_projection(execution, &input.config.model)?,
                 )
-                .await?
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.code == "history_projection_limit" => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        } else if !self
+            .compaction_pressure(
+                &input,
+                messages,
+                &window,
+                &summary,
+                latest.as_ref().map(|turn| (&view.session, turn)),
+            )
+            .await?
         {
             return Ok(None);
         }
@@ -638,7 +658,8 @@ impl Host {
         summary: &SummaryRequest,
         latest: Option<(&SessionId, &TurnId)>,
     ) -> Result<bool> {
-        let Some(limit) = input.context_limits.auto_compact else {
+        let limits = input.context_limits;
+        let Some(limit) = limits.auto_compact else {
             return Ok(summary.coverage.input_bytes >= AUTOMATIC_SOURCE_BYTES);
         };
         let reclaimable = summary
@@ -704,9 +725,9 @@ impl Host {
                         request,
                         limit,
                         pressure,
-                        comparable
-                            .and_then(|(_, outcome)| reported_input(outcome))
-                            .is_some_and(|tokens| tokens < limit.get()),
+                        comparable.is_some_and(|(prior, outcome)| {
+                            limits.reported_recovery(prior.request(), outcome)
+                        }),
                         covered_through.as_ref(),
                         reclaimable,
                     ));
@@ -1161,6 +1182,18 @@ impl Host {
             inference_usage: Some(account.inference_usage),
         })
     }
+}
+
+fn compaction_projection(
+    execution: &Execution,
+    model: &ModelId,
+) -> Result<impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + use<>> {
+    let capabilities = execution.provider.capabilities(model)?;
+    let authority = execution.authority.inference.authority.clone();
+    let model = model.clone();
+    Ok(move |state: &TurnState| {
+        super::history::model_context_for_route(state, &model, &capabilities, &authority)
+    })
 }
 
 fn read_compaction_plan(state: &TurnState) -> Result<Option<CompactionPlan>> {

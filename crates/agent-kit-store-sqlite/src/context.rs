@@ -2,8 +2,9 @@
 
 use super::history::{
     HistoryBasis, HistorySeed, HistorySelection, RetainedHistory, View, latest_history_turn_in,
-    read_view, read_view_annotations, read_view_projection, read_view_through, require_basis,
-    seed_bytes, select_view, stored_identity,
+    ordinal as turn_ordinal, read_view, read_view_annotations, read_view_projection,
+    read_view_through, require_basis, seed_bytes, select_view, stored_identity,
+    verify_replacement_projection,
 };
 use super::{
     Acquired, ClaimRecord, MAX_HISTORY_BYTES, PreparedClaim, SqliteStore, bump_revision, commit,
@@ -111,7 +112,7 @@ impl SqliteStore {
         .await
     }
 
-    /// Project records through an already observed turn, keeping the full context basis.
+    /// Project records through a retained turn or annotation anchor, keeping the full context basis.
     pub async fn context_history_through_with(
         &self,
         session: SessionId,
@@ -122,9 +123,38 @@ impl SqliteStore {
         execute(Arc::clone(&self.inner), move |_, connection| {
             let revision = load_session(connection, &session)?.revision;
             let (view, before) = context_view(connection, &session, before_turn)?;
+            let through = context_boundary(connection, &session, &view, before, &through)?
+                .ok_or_else(context_boundary_changed)?;
             read_view_through(
-                connection, &session, revision, view, before, &through, &project,
+                connection, &session, revision, view, before, through, &project,
             )
+        })
+        .await
+    }
+
+    /// Check a prospective partial replacement against ordinary projection limits.
+    /// The caller supplies an upper bound for the replacement seed. Leave room
+    /// for a standalone maintenance turn without relying on its provider outcome size.
+    pub async fn verify_context_replacement_projection_with(
+        &self,
+        session: SessionId,
+        expected: HistoryBasis,
+        covered_through: TurnId,
+        replacement_bound: HistorySeed,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+    ) -> Result<()> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            let revision = load_session(connection, &session)?.revision;
+            let (view, before) = context_view(connection, &session, None)?;
+            let basis = read_view_annotations(connection, &session, revision, view, before)?.basis;
+            require_basis(&basis, &expected)?;
+            let (mut view, before) = context_view(connection, &session, None)?;
+            let through = context_boundary(connection, &session, &view, before, &covered_through)?
+                .ok_or_else(context_boundary_changed)?;
+            trim_replaced_prefix(&mut view, through, through);
+            seed_bytes(&replacement_bound)?;
+            view.seed = Some(replacement_bound);
+            verify_replacement_projection(connection, &session, revision, view, &project)
         })
         .await
     }
@@ -330,27 +360,14 @@ impl SqliteStore {
             };
             let (context, before) = context_view(&transaction, id, Some(request.turn))?;
             let through = match &request.covered_through {
-                Some(turn) => transaction.query_row(
-                    "SELECT ordinal FROM turns WHERE session=?1 AND id=?2",
-                    params![id.as_str(), turn.as_str()],
-                    |row| row.get(0),
-                ).optional().map_err(database_error)?
-                    .map(|ordinal| (ordinal, context_contains_turn(&context, before, ordinal))),
-                None => Some((ordinal, true)),
+                Some(turn) => context_boundary(&transaction, id, &context, before, turn)?,
+                None => Some(ordinal),
             };
             let history = read_view_annotations(&transaction, id, session.revision, context, before)?;
             require_basis(&history.basis, &request.expected_context)?;
-            let through = through
-                .filter(|(_, retained)| {
-                    // A prior replacement can trim a turn but keep an idle annotation after it.
-                    *retained || history.records.iter().any(|record| {
-                        Some(&record.turn) == request.covered_through.as_ref()
-                    })
-                })
-                .map(|(ordinal, _)| ordinal);
             let seed = seed_bytes(&request.replacement)?;
             let through = through.filter(|through| !settled_turn || *through < ordinal)
-                .ok_or_else(|| error(ErrorKind::Conflict, "context_coverage_boundary_changed"))?;
+                .ok_or_else(context_boundary_changed)?;
             transaction.execute(
                 "INSERT INTO context_replacements(session,view,turn_ordinal,through_ordinal,seed,identity)
                  VALUES(?1,?2,?3,?4,?5,?6)",
@@ -427,25 +444,61 @@ fn context_view(
                 "stored_context_replacement_invalid",
             ));
         }
-        // A span ending exactly here still owns annotations following the
-        // producing turn when the replacement covered its entire prefix.
-        view.spans
-            .retain(|span| span.end.is_none_or(|end| end >= through));
-        for span in &mut view.spans {
-            span.after = span.after.max(through);
-        }
         // A full replacement covers the history before the maintenance turn.
         // Contributions anchored after the maintenance turn are still newer.
-        view.annotation_after = Some(if through == ordinal {
+        let annotation_after = if through == ordinal {
             through - 1
         } else {
             through
-        });
+        };
+        trim_replaced_prefix(&mut view, through, annotation_after);
         view.seed = Some(decode(&seed)?);
         view.seed_identity = Some(stored_identity(identity)?);
         break;
     }
     Ok((view, before))
+}
+
+fn trim_replaced_prefix(view: &mut View, through: i64, annotation_after: i64) {
+    // A span ending exactly here can still own annotations at the boundary.
+    view.spans
+        .retain(|span| span.end.is_none_or(|end| end >= through));
+    for span in &mut view.spans {
+        span.after = span.after.max(through);
+    }
+    view.annotation_after = Some(annotation_after);
+}
+
+fn context_boundary(
+    connection: &Connection,
+    session: &SessionId,
+    view: &View,
+    before: Option<i64>,
+    turn: &TurnId,
+) -> Result<Option<i64>> {
+    let Some(ordinal) = turn_ordinal(connection, session, turn)? else {
+        return Ok(None);
+    };
+    if context_contains_turn(view, before, ordinal) {
+        return Ok(Some(ordinal));
+    }
+    if let Some(after) = view.annotation_after
+        && super::annotation::has_idle_record_at(
+            connection,
+            session,
+            &view.spans,
+            after,
+            before,
+            ordinal,
+        )?
+    {
+        return Ok(Some(ordinal));
+    }
+    Ok(None)
+}
+
+fn context_boundary_changed() -> agent_kit_core::Error {
+    error(ErrorKind::Conflict, "context_coverage_boundary_changed")
 }
 
 fn context_contains_turn(view: &View, before: Option<i64>, ordinal: i64) -> bool {

@@ -969,7 +969,24 @@ async fn seed_oversized_context(
     state: &Path,
     session: &str,
     middle_count: usize,
-    mut older_extra: Vec<HistoryRecord>,
+    older_extra: Vec<HistoryRecord>,
+) -> Vec<String> {
+    seed_compaction_history(
+        state,
+        session,
+        [
+            ("older", 2_000, 0, older_extra),
+            ("middle", middle_count, 96, Vec::new()),
+            ("recent", 98, 0, Vec::new()),
+        ],
+    )
+    .await
+}
+
+async fn seed_compaction_history(
+    state: &Path,
+    session: &str,
+    turns: impl IntoIterator<Item = (&'static str, usize, usize, Vec<HistoryRecord>)>,
 ) -> Vec<String> {
     use agent_kit_core::messages::{
         Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role,
@@ -984,11 +1001,7 @@ async fn seed_oversized_context(
         grida_agent::host::open_store(&state.join(grida_agent::host::DATABASE_FILE)).unwrap();
     let session_id = SessionId::new(session).unwrap();
     let mut original = Vec::new();
-    for (turn, count, padding) in [
-        ("older", 2_000, 0),
-        ("middle", middle_count, 96),
-        ("recent", 98, 0),
-    ] {
+    for (turn, count, padding, extras) in turns {
         let mut records = Vec::with_capacity(count);
         for index in 0..count {
             let id = format!("{turn}-{index}");
@@ -1010,9 +1023,7 @@ async fn seed_oversized_context(
                 },
             }));
         }
-        if turn == "older" {
-            records.append(&mut older_extra);
-        }
+        records.extend(extras);
         let context = store
             .context_history_with(session_id.clone(), None, |_| Vec::new())
             .await
@@ -1146,6 +1157,112 @@ async fn manual_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limi
 #[tokio::test]
 async fn automatic_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limit() {
     recover_a_revised_chat_beyond_the_snapshot_scan_limit(true).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_declines_when_a_safe_cut_leaves_too_many_snapshot_bytes() {
+    use agent_kit_core::messages::{
+        Content, MediaRef, Message, Provenance, ProvenanceKind, Retention, Role,
+    };
+    use agent_kit_core::{ArtifactId, BindingId, MessageId};
+
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let mut endpoint = Endpoint::start(vec![Reply::Finished("Older decisions recap.")]).await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    let session = create(&mut socket, workspace.path()).await;
+    drop(socket);
+    terminate_shared_server(host).await;
+
+    let protected = HistoryRecord::Message(Message {
+        id: MessageId::new("protected-image").unwrap(),
+        role: Role::User,
+        phase: None,
+        content: vec![Content::Media(MediaRef {
+            id: ArtifactId::new("protected-image").unwrap(),
+            media_type: "image/png".into(),
+            locator: "external-image:protected".into(),
+            access_scope: BindingId::new("fixture").unwrap(),
+            retention: Retention::Retained,
+        })],
+        provenance: Provenance {
+            source: "fixture".into(),
+            kind: ProvenanceKind::Supplied,
+            fingerprint: None,
+        },
+    });
+    let original = seed_compaction_history(
+        &state,
+        &session,
+        [
+            ("older", 20, 16, Vec::new()),
+            ("protected", 2, 0, vec![protected]),
+            ("next", 2, 0, Vec::new()),
+            ("recent", 2, 0, Vec::new()),
+        ],
+    )
+    .await;
+    // The oldest turn fits in a summary, but removing it still leaves a
+    // 132 MiB scan. The protected turn and all later snapshots must survive.
+    let database = state.join(grida_agent::host::DATABASE_FILE);
+    let db = rusqlite::Connection::open(database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET stored_bytes=CASE WHEN id='older' THEN 4 ELSE 44 END * 1024 * 1024
+         WHERE session=?1",
+            [&session],
+        )
+        .unwrap(),
+        4
+    );
+    drop(db);
+
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        original
+    );
+    let request = prompt_request(&session, "insufficient-repair", "Continue after the image.");
+    for id in [3, 4] {
+        let rejected = ws_rpc(&mut socket, id, "_co.grida/session/submit", request.clone()).await;
+        assert_eq!(
+            rejected["error"]["data"], "history_projection_limit",
+            "{rejected}"
+        );
+    }
+    let snapshot = session_snapshot(&mut socket, &session).await;
+    assert_eq!(snapshot["queuedInputs"], 0);
+    assert_eq!(snapshot["latest"]["turnId"], "recent");
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let partial = ws_rpc(
+        &mut socket,
+        5,
+        "_co.grida/session/compact",
+        compact(&session, "partial"),
+    )
+    .await;
+    assert_eq!(partial["result"]["status"], "installed", "{partial}");
+    assert_eq!(partial["result"]["coveredRecords"], 20);
+    let helper = endpoint.request().await["messages"].to_string();
+    assert!(helper.contains("Original older-0."));
+    assert!(!helper.contains("Original protected-0."));
+    assert!(!helper.contains("external-image:protected"));
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        original
+    );
+    let still_overflowed = prompt(&mut socket, 6, &session, "After the partial summary.").await;
+    assert_eq!(
+        still_overflowed["error"]["data"], "history_projection_limit",
+        "{still_overflowed}"
+    );
+    drop(socket);
+    terminate_shared_server(host).await;
+    endpoint.done().await;
 }
 
 async fn recover_a_revised_chat_beyond_the_snapshot_scan_limit(automatic: bool) {

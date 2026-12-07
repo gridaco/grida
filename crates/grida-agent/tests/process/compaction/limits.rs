@@ -1576,7 +1576,8 @@ async fn switching_models_estimates_the_new_context_instead_of_reusing_its_prede
     }
     larger.close().await;
 
-    limits(&fixture_config_home(&state), 2_000, 1_000);
+    // The CLI reserves 4,096 output tokens, leaving 1,904 tokens for input.
+    limits(&fixture_config_home(&state), 6_000, 1_000);
     let mut smaller = crate::model_change::start(&state, &endpoint.url, "small-model").await;
     let inspect = smaller.request("_co.grida/config/inspect", json!({})).await;
     let reload = smaller
@@ -1600,8 +1601,8 @@ async fn switching_models_estimates_the_new_context_instead_of_reusing_its_prede
         )
         .await;
     assert!(next.get("result").is_some(), "{next}");
-    // Under the previous measurement this is 106 tokens. The new model has
-    // never measured this chat. The original content alone exceeds 2,000.
+    // The previous provider reported only 100 input tokens. The new model has
+    // never measured this chat, and the original notes exceed its input allowance.
     let summary = endpoint.request().await;
     assert_eq!(summary["model"], "small-model", "{summary}");
     assert!(summary["messages"].to_string().contains(&original));

@@ -212,3 +212,39 @@ pub(super) fn idle_records(
     }
     Ok(records)
 }
+
+pub(super) fn has_idle_record_at(
+    db: &Connection,
+    session: &SessionId,
+    spans: &[HistorySpan],
+    after: i64,
+    before: Option<i64>,
+    anchor: i64,
+) -> Result<bool> {
+    if anchor <= after || before.is_some_and(|before| anchor >= before) {
+        return Ok(false);
+    }
+    let mut query = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM context_annotations
+             WHERE session=?1 AND view=?2 AND after_turn=?3)",
+        )
+        .map_err(database_error)?;
+    // Only an annotation at the start of a trimmed span can represent a turn
+    // outside the selected snapshots.
+    for span in spans
+        .iter()
+        .filter(|span| span.after == anchor && span.end.is_none_or(|end| anchor <= end))
+    {
+        if query
+            .query_row(
+                params![session.as_str(), sql_number(span.id.0)?, anchor],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

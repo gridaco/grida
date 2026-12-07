@@ -392,6 +392,15 @@ async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
     let installed = compacted_turn(&store, "compaction", first_summary.clone(), None).await;
     let boundary = installed.turn.clone();
     store.install_context(installed).await.unwrap();
+    for covered in [first.clone(), boundary.clone()] {
+        assert_error(
+            store
+                .context_history_through_with(session(), None, covered, project)
+                .await,
+            ErrorKind::Conflict,
+            "context_coverage_boundary_changed",
+        );
+    }
 
     let annotation = history_message("annotation", "added immediately after compaction");
     let added = annotation.clone();
@@ -410,6 +419,15 @@ async fn ordinary_turn_can_cover_an_annotation_after_a_full_replacement() {
     assert_eq!(prior.records[0].turn, boundary);
     assert_eq!(prior.records[0].record, annotation);
     let expected_context = prior.basis.clone();
+    let through = store
+        .context_history_through_with(session(), None, boundary.clone(), project)
+        .await
+        .unwrap();
+    assert_eq!(through.basis, expected_context);
+    assert_eq!(
+        through.into_records(),
+        [first_summary.clone(), annotation.clone()]
+    );
     assert_eq!(
         prior.into_records(),
         [first_summary, annotation, suffix.clone()]

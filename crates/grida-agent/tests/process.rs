@@ -1816,9 +1816,11 @@ async fn authenticated_websocket_detach_retry_snapshot_and_stop_are_independent(
     assert_eq!(running["result"]["queuedInputs"], 0);
     let home = fixture_config_home(&state);
     std::fs::create_dir(&home).unwrap();
+    // Match the known output reservation exactly. Input is only estimated,
+    // so the next prompt can still get one provider attempt.
     std::fs::write(
         home.join("config.toml"),
-        "schema_version = 1\nmodel_context_window = 1024\n",
+        "schema_version = 1\nmodel_context_window = 4096\n",
     )
     .unwrap();
     let inspected = ws_rpc(&mut second, 32, "_co.grida/config/inspect", json!({})).await;
@@ -1831,7 +1833,7 @@ async fn authenticated_websocket_detach_retry_snapshot_and_stop_are_independent(
     .await;
     assert_eq!(
         configured["result"]["defaults"]["model_context_window"],
-        1024
+        4096
     );
     let retry = ws_rpc(&mut second, 6, "_co.grida/session/submit", submit.clone()).await;
     assert_eq!(retry["result"], accepted["result"]);
@@ -1895,6 +1897,7 @@ async fn authenticated_websocket_detach_retry_snapshot_and_stop_are_independent(
     .await;
     assert_eq!(next["result"]["stopReason"], "end_turn", "{next}");
     let generation = endpoint.request().await;
+    assert_eq!(generation["max_completion_tokens"], 4096);
     assert!(
         generation["messages"]
             .as_array()

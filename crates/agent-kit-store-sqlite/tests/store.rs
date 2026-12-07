@@ -1604,6 +1604,50 @@ async fn bounded_context_prefix_keeps_whole_turns_and_checks_the_full_source() {
             .unwrap()
             .basis
     );
+    let summary = history_message("summary", "compact prefix");
+    let replacement = HistorySeed {
+        records: vec![summary.clone()],
+        provenance: payload("covered prefix"),
+    };
+    assert_error(
+        store
+            .verify_context_replacement_projection_with(
+                session(),
+                captured.history.basis.clone(),
+                boundary.clone(),
+                replacement.clone(),
+                project,
+            )
+            .await,
+        ErrorKind::Conflict,
+        "history_basis_changed",
+    );
+    assert_error(
+        store
+            .verify_context_replacement_projection_with(
+                session(),
+                current.history.basis.clone(),
+                boundary.clone(),
+                HistorySeed {
+                    records: prefix.clone(),
+                    ..replacement.clone()
+                },
+                project,
+            )
+            .await,
+        ErrorKind::LimitExceeded,
+        "history_projection_limit",
+    );
+    store
+        .verify_context_replacement_projection_with(
+            session(),
+            current.history.basis.clone(),
+            boundary,
+            replacement.clone(),
+            project,
+        )
+        .await
+        .unwrap();
     let request = UnpromptedClaim {
         session: session(),
         turn: TurnId::new("replacement-turn").unwrap(),
@@ -1633,17 +1677,13 @@ async fn bounded_context_prefix_keeps_whole_turns_and_checks_the_full_source() {
     };
     commit(&claim, "done", vec![JournalAction::Settle(outcome.clone())]).await;
     drop(claim);
-    let summary = history_message("summary", "compact prefix");
     store
         .install_context(ContextInstall {
             session: session(),
             turn: request.turn,
             expected_context: request.expected_context,
             expected_outcome: Fingerprint::of(&outcome).unwrap(),
-            replacement: HistorySeed {
-                records: vec![summary.clone()],
-                provenance: payload("covered prefix"),
-            },
+            replacement,
             covered_through: current.unprojected_suffix_after,
         })
         .await
