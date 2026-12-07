@@ -294,8 +294,14 @@ struct CheckoutPrompt {
 pub struct Turn {
     pub turn_id: String,
     pub disposition: String,
+    #[serde(default)]
+    pub journal_position: u64,
     pub control_revision: u64,
     pub input_needed: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Deserialize)]

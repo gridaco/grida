@@ -1,6 +1,8 @@
 use super::*;
 use crate::screen::render;
-use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, SessionUpdate};
+use agent_client_protocol::v1::schema::{
+    ContentBlock, ContentChunk, SessionUpdate, ToolCall, ToolCallStatus,
+};
 use ratatui::style::Modifier;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Map, json};
@@ -81,6 +83,160 @@ fn a_weak_or_duplicate_stream_chunk_cannot_overwrite_committed_replay() {
         "requestId":"read","turns":[{"turnId":"active","status":"succeeded"}],
     })));
     assert_eq!(history.lines(), ["Agent: Final recorded answer"]);
+}
+
+#[test]
+fn reviewing_keeps_tool_rows_and_clears_identical_reviews_independently() {
+    let mut app = App::default();
+    let command = |id, order, status| {
+        notification(
+            SessionUpdate::ToolCall(
+                ToolCall::new(id, "exec_command")
+                    .status(status)
+                    .raw_input(json!({"cmd":"git status --short"})),
+            ),
+            protocol::LIVE,
+            json!({"turnId":"active","activityOrder":order}),
+        )
+    };
+    let observe = |app: &mut App, position| {
+        let mut observed = seen(7, json!([]), Value::Null, Value::Null);
+        observed.snapshot.current.as_mut().unwrap().journal_position = position;
+        app.completed(Completed::Observe {
+            after_compaction: false,
+            result: Ok(observed),
+        });
+    };
+    let first = json!({"toolCallId":"first","decision":"reviewing","action":"git status --short"});
+    let second =
+        json!({"toolCallId":"second","decision":"reviewing","action":"git status --short"});
+    let review_window = |app: &mut App, reviews| {
+        app.transcript.begin("review".into());
+        app.replay = false;
+        app.completed(Completed::Replay(Ok(json!({
+            "requestId":"review",
+            "turns":[{"turnId":"active","status":null,"approvalReviews":reviews}],
+        }))));
+    };
+
+    observe(&mut app, 1);
+    app.note(command("first", 1, ToolCallStatus::InProgress));
+    app.note(command("second", 2, ToolCallStatus::InProgress));
+    review_window(&mut app, json!([first, second]));
+    assert_eq!(app.transcript.lines(), ["Command: git status --short"; 2]);
+    let rows = terminal_rows(&app);
+    let command_row = matching_row(&rows, "Command: git status --short");
+    let review_row = matching_row(&rows, "Reviewing 2 approval requests");
+    let input_row = matching_row(&rows, "Message");
+    assert!(command_row < review_row && review_row < input_row);
+    assert!(!rows.join("\n").contains("Working"));
+    assert_eq!(rows[review_row + 1].trim(), "git status --short");
+    assert_eq!(rows[review_row + 2].trim(), "git status --short");
+
+    observe(&mut app, 1);
+    assert!(!app.replay);
+    observe(&mut app, 2);
+    assert!(app.replay);
+    app.note(command("second", 2, ToolCallStatus::Failed));
+    let declined =
+        json!({"toolCallId":"second","decision":"declined","action":"git status --short"});
+    review_window(&mut app, json!([first, declined]));
+    assert_eq!(
+        app.transcript.lines(),
+        [
+            "Command: git status --short",
+            "Command: git status --short · Failed",
+            "Approval denied: git status --short",
+        ],
+    );
+    let rows = terminal_rows(&app);
+    let review_row = matching_row(&rows, "Reviewing approval request");
+    assert_eq!(rows[review_row + 1].trim(), "git status --short");
+    assert_eq!(matching_row(&rows, "Message"), review_row + 2);
+
+    observe(&mut app, 3);
+    assert!(app.replay);
+    app.note(command("first", 1, ToolCallStatus::Completed));
+    review_window(
+        &mut app,
+        json!([
+            {"toolCallId":"first","decision":"approved","action":"git status --short"},
+            declined,
+        ]),
+    );
+    let rows = terminal_rows(&app);
+    assert!(!rows.join("\n").contains("Reviewing"));
+    assert_eq!(
+        matching_row(&rows, "Message"),
+        matching_row(&rows, "Working") + 1
+    );
+    assert_eq!(app.transcript.lines()[0], "Command: git status --short");
+
+    app.state
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .current
+        .as_mut()
+        .unwrap()
+        .paused = true;
+    assert!(!terminal_rows(&app).join("\n").contains("Working"));
+}
+
+#[test]
+fn live_and_settled_command_updates_share_one_row() {
+    let mut history = Transcript::default();
+    let call = |status| {
+        SessionUpdate::ToolCall(
+            ToolCall::new("call", "exec_command")
+                .status(status)
+                .raw_input(json!({"cmd":"git status\t--short\n\u{202e}\u{1b}"})),
+        )
+    };
+    history.begin("read".into());
+    history.note(&notification(
+        call(ToolCallStatus::Failed),
+        protocol::WINDOW,
+        json!({"requestId":"read","turnId":"active","activityOrder":1}),
+    ));
+    history.note(&notification(
+        call(ToolCallStatus::InProgress),
+        protocol::LIVE,
+        json!({"turnId":"active","activityOrder":1}),
+    ));
+    history.finish(&json!({
+        "requestId":"read","turns":[{"turnId":"active","status":"failed","approvalReviews":[
+            {"decision":"reviewing","action":"stale review"},
+        ]}],
+    }));
+    history.note(&notification(
+        call(ToolCallStatus::InProgress),
+        protocol::LIVE,
+        json!({"turnId":"active","activityOrder":1}),
+    ));
+    assert_eq!(
+        history.lines(),
+        ["Command: git status\\t--short\\n\\u{202e} · Failed"]
+    );
+    assert_eq!(history.reviewing(Some("active")).count(), 0);
+}
+
+fn terminal_rows(app: &App) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    terminal
+        .draw(|frame| render(frame, "example", app))
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(90)
+        .map(|cells| cells.iter().map(|cell| cell.symbol()).collect())
+        .collect()
+}
+
+fn matching_row(rows: &[String], text: &str) -> usize {
+    rows.iter().position(|row| row.contains(text)).unwrap()
 }
 
 fn seen(revision: u64, queue: Value, checkout: Value, questions: Value) -> Observed {
@@ -272,7 +428,7 @@ fn completion_leaves_enter_available_when_the_picker_cannot_be_drawn() {
     app.file_picker
         .set_paths(picker_entries(&["docs/Guide.md"]));
     let short = Rect::new(0, 0, 80, 9);
-    assert_eq!(screen::picker_height(short, &app.file_picker), 0);
+    assert_eq!(screen::picker_height(short, &app), 0);
     assert!(!app.complete_path(short, KeyEvent::from(KeyCode::Enter)));
     assert_eq!(app.state.completion_draft(), Some("Inspect @Guide"));
     assert!(app.complete_path(PICKER_AREA, KeyEvent::from(KeyCode::Enter)));

@@ -4249,6 +4249,7 @@ function approvalReviewFacts(
       riskLevel,
       rationale,
       reviewId,
+      toolCallId,
       reconsidered,
       userAuthorization,
     } = object(item);
@@ -4267,6 +4268,7 @@ function approvalReviewFacts(
     return {
       decision,
       action,
+      ...(toolCallId !== undefined && { toolCallId: identity(toolCallId) }),
       ...(acceptsReconsideration &&
         reviewId !== undefined &&
         decision === "declined" && { reviewId: identity(reviewId) }),

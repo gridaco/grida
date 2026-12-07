@@ -427,7 +427,7 @@ impl App {
     }
 
     fn complete_path(&mut self, area: Rect, key: KeyEvent) -> bool {
-        if screen::picker_height(area, &self.file_picker) == 0 {
+        if screen::picker_height(area, self) == 0 {
             return false;
         }
         let state = &mut self.state;

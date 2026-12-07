@@ -69,6 +69,22 @@ export function NativeTurnActivity({
   );
   const pending =
     visibleReviews?.filter((review) => review.decision === "reviewing") ?? [];
+  const displayedCalls = new Set(
+    pending.length
+      ? timeline.work.flatMap((item) =>
+          item.kind === "activity" ? item.calls.map((call) => call.callId) : []
+        )
+      : []
+  );
+  const reviewCounts = new Map<string, number>();
+  for (const { toolCallId } of pending) {
+    if (toolCallId) {
+      reviewCounts.set(toolCallId, (reviewCounts.get(toolCallId) ?? 0) + 1);
+    }
+  }
+  const unplacedReviews = pending.filter(
+    ({ toolCallId }) => !toolCallId || !displayedCalls.has(toolCallId)
+  );
   const decisions = visibleReviews?.filter(
     (review) => review.decision !== "reviewing"
   );
@@ -115,27 +131,6 @@ export function NativeTurnActivity({
             <p className="text-muted-foreground text-xs">
               {turn_activity.header(block.outcome, block.durationMs)}
             </p>
-          )}
-        </div>
-      )}
-      {open && pending.length > 0 && (
-        <div
-          className="text-xs text-muted-foreground break-words"
-          role="status"
-        >
-          {pending.length === 1 ? (
-            <>
-              Reviewing access for <bdi>{reviewText(pending[0].action)}</bdi>
-            </>
-          ) : (
-            <>
-              Reviewing {pending.length} approval requests
-              {pending.slice(0, 3).map((review, index) => (
-                <bdi key={index} className="block truncate">
-                  {reviewText(review.action)}
-                </bdi>
-              ))}
-            </>
           )}
         </div>
       )}
@@ -202,6 +197,7 @@ export function NativeTurnActivity({
               key={item.key}
               entries={item.calls.map(native_tool_parts.entry)}
               loadToolImage={loadToolImage}
+              reviewCounts={reviewCounts}
             />
           )
         )}
@@ -221,6 +217,25 @@ export function NativeTurnActivity({
             />
           ))}
         </section>
+      )}
+      {open && unplacedReviews.length > 0 && (
+        <div className="text-xs text-muted-foreground" role="status">
+          {unplacedReviews.length === 1 ? (
+            <p className="truncate">
+              Reviewing access ·{" "}
+              <bdi>{reviewText(unplacedReviews[0].action)}</bdi>
+            </p>
+          ) : (
+            <>
+              Reviewing {unplacedReviews.length} approval requests
+              {unplacedReviews.slice(0, 3).map((review, index) => (
+                <bdi key={index} className="block truncate">
+                  {reviewText(review.action)}
+                </bdi>
+              ))}
+            </>
+          )}
+        </div>
       )}
       {block.answers.map((message, index) =>
         renderMessage(

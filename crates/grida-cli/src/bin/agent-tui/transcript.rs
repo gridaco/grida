@@ -1,7 +1,9 @@
-//! Render live and replayed messages in the same transcript by protocol identity.
+//! Render live and replayed activity in the same transcript by protocol identity.
 
 use crate::protocol::{COMPACTION, LIVE, WINDOW};
-use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{
+    ContentBlock, SessionNotification, SessionUpdate, ToolCallStatus,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -17,19 +19,58 @@ pub struct Transcript {
 struct Turn {
     id: Option<String>,
     items: Vec<Item>,
+    reviews: Vec<Review>,
 }
 
 #[derive(Clone)]
 struct Item {
-    id: String,
+    id: ItemId,
     order: Option<u64>,
     body: Body,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ItemId {
+    Message(String),
+    Compaction(String),
+    Command(String),
+}
+
 #[derive(Clone)]
 enum Body {
-    Message { by_user: bool, text: String },
+    Message {
+        by_user: bool,
+        text: String,
+    },
     Compaction(String),
+    Command {
+        text: String,
+        outcome: CommandOutcome,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandOutcome {
+    Pending,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Uncertain,
+}
+
+#[derive(Clone)]
+struct Review {
+    call: Option<String>,
+    action: String,
+    status: ReviewStatus,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewStatus {
+    Reviewing,
+    Declined,
+    TimedOut,
+    Failed,
 }
 
 struct Replay {
@@ -56,6 +97,13 @@ enum Observation {
         order: Option<u64>,
         status: String,
     },
+    Command {
+        turn: String,
+        id: String,
+        order: Option<u64>,
+        text: String,
+        outcome: CommandOutcome,
+    },
 }
 
 impl Transcript {
@@ -76,7 +124,7 @@ impl Transcript {
         if let Some(window) = meta.get(WINDOW) {
             if let Some(replay) = self.replay.as_mut()
                 && window["requestId"] == replay.id
-                && let Some(event) = text(notification, window, false)
+                && let Some(event) = activity(notification, window, false)
             {
                 replay.observations.push(event);
             }
@@ -90,7 +138,7 @@ impl Transcript {
                 }
                 return true;
             }
-            text(notification, live, true)
+            activity(notification, live, true)
         } else {
             meta.get(COMPACTION)
                 .and_then(|entry| compaction(&entry["turnId"], &entry["item"]))
@@ -134,11 +182,19 @@ impl Transcript {
                 let Some(id) = turn["turnId"].as_str() else {
                     continue;
                 };
-                result.turn(Some(id.to_owned()));
-                if turn["status"].is_null() {
+                let recorded = result.turn(Some(id.to_owned()));
+                let is_active = turn["status"].is_null();
+                if is_active {
                     active.insert(id);
                 } else {
                     settled.insert(id);
+                }
+                if let Some(reviews) = turn["approvalReviews"].as_array() {
+                    recorded.reviews = reviews
+                        .iter()
+                        .filter_map(Review::read)
+                        .filter(|review| is_active || review.status != ReviewStatus::Reviewing)
+                        .collect();
                 }
                 if let Some(items) = turn["compactions"].as_array() {
                     for item in items {
@@ -172,38 +228,76 @@ impl Transcript {
         self.replay = None;
     }
 
+    pub fn reviewing(&self, turn: Option<&str>) -> impl Iterator<Item = &str> + Clone {
+        turn.and_then(|id| {
+            self.turns
+                .iter()
+                .find(|turn| turn.id.as_deref() == Some(id))
+        })
+        .into_iter()
+        .flat_map(|turn| turn.reviews.iter())
+        .filter(|review| review.status == ReviewStatus::Reviewing)
+        .map(|review| review.action.as_str())
+    }
+
     pub fn lines(&self) -> Vec<String> {
-        self.turns
-            .iter()
-            .flat_map(|turn| {
-                let mut items: Vec<_> = turn.items.iter().collect();
-                items.sort_by_key(|item| item.order.unwrap_or(u64::MAX));
-                items.into_iter().flat_map(|item| match &item.body {
+        let mut lines = Vec::new();
+        for turn in &self.turns {
+            let mut items: Vec<_> = turn.items.iter().collect();
+            items.sort_by_key(|item| item.order.unwrap_or(u64::MAX));
+            let mut placed = BTreeSet::new();
+            for item in items {
+                match &item.body {
                     Body::Message { by_user, text } => {
                         let (prefix, text) = if *by_user {
                             ("You:", crate::file_picker::project_paths(text))
                         } else {
                             ("Agent:", std::borrow::Cow::Borrowed(text.as_str()))
                         };
-                        format!("{prefix} {text}")
-                            .lines()
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
+                        lines.extend(format!("{prefix} {text}").lines().map(str::to_owned));
                     }
-                    Body::Compaction(status) => {
-                        vec![
-                            match status.as_str() {
-                                "running" => "Context compacting…",
-                                "succeeded" => "Context compacted",
-                                "failed" => "Context compaction failed",
-                                _ => "Context compaction",
-                            }
-                            .into(),
-                        ]
+                    Body::Compaction(status) => lines.push(
+                        match status.as_str() {
+                            "running" => "Context compacting…",
+                            "succeeded" => "Context compacted",
+                            "failed" => "Context compaction failed",
+                            _ => "Context compaction",
+                        }
+                        .into(),
+                    ),
+                    Body::Command { text, outcome } => {
+                        let suffix = match outcome {
+                            CommandOutcome::Pending | CommandOutcome::Succeeded => "",
+                            CommandOutcome::Failed => " · Failed",
+                            CommandOutcome::Cancelled => " · Stopped",
+                            CommandOutcome::Uncertain => " · Outcome unknown",
+                        };
+                        lines.push(format!("Command: {text}{suffix}"));
+                        if let ItemId::Command(call) = &item.id {
+                            placed.insert(call.as_str());
+                            lines.extend(
+                                turn.reviews
+                                    .iter()
+                                    .filter(|review| review.call.as_ref() == Some(call))
+                                    .filter_map(Review::result),
+                            );
+                        }
                     }
-                })
-            })
-            .collect()
+                }
+            }
+            lines.extend(
+                turn.reviews
+                    .iter()
+                    .filter(|review| {
+                        review
+                            .call
+                            .as_deref()
+                            .is_none_or(|call| !placed.contains(call))
+                    })
+                    .filter_map(Review::result),
+            );
+        }
+        lines
     }
 
     fn turn(&mut self, id: Option<String>) -> &mut Turn {
@@ -212,7 +306,7 @@ impl Transcript {
         } else {
             self.turns.push(Turn {
                 id,
-                items: Vec::new(),
+                ..Turn::default()
             });
             self.turns.len() - 1
         };
@@ -233,10 +327,12 @@ impl Transcript {
                 offset,
                 replace,
             } => {
-                let item = self.turn(turn).item(id, order, || Body::Message {
-                    by_user,
-                    text: String::new(),
-                });
+                let item = self
+                    .turn(turn)
+                    .item(ItemId::Message(id), order, || Body::Message {
+                        by_user,
+                        text: String::new(),
+                    });
                 let Body::Message { text: current, .. } = &mut item.body else {
                     return true;
                 };
@@ -268,11 +364,37 @@ impl Transcript {
             } => {
                 let item = self
                     .turn(Some(turn))
-                    .item(id, order, || Body::Compaction(status.clone()));
+                    .item(ItemId::Compaction(id), order, || {
+                        Body::Compaction(status.clone())
+                    });
                 if let Body::Compaction(current) = &mut item.body
                     && (*current == "running" || status != "running")
                 {
                     *current = status;
+                }
+                false
+            }
+            Observation::Command {
+                turn,
+                id,
+                order,
+                text,
+                outcome,
+            } => {
+                let item =
+                    self.turn(Some(turn))
+                        .item(ItemId::Command(id), order, || Body::Command {
+                            text: text.clone(),
+                            outcome,
+                        });
+                if let Body::Command {
+                    text: current,
+                    outcome: prior,
+                } = &mut item.body
+                    && (*prior == CommandOutcome::Pending || outcome != CommandOutcome::Pending)
+                {
+                    *current = text;
+                    *prior = outcome;
                 }
                 false
             }
@@ -296,12 +418,19 @@ impl Turn {
                 (Body::Compaction(current), Body::Compaction(prior)) if current == "running" => {
                     current.clone_from(prior);
                 }
+                (
+                    Body::Command {
+                        outcome: CommandOutcome::Pending,
+                        ..
+                    },
+                    Body::Command { outcome, .. },
+                ) if *outcome != CommandOutcome::Pending => current.body.clone_from(&item.body),
                 _ => {}
             }
         }
     }
 
-    fn item(&mut self, id: String, order: Option<u64>, body: impl FnOnce() -> Body) -> &mut Item {
+    fn item(&mut self, id: ItemId, order: Option<u64>, body: impl FnOnce() -> Body) -> &mut Item {
         let index = if let Some(index) = self.items.iter().position(|item| item.id == id) {
             index
         } else {
@@ -321,9 +450,85 @@ impl Observation {
     fn turn_id(&self) -> Option<&str> {
         match self {
             Self::Text { turn, .. } => turn.as_deref(),
-            Self::Compaction { turn, .. } => Some(turn),
+            Self::Compaction { turn, .. } | Self::Command { turn, .. } => Some(turn),
         }
     }
+}
+
+impl Review {
+    fn read(value: &Value) -> Option<Self> {
+        let status = match (value["decision"].as_str()?, value["failure"].as_str()) {
+            ("reviewing", _) => ReviewStatus::Reviewing,
+            ("declined", Some("timed_out")) => ReviewStatus::TimedOut,
+            ("declined", Some("unavailable" | "invalid_reply")) => ReviewStatus::Failed,
+            ("declined", None) => ReviewStatus::Declined,
+            _ => return None,
+        };
+        Some(Self {
+            call: value["toolCallId"].as_str().map(str::to_owned),
+            action: one_line(value["action"].as_str()?),
+            status,
+        })
+    }
+
+    fn result(&self) -> Option<String> {
+        let label = match self.status {
+            ReviewStatus::Reviewing => return None,
+            ReviewStatus::Declined => "Approval denied",
+            ReviewStatus::TimedOut => "Approval review timed out",
+            ReviewStatus::Failed => "Approval review failed",
+        };
+        Some(format!("{label}: {}", self.action))
+    }
+}
+
+fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Option<Observation> {
+    if let SessionUpdate::ToolCall(call) = &notification.update {
+        if call.title != "exec_command" {
+            return None;
+        }
+        let text = call
+            .raw_input
+            .as_ref()
+            .and_then(|input| input["cmd"].as_str())
+            .unwrap_or("Shell command");
+        let outcome = match (meta["outcome"].as_str(), call.status) {
+            (Some("cancelled"), _) => CommandOutcome::Cancelled,
+            (Some("uncertain"), _) => CommandOutcome::Uncertain,
+            (_, ToolCallStatus::Completed) => CommandOutcome::Succeeded,
+            (_, ToolCallStatus::Failed) => CommandOutcome::Failed,
+            _ => CommandOutcome::Pending,
+        };
+        return Some(Observation::Command {
+            turn: meta["turnId"].as_str()?.into(),
+            id: call.tool_call_id.to_string(),
+            order: meta["activityOrder"].as_u64(),
+            text: one_line(text),
+            outcome,
+        });
+    }
+    text(notification, meta, live)
+}
+
+fn one_line(text: &str) -> String {
+    let mut preview = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => preview.push_str("\\n"),
+            '\r' => preview.push_str("\\r"),
+            '\t' => preview.push_str("\\t"),
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                preview.extend(character.escape_unicode());
+            }
+            character if !character.is_control() => preview.push(character),
+            _ => {}
+        }
+    }
+    preview
 }
 
 fn text(notification: &SessionNotification, meta: &Value, live: bool) -> Option<Observation> {

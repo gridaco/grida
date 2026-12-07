@@ -1517,10 +1517,12 @@ The command controls its bind address. The listener grant does not include Inter
 exclusions and can remain live after the turn. A client must be able to present
 the captured filesystem and network scope to approve it.
 A transcript turn can include `approvalReviews` with bounded action text and
-a decision of `reviewing`, `approved`, `declined` or `needs_human`. Scoped
-assessments can carry `riskLevel`, `userAuthorization`, a bounded plain-text `rationale` and a
-technical `failure` when applicable. Desktop shows pending review as activity.
-Approval clears that activity. A denial or timeout appears with the action.
+a decision of `reviewing`, `approved`, `declined` or `needs_human`. A review
+with a source call includes its ACP `toolCallId` for display. Its matching
+tool row can arrive separately. Scoped assessments can carry `riskLevel`,
+`userAuthorization`, a bounded plain-text `rationale` and a technical
+`failure` when applicable. Approval clears the pending status. A denial or
+timeout appears with the action.
 Concurrent connections to distinct destinations have independent reviews. A
 resolved decision leaves the other pending reviews visible.
 The acting model receives the public reason for a blocked action alongside its

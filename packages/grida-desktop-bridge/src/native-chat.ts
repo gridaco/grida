@@ -796,6 +796,8 @@ export type NativeChatTurnRecord = Readonly<{
   approvalReviews?: readonly Readonly<{
     decision: "reviewing" | "approved" | "declined" | "needs_human";
     action: string;
+    /** Display identity of the originating tool call when present in the turn. */
+    toolCallId?: string;
     /** Present only on a policy denial eligible for user-requested reconsideration. */
     reviewId?: string;
     reconsidered?: true;

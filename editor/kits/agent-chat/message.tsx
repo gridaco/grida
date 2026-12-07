@@ -982,20 +982,37 @@ export function CompactionNotice({
 export function ToolCallGroupView({
   entries,
   loadToolImage,
+  reviewCounts,
 }: {
   entries: ToolCallEntry[];
   loadToolImage?: AttachmentImagePreview.Loader;
+  reviewCounts?: ReadonlyMap<string, number>;
 }) {
+  const reviewCount = (entry: ToolCallEntry) =>
+    reviewCounts?.get(entry.toolCallId) ?? 0;
   if (entries.length === 1) {
-    return <ToolCallView entry={entries[0]} loadToolImage={loadToolImage} />;
+    return (
+      <ToolCallView
+        entry={entries[0]}
+        loadToolImage={loadToolImage}
+        reviewCount={reviewCount(entries[0])}
+      />
+    );
   }
 
   const { action, summary } = toolDisplay.group(entries);
+  const reviewing = entries.reduce(
+    (total, entry) => total + reviewCount(entry),
+    0
+  );
   return (
     <Task defaultOpen={false} className="w-full">
       <TaskTrigger title={summary}>
         {triggerRow(iconForAction(action), summary, {
           shimmer: entries.some(isToolRunning),
+          status: reviewing > 0 && (
+            <ReviewingToolStatus count={reviewing} collapsedOnly />
+          ),
         })}
       </TaskTrigger>
       <TaskContent>
@@ -1008,6 +1025,7 @@ export function ToolCallGroupView({
             key={`${entry.toolCallId ?? "tool"}-${index}`}
             entry={entry}
             loadToolImage={loadToolImage}
+            reviewCount={reviewCount(entry)}
           />
         ))}
       </TaskContent>
@@ -1038,15 +1056,18 @@ function isToolRunning(entry: ToolCallEntry): boolean {
 function ToolCallView({
   entry,
   loadToolImage,
+  reviewCount = 0,
 }: {
   entry: ToolCallEntry;
   loadToolImage?: AttachmentImagePreview.Loader;
+  reviewCount?: number;
 }) {
   // A tool records what was asked. The owning chat presents the answer form.
   if (isQuestionEntry(entry)) {
     return <QuestionToolView entry={entry} />;
   }
 
+  const status = reviewCount > 0 && <ReviewingToolStatus count={reviewCount} />;
   const description = toolDisplay.describe(entry);
   const title = description.detail
     ? `${description.title} · ${description.detail}`
@@ -1059,6 +1080,7 @@ function ToolCallView({
         <TaskTrigger title={title}>
           {triggerRow(iconForAction(description.action), title, {
             shimmer: isToolRunning(entry),
+            status,
           })}
         </TaskTrigger>
         <TaskContent>
@@ -1086,6 +1108,7 @@ function ToolCallView({
         {triggerRow(iconForAction(description.action), title, {
           busy: showTriggerSpinner,
           shimmer: isToolRunning(entry),
+          status,
         })}
       </TaskTrigger>
       {mediaTool ? (
@@ -1151,13 +1174,36 @@ function QuestionToolView({ entry }: { entry: ToolCallEntry }) {
   );
 }
 
+function ReviewingToolStatus({
+  count,
+  collapsedOnly,
+}: {
+  count: number;
+  collapsedOnly?: boolean;
+}) {
+  return (
+    <span
+      role="status"
+      className={cn(
+        "shrink-0 text-muted-foreground",
+        collapsedOnly && "group-data-[state=open]/tool-trigger:hidden"
+      )}
+    >
+      {count === 1 ? "Reviewing" : `Reviewing ${count}`}
+    </span>
+  );
+}
+
 // `TaskTrigger` renders `children ?? <default SearchIcon row>`, so a custom
 // child swaps the action-agnostic search glyph for a per-action icon. Must
 // be a single element (the trigger is `asChild`), not a component instance.
 function triggerRow(
   Icon: LucideIcon,
   title: string,
-  options?: { busy?: boolean; shimmer?: boolean }
+  {
+    status,
+    ...options
+  }: { busy?: boolean; shimmer?: boolean; status?: ReactNode } = {}
 ) {
   return (
     <button
@@ -1168,6 +1214,7 @@ function triggerRow(
       )}
     >
       <ActivityLabel icon={Icon} title={title} {...options} />
+      {status}
       <ChevronRightIcon
         aria-hidden
         className="size-3 shrink-0 opacity-0 transition-[opacity,transform] duration-150 group-hover/tool-trigger:opacity-50 group-focus-visible/tool-trigger:opacity-50 group-data-[state=open]/tool-trigger:rotate-90 motion-reduce:transition-none"

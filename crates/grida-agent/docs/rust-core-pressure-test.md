@@ -1085,6 +1085,9 @@ platform qualification must identify which OS was actually exercised.
 | A review decision is committed just before restart                 | Restore its action binding and consumption state before dispatch                |
 | An allowed network destination is used for a sensitive operation   | Product policy can still require semantic review of the action                  |
 
+When two calls have the same label, each review follows its tool-call identity.
+A decision clears only its own pending status.
+
 A user can select **Auto**, request an exact external file, and see
 the file read once or the request return for manual review. Changing the file
 while a decision is pending invalidates it. Earlier instructions in the same
