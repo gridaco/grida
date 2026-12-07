@@ -40,7 +40,7 @@ async fn create(socket: &mut SharedSocket, cwd: &Path) -> String {
     response["result"]["sessionId"].as_str().unwrap().into()
 }
 
-async fn page(socket: &mut SharedSocket, session: &str, view: Option<Value>) -> Value {
+pub(super) async fn page(socket: &mut SharedSocket, session: &str, view: Option<Value>) -> Value {
     let response = ws_rpc(
         socket,
         200,

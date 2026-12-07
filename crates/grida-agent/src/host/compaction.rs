@@ -519,7 +519,14 @@ impl Host {
             return Ok(None);
         }
         let latest = self.store.latest_history_turn(view.session.clone()).await?;
-        if latest.as_ref().is_some_and(is_automatic_turn) {
+        // A revision can inherit an automatic turn from before its edited
+        // input. Only maintenance at the physical tip can preempt this input.
+        if let Some(latest) = latest.as_ref().filter(|turn| is_automatic_turn(turn))
+            && view
+                .latest
+                .as_ref()
+                .is_some_and(|physical| &physical.binding.turn == latest)
+        {
             return Ok(None);
         }
         let fingerprint = Fingerprint::of(&(&view.session, &head.id, 1_u8))?;

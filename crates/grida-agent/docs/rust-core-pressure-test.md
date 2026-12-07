@@ -814,6 +814,9 @@ and [main and side chat interactions](../../../editor/scaffolds/desktop/workbenc
 The [built-process compaction cases](../tests/process/compaction.rs) verify
 that compaction before a queued input has its own settlement and that reopening
 keeps installed summaries in the transcript without replaying settlements.
+After a failed automatic attempt, the original input uses the retained context
+without repeating that attempt. Editing that input can trigger a new automatic
+attempt while the replacement is still queued.
 A held manual summary verifies that start returns on durable admission,
 follow-up input can queue before completion, and exact retries through another
 attachment and after restart return the same turn. The

@@ -718,16 +718,22 @@ async fn after_provider_rejection(provider_code: &str, terminal_code: &str, comp
 }
 
 #[tokio::test]
-async fn automatic_compaction_fails_once_and_uses_the_previous_context() {
+async fn automatic_compaction_fails_once_per_input_and_reconsiders_an_edit() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
     limits::limits(&fixture_config_home(&state), 20_000, 8_000);
+    let original = "Continue using the retained history.";
+    let replacement = "Continue from the retained decisions instead.";
+    let summary = "Earlier archival requirements and decisions.";
+    let (release, held) = tokio::sync::oneshot::channel();
     let mut endpoint = Endpoint::start(vec![
         Reply::Finished("First original answer."),
         reported_usage_answer("Recent original answer.", 11_000, 20),
         Reply::Stop("length"),
         Reply::Finished("Handled the original input."),
+        Reply::Release(summary, held),
+        Reply::Finished("Handled the revised input."),
     ])
     .await;
     let (host, url) = shared_server(&state, &endpoint.url).await;
@@ -745,30 +751,63 @@ async fn automatic_compaction_fails_once_and_uses_the_previous_context() {
         &mut socket,
         5,
         "_co.grida/session/enqueue",
-        prompt_request(
-            &session,
-            "input-after-failure",
-            "Continue using the retained history.",
-        ),
+        prompt_request(&session, "input-after-failure", original),
     )
     .await;
     assert_eq!(queued["result"]["disposition"], "queued", "{queued}");
-    let summary = endpoint.request().await;
-    assert!(summary["messages"].to_string().contains(&older));
-    assert!(summary["tools"].as_array().is_none_or(Vec::is_empty));
-    assert!(
-        !summary["messages"]
-            .to_string()
-            .contains("Continue using the retained history.")
-    );
+    let helper = endpoint.request().await;
+    assert!(helper["messages"].to_string().contains(&older));
+    assert!(helper["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(!helper["messages"].to_string().contains(original));
     let next = endpoint.request().await;
     assert!(next["messages"].to_string().contains(&older));
     assert_eq!(
         next["messages"].as_array().unwrap().last().unwrap()["content"],
-        "Continue using the retained history."
+        original
     );
     let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
         snapshot["current"].is_null()
+    })
+    .await;
+    assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
+
+    let history = super::history::page(&mut socket, &session, None).await;
+    let original = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["preview"] == original)
+        .unwrap();
+    let edited = ws_rpc(
+        &mut socket,
+        6,
+        "_co.grida/session/revise",
+        json!({
+            "sessionId": session,
+            "requestId": "edit-after-maintenance",
+            "replacementInputId": "revised-input",
+            "expectedSessionRevision": history["sessionRevision"],
+            "expectedHistory": history["basis"],
+            "anchor": original["anchor"],
+            "prompt": [{"type": "text", "text": replacement}],
+        }),
+    )
+    .await;
+    assert_eq!(edited["result"]["inputId"], "revised-input", "{edited}");
+    let helper = endpoint.request().await;
+    assert!(helper["messages"].to_string().contains(&older));
+    assert!(!helper["messages"].to_string().contains(replacement));
+    let compacting = session_snapshot(&mut socket, &session).await;
+    assert_eq!(compacting["queuedInputs"], 1, "{compacting}");
+    release.send(()).unwrap();
+    let foreground = endpoint.request().await;
+    let conversation = foreground["messages"].to_string();
+    assert!(conversation.contains(summary));
+    assert!(conversation.contains("Keep this recent turn verbatim."));
+    assert!(conversation.contains(replacement));
+    assert!(!conversation.contains("Handled the original input."));
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
     })
     .await;
     assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");

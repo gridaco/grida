@@ -262,9 +262,10 @@ anchor turn. A through-turn read requires a boundary represented in that
 same model context. Before automatic recovery from a projection limit,
 the prospective replacement can be checked against the same limits with
 room for the bounded summary and its durable maintenance head. An installed
-standalone maintenance turn with no published history contributes its head
-and idle annotations to model reads. Its retained operation snapshot remains
-available to transcript replay and other full readers.
+standalone maintenance turn with no published history contributes its head to
+model reads while the turn is in the context window. Idle annotations remain
+eligible at the coverage boundary even when it excludes that head. The retained
+operation snapshot remains available to transcript replay and other full readers.
 
 Caller-owned pure projections can inspect a committed turn or transform each
 turn's history within those bounded reads. They acquire no execution lease.
