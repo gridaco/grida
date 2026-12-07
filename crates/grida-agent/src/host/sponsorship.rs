@@ -793,6 +793,7 @@ impl Host {
         }];
         captured.max_steps = Some(subagents::INFERENCE_STEPS_PER_ASSIGNMENT);
         captured.effort = None;
+        captured.automatic_compaction = None;
         captured.delegation = None;
         captured.worker = None;
         captured.goal = None;
@@ -1711,6 +1712,45 @@ pub(super) mod tests {
     }
 
     async fn answer_request(stream: TcpStream) -> serde_json::Value {
+        let reply = concat!(
+            "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Independent finding.\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        answer_request_with_reply(stream, reply).await
+    }
+
+    pub(in crate::host) async fn synthetic_tool_reply(
+        listener: &TcpListener,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> serde_json::Value {
+        let (stream, _) = listener.accept().await.unwrap();
+        let call = json!({
+            "id": "fixture",
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "tool_calls": [{
+                    "index": 0,
+                    "id": "fixture-tool-call",
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments.to_string()},
+                }]},
+                "finish_reason": null,
+            }],
+        });
+        let finish = json!({
+            "id": "fixture",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        });
+        answer_request_with_reply(
+            stream,
+            &format!("data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"),
+        )
+        .await
+    }
+
+    async fn answer_request_with_reply(stream: TcpStream, reply: &str) -> serde_json::Value {
         let mut stream = BufReader::new(stream);
         let mut size = None;
         loop {
@@ -1725,11 +1765,6 @@ pub(super) mod tests {
         }
         let mut body = vec![0; size.unwrap()];
         stream.read_exact(&mut body).await.unwrap();
-        let reply = concat!(
-            "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Independent finding.\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: [DONE]\n\n",
-        );
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
             reply.len()

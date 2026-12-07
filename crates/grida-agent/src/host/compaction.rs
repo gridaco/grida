@@ -127,6 +127,15 @@ pub(super) struct AutomaticCompaction {
     plan: CompactionPlan,
 }
 
+impl StoredPrompt {
+    pub(super) fn allows_automatic_compaction(&self) -> bool {
+        self.goal.is_none()
+            && self.subagent.is_none()
+            // Older inputs captured limits even when their Ultra turn disabled compaction.
+            && self.automatic_compaction.unwrap_or(self.effort.is_none())
+    }
+}
+
 enum ManualCompaction {
     NoChange,
     Existing(Box<RecordedCompaction>),
@@ -507,7 +516,7 @@ impl Host {
             return Ok(None);
         }
         let stored: StoredPrompt = decode_input(head)?;
-        if stored.goal.is_some() || !ordinary_text(stored.effort.is_some(), &stored.parts) {
+        if !stored.allows_automatic_compaction() || !plain_text(&stored.parts) {
             return Ok(None);
         }
         let latest = self.store.latest_history_turn(view.session.clone()).await?;
@@ -1201,11 +1210,10 @@ pub(super) fn failed_maintenance_progress(
     .map(Some)
 }
 
-pub(super) fn ordinary_text(ultra: bool, parts: &[PromptPart]) -> bool {
-    !ultra
-        && parts
-            .iter()
-            .all(|part| matches!(part, PromptPart::Text { .. }))
+pub(super) fn plain_text(parts: &[PromptPart]) -> bool {
+    parts
+        .iter()
+        .all(|part| matches!(part, PromptPart::Text { .. }))
 }
 
 fn focus_fingerprint(focus: Option<&SummaryFocus>) -> Result<Option<Fingerprint>> {

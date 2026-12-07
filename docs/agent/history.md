@@ -204,7 +204,8 @@ clients can open side chats too.
 
 In an idle chat with nothing queued, send **`/compact`** on its own to
 summarize earlier material for future model requests. Grida can also compact
-automatically before a message or between tool exchanges during a turn.
+automatically before an eligible text message or between tool exchanges during
+a turn, including in Ultra. The foreground turn keeps its selected effort.
 Automatic compaction keeps the latest completed turn and current user input
 in context. It can summarize older completed tool exchanges while keeping
 recent results available. When you run **`/compact`** yourself, Grida can

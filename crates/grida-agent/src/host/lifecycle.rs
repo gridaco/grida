@@ -6,7 +6,7 @@ use super::*;
 mod tests {
     use super::*;
     use agent_kit_core::messages::OutcomeStatus;
-    use agent_kit_core::turn::{JournalAction, JournalChange};
+    use agent_kit_core::turn::{JournalAction, JournalChange, OperationOutcome, TurnState};
 
     #[test]
     fn queue_readiness_coalesces_recovery_without_restricting_ordinary_wakes() {
@@ -334,6 +334,167 @@ mod tests {
             .unwrap()
             .current
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn accepted_ultra_compaction_policy_survives_a_paused_turn_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = root.path().join("state");
+        let endpoint = format!("http://{}/v1", provider.local_addr().unwrap());
+        let open = || fixture_host_at(&state, "fixture", endpoint.clone()).with_subagents();
+        let host = open();
+        let cwd = root.path().canonicalize().unwrap();
+        let session = host.new_session(cwd.clone()).await.unwrap();
+        let prompt = |id| {
+            let mut input = fixture_prompt(&session, id);
+            input.questions = true;
+            input.effort = Some(EffortPreset::Ultra);
+            input
+        };
+
+        let view = host.store.inspect(session.clone()).await.unwrap();
+        let request = prompt("retained-ultra");
+        let policy = host.submission_policy(&request, false).unwrap();
+        let mut input = host
+            .capture_input(&view, request.id, request.parts, policy)
+            .await
+            .unwrap();
+        let mut captured: StoredPrompt = decode_input(&input).unwrap();
+        assert_eq!(captured.automatic_compaction, Some(true));
+        assert!(captured.context_limits.unwrap().auto_compact.is_some());
+        captured.automatic_compaction = None;
+        input.payload = encode_stored_prompt(&captured).unwrap();
+        let prepare = |host: &Host| {
+            host.prepare_input(
+                host.execution().unwrap(),
+                &session,
+                &cwd,
+                &input,
+                None,
+                false,
+                InputAuthority::RequireCaptured,
+            )
+            .unwrap()
+        };
+        assert!(!prepare(&host).automatic_compaction);
+        host.store
+            .submit(session.clone(), input.clone())
+            .await
+            .unwrap();
+        let queued = host.store.inspect(session.clone()).await.unwrap().queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].input, input);
+
+        let uses_ultra = |request: &serde_json::Value| {
+            request["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|tool| tool["function"]["name"] == "delegate_review")
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            host.kick_queue(session.clone()).await;
+            let first = sponsorship::tests::synthetic_tool_reply(
+                &provider,
+                "question_async",
+                serde_json::json!({"question":"Which edition?","options":["Screen","Print"]}),
+            )
+            .await;
+            assert!(uses_ultra(&first), "{first}");
+            let (held, _) = provider.accept().await.unwrap();
+            let current = host.store.inspect(session.clone()).await.unwrap();
+            let running = current.current.unwrap();
+            let turn = running.binding.turn;
+            host.pause(TurnControl {
+                session: session.clone(),
+                turn: turn.clone(),
+                request: change_id().unwrap(),
+                expected_session: current.revision,
+                expected_control: running.controls.revision,
+            })
+            .await
+            .unwrap();
+            loop {
+                let view = host.store.inspect(session.clone()).await.unwrap();
+                if view.current.is_some_and(|turn| turn.disposition == TurnDisposition::Suspended) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+            let completed_tools = |turn: &TurnState| {
+                let tools = turn
+                    .operations()
+                    .values()
+                    .filter(|operation| matches!(operation.outcome(), Some(OperationOutcome::Tool(outcome)) if outcome.status == OutcomeStatus::Succeeded))
+                    .count();
+                Ok(tools)
+            };
+            let first_tools = host
+                .store
+                .inspect_turn_with(session.clone(), turn.clone(), completed_tools)
+                .await
+                .unwrap();
+            assert_eq!(first_tools, 1);
+            host.shutdown().await.unwrap();
+            drop(host);
+
+            let reopened = open();
+            assert!(!prepare(&reopened).automatic_compaction);
+            let view = reopened.store.inspect(session.clone()).await.unwrap();
+            let paused = view.current.unwrap();
+            let resumed = reopened
+                .resume(
+                    TurnControl {
+                        session: session.clone(),
+                        turn: turn.clone(),
+                        request: change_id().unwrap(),
+                        expected_session: view.revision,
+                        expected_control: paused.controls.revision,
+                    },
+                    paused.binding.epoch,
+                    paused.position,
+                )
+                .await
+                .unwrap();
+            assert_eq!(resumed.binding.turn, turn);
+            let request = sponsorship::tests::synthetic_reply(&provider).await;
+            assert!(uses_ultra(&request), "{request}");
+            let messages = request["messages"].as_array().unwrap();
+            let question = messages
+                .iter()
+                .filter_map(|message| message["tool_calls"].as_array())
+                .flatten()
+                .find(|call| call["function"]["name"] == "question_async")
+                .expect("the prior question call stays in context");
+            assert!(messages.iter().any(|message| {
+                message["role"] == "tool" && message["tool_call_id"] == question["id"]
+            }), "the prior question result stays paired with its call");
+            loop {
+                let view = reopened.store.inspect(session.clone()).await.unwrap();
+                if view.current.is_none() {
+                    let settled = view.latest.as_ref().unwrap();
+                    assert_eq!(settled.binding.turn, turn);
+                    assert_eq!(settled.outcome.as_ref().unwrap().status, OutcomeStatus::Succeeded);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(reopened.store.inspect_turn_with(session.clone(), turn, completed_tools).await.unwrap(), first_tools);
+            let view = reopened.store.inspect(session.clone()).await.unwrap();
+            let request = prompt("new-ultra");
+            let policy = reopened.submission_policy(&request, false).unwrap();
+            let input = reopened
+                .capture_input(&view, request.id, request.parts, policy)
+                .await
+                .unwrap();
+            let captured: StoredPrompt = decode_input(&input).unwrap();
+            assert!(captured.allows_automatic_compaction());
+            reopened.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

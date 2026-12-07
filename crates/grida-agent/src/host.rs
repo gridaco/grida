@@ -547,6 +547,9 @@ struct StoredPrompt {
     configuration: ConfigurationSnapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_limits: Option<grida_agent_master::compaction::ContextLimits>,
+    /// Automatic compaction eligibility captured when this input was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic_compaction: Option<bool>,
     max_output_tokens: Option<u64>,
     max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +804,7 @@ struct PreparedInput {
     messages: Vec<Message>,
     retained_files: Vec<crate::scratch::WorkingCopyReceipt>,
     context_limits: grida_agent_master::compaction::ContextLimits,
+    automatic_compaction: bool,
     questions: bool,
     question_batches: bool,
     wait_tools: bool,
@@ -1572,9 +1576,7 @@ impl Host {
             id, session, parts, ..
         } = request;
         validate_prompt_parts(&parts)?;
-        let launch = if mode != PromptAdmission::Immediate
-            && compaction::ordinary_text(policy.effort.is_some(), &parts)
-        {
+        let launch = if mode != PromptAdmission::Immediate && compaction::plain_text(&parts) {
             Launch::Identified {
                 headless: mode == PromptAdmission::Headless,
                 id,
@@ -2758,12 +2760,12 @@ impl Host {
         prior.extend(prepared.guidance);
         let mut master = Master::new(prepared.config, provider.clone(), tools, authority)?
             .with_history(prior)
-            .with_auto_compaction(prepared.context_limits.auto_compact.filter(|_| {
-                !prepared.subagent
-                    && prepared.goal.is_none()
-                    && prepared.effort.is_none()
-                    && !self.inference_only
-            }))
+            .with_auto_compaction(
+                prepared
+                    .context_limits
+                    .auto_compact
+                    .filter(|_| prepared.automatic_compaction),
+            )
             .with_context_window(prepared.context_limits, history.window)
             .with_compaction_progress(history.progress);
         if let Some(catalog) = discovery {
@@ -3287,6 +3289,7 @@ impl Host {
                 parts,
                 configuration,
                 context_limits: Some(context_limits),
+                automatic_compaction: Some(!self.inference_only && !selection_goal && !child_work),
                 max_output_tokens: execution.config.max_output_tokens,
                 max_steps: Some(if child_work {
                     grida_agent_master::subagents::INFERENCE_STEPS_PER_ASSIGNMENT
@@ -3356,6 +3359,7 @@ impl Host {
         let image_tool_results;
         let image_view;
         let shell_exploration;
+        let automatic_compaction;
         let lifecycle_hooks;
         let spending;
         let cancellation_only = matches!(authority, InputAuthority::CancellationOnly);
@@ -3390,6 +3394,7 @@ impl Host {
         ) = match input.payload.version() {
             INPUT_VERSION if input.payload.schema().as_str() == INPUT_SCHEMA => {
                 let stored: StoredPrompt = decode_input(input)?;
+                automatic_compaction = !self.inference_only && stored.allows_automatic_compaction();
                 if stored.workbench_tools && stored.editor_tool_catalog.is_none() {
                     return Err(problem(
                         ErrorKind::InvalidState,
@@ -3957,6 +3962,7 @@ impl Host {
             messages,
             retained_files,
             context_limits,
+            automatic_compaction,
             questions,
             question_batches,
             wait_tools,

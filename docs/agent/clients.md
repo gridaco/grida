@@ -952,15 +952,16 @@ recovering a manual compaction. Desktop's `/compact` command uses the
 default summary rules.
 [Compaction protocol](https://github.com/gridaco/grida/blob/main/crates/grida-agent/docs/rust-client-protocol.md#compact-model-context)
 
-For ordinary **Plan** or **Act** text, the host can compact older context
-before starting an accepted queued message or identified submit, including
-after a context-limit result on the same connection and model. The input
-stays queued with its original settings, and the latest completed turn
-stays in context. The failed turn remains available in the transcript.
+For ordinary **Plan** or **Act** text, including Ultra, the host can compact
+older context before starting an accepted queued message or identified submit.
+This also applies after a context-limit result on the same connection and
+model. The input stays queued with its original settings, and the latest
+completed turn stays in context. The failed turn remains available in the
+transcript.
 Standard ACP `session/prompt` still waits for its user turn to finish.
 During a turn, automatic compaction can also summarize older
 completed tool exchanges while keeping current user messages and recent
-evidence.
+evidence. The same turn continues with its captured effort.
 
 Compaction summarizes a bounded prefix of complete turns. Protected media and
 interactive answers can shorten that prefix. Manual compaction can include

@@ -839,26 +839,30 @@ the same request ID must fail before another provider call or context write.
 The [context limits cases](../tests/process/compaction/limits.rs) exercise the
 exact threshold for both built-in and explicit defaults, the context window
 ceiling, a model downshift, and queued work accepted before a settings
-reload. A one-shot run with an existing session checks that its foreground
-request follows the maintenance attempt and uses the installed summary or
-the retained original after failure. When a tool result puts the current turn
-over its threshold, a summary can replace an older committed prefix or a
-completed exchange. The current request and protected call/result pairs stay
-in foreground context. The reopened transcript retains the original media
-and tool activity. Compare complete foreground requests and reported usage to
+reload. Run the same threshold scenarios at Standard and Ultra effort through
+identified Submit and the queue. A one-shot run with an existing session checks
+that its foreground request follows the maintenance attempt and uses the
+installed summary or the retained original after failure. When a tool result
+puts the current turn over its threshold, a summary can replace an older
+committed prefix or a completed exchange. The current request and protected
+call/result pairs stay in foreground context. The reopened transcript retains
+the original media and tool activity. Compare complete foreground requests and reported usage to
 verify that the same ineffective source triggers no further summaries.
 Exercise both safe continuation and a terminal context limit. A failed
 before-turn summary must not repeat when the foreground turn starts under the
 same pressure. After a provider context rejection without assistant output,
 the next input must still respect the recorded attempt. Verify that a second
-compaction can follow real relief and subsequent growth. A
-same-turn summary produces no additional lifecycle settlement. The
+compaction can follow real relief and subsequent growth. A same-turn summary
+produces no additional lifecycle settlement. The
 compaction item regression covers multiple starts and completions in the
 same foreground turn, clearing an unsuccessful attempt, and preserving
-item identity and position after settlement and reopen. When a turn resumes
-after a question, the activity-order audit uses the same visible operations
-as live publication. Resuming after an interrupted summary keeps one
-failed item and issues no new summary request. The headless transcript
+item identity and position after settlement and reopen. In Ultra the
+continuing request keeps its captured reasoning and review tools. A saved
+Ultra turn that started under the previous policy resumes with its completed
+operations intact, and subsequent accepted work uses the shared policy.
+When a turn resumes after a question, the activity-order audit uses the same
+visible operations as live publication. Resuming after an interrupted summary
+keeps one failed item and issues no new summary request. The headless transcript
 projection verifies that replay merges items by identity and preserves
 their interleaving with other work.
 The [SQLite lineage case](../../agent-kit-store-sqlite/tests/store/context_lineage.rs)

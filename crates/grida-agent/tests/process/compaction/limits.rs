@@ -20,8 +20,22 @@ fn start_responses_fixture(
     fixture: &crate::approvals::Fixture,
     endpoint: &str,
 ) -> crate::approvals::Stdio {
-    let child = executable()
-        .args(["serve", "--provider", "responses", "--state-dir"])
+    start_responses_fixture_with_effort(fixture, endpoint, false)
+}
+
+fn start_responses_fixture_with_effort(
+    fixture: &crate::approvals::Fixture,
+    endpoint: &str,
+    ultra: bool,
+) -> crate::approvals::Stdio {
+    let mut command = executable();
+    command.arg("serve");
+    if ultra {
+        // ACP negotiates Ultra on a trusted private transport.
+        command.arg("--subagents");
+    }
+    let child = command
+        .args(["--provider", "responses", "--state-dir"])
         .arg(&fixture.state)
         .args(["--endpoint", endpoint, "--model", "gpt-6.1-sol"])
         .args(["--credential-env", "GRIDA_AGENT_PROCESS_TEST_KEY"])
@@ -186,29 +200,224 @@ async fn queued_compaction_uses_reported_context_and_the_limits_captured_before_
 }
 
 #[tokio::test]
+async fn identified_and_queued_inputs_use_the_same_preturn_pressure_in_standard_and_ultra() {
+    const OLD: &str = "Index the printed records under their original names.";
+    const RECENT: &str = "Keep the latest corrections verbatim.";
+    const NEXT: &str = "Apply the corrections.";
+    const TAIL: &str = "Check the labels after applying the corrections.";
+    const SUMMARY: &str = "The printed records use their original names.";
+    const EFFORT: &str = "co.grida/session/effort";
+
+    for queued in [false, true] {
+        for effort in ["standard", "ultra"] {
+            for (reported, compact) in [(7_100, false), (8_200, true)] {
+                let root = TempDir::new().unwrap();
+                let state = root.path().join("state");
+                let workspace = TempDir::new().unwrap();
+                let config = fixture_config_home(&state);
+                limits(&config, 20_000, 8_000);
+                let (release_recent, recent_held) = tokio::sync::oneshot::channel();
+                let (release_next, next_held) = tokio::sync::oneshot::channel();
+                let mut replies = vec![
+                    Reply::Finished("The printed records are indexed."),
+                    Reply::After(
+                        recent_held,
+                        Box::new(reported_usage_answer("Corrections recorded.", reported, 20)),
+                    ),
+                ];
+                if compact {
+                    replies.push(Reply::Finished(SUMMARY));
+                }
+                replies.push(Reply::Release("Corrections applied.", next_held));
+                if queued {
+                    replies.push(Reply::Finished("Labels checked."));
+                }
+                let mut endpoint = Endpoint::start(replies).await;
+                let mut command = executable();
+                command.args(["serve", "--stdio", "--subagents"]);
+                configured(&mut command, &state, &endpoint.url);
+                let child = command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut client = crate::approvals::Stdio::from_child(child);
+                let mut initialize = extension_initialize();
+                initialize["clientCapabilities"]["_meta"][EFFORT] = 1.into();
+                let ready = client.request("initialize", initialize).await;
+                assert_eq!(ready["result"]["agentCapabilities"]["_meta"][EFFORT], 1);
+                let created = client
+                    .request(
+                        "session/new",
+                        json!({"cwd":workspace.path(),"mcpServers":[]}),
+                    )
+                    .await;
+                let session = created["result"]["sessionId"].as_str().unwrap();
+                let archive = if compact {
+                    format!("{OLD} {}", "x".repeat(36_000))
+                } else {
+                    OLD.to_owned()
+                };
+                let older = client
+                    .request(
+                        "session/prompt",
+                        json!({"sessionId":session,"prompt":[{"type":"text","text":archive}]}),
+                    )
+                    .await;
+                assert_eq!(older["result"]["stopReason"], "end_turn", "{older}");
+                endpoint.request().await;
+                let recent = client
+                    .request(
+                        "_co.grida/session/submit",
+                        prompt_request(session, "recent", RECENT),
+                    )
+                    .await;
+                assert_eq!(recent["result"]["disposition"], "claimed", "{recent}");
+                endpoint.request().await;
+                let mut release_recent = Some(release_recent);
+                if !queued {
+                    release_recent.take().unwrap().send(()).unwrap();
+                    wait_for_stdio_compaction_idle(&mut client, session).await;
+                }
+
+                let method = if queued {
+                    "_co.grida/session/enqueue"
+                } else {
+                    "_co.grida/session/submit"
+                };
+                let mut next = prompt_request(session, "next", NEXT);
+                next["effort"] = effort.into();
+                let accepted = client.request(method, next.clone()).await;
+                assert_eq!(
+                    accepted["result"]["disposition"],
+                    if queued || compact {
+                        "queued"
+                    } else {
+                        "claimed"
+                    },
+                    "{effort}, {method}, {reported}: {accepted}"
+                );
+                let input = json!({"sessionId":session,"inputId":"next"});
+                let captured = client
+                    .request("_co.grida/session/input", input.clone())
+                    .await;
+                let settings = &captured["result"]["settings"];
+                assert_eq!(settings["modelContextWindow"], 20_000);
+                assert_eq!(settings["modelAutoCompactTokenLimit"], 8_000);
+                assert_eq!(
+                    settings["effort"].as_str(),
+                    (effort == "ultra").then_some(effort)
+                );
+                assert_eq!(
+                    captured["result"]["receipt"]["inputPosition"],
+                    accepted["result"]["inputPosition"]
+                );
+                if queued {
+                    let replayed = client.request(method, next.clone()).await;
+                    assert_eq!(replayed["result"], accepted["result"]);
+                    let tail = client
+                        .request(method, prompt_request(session, "tail", TAIL))
+                        .await;
+                    assert_eq!(tail["result"]["disposition"], "queued", "{tail}");
+                    let before = client
+                        .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+                        .await;
+                    assert_eq!(
+                        super::super::lifecycle::queue_ids(&before["result"]),
+                        ["next", "tail"]
+                    );
+
+                    // An accepted input keeps its limits even when future inputs get new ones.
+                    limits(&config, 30_000, if compact { 15_000 } else { 1_000 });
+                    let inspected = client.request("_co.grida/config/inspect", json!({})).await;
+                    let revision = &inspected["result"]["file_revision"];
+                    let reloaded = client
+                        .request(
+                            "_co.grida/config/reload",
+                            json!({"expectedRevision":revision}),
+                        )
+                        .await;
+                    assert!(reloaded.get("result").is_some(), "{reloaded}");
+                    release_recent.take().unwrap().send(()).unwrap();
+                }
+
+                let mut request = endpoint.request().await;
+                if compact {
+                    assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
+                    let source = request["messages"].to_string();
+                    assert!(source.contains(OLD));
+                    assert!(!source.contains(RECENT));
+                    assert!(!source.contains(NEXT));
+                    request = endpoint.request().await;
+                }
+                let messages = request["messages"].to_string();
+                assert_eq!(messages.contains(OLD), !compact);
+                assert_eq!(messages.contains(SUMMARY), compact);
+                assert!(messages.contains(RECENT));
+                assert_eq!(messages.matches(NEXT).count(), 1);
+                assert!(!messages.contains(TAIL));
+                assert_eq!(offers_tool(&request, "delegate_review"), effort == "ultra");
+                release_next.send(()).unwrap();
+                if queued {
+                    let following = endpoint.request().await;
+                    assert_eq!(
+                        following["messages"].as_array().unwrap().last().unwrap()["content"],
+                        TAIL
+                    );
+                    assert!(!offers_tool(&following, "delegate_review"));
+                }
+                wait_for_stdio_compaction_idle(&mut client, session).await;
+                let settled = client.request("_co.grida/session/input", input).await;
+                assert_eq!(settled["result"]["receipt"]["disposition"], "completed");
+                assert_eq!(
+                    settled["result"]["receipt"]["inputPosition"],
+                    accepted["result"]["inputPosition"]
+                );
+                assert_eq!(settled["result"]["settings"], *settings);
+                let retried = client.request(method, next).await;
+                assert_eq!(retried["result"], settled["result"]["receipt"]);
+                client.close().await;
+                endpoint.done().await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn headless_run_compacts_before_requesting_the_next_reply() {
     const OLDER: &str = "Keep the original archive records indexed.";
     const RECENT: &str = "Recent records belong in the second collection.";
     const SUMMARY: &str = "The original archive is indexed.";
-    for compacts in [true, false] {
+    for (effort, reported, summary) in [
+        ("standard", 7_100, None),
+        ("standard", 8_200, Some(true)),
+        ("standard", 8_200, Some(false)),
+        ("ultra", 7_100, None),
+        ("ultra", 8_200, Some(true)),
+        ("ultra", 8_200, Some(false)),
+    ] {
         let root = TempDir::new().unwrap();
         let state = root.path().join("state");
         let cwd = TempDir::new().unwrap();
-        let mut endpoint = Endpoint::start(vec![
+        limits(&fixture_config_home(&state), 20_000, 8_000);
+        let mut replies = vec![
             Reply::Finished("Older answer."),
-            reported_usage_answer("Recent answer.", 245_000, 20),
-            if compacts {
+            reported_usage_answer("Recent answer.", reported, 20),
+        ];
+        if let Some(installed) = summary {
+            replies.push(if installed {
                 Reply::Finished(SUMMARY)
             } else {
                 Reply::Stop("length")
-            },
-            Reply::Finished("Foreground reply."),
-        ])
-        .await;
-        let run = |prompt: &str, session: Option<&str>| {
+            });
+        }
+        replies.push(Reply::Finished("Foreground reply."));
+        let mut endpoint = Endpoint::start(replies).await;
+        let run = |prompt: &str, session: Option<&str>, effort: &str| {
             let mut child = executable();
             child
-                .args(["run", "--prompt", prompt, "--cwd"])
+                .args(["run", "--effort", effort, "--prompt", prompt, "--cwd"])
                 .arg(cwd.path());
             if let Some(session) = session {
                 child.args(["--session", session]);
@@ -220,21 +429,25 @@ async fn headless_run_compacts_before_requesting_the_next_reply() {
                 .spawn()
                 .unwrap()
         };
-        let first = finish_child(run(OLDER, None)).await;
+        let first = finish_child(run(OLDER, None, "standard")).await;
         assert!(first.status.success(), "{:?}", first.stderr);
         let first = records(&first.stdout);
         let session = first[0]["session_id"].as_str().unwrap();
-        let recent = finish_child(run(RECENT, Some(session))).await;
+        let recent = finish_child(run(RECENT, Some(session), "standard")).await;
         assert!(recent.status.success(), "{:?}", recent.stderr);
-        let foreground = run("Continue.", Some(session));
+        let foreground = run("Continue.", Some(session), effort);
         endpoint.request().await;
         endpoint.request().await;
-        let summary = endpoint.request().await;
-        assert!(summary.get("tools").is_none(), "{summary}");
-        assert!(summary["messages"].to_string().contains(OLDER));
-        assert!(!summary["messages"].to_string().contains(RECENT));
-        let request = endpoint.request().await;
+        let mut request = endpoint.request().await;
+        if summary.is_some() {
+            assert!(request.get("tools").is_none(), "{request}");
+            assert!(request["messages"].to_string().contains(OLDER));
+            assert!(!request["messages"].to_string().contains(RECENT));
+            request = endpoint.request().await;
+        }
+        let compacts = summary == Some(true);
         assert!(request.get("tools").is_some(), "{request}");
+        assert_eq!(offers_tool(&request, "delegate_review"), effort == "ultra");
         assert!(request["messages"].to_string().contains(RECENT));
         assert_eq!(request["messages"].to_string().contains(SUMMARY), compacts);
         assert_eq!(request["messages"].to_string().contains(OLDER), !compacts);
@@ -259,13 +472,27 @@ async fn headless_run_compacts_before_requesting_the_next_reply() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn growing_tool_output_compacts_before_the_same_turn_continues() {
+    growing_tool_output_compacts_with_effort(false).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn growing_tool_output_compacts_and_retains_ultra_effort() {
+    growing_tool_output_compacts_with_effort(true).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn growing_tool_output_compacts_with_effort(ultra: bool) {
     const USER: &str = "Read the archive index and tell me which collection it describes.";
     const MARKER: &str = "Original archive record 302.";
     const FRESH: &str = "Confirmed collection 302.";
     const SUMMARY: &str = "The archive index identifies collection 302.";
     const FINAL: &str = "It describes collection 302.";
+    const LATE: &str = "Include the collection number in the final answer.";
     const WINDOW: &str = "co.grida/session/transcript-window";
     const LIFECYCLE: &str = "co.grida/session/lifecycle";
+    const ITEMS: &str = "co.grida/session/compaction-items";
+    const EFFORT: &str = "co.grida/session/effort";
     for (summary_reply, installed, limit_rejected) in [
         (Reply::Finished(SUMMARY), true, false),
         (Reply::Stop("length"), false, false),
@@ -276,6 +503,12 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         let archive = format!("{MARKER}{}", "x".repeat(6_000));
         std::fs::write(fixture.primary.join("index.txt"), &archive).unwrap();
         std::fs::write(fixture.primary.join("confirmation.txt"), FRESH).unwrap();
+        let (mut release_summary, summary_reply) = if ultra {
+            let (release, held) = tokio::sync::oneshot::channel();
+            (Some(release), Reply::After(held, Box::new(summary_reply)))
+        } else {
+            (None, summary_reply)
+        };
         let mut endpoint = Endpoint::start(vec![
             reported_usage(
                 Reply::Tool("read_file", r#"{"path":"index.txt"}"#),
@@ -296,8 +529,11 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         ])
         .await;
         let start = |url: &str| {
-            let child = fixture
-                .process(url, "serve")
+            let mut command = fixture.process(url, "serve");
+            if ultra {
+                command.args(["--subagents", "--reasoning"]);
+            }
+            let child = command
                 .arg("--stdio")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -310,8 +546,19 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         for key in [WINDOW, LIFECYCLE] {
             capabilities["clientCapabilities"]["_meta"][key] = json!(1);
         }
+        if ultra {
+            for key in [EFFORT, ITEMS] {
+                capabilities["clientCapabilities"]["_meta"][key] = json!(1);
+            }
+        }
         let mut owner = start(&endpoint.url);
-        owner.request("initialize", capabilities.clone()).await;
+        let initialized = owner.request("initialize", capabilities.clone()).await;
+        if ultra {
+            assert_eq!(
+                initialized["result"]["agentCapabilities"]["_meta"][EFFORT],
+                1
+            );
+        }
         let created = owner
             .request(
                 "session/new",
@@ -319,21 +566,40 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
             )
             .await;
         let session = created["result"]["sessionId"].as_str().unwrap();
-        let id = owner
-            .send(
-                "session/prompt",
-                json!({"sessionId":session,"prompt":[{"type":"text","text":USER}]}),
+        let mut input = json!({"sessionId":session,"prompt":[{"type":"text","text":USER}]});
+        let (mut prompt_reply, admitted_turn) = if ultra {
+            input["inputId"] = json!("archive-request");
+            input["effort"] = json!("ultra");
+            input["reasoning"] = json!("xhigh");
+            let frame = owner.request("_co.grida/session/submit", input).await;
+            assert_eq!(frame["result"]["disposition"], "claimed", "{frame}");
+            (
+                None,
+                Some(frame["result"]["turnId"].as_str().unwrap().to_owned()),
             )
-            .await;
+        } else {
+            (Some(owner.send("session/prompt", input).await), None)
+        };
+        let assert_foreground = |request: &Value| {
+            assert!(offers_tool(request, "read_file"), "{request}");
+            assert_eq!(offers_tool(request, "delegate_review"), ultra, "{request}");
+            assert_eq!(offers_tool(request, "collect_review"), ultra, "{request}");
+            assert_eq!(
+                request["reasoning_effort"],
+                if ultra { json!("xhigh") } else { Value::Null },
+                "{request}"
+            );
+        };
         let first = endpoint.request().await;
-        assert!(offers_tool(&first, "read_file"), "{first}");
+        assert_foreground(&first);
         let confirmation = endpoint.request().await;
-        assert!(offers_tool(&confirmation, "read_file"), "{confirmation}");
+        assert_foreground(&confirmation);
         let summary = endpoint.request().await;
         assert!(
             summary["tools"].as_array().is_none_or(Vec::is_empty),
             "{summary}"
         );
+        assert!(summary["reasoning_effort"].is_null(), "{summary}");
         let source = summary["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(source["role"], "user", "{summary}");
         let source = source["content"].as_str().unwrap();
@@ -354,8 +620,50 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         assert_eq!(result["status"], "succeeded");
         assert_eq!(result["truncated"], false);
         assert_eq!(result["content"], json!([{"text":archive}]));
+        let mut events = Vec::new();
+        let mut items = Vec::new();
+        let accept_late_input = ultra && installed;
+        while prompt_reply.is_some()
+            || (ultra && items.len() < 2)
+            || !events
+                .iter()
+                .any(|event: &Value| event["kind"] == "settled")
+        {
+            let frame = owner.read_frame().await;
+            if prompt_reply.is_some_and(|id| frame["id"] == id) {
+                if limit_rejected {
+                    assert_eq!(frame["error"]["data"]["kind"], "context_limit", "{frame}");
+                    assert_eq!(frame["error"]["data"]["code"], "context_limit", "{frame}");
+                } else {
+                    assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
+                }
+                prompt_reply = None;
+            }
+            if let Some(event) = frame["params"]["_meta"].get(LIFECYCLE) {
+                events.push(event.clone());
+            }
+            if let Some(event) = frame["params"]["_meta"].get(ITEMS) {
+                if let Some(release) = release_summary.take() {
+                    assert_eq!(event["item"]["status"], "running", "{event}");
+                    if accept_late_input {
+                        let snapshot = owner
+                            .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+                            .await;
+                        let snapshot = &snapshot["result"];
+                        let steer = owner.request("_co.grida/session/steer", json!({
+                            "task":crate::lifecycle::task_basis(snapshot, session, "late-instruction"),
+                            "expectedHistoryPosition":snapshot["current"]["historyPosition"],
+                            "prompt":[{"type":"text","text":LATE}],
+                        })).await;
+                        assert_eq!(steer["result"]["turnId"], event["turnId"], "{steer}");
+                    }
+                    release.send(()).unwrap();
+                }
+                items.push(event.clone());
+            }
+        }
         let following = endpoint.request().await;
-        assert!(offers_tool(&following, "read_file"), "{following}");
+        assert_foreground(&following);
         let messages = following["messages"].to_string();
         assert_eq!(
             following["messages"]
@@ -370,27 +678,7 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         assert_eq!(messages.contains(SUMMARY), installed);
         assert_eq!(messages.contains(MARKER), !installed);
         assert!(messages.contains(FRESH), "{following}");
-        let mut events = Vec::new();
-        let mut answered = false;
-        while !answered
-            || !events
-                .iter()
-                .any(|event: &Value| event["kind"] == "settled")
-        {
-            let frame = owner.read_frame().await;
-            if frame["id"] == id {
-                if limit_rejected {
-                    assert_eq!(frame["error"]["data"]["kind"], "context_limit", "{frame}");
-                    assert_eq!(frame["error"]["data"]["code"], "context_limit", "{frame}");
-                } else {
-                    assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
-                }
-                answered = true;
-            }
-            if let Some(event) = frame["params"]["_meta"].get(LIFECYCLE) {
-                events.push(event.clone());
-            }
-        }
+        assert_eq!(messages.contains(LATE), accept_late_input, "{following}");
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
             events[0]["status"],
@@ -401,6 +689,22 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
             }
         );
         let turn = events[0]["turnId"].as_str().unwrap();
+        let compaction = admitted_turn.map(|admitted| {
+            assert_eq!(admitted, turn);
+            assert_eq!(items.len(), 2, "{items:?}");
+            for event in &items {
+                assert_eq!(event["turnId"], turn, "{event}");
+                assert_eq!(event["item"]["automatic"], true, "{event}");
+            }
+            assert_eq!(items[0]["item"]["status"], "running");
+            assert_eq!(items[0]["item"]["id"], items[1]["item"]["id"]);
+            let compaction = &items[1]["item"];
+            assert_eq!(
+                compaction["status"],
+                if installed { "succeeded" } else { "failed" }
+            );
+            compaction
+        });
         owner.close().await;
 
         // Reopen the same turn, including original observations replaced only in
@@ -422,6 +726,12 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
                 assert_eq!(turns.len(), 1);
                 assert_eq!(turns[0]["turnId"], turn);
                 assert_eq!(turns[0]["contextWindowTokens"], 20_000);
+                if let Some(compaction) = compaction {
+                    let reopened = turns[0]["compactions"].as_array().unwrap();
+                    assert_eq!(reopened.len(), 1);
+                    assert_eq!(reopened[0]["id"], compaction["id"]);
+                    assert_eq!(reopened[0]["status"], compaction["status"]);
+                }
                 assert_eq!(
                     turns[0].get("compaction").cloned(),
                     installed.then(|| json!({"summary":SUMMARY,"automatic":true}))
@@ -436,6 +746,7 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
         assert!(transcript.contains(USER), "{transcript}");
         assert_eq!(transcript.contains(FINAL), !limit_rejected, "{transcript}");
         assert!(transcript.contains(MARKER), "{transcript}");
+        assert_eq!(transcript.contains(LATE), accept_late_input, "{transcript}");
         assert!(!transcript.contains(SUMMARY), "{transcript}");
         assert_eq!(
             replay
@@ -451,8 +762,18 @@ async fn growing_tool_output_compacts_before_the_same_turn_continues() {
 
 #[tokio::test]
 async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() {
+    persistent_pressure_with_effort(false).await;
+}
+
+#[tokio::test]
+async fn persistent_ultra_pressure_does_not_repeat_compaction_for_tiny_tool_results() {
+    persistent_pressure_with_effort(true).await;
+}
+
+async fn persistent_pressure_with_effort(ultra: bool) {
     const WINDOW: &str = "co.grida/session/transcript-window";
     const ITEMS: &str = "co.grida/session/compaction-items";
+    const EFFORT: &str = "co.grida/session/effort";
     const USER: &str = "Check the full ledger and verify its three totals.";
     const LEDGER: &str = "Original warehouse ledger.";
     const SUMMARY: &str = "The warehouse ledger lists the three totals.";
@@ -498,8 +819,11 @@ async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() 
     .await;
     let url = endpoint.url.clone();
     let start = || {
-        let child = fixture
-            .process(&url, "serve")
+        let mut command = fixture.process(&url, "serve");
+        if ultra {
+            command.arg("--subagents");
+        }
+        let child = command
             .arg("--stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -509,7 +833,7 @@ async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() 
         crate::approvals::Stdio::from_child(child)
     };
     let mut capabilities = extension_initialize();
-    for key in [WINDOW, ITEMS] {
+    for key in [WINDOW, ITEMS, EFFORT] {
         capabilities["clientCapabilities"]["_meta"][key] = json!(1);
     }
     let mut owner = start();
@@ -521,18 +845,23 @@ async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() 
         )
         .await;
     let session = created["result"]["sessionId"].as_str().unwrap();
-    let id = owner
-        .send(
-            "session/prompt",
-            json!({"sessionId":session,"prompt":[{"type":"text","text":USER}]}),
-        )
-        .await;
+    let mut input = json!({"sessionId":session,"prompt":[{"type":"text","text":USER}]});
+    let blocking = if ultra {
+        input["inputId"] = json!("check-ledger");
+        input["effort"] = json!("ultra");
+        let accepted = owner.request("_co.grida/session/submit", input).await;
+        assert_eq!(accepted["result"]["disposition"], "claimed", "{accepted}");
+        None
+    } else {
+        Some(owner.send("session/prompt", input).await)
+    };
     for _ in 0..2 {
         let request = endpoint.request().await;
         assert!(offers_tool(&request, "read_file"), "{request}");
     }
     let summary = endpoint.request().await;
     assert!(!offers_tool(&summary, "read_file"), "{summary}");
+    assert!(!offers_tool(&summary, "delegate_review"), "{summary}");
     assert!(summary["messages"].to_string().contains(LEDGER));
     let after_compaction = endpoint.request().await;
     for current_total in ["West: 22", "North: 33"] {
@@ -541,6 +870,7 @@ async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() 
             offers_tool(&request, "read_file"),
             "a tiny tool result triggered another compaction: {request}"
         );
+        assert_eq!(offers_tool(&request, "delegate_review"), ultra, "{request}");
         assert!(request["messages"].to_string().contains(current_total));
     }
     let messages = after_compaction["messages"].to_string();
@@ -556,12 +886,16 @@ async fn persistent_pressure_does_not_repeat_compaction_for_tiny_tool_results() 
     let call = &messages[current - 1]["tool_calls"][0];
     assert_eq!(call["function"]["name"], "read_file");
     assert_eq!(call["id"], messages[current]["tool_call_id"]);
-    loop {
-        let frame = owner.read_frame().await;
-        if frame["id"] == id {
-            assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
-            break;
+    if let Some(id) = blocking {
+        loop {
+            let frame = owner.read_frame().await;
+            if frame["id"] == id {
+                assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
+                break;
+            }
         }
+    } else {
+        wait_for_stdio_compaction_idle(&mut owner, session).await;
     }
     owner.close().await;
 
@@ -972,6 +1306,17 @@ async fn wait_for_stdio_compaction_idle(owner: &mut crate::approvals::Stdio, ses
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reopen() {
+    verify_historical_prefix_compaction_with_live_image(false).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn historical_prefix_compaction_preserves_the_live_image_in_ultra() {
+    verify_historical_prefix_compaction_with_live_image(true).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn verify_historical_prefix_compaction_with_live_image(ultra: bool) {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
     const OLD: &str = "Original specifications for the warehouse proof.";
@@ -979,6 +1324,7 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
     const ACTIVE: &str = "Inspect the new visual proof.";
     const SUMMARY: &str = "The warehouse proof uses the original approved specifications.";
     const FINAL: &str = "The new visual proof matches.";
+    const EFFORT: &str = "co.grida/session/effort";
     let fixture = crate::approvals::Fixture::new(false);
     let home = fixture.profile.with_file_name("grida-home");
     limits(&home, 20_000, 8_000);
@@ -1005,9 +1351,19 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
     )
     .await;
     let url = endpoint.url.clone();
-    let start = || start_responses_fixture(&fixture, &url);
+    let start = || start_responses_fixture_with_effort(&fixture, &url, ultra);
+    let mut capabilities = extension_initialize();
+    if ultra {
+        capabilities["clientCapabilities"]["_meta"][EFFORT] = json!(1);
+    }
     let mut owner = start();
-    owner.request("initialize", extension_initialize()).await;
+    let initialized = owner.request("initialize", capabilities.clone()).await;
+    if ultra {
+        assert_eq!(
+            initialized["result"]["agentCapabilities"]["_meta"][EFFORT],
+            1
+        );
+    }
     let created = owner
         .request(
             "session/new",
@@ -1016,22 +1372,69 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
         .await;
     let session = created["result"]["sessionId"].as_str().unwrap();
     let prompt = |text: &str| json!({"sessionId":session,"prompt":[{"type":"text","text":text}]});
+    let send_foreground =
+        async |owner: &mut crate::approvals::Stdio, input_id: &str, text: &str| {
+            let mut input = prompt(text);
+            if ultra {
+                input["inputId"] = json!(input_id);
+                input["effort"] = json!("ultra");
+                let admitted = owner.request("_co.grida/session/submit", input).await;
+                assert_eq!(admitted["result"]["disposition"], "claimed", "{admitted}");
+                None
+            } else {
+                Some(owner.send("session/prompt", input).await)
+            }
+        };
+    let wait_for_foreground = async |owner: &mut crate::approvals::Stdio, reply_id: Option<u64>| {
+        if let Some(id) = reply_id {
+            loop {
+                let frame = owner.read_frame().await;
+                if frame["id"] == id {
+                    assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
+                    break;
+                }
+            }
+        } else {
+            wait_for_stdio_compaction_idle(owner, session).await;
+            let settled = owner
+                .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+                .await;
+            assert_eq!(
+                settled["result"]["latest"]["status"], "succeeded",
+                "{settled}"
+            );
+        }
+    };
+    let assert_review_tools = |request: &Value| {
+        for tool in ["delegate_review", "collect_review"] {
+            assert_eq!(
+                request["tools"]
+                    .as_array()
+                    .is_some_and(|offers| offers.iter().any(|offer| offer["name"] == tool)),
+                ultra,
+                "{request}"
+            );
+        }
+    };
     let original = format!("{OLD} {}", "Supply one printed proof. ".repeat(140));
     for text in [&original, RECENT] {
         let reply = owner.request("session/prompt", prompt(text)).await;
         assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
         endpoint.request().await;
     }
-    let id = owner.send("session/prompt", prompt(ACTIVE)).await;
+    let reply_id = send_foreground(&mut owner, "inspect-proof", ACTIVE).await;
     let first = endpoint.request().await;
+    assert_review_tools(&first);
     assert!(first["input"].to_string().contains(OLD));
     assert!(first["input"].to_string().contains(RECENT));
     let summary = endpoint.request().await;
     let source = summary["input"].to_string();
     assert!(source.contains(OLD));
     assert!(!source.contains(RECENT));
+    assert!(!source.contains("call_proof"));
     assert!(summary["tools"].as_array().is_none_or(Vec::is_empty));
     let following = endpoint.request().await;
+    assert_review_tools(&following);
     let context = following["input"].to_string();
     for retained in [SUMMARY, RECENT, ACTIVE] {
         assert!(
@@ -1064,13 +1467,7 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
         .unwrap()
         .to_rgb8();
     assert_eq!(pixels.get_pixel(0, 0), &image::Rgb([17, 42, 99]));
-    loop {
-        let frame = owner.read_frame().await;
-        if frame["id"] == id {
-            assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
-            break;
-        }
-    }
+    wait_for_foreground(&mut owner, reply_id).await;
     owner.close().await;
 
     // Simulate loss of the derived context publication after the turn's
@@ -1099,7 +1496,7 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
     drop(connection);
 
     let mut reopened = start();
-    reopened.request("initialize", extension_initialize()).await;
+    reopened.request("initialize", capabilities).await;
     let id = reopened
         .send(
             "session/load",
@@ -1121,13 +1518,13 @@ async fn historical_prefix_compaction_preserves_the_live_image_and_survives_reop
         replay.contains(OLD) && replay.contains(RECENT) && replay.contains(FINAL),
         "{replay}"
     );
-    let followup = reopened
-        .request("session/prompt", prompt("Continue from the proof."))
-        .await;
-    assert_eq!(followup["result"]["stopReason"], "end_turn", "{followup}");
-    let context = endpoint.request().await["input"].to_string();
+    let reply_id = send_foreground(&mut reopened, "resume-proof", "Continue from the proof.").await;
+    let followup = endpoint.request().await;
+    assert_review_tools(&followup);
+    let context = followup["input"].to_string();
     assert!(context.contains(SUMMARY) && context.contains(RECENT) && context.contains(FINAL));
     assert!(!context.contains(OLD));
+    wait_for_foreground(&mut reopened, reply_id).await;
     reopened.close().await;
     let connection = rusqlite::Connection::open(&database).unwrap();
     let count: i64 = connection

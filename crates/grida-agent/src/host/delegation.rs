@@ -1112,6 +1112,7 @@ impl Host {
             text: instructions.to_owned(),
         }];
         captured.effort = None;
+        captured.automatic_compaction = None;
         captured.delegation = None;
         captured.worker = Some(Worker {
             source: source.clone().into(),
