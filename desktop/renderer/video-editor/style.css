@@ -197,7 +197,7 @@ body:has(.video-export-dialog[data-state="open"])
     height: auto;
     --n4-timeline-accent: var(--primary);
     --n4-timeline-background: var(--background);
-    --n4-timeline-ruler: var(--sidebar);
+    --n4-timeline-ruler: var(--n4-timeline-background);
     --n4-timeline-panel: var(--sidebar);
     --n4-timeline-text: var(--foreground);
     --n4-timeline-muted: var(--muted-foreground);

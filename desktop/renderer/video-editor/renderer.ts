@@ -275,6 +275,19 @@ export function mountVideoEditor(
           stage.getBoundingClientRect().left -
             timelinePane.getBoundingClientRect().left
         );
+      // Grida's Appearance setting changes the root class independently of the OS theme.
+      const themeRoot = shell.ownerDocument.documentElement;
+      let dark = themeRoot.classList.contains("dark");
+      const themeObserver = new MutationObserver(() => {
+        const nextDark = themeRoot.classList.contains("dark");
+        if (nextDark === dark) return;
+        dark = nextDark;
+        editor.refreshTimelinePalette();
+      });
+      themeObserver.observe(themeRoot, { attributeFilter: ["class"] });
+      signal.addEventListener("abort", () => themeObserver.disconnect(), {
+        once: true,
+      });
       const timeline = await session.mountTimeline({
         timeline: timelinePane,
         timelineGutterWidth: media ? gutterWidth() : undefined,
