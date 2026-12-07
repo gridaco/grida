@@ -1156,8 +1156,7 @@ function NativeChatPane({
             ? {
                 // Inline revision is for plain-text requests.
                 ...(editHistory &&
-                  !message.questionReply &&
-                  !message.questionReplies &&
+                  NativeChatController.isRevisionCandidate(message) &&
                   !message.attachments?.length &&
                   !message.displayParts?.length &&
                   !goalStart && {

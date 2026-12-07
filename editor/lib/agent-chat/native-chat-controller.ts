@@ -7963,6 +7963,17 @@ export class NativeChatController {
     );
   }
 
+  /** The native host checks the exact target after this local filter. */
+  static isRevisionCandidate(message: NativeChatMessage): boolean {
+    return (
+      message.role === "user" &&
+      // Both native steering paths identify mid-turn inputs with this prefix.
+      !message.messageId.startsWith("steer/") &&
+      !message.questionReply &&
+      !message.questionReplies
+    );
+  }
+
   async prepareRevision(messageId: string): Promise<void> {
     const scope = this.scope;
     const observation = scope?.observation;
@@ -7979,9 +7990,7 @@ export class NativeChatController {
       ].some(
         (message) =>
           message.messageId === messageId &&
-          message.role === "user" &&
-          !message.questionReply &&
-          !message.questionReplies
+          NativeChatController.isRevisionCandidate(message)
       )
     )
       return;

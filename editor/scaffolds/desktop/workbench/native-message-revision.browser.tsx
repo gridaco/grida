@@ -26,7 +26,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function setup({ paused = false, withDraft = true } = {}) {
+async function setup({
+  paused = false,
+  withDraft = true,
+  withSteer = false,
+} = {}) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -87,6 +91,17 @@ async function setup({ paused = false, withDraft = true } = {}) {
       text: "Original answer",
       phase: "answer",
     },
+    ...(withSteer
+      ? [
+          {
+            messageId: "steer/input/correction",
+            // A transcript page can start this turn after its first request.
+            turnId: pausedTurn.turnId,
+            role: "user" as const,
+            text: "Steered request",
+          },
+        ]
+      : []),
   ];
   const receipt: NativeChatRevisionReceipt = {
     sessionId: chat,
@@ -155,6 +170,15 @@ async function setup({ paused = false, withDraft = true } = {}) {
                 status: "succeeded" as const,
                 startedAtMs: 2,
               },
+              ...(withSteer && !paused
+                ? [
+                    {
+                      turnId: pausedTurn.turnId,
+                      status: "succeeded" as const,
+                      startedAtMs: 3,
+                    },
+                  ]
+                : []),
             ]
           : []),
       ],
@@ -306,6 +330,25 @@ async function openEdit() {
 }
 
 describe("Native message inline revision", () => {
+  it.each([false, true])(
+    "offers Edit on earlier requests only (paused: %s)",
+    async (paused) => {
+      const f = await setup({ paused, withSteer: true });
+      const steering = page.getByText("Steered request", { exact: true });
+      await expect.element(steering).toBeVisible();
+      await act(async () => steering.hover());
+      const bubble = page.elementLocator(
+        steering.element().closest(".is-user")!
+      );
+      await expect
+        .element(bubble.getByRole("button", { name: "Edit and resubmit" }))
+        .not.toBeInTheDocument();
+      expect(f.events).toEqual([]);
+      await openEdit();
+      expect(f.events).toEqual(["prepare"]);
+    }
+  );
+
   it("edits the original bubble and Cancel leaves the composer draft intact", async () => {
     const f = await setup();
     await openEdit();
