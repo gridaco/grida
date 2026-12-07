@@ -40,7 +40,6 @@ type DesktopEntryWindowOptions = {
     | "resetOnboarding"
   >;
   startup_main_path: string;
-  additional_arguments?: string[];
   before_authenticated_entry?: () => Promise<void>;
   clear_hosted_session?: () => Promise<void>;
   on_role_change?: (role: DesktopEntryRole, previous: DesktopEntryRole) => void;
@@ -756,7 +755,6 @@ export class DesktopEntryWindow {
     const window = create_desktop_window({
       app: this.#options.app,
       base_url: this.#options.base_url,
-      additionalArguments: this.#options.additional_arguments,
       urlPath: null,
       presentation: "main",
       show: false,

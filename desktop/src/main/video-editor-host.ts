@@ -32,8 +32,7 @@ type VideoGrant = VideoProject & {
   ready?: true;
   recording?: Promise<void>;
 };
-type EntryBinding = {
-  window: BrowserWindow;
+type WindowBinding = {
   remember(project: VideoProject): string;
   revoke(): void;
 };
@@ -73,7 +72,7 @@ function projectKey(project: string): string {
 }
 
 export class VideoEditorHost {
-  private entry?: EntryBinding;
+  private readonly bindings = new Map<BrowserWindow, WindowBinding>();
   readonly covers: VideoProjectCovers;
 
   constructor(
@@ -86,7 +85,7 @@ export class VideoEditorHost {
   }
 
   close(): void {
-    this.entry?.revoke();
+    for (const binding of this.bindings.values()) binding.revoke();
     this.covers.close();
   }
 
@@ -158,12 +157,11 @@ export class VideoEditorHost {
     recordReady: () => Promise<void>
   ): string {
     if (!this.admits(window)) throw new Error("Video editor is unavailable.");
-    const entry =
-      this.entry?.window === window ? this.entry : this.bindEntry(window);
-    return entry.remember({ target, scope, recordReady });
+    const binding = this.bindings.get(window) ?? this.bindWindow(window);
+    return binding.remember({ target, scope, recordReady });
   }
 
-  private bindEntry(window: BrowserWindow): EntryBinding {
+  private bindWindow(window: BrowserWindow): WindowBinding {
     const contents = window.webContents;
     const grants = new Map<string, VideoGrant>();
     let active:
@@ -370,8 +368,7 @@ export class VideoEditorHost {
       }
     );
 
-    const entry: EntryBinding = {
-      window,
+    const binding: WindowBinding = {
       remember: (project) => {
         // Keep grants for this window's history so Forward can reopen a film.
         const history = contents.navigationHistory;
@@ -388,11 +385,11 @@ export class VideoEditorHost {
       },
     };
     window.once("closed", () => {
-      entry.revoke();
+      binding.revoke();
       unwatch();
-      if (this.entry === entry) this.entry = undefined;
+      this.bindings.delete(window);
     });
-    this.entry = entry;
-    return entry;
+    this.bindings.set(window, binding);
+    return binding;
   }
 }

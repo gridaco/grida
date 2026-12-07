@@ -11,6 +11,8 @@ import { randomUUID } from "node:crypto";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import path from "node:path";
 import {
+  N4_EDITOR_ARGUMENT,
+  N4_EDITOR_CHAT_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
   NATIVE_DOCUMENT_CHAT_ARGUMENT,
   NATIVE_WORKSPACE_CHAT_ARGUMENT,
@@ -466,6 +468,19 @@ function fitBoundsToWorkArea(
   return { x, y, width, height };
 }
 
+let videoEditorArguments: string[] = [];
+
+export function configureVideoEditor({
+  chatAvailable,
+}: {
+  chatAvailable: boolean;
+}) {
+  videoEditorArguments = [
+    `--${N4_EDITOR_ARGUMENT}=1`,
+    `--${N4_EDITOR_CHAT_ARGUMENT}=${chatAvailable ? 1 : 0}`,
+  ];
+}
+
 /**
  * GRIDA-SEC-004 — preload argv contract.
  *
@@ -490,6 +505,7 @@ function buildDesktopArguments({
   return [
     `--grida-version=${app.getVersion()}`,
     ...(workspaceChat ? [`--${NATIVE_WORKSPACE_CHAT_ARGUMENT}=1`] : []),
+    ...videoEditorArguments,
     ...extra,
   ];
 }

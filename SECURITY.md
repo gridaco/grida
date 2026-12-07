@@ -1104,8 +1104,9 @@ pixels through this reader, with no additional filesystem or model grant.
   resolves recent IDs in Main and verifies that the retained entry still resolves
   to its stored path and the cover resolves beside it. It uses the selected N4
   executable for bounded cover frames and releases the scene worker when Videos
-  navigates or closes. The Videos IPC handler checks the exact entry window and
-  rechecks the originating main frame after async work.
+  navigates or closes. The Videos IPC handler checks the caller's authenticated
+  Desktop window and Videos route, and rechecks the originating main frame
+  after async work.
 - [Native agent process owner](desktop/src/main/native-agent-process.ts) and
   [its fixtures](desktop/src/main/native-agent-process.test.ts) start the fixed
   resource executable without a shell. They select the child environment,
