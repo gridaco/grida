@@ -33,7 +33,8 @@ afterEach(() => {
 // Keep retained state across mounts while giving each observer a new attachment.
 async function setup(
   predictPrompt?: DesktopNativeChat["predictPrompt"],
-  refreshAfterCheckout?: Promise<void>
+  refreshAfterCheckout?: Promise<void>,
+  submitGate?: Promise<void>
 ) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -109,6 +110,7 @@ async function setup(
   };
   const submit = vi.fn<NonNullable<DesktopNativeChat["submitInRegime"]>>(
     async (action, _attachment, inputId, text) => {
+      if (submitGate) await submitGate;
       revision++;
       const inputPosition = messages.length + waiting.length + 1;
       if (action === "enqueue") {
@@ -370,6 +372,32 @@ async function writeDraft(text: string) {
     await userEvent.keyboard(text);
   });
 }
+
+it("preserves user message formatting through send confirmation", async () => {
+  const pending = Promise.withResolvers<void>();
+  const f = await setup(undefined, undefined, pending.promise);
+  const text = "Please **review this**";
+  const formatted = page.getByText("review this", { exact: true });
+  await writeDraft(text);
+  await act(async () =>
+    page.getByRole("button", { name: "Send", exact: true }).click()
+  );
+  await expect.poll(() => f.submit.mock.calls[0]?.[3]).toBe(text);
+  await expect.element(formatted).toBeVisible();
+
+  await act(async () => {
+    pending.resolve();
+    await f.submit.mock.results[0].value;
+    f.settle("succeeded");
+  });
+  await expect
+    .element(
+      page
+        .getByRole("group", { name: "Message text" })
+        .getByText("review this", { exact: true })
+    )
+    .toBeVisible();
+});
 
 it("shows an inline prediction after a reply, then Tab makes it an editable draft until Send", async () => {
   vi.stubGlobal("grida", {

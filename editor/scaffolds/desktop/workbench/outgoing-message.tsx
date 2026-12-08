@@ -41,12 +41,8 @@ export function OutgoingMessage({
         )
       )}
       {text && (
-        <MessageContent className="text-[14px] leading-[23px] whitespace-pre-wrap">
-          {authored.links.size || authored.hasWorkspaceMentions ? (
-            <UserMessageText text={authored.text} skillLinks={authored.links} />
-          ) : (
-            text
-          )}
+        <MessageContent className="text-[14px] leading-[23px]">
+          <UserMessageText text={authored.text} skillLinks={authored.links} />
         </MessageContent>
       )}
       {children ?? <OutgoingMessageStatus status="sending" />}
