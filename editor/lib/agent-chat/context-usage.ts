@@ -2,8 +2,7 @@
  * Context-window estimate — the data behind the desktop context meter.
  *
  * Pure + framework-free (no react, no AI-SDK imports) so the math is one
- * testable unit. The view (`scaffolds/desktop/shared/context-meter.tsx`)
- * memoizes {@link computeContextUsage} and renders the ring + popover.
+ * testable unit. The Desktop composer supplies visible message and tool parts.
  *
  * ## Two numbers, two meanings
  *
@@ -69,7 +68,7 @@ function hasAnyUsage(usage: MessageUsage): boolean {
 
 // -- Minimal structural shapes -------------------------------------------
 // Typed loosely so the pure module stays AI-SDK-agnostic and unit tests
-// can pass plain objects. The view hands real `UIMessage`s in.
+// can pass plain objects. The composer projects the native chat into this shape.
 
 type PartLike = {
   type?: string;

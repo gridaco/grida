@@ -831,6 +831,12 @@ with one turn. Exercise portable history after a model switch, an older
 workspace or library preview whose description remains available, and required
 media or an interactive answer that stays outside the covered prefix.
 
+The Desktop context meter estimates the Tools count from available call and
+result content. The
+[composer regression](../../../editor/scaffolds/desktop/workbench/native-chat-composer.test.tsx)
+checks that tool activity contributes without counting image previews and that
+the headline still shows the provider measurement.
+
 For a focused manual request, check that negotiated `compact` and `compact/start`
 send a separate instruction to the compactor with the same fixed rules,
 source, and coverage as the default request. The focus itself stays out of
