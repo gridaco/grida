@@ -62,13 +62,12 @@ without acquiring an additional general-worker allowance.
 
 ## Open subagent activity
 
-In a supported Grida Desktop build on macOS or Linux, click a named start or
-finish event in the parent transcript. When several subagents start together,
-expand their **started working** row to open an individual conversation. The
-workspace workbench opens
-**Subagents** in the main content tabs beside your documents. Requesting it
-again brings the same tab forward. Film, popped-out Chat, and standalone file
-windows show the viewer inside Chat.
+In a supported Grida Desktop build on macOS or Linux, select a subagent in the
+parent transcript. Consecutive starts and finishes share an expandable row
+with an entry for each worker. The workspace workbench opens **Subagents** in
+the main content tabs beside your documents. Requesting it again brings the
+same tab forward. Film, popped-out Chat, and standalone file windows show the
+viewer inside Chat.
 
 The parent transcript shows **Waiting for agents** while the agent waits for
 workers and **Finished waiting** when that wait ends. Ordinary timed sleeps

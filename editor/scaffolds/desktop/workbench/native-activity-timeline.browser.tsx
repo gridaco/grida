@@ -201,10 +201,9 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
     expect(text[4]).toContain("Reviewer started working");
     // The two adjacent calls remain grouped; the earlier call is separate.
     expect(text[5]).not.toContain("first.ts");
-    expect(text[6]).toContain("Researcher finished");
-    expect(text[7]).toContain("Reviewer finished");
-    expect(text[8]).toContain("Both children finished");
-    expect(text[9]).toBe("Final parent answer.");
+    expect(text[6]).toContain("Researcher and Reviewer finished");
+    expect(text[7]).toContain("Both children finished");
+    expect(text[8]).toBe("Final parent answer.");
     expect(container.querySelectorAll("[data-child-identity]")).toHaveLength(4);
     expect(container.textContent).not.toContain("relative order unavailable");
   };
@@ -216,8 +215,12 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
     await fixture!.controller.list();
   });
   check();
+  const finishes = page.getByRole("button", {
+    name: "Researcher and Reviewer finished",
+  });
+  await act(async () => finishes.click());
   await act(async () =>
-    page.getByRole("button", { name: /^Reviewer finished/ }).click()
+    page.getByRole("button", { name: "Reviewer finished", exact: true }).click()
   );
   await vi.waitFor(() =>
     expect(fixture!.controller.read().selected).toBe("done-child")
@@ -229,6 +232,12 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
   });
   await act(async () => fixture!.controller.back());
   await act(async () => fixture!.controller.list());
+  await act(async () => finishes.click());
+  await expect
+    .element(
+      page.getByRole("button", { name: "Reviewer finished", exact: true })
+    )
+    .not.toBeInTheDocument();
   check();
   await render(true, true);
   expect(container.textContent).not.toContain("Before delegation");
@@ -333,27 +342,45 @@ it("discloses a live group by keyboard and opens the exact child after replay", 
   await refresh([...starts].reverse());
   await expect.element(group).toHaveAttribute("aria-expanded", "false");
   await expect.element(researcher).not.toBeInTheDocument();
+  await page.getByText("Before delegation.", { exact: true }).hover();
+  const caretOpacity = () =>
+    getComputedStyle(group.element().querySelector(".lucide-chevron-right")!)
+      .opacity;
+  await expect.poll(caretOpacity).toBe("0");
+  await group.hover();
+  await expect.poll(caretOpacity).toBe("0.5");
   act(() => (group.element() as HTMLButtonElement).focus());
   await act(async () => userEvent.keyboard("{Enter}"));
   await expect.element(group).toHaveAttribute("aria-expanded", "true");
   await expect.element(researcher).toBeVisible();
   await expect.element(reviewer).toBeVisible();
 
-  await refresh([...finishes, ...starts, starts[0]]);
-  await expect.element(group).toHaveAttribute("aria-expanded", "true");
-  await expect
-    .element(page.getByRole("button", { name: "Reviewer finished" }))
-    .toBeVisible();
+  await refresh([
+    finishes[0],
+    { ...finishes[1], activityOrder: 6 },
+    ...starts,
+    starts[0],
+  ]);
+  const mixedGroup = page.getByRole("button", {
+    name: "Researcher and Reviewer worked",
+  });
+  const reviewed = page.getByRole("button", {
+    name: "Reviewer started working · finished",
+    exact: true,
+  });
+  await expect.element(mixedGroup).toHaveAttribute("aria-expanded", "true");
+  await expect.element(reviewed).toBeVisible();
+  await expect.element(reviewer).not.toBeInTheDocument();
   act(() => root!.unmount());
   root = createRoot(container);
   await render(true);
-  await expect.element(group).not.toBeInTheDocument();
+  await expect.element(mixedGroup).not.toBeInTheDocument();
   await act(async () =>
     page.getByRole("button", { name: "Worked", exact: true }).click()
   );
-  await expect.element(group).toHaveAttribute("aria-expanded", "false");
-  await act(async () => group.click());
-  await act(async () => reviewer.click());
+  await expect.element(mixedGroup).toHaveAttribute("aria-expanded", "false");
+  await act(async () => mixedGroup.click());
+  await act(async () => reviewed.click());
   await vi.waitFor(() =>
     expect(fixture!.controller.read().input).toBe(second.inputId)
   );

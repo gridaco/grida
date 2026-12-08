@@ -36,7 +36,7 @@ export namespace turn_activity {
     | Readonly<{
         kind: "subagent-group";
         key: string;
-        starts: readonly SubagentStart[];
+        agents: readonly SubagentActivity[];
       }>;
 
   type SubagentItem = Readonly<{
@@ -45,8 +45,20 @@ export namespace turn_activity {
     event: NativeSubagentLifecycleEvent;
   }>;
 
-  type SubagentStart = Readonly<{
+  type SubagentAtom = Readonly<{
     item: SubagentItem;
+    spawn?: NativeChatActivity;
+  }>;
+
+  type SubagentActivity = Readonly<{
+    childId: string;
+    name: string;
+    assignments: readonly SubagentAssignment[];
+  }>;
+
+  type SubagentAssignment = Readonly<{
+    inputId: string;
+    events: readonly NativeSubagentLifecycleEvent[];
     spawn?: NativeChatActivity;
   }>;
 
@@ -559,20 +571,20 @@ export namespace turn_activity {
           calls: [item.call],
         });
     };
-    let starts: SubagentStart[] = [];
-    const flushStarts = () => {
-      if (starts.length > 1)
+    let subagents: SubagentAtom[] = [];
+    const flushSubagents = () => {
+      if (subagents.length > 1)
         result.push({
           kind: "subagent-group",
-          key: starts[0].item.key,
-          starts,
+          key: subagents[0].item.key,
+          agents: groupSubagents(subagents),
         });
       else
-        for (const { item, spawn } of starts) {
+        for (const { item, spawn } of subagents) {
           if (spawn) push({ kind: "call", call: spawn });
           push(item);
         }
-      starts = [];
+      subagents = [];
     };
     // Known sleep positions are transparent in the transcript. Gaps in
     // recorded activity still separate groups.
@@ -590,20 +602,21 @@ export namespace turn_activity {
     for (let index = 0; index < visible.length; index++) {
       const { item, position } = visible[index];
       const next = visible[index + 1];
-      let start: SubagentStart | undefined;
-      if (isStart(item)) start = { item };
+      let subagent: SubagentAtom | undefined;
+      if (item.kind === "subagent") subagent = { item };
       else if (
         item.kind === "call" &&
         position !== undefined &&
         next?.position === position + 1 &&
-        isStart(next.item) &&
+        next.item.kind === "subagent" &&
+        next.item.event.kind === "started" &&
         matchesSpawn(item.call, next.item.event)
       ) {
-        start = { item: next.item, spawn: item.call };
+        subagent = { item: next.item, spawn: item.call };
         index++;
       }
-      if (!start) {
-        flushStarts();
+      if (!subagent) {
+        flushSubagents();
         lastSubagentPosition = undefined;
         push(item);
         continue;
@@ -612,20 +625,43 @@ export namespace turn_activity {
         lastSubagentPosition !== undefined &&
         position !== lastSubagentPosition + 1
       )
-        flushStarts();
-      starts.push(start);
+        flushSubagents();
+      subagents.push(subagent);
       lastSubagentPosition = visible[index].position;
     }
-    flushStarts();
+    flushSubagents();
     for (const [id, item] of unplacedCompactions)
       if (!parent.has(`compaction:${id}`)) result.push(item);
     return { work: result, unplaced };
   }
 
-  function isStart(
-    item: ParentAtom["item"] | SubagentItem
-  ): item is SubagentItem & { event: { kind: "started" } } {
-    return item.kind === "subagent" && item.event.kind === "started";
+  function groupSubagents(atoms: readonly SubagentAtom[]): SubagentActivity[] {
+    const agents = new Map<
+      string,
+      { name: string; assignments: Map<string, SubagentAssignment> }
+    >();
+    for (const {
+      item: { event },
+      spawn,
+    } of atoms) {
+      const { childId, inputId, name } = event;
+      let agent = agents.get(childId);
+      if (!agent) {
+        agent = { name, assignments: new Map() };
+        agents.set(childId, agent);
+      }
+      const assignment = agent.assignments.get(inputId);
+      agent.assignments.set(inputId, {
+        inputId,
+        events: [...(assignment?.events ?? []), event],
+        spawn: assignment?.spawn ?? spawn,
+      });
+    }
+    return Array.from(agents, ([childId, { name, assignments }]) => ({
+      childId,
+      name,
+      assignments: [...assignments.values()],
+    }));
   }
 
   function matchesSpawn(

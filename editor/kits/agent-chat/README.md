@@ -163,7 +163,8 @@ tool row starts collapsed. Expand it to see the read-only
   in-progress selections). No global stores, no IPC, no route imports; committed
   outcomes leave through callbacks (`onSubmit`).
 - **Public API** (`index.ts`):
-  - `ChatMessageView`, `ToolCallGroupView` and the transcript indicators
+  - `ChatMessageView`, `ToolCallGroupView`, the shared `ActivityGroupView`
+    disclosure and the transcript indicators
     (`PendingTurnIndicator`, `CompactionNotice`).
   - The session-global question prompt: `QuestionPrompt`,
     `AnsweredQuestionSummary`, and the `QuestionAnswerOutput` type.

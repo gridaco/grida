@@ -1006,29 +1006,48 @@ export function ToolCallGroupView({
     0
   );
   return (
+    <ActivityGroupView
+      icon={iconForAction(action)}
+      title={summary}
+      shimmer={entries.some(isToolRunning)}
+      status={
+        reviewing > 0 && <ReviewingToolStatus count={reviewing} collapsedOnly />
+      }
+    >
+      {entries.map((entry, index) => (
+        // The index disambiguates tool parts whose call IDs have not arrived.
+        <ToolCallView
+          key={`${entry.toolCallId ?? "tool"}-${index}`}
+          entry={entry}
+          loadToolImage={loadToolImage}
+          reviewCount={reviewCount(entry)}
+        />
+      ))}
+    </ActivityGroupView>
+  );
+}
+
+export function ActivityGroupView({
+  icon,
+  leading,
+  title,
+  shimmer,
+  status,
+  children,
+}: {
+  icon?: LucideIcon;
+  leading?: ReactNode;
+  title: string;
+  shimmer?: boolean;
+  status?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
     <Task defaultOpen={false} className="w-full">
-      <TaskTrigger title={summary}>
-        {triggerRow(iconForAction(action), summary, {
-          shimmer: entries.some(isToolRunning),
-          status: reviewing > 0 && (
-            <ReviewingToolStatus count={reviewing} collapsedOnly />
-          ),
-        })}
+      <TaskTrigger title={title}>
+        {triggerRow(icon, title, { leading, shimmer, status })}
       </TaskTrigger>
-      <TaskContent>
-        {entries.map((entry, index) => (
-          // `toolCallId` is the natural identity, but it can be absent mid-stream
-          // (a tool part before its id is assigned) — which made keys collide on
-          // `undefined`. The index disambiguates; the group is append-only so it
-          // stays stable for a given entry.
-          <ToolCallView
-            key={`${entry.toolCallId ?? "tool"}-${index}`}
-            entry={entry}
-            loadToolImage={loadToolImage}
-            reviewCount={reviewCount(entry)}
-          />
-        ))}
-      </TaskContent>
+      <TaskContent>{children}</TaskContent>
     </Task>
   );
 }
@@ -1198,12 +1217,17 @@ function ReviewingToolStatus({
 // child swaps the action-agnostic search glyph for a per-action icon. Must
 // be a single element (the trigger is `asChild`), not a component instance.
 function triggerRow(
-  Icon: LucideIcon,
+  Icon: LucideIcon | undefined,
   title: string,
   {
     status,
     ...options
-  }: { busy?: boolean; shimmer?: boolean; status?: ReactNode } = {}
+  }: {
+    busy?: boolean;
+    leading?: ReactNode;
+    shimmer?: boolean;
+    status?: ReactNode;
+  } = {}
 ) {
   return (
     <button
@@ -1225,11 +1249,13 @@ function triggerRow(
 
 function ActivityLabel({
   icon: Icon,
+  leading,
   title,
   busy,
   shimmer,
 }: {
-  icon: LucideIcon;
+  icon?: LucideIcon;
+  leading?: ReactNode;
   title: string;
   busy?: boolean;
   shimmer?: boolean;
@@ -1239,7 +1265,8 @@ function ActivityLabel({
       {busy ? (
         <ToolActivitySpinner className="size-3.5 shrink-0" />
       ) : (
-        <Icon aria-hidden className="size-3.5 shrink-0" />
+        (leading ??
+        (Icon && <Icon aria-hidden className="size-3.5 shrink-0" />))
       )}
       <span className="min-w-0 truncate">
         {shimmer ? (

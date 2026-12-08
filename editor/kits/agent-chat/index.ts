@@ -1,4 +1,5 @@
 export {
+  ActivityGroupView,
   ChatMessageView,
   CompactionNotice,
   CompactionProgress,

@@ -57,7 +57,13 @@ describe("turn_activity.merge", () => {
         : item.kind === "subagent"
           ? item.event.eventId
           : item.kind === "subagent-group"
-            ? item.starts.map(({ item }) => item.key).join("+")
+            ? item.agents
+                .flatMap(({ assignments }) =>
+                  assignments.flatMap(({ events }) =>
+                    events.map(({ eventId }) => eventId)
+                  )
+                )
+                .join("+")
             : item.kind === "compaction"
               ? item.compaction.id
               : item.calls.map((call) => call.callId).join("+")
@@ -101,8 +107,7 @@ describe("turn_activity.merge", () => {
       "call-1",
       "start-b",
       "call-2+call-3",
-      "finish-a",
-      "finish-b",
+      "finish-a+finish-b",
       "after",
     ]);
     expect(result.unplaced).toEqual([]);
@@ -137,8 +142,7 @@ describe("turn_activity.merge", () => {
       "call-1",
       "start-b",
       "call-2+call-3",
-      "finish-a",
-      "finish-b",
+      "finish-a+finish-b",
       "after",
     ]);
     expect(ids(initial).filter((id) => !id.startsWith("finish"))).toEqual(
@@ -196,7 +200,7 @@ describe("turn_activity.merge", () => {
 
   it("groups subagent activity across a known hidden sleep but preserves unknown gaps", () => {
     const sleep = { ...command, title: "clock_sleep", activityOrder: 3 };
-    const agents = [firstStart, secondStart];
+    const agents = [firstStart, { ...secondStart, kind: "finished" as const }];
     expect(ids(turn_activity.merge(tools(sleep), agents, "parent"))).toEqual([
       "start-a+start-b",
     ]);
@@ -235,9 +239,15 @@ describe("turn_activity.merge", () => {
       {
         kind: "subagent-group",
         key: firstStart.eventId,
-        starts: [
-          { item: { event: firstStart }, spawn: firstSpawn },
-          { item: { event: secondStart }, spawn: secondSpawn },
+        agents: [
+          {
+            childId: firstStart.childId,
+            assignments: [{ events: [firstStart], spawn: firstSpawn }],
+          },
+          {
+            childId: secondStart.childId,
+            assignments: [{ events: [secondStart], spawn: secondSpawn }],
+          },
         ],
       },
     ]);
@@ -256,7 +266,7 @@ describe("turn_activity.merge", () => {
     ).toEqual([firstStart.eventId, receipt.callId, secondStart.eventId]);
   });
 
-  it("groups starts without receipts and never crosses an unknown position or a finish", () => {
+  it("groups starts and finishes in one run without crossing an unknown position", () => {
     const adjacent = { ...secondStart, activityOrder: 3 };
     const finish = event("finish-a", 3, { kind: "finished", status: "failed" });
     expect(
@@ -266,8 +276,62 @@ describe("turn_activity.merge", () => {
       ids(turn_activity.merge([], [firstStart, secondStart], "parent"))
     ).toEqual(["start-a", "start-b"]);
     expect(
-      ids(turn_activity.merge([], [secondStart, finish, firstStart], "parent"))
-    ).toEqual(["start-a", "finish-a", "start-b"]);
+      turn_activity.merge([], [secondStart, finish, firstStart], "parent").work
+    ).toMatchObject([
+      {
+        kind: "subagent-group",
+        agents: [
+          {
+            childId: firstStart.childId,
+            assignments: [{ events: [firstStart, finish] }],
+          },
+          {
+            childId: secondStart.childId,
+            assignments: [{ events: [secondStart] }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps distinct assignments under one agent and splits a run at an ordinary tool", () => {
+    const another = event("another", 3, {
+      inputId: "another-input",
+      childTurnId: "another-turn",
+    });
+    const firstFinish = event("finish-a", 5, {
+      kind: "finished",
+      status: "succeeded",
+    });
+    const secondFinish = {
+      ...secondStart,
+      eventId: "finish-b",
+      activityOrder: 6,
+      kind: "finished" as const,
+      status: "cancelled" as const,
+    };
+    const result = turn_activity.merge(
+      tools({ ...command, activityOrder: 4 }),
+      [secondFinish, another, firstFinish, firstStart],
+      "parent"
+    );
+    expect(ids(result)).toEqual([
+      "start-a+another",
+      command.callId,
+      "finish-a+finish-b",
+    ]);
+    expect(result.work[0]).toMatchObject({
+      kind: "subagent-group",
+      agents: [
+        {
+          childId: firstStart.childId,
+          assignments: [
+            { inputId: firstStart.inputId, events: [firstStart] },
+            { inputId: another.inputId, events: [another] },
+          ],
+        },
+      ],
+    });
   });
 
   it.each([
