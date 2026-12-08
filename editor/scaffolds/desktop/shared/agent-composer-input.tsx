@@ -661,7 +661,7 @@ function AgentComposerInner({
         }
       }}
       className={cn(
-        "@container relative select-none rounded-xl border bg-accent transition-colors [&_button:focus-visible]:ring-1! [&_button:focus-visible]:ring-inset",
+        "@container relative select-none rounded-xl border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.03),0_4px_24px_rgb(0_0_0/0.04)] transition-colors dark:bg-accent [&_button:focus-visible]:ring-1! [&_button:focus-visible]:ring-inset",
         className,
         voiceState.settings && voiceStyles.composer,
         voiceState.active && voiceState.compact && voiceStyles.compact
