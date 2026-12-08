@@ -2,8 +2,8 @@ mod support;
 
 use agent_kit_core::authority::AuthorityBinding;
 use agent_kit_core::inference::{
-    FailureKind, InferenceRequest, InferenceStatus, InferenceUpdate, Modality, ModelCapabilities,
-    Provider, ProviderBinding,
+    FailureKind, InferenceFailureSource, InferenceRequest, InferenceRetry, InferenceStatus,
+    InferenceUpdate, Modality, ModelCapabilities, Provider, ProviderBinding, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, MediaRef, OutcomeStatus, ResultContent, Retention, Role, ToolArguments, ToolCall,
@@ -284,6 +284,17 @@ async fn anthropic_eof_and_in_stream_error_keep_only_known_evidence() {
     let transport = FixtureTransport::new([
         Ok(response(incomplete, false)),
         Ok(response(overloaded, false)),
+        Ok(response(
+            claude_tool().into_iter().take(9).map(frame),
+            false,
+        )),
+        Ok(response(
+            [
+                frame(claude_start()),
+                frame(json!({"type":"message_delta","delta":{"stop_reason":"refusal"}})),
+            ],
+            false,
+        )),
     ]);
     let adapter = anthropic(transport);
     let a = adapter
@@ -295,17 +306,52 @@ async fn anthropic_eof_and_in_stream_error_keep_only_known_evidence() {
     assert!(recorded_calls(&a.messages[0]).is_empty());
     assert_eq!(a.messages[0].content, [Content::Text("Checking".into())]);
     assert!(a.usage.iter().all(|usage| !usage.final_value));
+    let retry = Some(InferenceRetry {
+        request: None,
+        sampling: Some(RetryEligibility::Backoff),
+    });
+    assert_eq!(
+        a.failure.as_ref().unwrap().source,
+        Some(InferenceFailureSource::StreamClosed)
+    );
+    assert_eq!(a.failure.unwrap().retry, retry);
     let b = adapter
         .start(adapter.prepare(tool_request()).unwrap(), control("second"))
         .unwrap()
         .finish()
         .await;
     assert_eq!(b.failure.as_ref().unwrap().kind, FailureKind::Transient);
+    assert_eq!(
+        b.failure.as_ref().unwrap().source,
+        Some(InferenceFailureSource::StreamError)
+    );
+    assert_eq!(b.failure.as_ref().unwrap().retry, retry);
     assert!(
         !serde_json::to_string(&b)
             .unwrap()
             .contains("private-overload")
     );
+    let late = adapter
+        .start(
+            adapter.prepare(tool_request()).unwrap(),
+            control("after-tool"),
+        )
+        .unwrap()
+        .finish()
+        .await;
+    assert_eq!(late.status, InferenceStatus::Interrupted);
+    assert_eq!(recorded_calls(&late.messages[0]).len(), 1);
+    assert_eq!(late.failure.unwrap().retry, retry);
+
+    let refused = adapter
+        .start(
+            adapter.prepare(request()).unwrap(),
+            control("before-refusal-stop"),
+        )
+        .unwrap()
+        .finish()
+        .await;
+    assert!(refused.failure.unwrap().retry.is_none());
 }
 
 #[test]
@@ -727,7 +773,15 @@ async fn gemini_never_admits_unsigned_or_incompletely_framed_tool_calls() {
         }
         let outcome = run.finish().await;
         assert_eq!(outcome.status, InferenceStatus::Interrupted);
-        assert_eq!(outcome.failure.unwrap().code, code);
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.code, code);
+        assert_eq!(
+            failure.retry,
+            (code == "missing_finish_reason").then_some(InferenceRetry {
+                request: None,
+                sampling: Some(RetryEligibility::Backoff),
+            })
+        );
         assert!(
             outcome
                 .messages
@@ -789,6 +843,7 @@ async fn gemini_distinguishes_prompt_refusal_and_non_retriable_payment_failure()
         .finish()
         .await;
     assert_eq!(refused.status, InferenceStatus::Refused);
+    assert!(refused.failure.is_none());
     let failed = adapter
         .start(adapter.prepare(request()).unwrap(), control("payment"))
         .unwrap()
@@ -802,6 +857,7 @@ async fn gemini_distinguishes_prompt_refusal_and_non_retriable_payment_failure()
     let failure = failed.failure.unwrap();
     assert_eq!(failure.kind, FailureKind::Quota);
     assert_eq!(failure.code, "payment_required");
+    assert!(failure.retry.is_none());
 }
 
 #[tokio::test]

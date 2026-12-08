@@ -86,6 +86,28 @@ fn refused(reply: &Value, reason: &str) {
 }
 
 #[tokio::test]
+async fn recovered_inference_does_not_block_deleting_an_idle_chat() {
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let cwd = workspace.path();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::RawHttp("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 0\r\nConnection: close\r\n\r\n".into()),
+        Reply::Finished("Recovered on the configured endpoint."),
+    ]).await;
+    let mut client = start(&state, &endpoint.url).await;
+    let session = created(&mut client, cwd).await;
+    prompt(&mut client, &session, "Recover this turn").await;
+    let original = endpoint.request().await;
+    assert_eq!(endpoint.request().await, original);
+    let params = deletion(&mut client, &session, cwd).await;
+    let deleted = client.request(DELETE, params).await;
+    assert_eq!(deleted["result"]["sessionId"], session, "{deleted}");
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn reviewed_deletion_removes_only_idle_owned_children() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");

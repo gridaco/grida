@@ -313,6 +313,9 @@ impl SupervisedProvider {
             move |(stream, consumed)| async move {
                 match stream.exchange(Action::Read).await {
                     Some(Reply::End) => Ok(None),
+                    Some(Reply::StreamDisconnected) if (200..300).contains(&status) => {
+                        Err(TransportFailure::ResponseBodyDisconnected)
+                    }
                     Some(Reply::Chunk { data }) if data.len() <= READ_CHUNK.div_ceil(3) * 4 => {
                         let bytes = STANDARD.decode(data).map_err(|_| Interrupted)?;
                         if bytes.is_empty() || bytes.len() > READ_CHUNK {
@@ -419,6 +422,7 @@ enum Reply {
     End,
     Unavailable,
     Interrupted,
+    StreamDisconnected,
 }
 
 impl std::fmt::Debug for Request {

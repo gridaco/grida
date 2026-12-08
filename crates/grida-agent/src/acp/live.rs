@@ -7,6 +7,8 @@ use crate::processes::ProcessSessions;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{ContentChunk, SessionNotification, SessionUpdate};
 use agent_client_protocol::{Client, Result};
+use grida_agent_master::ProviderRetryProgress;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -14,6 +16,24 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 pub(super) const CAPABILITY: &str = "co.grida/session/updates";
 pub(super) const LIFECYCLE: &str = "co.grida/session/lifecycle";
 const CHUNK_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProviderRetry {
+    not_before_ms: u64,
+    attempt: u32,
+    max_attempts: u32,
+}
+
+impl From<ProviderRetryProgress> for ProviderRetry {
+    fn from(progress: ProviderRetryProgress) -> Self {
+        Self {
+            not_before_ms: progress.not_before_ms,
+            attempt: progress.attempt,
+            max_attempts: progress.max_attempts,
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn forward(
@@ -253,6 +273,12 @@ pub(super) async fn forward(
                         LifecycleFact::QuestionAsked(wait) => {
                             json!({"kind": "question_asked", "turnId": update.turn, "waitId": wait})
                         }
+                        LifecycleFact::ProviderRetry { position, progress } => json!({
+                            "kind": "provider_retry",
+                            "turnId": update.turn,
+                            "journalPosition": position,
+                            "providerRetry": progress.map(ProviderRetry::from),
+                        }),
                     };
                     send(
                         &connection,

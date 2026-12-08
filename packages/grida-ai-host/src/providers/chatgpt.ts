@@ -356,9 +356,7 @@ export namespace ChatGptProvider {
           return nativeErrorResponse(response);
         } catch (error) {
           if (!(error instanceof ChatGptCredentialError)) throw error;
-          return new Response(null, {
-            status: error.code === "chatgpt_token_refresh_failed" ? 503 : 401,
-          });
+          return new Response(null, { status: 401 });
         }
       },
     });
@@ -464,9 +462,26 @@ function nativeErrorResponse(response: Response): Response {
   if (requestId && /^[a-z0-9_.:-]{1,128}$/i.test(requestId))
     headers.set("x-request-id", requestId);
   const retryAfter = response.headers.get("retry-after");
-  if (retryAfter && /^\d{1,12}$/.test(retryAfter))
+  if (retryAfter && retryAfter.length <= 64 && isRetryAfterValue(retryAfter))
     headers.set("retry-after", retryAfter);
   return new Response(null, { status: response.status, headers });
+}
+
+function isRetryAfterValue(value: string): boolean {
+  // Allow delay seconds and the three HTTP-date shapes. Desktop interprets
+  // the date and applies the request's deadline after sanitization.
+  return (
+    /^\d+$/.test(value) ||
+    /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value
+    ) ||
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value
+    ) ||
+    /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/.test(
+      value
+    )
+  );
 }
 
 function requestWithCredential(

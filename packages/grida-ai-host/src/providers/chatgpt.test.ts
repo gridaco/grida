@@ -817,6 +817,73 @@ describe("ChatGptProvider", () => {
     expect((await captureNative()).scope).toBe(bound.scope);
   });
 
+  it.each([
+    ["00000123456789012345", "00000123456789012345"],
+    ["Sun, 06 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT"],
+    ["Sunday, 06-Nov-94 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT"],
+    ["Sun Nov  6 08:49:37 1994", "Sun Nov  6 08:49:37 1994"],
+    ["17, 90", null],
+    ["private diagnostic value", null],
+    ["1".repeat(65), null],
+  ] as const)(
+    "only forwards bounded native Retry-After syntax (%s)",
+    async (value, expected) => {
+      await connection("same-lineage");
+      const request = vi.fn<typeof fetch>(
+        async () =>
+          new Response("private provider diagnostic", {
+            status: 503,
+            headers: {
+              "retry-after": value,
+              "x-request-id": "overload-1",
+              "set-cookie": "private-cookie",
+            },
+          })
+      );
+      const bound = await runtime(request).captureNative();
+      const result = await bound.request(
+        nativeBody(),
+        new AbortController().signal
+      );
+      expect(result?.status).toBe(503);
+      expect(result?.headers.get("retry-after")).toBe(expected);
+      expect(result?.headers.get("x-request-id")).toBe("overload-1");
+      expect(result?.headers.has("set-cookie")).toBe(false);
+      expect(await result?.text()).toBe("");
+      expect(request.mock.calls.map(([url]) => url)).toEqual([RESPONSES_URL]);
+    }
+  );
+
+  it("projects a failed native token refresh as a terminal authentication response", async () => {
+    await connection("same-lineage");
+    const request = vi.fn<typeof fetch>();
+    request
+      .mockResolvedValueOnce(
+        new Response("private authorization error", { status: 401 })
+      )
+      .mockResolvedValueOnce(
+        new Response("private refresh error", {
+          status: 503,
+          headers: {
+            "retry-after": "17",
+            "x-request-id": "private-auth-request",
+          },
+        })
+      );
+    const bound = await runtime(request).captureNative();
+    const result = await bound.request(
+      nativeBody(),
+      new AbortController().signal
+    );
+    expect(result?.status).toBe(401);
+    expect(await result?.text()).toBe("");
+    expect(Object.fromEntries(result!.headers)).toEqual({});
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      RESPONSES_URL,
+      TOKEN_URL,
+    ]);
+  });
+
   it("does not retry a native request with a reconnected account's credential", async () => {
     await connection("first-lineage");
     const request = vi.fn<typeof fetch>(async () => {

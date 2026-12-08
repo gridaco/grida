@@ -195,7 +195,7 @@ enum Completed {
     WorkspacePaths(WorkspaceSearch),
     Observe {
         after_compaction: bool,
-        result: Result<Observed>,
+        result: Result<Box<Observed>>,
     },
     Replay(Result<Value>),
     Mutation(Result<MutationOutcome>),
@@ -243,6 +243,11 @@ impl App {
             let after_compaction = self.awaiting_compaction_snapshot;
             let session = session.clone();
             let known = self.state.edit.as_ref().map(|edit| edit.checkout.clone());
+            let known_summary = self
+                .state
+                .terminal_summary
+                .as_ref()
+                .map(|summary| summary.turn_id.clone());
             jobs.push(
                 async move {
                     let result = async {
@@ -261,11 +266,19 @@ impl App {
                         } else {
                             None
                         };
-                        Ok(Observed {
+                        let terminal_summary = if let Some(turn) = snapshot.latest_failure()
+                            && known_summary.as_ref() != Some(&turn.turn_id)
+                        {
+                            session.turn_summary(turn).await.ok().flatten()
+                        } else {
+                            None
+                        };
+                        Ok(Box::new(Observed {
                             snapshot,
                             prompt,
                             questions,
-                        })
+                            terminal_summary,
+                        }))
                     }
                     .await;
                     Completed::Observe {
@@ -305,7 +318,7 @@ impl App {
                 match result {
                     Ok(observed) => {
                         self.awaiting_compaction_snapshot = false;
-                        self.replay |= self.state.observe(observed);
+                        self.replay |= self.state.observe(*observed);
                     }
                     Err(error) => self.status = explain(&error),
                 }
@@ -357,6 +370,12 @@ impl App {
         {
             self.refresh = true;
             self.replay |= lifecycle["kind"] == "settled";
+            if lifecycle["kind"] == "provider_retry"
+                && lifecycle.get("providerRetry").is_some()
+                && let Ok(update) = serde_json::from_value(lifecycle.clone())
+            {
+                self.state.note_provider_retry(update);
+            }
         }
         self.replay |= self.transcript.note(&notification);
     }

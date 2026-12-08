@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -20,6 +21,7 @@ import type {
   NativeChatReadiness,
 } from "@grida/desktop-bridge";
 import { Button } from "@app/ui/components/button";
+import { Spinner } from "@app/ui/components/spinner";
 import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-prediction";
 import { GoalIcon, ImagesIcon, XIcon } from "lucide-react";
 import {
@@ -1055,6 +1057,20 @@ function NativeChatPane({
     !pausing &&
     (state.commandRunning === "compact" ||
       turn_activity.compacting(state.turnRecords, turn, state.pausing));
+  const providerRetry = stillWorking ? state.providerRetry : null;
+  const settledSummary =
+    !state.loading &&
+    !state.repairing &&
+    state.turnSummary?.turnId === snapshot?.latest?.turnId
+      ? state.turnSummary
+      : null;
+  const failureSummary =
+    settledSummary &&
+    !settledSummary.detailsUnavailable &&
+    (settledSummary.status === "failed" ||
+      settledSummary.status === "uncertain")
+      ? settledSummary
+      : null;
   const outputStarted = state.messages.some(
     (message) =>
       message.turnId === turn?.turnId &&
@@ -1324,34 +1340,45 @@ function NativeChatPane({
                 revisionEditor}
               {blocks.map((block) =>
                 block.kind === "turn" ? (
-                  <NativeTurnActivity
-                    key={block.turnId}
-                    block={block}
-                    compactionDurations={state.liveCompactionDurations}
-                    showModelChanges={!controller.fixedSession}
-                    approvalReviews={records.get(block.turnId)?.approvalReviews}
-                    onReconsider={
-                      controller.canReconsiderDenials
-                        ? (reviewId) =>
-                            void controller.reconsiderDenial(
-                              block.turnId,
-                              reviewId
-                            )
-                        : undefined
-                    }
-                    renderMessage={renderMessage}
-                    loadAttachmentPreview={loadAttachmentPreview}
-                    loadToolImage={loadToolImage}
-                    subagentEvents={subagentActivity?.events.filter(
-                      (event) => event.parentTurnId === block.turnId
+                  <Fragment key={block.turnId}>
+                    <NativeTurnActivity
+                      block={block}
+                      compactionDurations={state.liveCompactionDurations}
+                      showModelChanges={!controller.fixedSession}
+                      approvalReviews={
+                        records.get(block.turnId)?.approvalReviews
+                      }
+                      onReconsider={
+                        controller.canReconsiderDenials
+                          ? (reviewId) =>
+                              void controller.reconsiderDenial(
+                                block.turnId,
+                                reviewId
+                              )
+                          : undefined
+                      }
+                      renderMessage={renderMessage}
+                      loadAttachmentPreview={loadAttachmentPreview}
+                      loadToolImage={loadToolImage}
+                      subagentEvents={subagentActivity?.events.filter(
+                        (event) => event.parentTurnId === block.turnId
+                      )}
+                      onOpenSubagent={
+                        subagentPlacement
+                          ? (childId, inputId) =>
+                              void state.subagents?.openChild(childId, inputId)
+                          : undefined
+                      }
+                    />
+                    {failureSummary?.turnId === block.turnId && (
+                      <p
+                        role="status"
+                        className="text-xs text-muted-foreground"
+                      >
+                        {failureSummary.text}
+                      </p>
                     )}
-                    onOpenSubagent={
-                      subagentPlacement
-                        ? (childId, inputId) =>
-                            void state.subagents?.openChild(childId, inputId)
-                        : undefined
-                    }
-                  />
+                  </Fragment>
                 ) : block.kind === "compaction" ? (
                   <CompactionNotice
                     key={block.compactionId}
@@ -1411,6 +1438,17 @@ function NativeChatPane({
                 )}
               {compacting ? (
                 <CompactionProgress />
+              ) : providerRetry ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 text-xs text-muted-foreground"
+                >
+                  <Spinner aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span>
+                    Reconnecting to the provider… {providerRetry.attempt}/
+                    {providerRetry.maxAttempts}
+                  </span>
+                </div>
               ) : stillWorking ? (
                 <PendingTurnIndicator
                   key={turn?.turnId}
@@ -1420,18 +1458,13 @@ function NativeChatPane({
               ) : null}
               <div ref={setQuestionTranscript} className="contents" />
               {/* See test/desktop-agent-chat-transcript-history.md. */}
-              {!turn &&
-                !state.loading &&
-                !state.repairing &&
-                state.turnSummary &&
-                state.turnSummary.turnId === snapshot?.latest?.turnId &&
-                bridge.readArtifact && (
-                  <NativeTurnArtifacts
-                    key={state.turnSummary.turnId}
-                    summary={state.turnSummary}
-                    controller={controller}
-                  />
-                )}
+              {!turn && settledSummary && bridge.readArtifact && (
+                <NativeTurnArtifacts
+                  key={settledSummary.turnId}
+                  summary={settledSummary}
+                  controller={controller}
+                />
+              )}
             </ConversationContent>
             <ConversationScrollButton working={stillWorking || compacting} />
           </Conversation>

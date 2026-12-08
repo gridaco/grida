@@ -2631,10 +2631,11 @@ Goal ceilings to the existing supervised Gateway principal. The
 [Gateway adapter](editor/lib/ai/gateway-product.ts) require the fixed capped
 request contract before dispatch. An older server refuses that route; there is
 no uncapped retry. Exact retained allocations cover parent and funded child
-inference, including compaction. Unknown outcomes keep their holds. Paid or
-unknown external tool lanes are withheld from capped Goals. Rejected input
-preflight publishes no allocation; accepted retries cannot recreate missing
-authority. Desktop displays this evidence through its
+inference, including compaction. Unknown outcomes keep their holds after an
+execution retry. Chat deletion checks that the owning spending ledger has
+settled before retiring it. Paid or unknown external tool lanes are withheld
+from capped Goals. Rejected input preflight publishes no allocation; accepted
+retries cannot recreate missing authority. Desktop displays this evidence through its
 [Goal owner](desktop/src/main/native-agent-goals.ts) and
 [exact amount parser](editor/lib/agent-chat/goal-spending.ts).
 

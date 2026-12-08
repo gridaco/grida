@@ -1,4 +1,4 @@
-use crate::execution::fingerprint_name;
+use crate::execution::{InferenceAdmission, fingerprint_name};
 use crate::*;
 use agent_kit_core::history::HistoryRecord;
 use agent_kit_core::messages::{
@@ -24,6 +24,25 @@ impl Turn {
     /// call already admitted still run to their recorded outcomes before the
     /// first error is returned.
     pub async fn step(&mut self, plan: StepPlan) -> Result<StepOutcome> {
+        self.run_step(plan, None).await
+    }
+
+    /// Dispatch a prepared step only while its accepted input is current.
+    /// A stale request fails before starting an inference attempt. A
+    /// previously completed step still returns its recorded outcome.
+    pub async fn step_with_current_input(
+        &mut self,
+        plan: StepPlan,
+        input_after: JournalPosition,
+    ) -> Result<StepOutcome> {
+        self.run_step(plan, Some(input_after)).await
+    }
+
+    async fn run_step(
+        &mut self,
+        plan: StepPlan,
+        inference_input_after: Option<JournalPosition>,
+    ) -> Result<StepOutcome> {
         let operations = self.operations();
         let origin = operations.operation_id(&plan.key)?;
         let replay = self.view().state.operations().contains_key(&origin);
@@ -53,7 +72,10 @@ impl Turn {
             plan.request.clone(),
             plan.inference_grants.clone(),
             Some(sender),
-            None,
+            InferenceAdmission {
+                deadline: self.inner.host_deadline,
+                input_after: inference_input_after,
+            },
             None,
         );
         tokio::pin!(inference);

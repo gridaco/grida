@@ -2790,6 +2790,9 @@ impl Host {
             )
             .with_context_window(prepared.context_limits, history.window)
             .with_compaction_progress(history.progress);
+        if self.inference_only {
+            master = master.without_provider_recovery();
+        }
         if let Some(catalog) = discovery {
             master = master.with_discovery(catalog);
         }

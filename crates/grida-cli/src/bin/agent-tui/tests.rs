@@ -131,6 +131,72 @@ fn replay_keeps_compatible_live_text_and_deduplicates_compaction_in_order() {
 }
 
 #[test]
+fn provider_retry_progress_and_failure_are_scoped_to_the_current_observation() {
+    let mut app = App::default();
+    let progress = json!({"notBeforeMs":1800000000000_u64,"attempt":1,"maxAttempts":5});
+    let observing = || {
+        let mut observed = seen(1, json!([]), Value::Null, Value::Null);
+        observed.snapshot.provider_retry = serde_json::from_value(progress.clone()).unwrap();
+        observed
+    };
+    let retry_update = |journal_position, retry| {
+        notification(
+            SessionUpdate::AgentMessageChunk(ContentChunk::new("".into())),
+            protocol::LIFECYCLE,
+            json!({
+                "kind":"provider_retry","turnId":"active","journalPosition":journal_position,
+                "providerRetry":retry,
+            }),
+        )
+    };
+    let snapshot_label = "Reconnecting to the provider… 1/5";
+    let live_label = "Reconnecting to the provider… 2/5";
+    app.state.observe(observing());
+    assert!(terminal_rows(&app).join("\n").contains(snapshot_label));
+
+    let mut live = progress.clone();
+    live["attempt"] = json!(2);
+    app.note(retry_update(2, live.clone()));
+    app.state.observe(observing());
+    assert!(terminal_rows(&app).join("\n").contains(live_label));
+
+    app.note(retry_update(3, Value::Null));
+    app.note(retry_update(2, live));
+    let rows = terminal_rows(&app).join("\n");
+    assert!(!rows.contains("Reconnecting"));
+    assert!(rows.contains("Working"));
+
+    let mut paused = observing();
+    let current = paused.snapshot.current.as_mut().unwrap();
+    current.disposition = "suspended".into();
+    current.paused = true;
+    current.journal_position = 4;
+    app.state.observe(paused);
+    assert!(!terminal_rows(&app).join("\n").contains("Reconnecting"));
+
+    let mut settled = idle(2);
+    let reason = "The provider closed the response stream before it finished.";
+    let note = "Desktop retained a generated image in Recents.";
+    settled.snapshot.latest = serde_json::from_value(json!({
+        "turnId":"active","status":"uncertain"
+    }))
+    .unwrap();
+    settled.terminal_summary = serde_json::from_value(json!({
+        "turnId":"active","status":"uncertain","text":format!("{note}\n\n{reason}")
+    }))
+    .unwrap();
+    let receipt_status = "Recovered submit for fixture-input";
+    app.status = receipt_status.into();
+    app.state.observe(settled);
+    let rows = terminal_rows(&app);
+    let cause_row = matching_row(&rows, reason);
+    assert!(matching_row(&rows, note) < cause_row);
+    assert!(cause_row < matching_row(&rows, "Message"));
+    assert!(cause_row < matching_row(&rows, receipt_status));
+    assert!(!rows.join("\n").contains("Reconnecting"));
+}
+
+#[test]
 fn a_weak_or_duplicate_stream_chunk_cannot_overwrite_committed_replay() {
     let mut history = Transcript::default();
     assert!(history.note(&live("answer", "gap", 3)));
@@ -172,7 +238,7 @@ fn reviewing_keeps_tool_rows_and_clears_identical_reviews_independently() {
         observed.snapshot.current.as_mut().unwrap().journal_position = position;
         app.completed(Completed::Observe {
             after_compaction: false,
-            result: Ok(observed),
+            result: Ok(Box::new(observed)),
         });
     };
     let first = json!({"toolCallId":"first","decision":"reviewing","action":"git status --short"});
@@ -317,6 +383,7 @@ fn seen(revision: u64, queue: Value, checkout: Value, questions: Value) -> Obser
         })).unwrap(),
         prompt: (!checkout.is_null()).then(|| vec![ContentBlock::from("Original caption".to_owned())]),
         questions: (!questions.is_null()).then(|| serde_json::from_value(questions).unwrap()),
+        terminal_summary: None,
     }
 }
 
@@ -714,7 +781,7 @@ fn admitted_compaction_releases_the_send_lock_after_a_fresh_snapshot() {
 
         app.completed(Completed::Observe {
             after_compaction: false,
-            result: Ok(idle(4)),
+            result: Ok(Box::new(idle(4))),
         });
         assert!(app.awaiting_compaction_snapshot);
         let fresh = if active {
@@ -724,7 +791,7 @@ fn admitted_compaction_releases_the_send_lock_after_a_fresh_snapshot() {
         };
         app.completed(Completed::Observe {
             after_compaction: true,
-            result: Ok(fresh),
+            result: Ok(Box::new(fresh)),
         });
         assert!(!app.awaiting_compaction_snapshot);
         let follow_up = app.state.enter("example").unwrap();

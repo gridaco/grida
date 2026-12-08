@@ -4258,6 +4258,47 @@ it("replaces a retry wait when the same turn's new observation clears it", async
   controller.disconnect();
 });
 
+it("keeps the latest provider retry progress through older observations and stream updates", async () => {
+  const { bridge, controller, running, updates } = fixture();
+  const chat = "retry-chat";
+  const turnId = `turn-${chat}`;
+  running.add(chat);
+  const observe = bridge.observe.bind(bridge);
+  const retry = { notBeforeMs: 1_800_000_000_000, attempt: 1, maxAttempts: 5 };
+  bridge.observe = async (id) => {
+    const result = await observe(id);
+    return {
+      ...result,
+      snapshot: { ...result.snapshot, providerRetry: retry },
+    };
+  };
+  controller.connect(null);
+  try {
+    await controller.select(chat);
+    expect(controller.read().providerRetry).toEqual(retry);
+    const publish = (
+      journalPosition: number,
+      providerRetry: typeof retry | null
+    ) =>
+      updates.get(chat)!({
+        kind: "provider-retry",
+        turnId,
+        journalPosition,
+        providerRetry,
+      });
+    const replacement = { ...retry, attempt: 2 };
+    publish(2, replacement);
+    await controller.repair();
+    expect(controller.read().providerRetry).toEqual(replacement);
+    publish(3, null);
+    publish(2, replacement);
+    await controller.repair();
+    expect(controller.read().providerRetry).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("revises the exact earlier message and keeps the same receipt request after a lost reply", async () => {
   const { bridge, controller, transcripts, running } = fixture();
   const source = "revision-chat";

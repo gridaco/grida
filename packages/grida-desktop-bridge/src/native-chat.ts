@@ -484,6 +484,13 @@ export type NativeChatTurn = Readonly<{
   status: "succeeded" | "failed" | "cancelled" | "uncertain" | null;
 }>;
 
+/** Progress of a replacement provider request within the same turn. */
+export type NativeChatProviderRetry = Readonly<{
+  notBeforeMs: number;
+  attempt: number;
+  maxAttempts: number;
+}>;
+
 export type NativeChatSnapshot = Readonly<{
   sessionId: string;
   sessionRevision: number;
@@ -507,6 +514,8 @@ export type NativeChatSnapshot = Readonly<{
   goalManualContinuationAvailable?: true;
   /** Earliest provider retry time in UTC milliseconds for the current turn. */
   retryNotBeforeMs?: number;
+  /** Present while the current running turn is recovering its provider request. */
+  providerRetry?: NativeChatProviderRetry;
   admissionPaused: boolean;
   /** Main accepts an explicit Resume for this idle, unpaused queue. */
   idleQueueResumeAvailable?: true;
@@ -1320,6 +1329,12 @@ export type NativeChatStreamUpdate =
   | NativeChatCompactionUpdate
   | NativeChatActivityUpdate
   | NativeChatBackgroundProcessesUpdate
+  | Readonly<{
+      kind: "provider-retry";
+      turnId: string;
+      journalPosition: number;
+      providerRetry: NativeChatProviderRetry | null;
+    }>
   | Readonly<{ kind: "resync" }>;
 
 export type NativeChatUpdate =

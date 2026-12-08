@@ -84,6 +84,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-core",
  "futures-util",
+ "httpdate",
  "serde",
  "serde_json",
  "tokio",

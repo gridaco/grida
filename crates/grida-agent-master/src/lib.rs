@@ -28,8 +28,8 @@ pub mod wakeups;
 use agent_kit_core::authority::GrantSelection;
 use agent_kit_core::history::{HistoryPosition, HistoryRecord};
 use agent_kit_core::inference::{
-    FailureKind, InferenceFailure, InferenceOutcome, InferenceRequest, InferenceStatus,
-    PreparedRequest, Provider, ToolOffer,
+    FailureKind, InferenceFailure, InferenceFailureSource, InferenceOutcome, InferenceRequest,
+    InferenceStatus, PreparedRequest, Provider, ToolOffer,
 };
 use agent_kit_core::messages::{Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role};
 use agent_kit_core::tools::InventorySnapshot;
@@ -46,9 +46,12 @@ use agent_kit_runtime::{
     SuspensionDraft, Turn, TurnView,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
+
+pub use retry::ProviderRetryProgress;
 
 const CONTINUATION_SCHEMA: &str = "grida.agent.conversation";
 const ACCOUNT_SCHEMA: &str = "grida.agent.account";
@@ -227,6 +230,7 @@ pub struct Master {
     lifecycle_hooks: Option<LifecycleExecution>,
     required_admission_check: Option<GrantSelection>,
     approval_reviewer: Option<Arc<dyn approval_review::Reviewer>>,
+    provider_recovery: bool,
 }
 
 struct CompletionChecksExecution {
@@ -282,7 +286,9 @@ struct Continuation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hook_diagnostics: Vec<lifecycle_hooks::HookResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    retry: Option<retry::AdmissionRetry>,
+    retry: Option<retry::Reservation>,
+    #[serde(default, skip_serializing_if = "retry::ProviderRecovery::is_empty")]
+    provider_recovery: retry::ProviderRecovery,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<effort::Policy>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -299,8 +305,9 @@ struct Continuation {
 
 impl Continuation {
     fn to_envelope(&self) -> Result<Envelope> {
-        let version = if self.historical_compaction.is_some() || self.compaction_progress.is_some()
-        {
+        let version = if !self.provider_recovery.is_empty() {
+            5
+        } else if self.historical_compaction.is_some() || self.compaction_progress.is_some() {
             3
         } else {
             2
@@ -308,8 +315,14 @@ impl Continuation {
         encode_version(CONTINUATION_SCHEMA, version, self)
     }
 
-    fn pending_retry(&self) -> Option<&retry::AdmissionRetry> {
+    fn pending_admission_retry(&self) -> Option<&retry::Reservation> {
         self.retry.as_ref().filter(|retry| retry.step == self.step)
+    }
+
+    fn pending_retry(&self) -> Option<&retry::Reservation> {
+        self.provider_recovery
+            .pending(self.step)
+            .or_else(|| self.pending_admission_retry())
     }
 
     fn step_key(&self) -> String {
@@ -333,6 +346,9 @@ pub fn has_legacy_conversation_checkpoint(state: &TurnState) -> bool {
 
 /// The retained deadline for the current retry step, if it has been reserved.
 pub fn pending_retry_not_before(state: &TurnState) -> Result<Option<u64>> {
+    if let Some(retry) = pending_provider_retry(state)? {
+        return Ok(Some(retry.not_before_ms));
+    }
     let has_rejection = state.operations().values().any(|operation| {
         matches!(
             operation.outcome(),
@@ -348,9 +364,62 @@ pub fn pending_retry_not_before(state: &TurnState) -> Result<Option<u64>> {
     };
     let continuation: Continuation = decode(CONTINUATION_SCHEMA, checkpoint)?;
     Ok(continuation
-        .pending_retry()
+        .pending_admission_retry()
         .filter(|_| continuation.outcome.is_none())
         .map(|retry| retry.not_before_ms))
+}
+
+/// The transient retry of the active request, including while it is in flight.
+pub fn pending_provider_retry(state: &TurnState) -> Result<Option<ProviderRetryProgress>> {
+    let Some(checkpoint) = state.checkpoint().filter(|checkpoint| {
+        !state.controls().cancelled
+            && checkpoint.schema().as_str() == CONTINUATION_SCHEMA
+            && checkpoint.version() >= 4
+    }) else {
+        return Ok(None);
+    };
+    let continuation: Continuation = decode(CONTINUATION_SCHEMA, checkpoint)?;
+    if continuation.outcome.is_some() {
+        return Ok(None);
+    }
+    Ok(continuation.provider_recovery.progress(continuation.step))
+}
+
+/// Retained inference operations whose replacement finished the work.
+/// The original attempts continue to carry their own outcome and usage.
+pub fn recovered_provider_inferences(state: &TurnState) -> Result<BTreeSet<OperationId>> {
+    let Some(checkpoint) = state.checkpoint().filter(|checkpoint| {
+        checkpoint.schema().as_str() == CONTINUATION_SCHEMA && checkpoint.version() >= 4
+    }) else {
+        return Ok(BTreeSet::new());
+    };
+    let continuation: Continuation = decode(CONTINUATION_SCHEMA, checkpoint)?;
+    let mut recovered = continuation.provider_recovery.recovered;
+    recovered.retain(|id| {
+        state.operations().get(id).is_some_and(|operation| {
+            matches!(
+                operation.outcome(),
+                Some(OperationOutcome::Inference(outcome))
+                    if outcome.status == InferenceStatus::Interrupted
+            )
+        })
+    });
+    Ok(recovered)
+}
+
+/// Whether the turn settled without outstanding operations that still need
+/// reconciliation. Superseded inference attempts retain their usage uncertainty.
+pub fn turn_work_is_settled(state: &TurnState) -> Result<bool> {
+    if !state
+        .outcome()
+        .is_some_and(|outcome| outcome.status != OutcomeStatus::Uncertain)
+    {
+        return Ok(false);
+    }
+    let recovered = recovered_provider_inferences(state)?;
+    Ok(state.operations().iter().all(|(id, operation)| {
+        operation.outcome().is_some() && (!operation.is_uncertain() || recovered.contains(id))
+    }))
 }
 
 impl Master {
@@ -383,7 +452,14 @@ impl Master {
             lifecycle_hooks: None,
             required_admission_check: None,
             approval_reviewer: None,
+            provider_recovery: true,
         })
+    }
+
+    /// Keep the caller's auxiliary operation policy for a non-conversational request.
+    pub fn without_provider_recovery(mut self) -> Self {
+        self.provider_recovery = false;
+        self
     }
 
     /// Supply an immutable projection of preceding conversation turns.
@@ -728,20 +804,30 @@ impl Master {
                 RequestRefresh::Rejected(error) => Some(error),
             };
             let step_key = continuation.step_key();
-            let retry = continuation.pending_retry();
-            let delay = match rebind_failure {
+            let wait_limit = if continuation.pending_admission_retry().is_some() {
+                turn.admitted_wait_limit().min(retry::ADMISSION_WAIT_LIMIT)
+            } else {
+                turn.admitted_wait_limit()
+            };
+            let mut delay = match rebind_failure {
                 Some(error) => Err(error),
-                None => retry
-                    .map(|retry| retry.delay(&self.authority.inference))
+                None => continuation
+                    .pending_retry()
+                    .map(|retry| retry.delay(&self.authority.inference, wait_limit))
                     .transpose(),
             };
-            if let Ok(Some(delay)) = &delay
-                && !delay.is_zero()
-                && !turn
-                    .wait_while_admitted(view.state.controls().revision, *delay)
-                    .await?
+            if let Ok(Some(wait)) = delay.as_ref().copied()
+                && !wait.is_zero()
             {
-                continue;
+                match turn
+                    .wait_while_admitted(view.state.controls().revision, wait)
+                    .await
+                {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(error) if error.code == "admitted_wait_deadline" => delay = Err(error),
+                    Err(error) => return Err(error),
+                }
             }
             let checked = if let Some(check) = &self.retained_file_check
                 && delay.is_ok()
@@ -760,16 +846,41 @@ impl Master {
                 // and close unstarted work before settling the missing input.
                 Self::retire_outstanding_work(&turn).await?;
             }
-            let input_view = turn.view();
+            let input_view =
+                if delay.is_ok() && checked.is_ok() && continuation.pending_retry().is_some() {
+                    // Steering can change the prepared basis without changing
+                    // controls, including while a retained input is checked.
+                    let latest = turn.refresh_view().await?;
+                    if !latest.state.controls().admits_work() {
+                        continue;
+                    }
+                    if turn.admitted_wait_limit().is_zero() {
+                        delay = Err(Error::new(
+                            ErrorKind::LimitExceeded,
+                            "admitted_wait_deadline",
+                        ));
+                    } else if continuation
+                        .provider_recovery
+                        .reuses_request(continuation.step)
+                    {
+                        match self
+                            .retire_unstarted_request(&mut turn, &mut continuation)
+                            .await?
+                        {
+                            RequestRefresh::Unchanged => {}
+                            RequestRefresh::Retired => continue,
+                            RequestRefresh::Rejected(error) => delay = Err(error),
+                        }
+                    }
+                    latest
+                } else {
+                    turn.view()
+                };
+            let retry = continuation.pending_retry();
             let prepared = delay.and(checked).and_then(|_| {
                 let request = match &continuation.request {
                     Some(request) => request.clone(),
-                    None => self.prepare(
-                        &input_view,
-                        &continuation.discovered,
-                        continuation.historical_compaction.as_ref(),
-                        continuation.compacted.as_ref(),
-                    )?,
+                    None => self.prepare(&input_view, &continuation)?,
                 };
                 if let Some(retry) = retry {
                     retry.verify_request(&request)?;
@@ -779,24 +890,45 @@ impl Master {
             let request = match prepared {
                 Ok(request) => request,
                 Err(error) => {
-                    let text = if error.code == "retained_file_original_unavailable" {
+                    let failed = if error.code == "admitted_wait_deadline" {
+                        continuation
+                            .provider_recovery
+                            .pending_outcome(continuation.step, &input_view.state)
+                    } else {
+                        None
+                    };
+                    let text = if let Some(failed) = failed {
+                        inference_failure_text(failed)
+                    } else if error.code == "retained_file_original_unavailable" {
                         "The original attachment is unavailable. Attach the file again in a new message."
+                            .into()
                     } else if error.code == "retained_file_working_copy_unavailable" {
                         "The recorded attachment working copy is unavailable. Attach the file again in a new message."
+                            .into()
                     } else if retry.is_some() {
-                        "The request could not retry with its captured configuration."
+                        "The request could not retry with its captured configuration.".into()
                     } else {
                         "The model input could not be prepared with the selected configuration."
+                            .into()
+                    };
+                    let status = if failed
+                        .is_some_and(|failure| failure.status == InferenceStatus::Interrupted)
+                    {
+                        OutcomeStatus::Uncertain
+                    } else {
+                        OutcomeStatus::Failed
                     };
                     let mut outcome = self.account(
                         &turn,
-                        OutcomeStatus::Failed,
+                        status,
                         continuation.step,
-                        text,
+                        &text,
                         None,
-                        None,
+                        failed.and_then(|outcome| outcome.failure.as_ref()),
                     )?;
-                    update_account(&mut outcome, |account| account.failure = Some(error))?;
+                    if failed.is_none() {
+                        update_account(&mut outcome, |account| account.failure = Some(error))?;
+                    }
                     continuation.request = None;
                     continuation.outcome = Some(outcome);
                     turn.checkpoint(
@@ -807,7 +939,7 @@ impl Master {
                     continue;
                 }
             };
-            if continuation.request.is_none() && retry.is_none() {
+            if continuation.request.is_none() && continuation.pending_admission_retry().is_none() {
                 match self
                     .check_context(&mut turn, &mut continuation, &input_view, &request)
                     .await?
@@ -820,6 +952,8 @@ impl Master {
                             code: "context_limit".into(),
                             retry_after_ms: None,
                             dispatch: None,
+                            source: None,
+                            retry: None,
                         };
                         continuation.outcome = Some(self.account(
                             &turn,
@@ -846,6 +980,15 @@ impl Master {
                 )
                 .await?;
             }
+            if continuation
+                .provider_recovery
+                .pending(continuation.step)
+                .is_some()
+            {
+                // A resumed wait cannot stand in for runtime evidence that
+                // the person interrupted the replacement request itself.
+                continuation.interrupted = false;
+            }
             let tools = match &self.discovery {
                 Some(_) => {
                     let mut offered = request.request().tools.iter().collect::<Vec<_>>();
@@ -862,18 +1005,35 @@ impl Master {
                 }
                 None => self.tools.clone(),
             };
-            let step = turn
-                .step(StepPlan {
-                    input_after: continuation.request_position,
-                    key: OperationKey::new(step_key.clone())?,
-                    request,
-                    inference_grants: self.authority.inference.clone(),
-                    tool_grants: self.authority.tools.clone(),
-                    tools,
-                })
-                .await;
+            let plan = StepPlan {
+                input_after: continuation.request_position,
+                key: OperationKey::new(step_key.clone())?,
+                request,
+                inference_grants: self.authority.inference.clone(),
+                tool_grants: self.authority.tools.clone(),
+                tools,
+            };
+            let step = if continuation
+                .provider_recovery
+                .reuses_request(continuation.step)
+            {
+                let input_after = continuation.request_position.ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidState, "master_request_position_missing")
+                })?;
+                turn.step_with_current_input(plan, input_after).await
+            } else {
+                turn.step(plan).await
+            };
             let step = match step {
                 Ok(step) => step,
+                Err(error)
+                    if error.kind == ErrorKind::Conflict
+                        && error.code == "stale_inference_input" =>
+                {
+                    // The prepared replacement stopped before dispatch. Retire it
+                    // and rebuild with the new input under the same retry.
+                    continue;
+                }
                 Err(error) => {
                     let current = turn.view();
                     if self.admission_unverified(&current) {
@@ -1002,20 +1162,51 @@ impl Master {
                 continue;
             }
             continuation.step += 1;
+            continuation
+                .provider_recovery
+                .finish_attempt(!uncertain && step.inference.status == InferenceStatus::Completed);
             let mut retrying = false;
-            if continuation.retry.is_none()
-                && continuation.step < max_steps
+            let mut reuse_request = false;
+            if continuation.step < max_steps
                 && !current.state.controls().cancelled
-                && step.tools.is_empty()
+                && !uncertain
                 && let Some(request) = &continuation.request
             {
-                continuation.retry = retry::AdmissionRetry::schedule(
-                    continuation.step,
-                    request,
-                    &self.authority.inference,
-                    &step.inference,
-                );
-                retrying = continuation.retry.is_some();
+                let provider_retry = self.provider_recovery
+                    && step
+                        .inference
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.retry.is_some());
+                if provider_retry && !retry::unresolved_tool_effects(&current.state) {
+                    let origin = turn
+                        .operations()
+                        .operation_id(&OperationKey::new(step_key.clone())?)?;
+                    let path = continuation.provider_recovery.schedule(
+                        retry::RetryBasis {
+                            step: continuation.step,
+                            origin,
+                            request,
+                            grants: &self.authority.inference,
+                        },
+                        &step.inference,
+                        continuation.request_position.is_some()
+                            && step.tools.is_empty()
+                            && step.inference.messages.is_empty(),
+                        turn.admitted_wait_limit(),
+                    );
+                    retrying = path.is_some();
+                    reuse_request = path == Some(retry::FailurePath::Request);
+                }
+                if !provider_retry && continuation.retry.is_none() && step.tools.is_empty() {
+                    continuation.retry = retry::Reservation::admission_retry(
+                        continuation.step,
+                        request,
+                        &self.authority.inference,
+                        &step.inference,
+                    );
+                    retrying = continuation.retry.is_some();
+                }
             }
             let outcome = if current.state.controls().cancelled {
                 Some(self.cancelled_outcome(&turn, continuation.step).await?)
@@ -1044,12 +1235,22 @@ impl Master {
                         )?)
                     }
                     InferenceStatus::Completed => None,
-                    InferenceStatus::Interrupted if continuation.interrupted => None,
+                    // An old owner can disappear while pausing. A provider
+                    // failure recorded before Pause has its own disposition.
+                    InferenceStatus::Interrupted
+                        if continuation.interrupted
+                            && step.inference.failure.as_ref().is_some_and(|failure| {
+                                failure.kind == FailureKind::Protocol
+                                    && failure.code == "execution_owner_lost"
+                            }) =>
+                    {
+                        None
+                    }
                     InferenceStatus::Interrupted => Some(self.account(
                         &turn,
                         OutcomeStatus::Uncertain,
                         continuation.step,
-                        inference_failure_text(&step.inference),
+                        &inference_failure_text(&step.inference),
                         None,
                         step.inference.failure.as_ref(),
                     )?),
@@ -1063,7 +1264,7 @@ impl Master {
                             &turn,
                             OutcomeStatus::Failed,
                             continuation.step,
-                            inference_failure_text(&step.inference),
+                            &inference_failure_text(&step.inference),
                             None,
                             step.inference.failure.as_ref(),
                         )?)
@@ -1090,7 +1291,7 @@ impl Master {
                             &turn,
                             OutcomeStatus::Failed,
                             continuation.step,
-                            inference_failure_text(&step.inference),
+                            &inference_failure_text(&step.inference),
                             None,
                             failure,
                         )?)
@@ -1110,16 +1311,33 @@ impl Master {
                 discovery.activate(&step.tools, &mut continuation.discovered);
             }
             let mut history = step.history;
-            if provisional_answer {
+            let partial_provider_response = self.provider_recovery
+                && matches!(
+                    step.inference.status,
+                    InferenceStatus::Interrupted | InferenceStatus::Failed
+                )
+                && matches!(
+                    step.inference
+                        .failure
+                        .as_ref()
+                        .and_then(|failure| failure.source),
+                    Some(
+                        InferenceFailureSource::StreamClosed | InferenceFailureSource::StreamError
+                    )
+                );
+            if provisional_answer || partial_provider_response {
                 for HistoryRecord::Message(message) in &mut history {
                     if message.role == Role::Assistant
-                        && message.phase == Some(agent_kit_core::messages::MessagePhase::Answer)
+                        && (message.phase == Some(agent_kit_core::messages::MessagePhase::Answer)
+                            || partial_provider_response && message.phase.is_none())
                     {
                         message.phase = Some(agent_kit_core::messages::MessagePhase::Progress);
                     }
                 }
             }
-            continuation.request = None;
+            if !reuse_request {
+                continuation.request = None;
+            }
             continuation.request_generation = 0;
             continuation.interrupted = false;
             continuation.outcome = outcome;
@@ -1270,6 +1488,7 @@ impl Master {
                 request_generation: 0,
                 hook_diagnostics: Vec::new(),
                 retry: None,
+                provider_recovery: Default::default(),
                 effort: self.effort.clone(),
                 discovered: BTreeSet::new(),
                 compacted: None,
@@ -1286,7 +1505,10 @@ impl Master {
                 if value.effort != self.effort {
                     return Err(Error::new(ErrorKind::Conflict, "master_effort_changed"));
                 }
-                if !cancelling && value.configuration != fingerprint {
+                if !cancelling
+                    && (value.configuration != fingerprint
+                        || (!self.provider_recovery && !value.provider_recovery.is_empty()))
+                {
                     return Err(Error::new(
                         ErrorKind::Conflict,
                         "master_configuration_changed",
@@ -1317,11 +1539,15 @@ impl Master {
         {
             return Ok(RequestRefresh::Unchanged);
         }
-        let new_input = turn
-            .view()
-            .state
-            .history()
-            .has_user_input_after(request_history);
+        let view = turn.view();
+        let replay = continuation
+            .provider_recovery
+            .reuses_request(continuation.step);
+        let new_input = view.state.history().has_user_input_after(request_history)
+            || (replay
+                && continuation
+                    .request_position
+                    .is_some_and(|after| view.state.input_activity() > after));
         if !new_input
             && !operation.as_ref().is_some_and(paused_before_generation)
             && request.binding().authority == self.authority.inference.authority
@@ -1336,11 +1562,14 @@ impl Master {
                 "continuation_authority_changed",
             ));
         }
-        let refreshed = self.provider.prepare(request.request().clone());
-        if refreshed
-            .as_ref()
-            .is_ok_and(|refreshed| refreshed.binding().provider != request.binding().provider)
-        {
+        let refreshed = (!(replay && new_input))
+            .then(|| self.provider.prepare(request.request().clone()))
+            .transpose();
+        if refreshed.as_ref().is_ok_and(|refreshed| {
+            refreshed
+                .as_ref()
+                .is_some_and(|refreshed| refreshed.binding().provider != request.binding().provider)
+        }) {
             return Err(Error::new(
                 ErrorKind::Conflict,
                 "continuation_provider_changed",
@@ -1353,10 +1582,11 @@ impl Master {
                 .cancel_prepared(operation.record.id)
                 .await?;
         }
-        if let Err(error) = refreshed {
-            return Ok(RequestRefresh::Rejected(error));
-        }
-        continuation.request = None;
+        let refreshed = match refreshed {
+            Ok(request) => request,
+            Err(error) => return Ok(RequestRefresh::Rejected(error)),
+        };
+        continuation.request = if replay { refreshed } else { None };
         continuation.request_generation = continuation
             .request_generation
             .checked_add(1)
@@ -1377,13 +1607,7 @@ impl Master {
         Ok(offers)
     }
 
-    fn prepare(
-        &self,
-        view: &TurnView,
-        discovered: &BTreeSet<ToolId>,
-        historical: Option<&compaction::HistoricalReplacement>,
-        inline: Option<&compaction::InlineContext>,
-    ) -> Result<PreparedRequest> {
+    fn prepare(&self, view: &TurnView, continuation: &Continuation) -> Result<PreparedRequest> {
         let mut messages = Vec::new();
         messages.extend(self.config.instruction_message()?);
         if let Some(policy) = &self.delegation {
@@ -1418,7 +1642,15 @@ impl Master {
             }
         }
         if let Some(verifier) = self.goal_verifier.as_deref() {
-            let evidence = goals::settlement::evidence_hints(&view.state, verifier)?;
+            let evidence = goals::settlement::evidence_hints(
+                &view.state,
+                |id| {
+                    continuation
+                        .provider_recovery
+                        .retains_evidence_at(continuation.step, id)
+                },
+                verifier,
+            )?;
             if !evidence.is_empty() {
                 let data = serde_json::to_string(&evidence).map_err(|_| {
                     Error::new(ErrorKind::InvalidState, "goal_evidence_encoding_failed")
@@ -1438,7 +1670,7 @@ impl Master {
                 });
             }
         }
-        if let Some(replacement) = historical {
+        if let Some(replacement) = &continuation.historical_compaction {
             let offset = self
                 .history_window
                 .as_ref()
@@ -1457,7 +1689,7 @@ impl Master {
         // note; see history::model_context.
         let current_messages = messages.len();
         messages.extend(
-            history::model_context_with(&view.state, inline)
+            history::model_context_with(&view.state, continuation.compacted.as_ref())
                 .into_iter()
                 .map(|HistoryRecord::Message(message)| message),
         );
@@ -1493,7 +1725,7 @@ impl Master {
         self.provider.prepare(InferenceRequest {
             model: self.config.model.clone(),
             messages,
-            tools: self.offers(discovered)?,
+            tools: self.offers(&continuation.discovered)?,
             max_output_tokens: self.config.max_output_tokens,
             extension: self.config.request_options.extension()?,
             reasoning: self.config.reasoning,
@@ -1668,6 +1900,12 @@ impl Master {
         mut outcome: TurnOutcome,
         basis: &TurnView,
     ) -> Result<Option<MasterOutcome>> {
+        let recovered = &continuation.provider_recovery.recovered;
+        if !recovered.is_empty() {
+            update_account(&mut outcome, |account| {
+                account.unresolved.retain(|id| !recovered.contains(id));
+            })?;
+        }
         if outcome.status == OutcomeStatus::Succeeded {
             let evidence = outcome_account(&outcome)?.delegation;
             if let Some(evidence) = evidence {
@@ -1880,6 +2118,7 @@ impl Master {
         };
         let goal = goals::settlement::prepare(
             &basis.state,
+            &continuation.provider_recovery.recovered,
             outcome.status,
             self.goal_verifier.as_deref(),
             child,
@@ -1924,8 +2163,9 @@ impl Master {
                     additional
                         .iter()
                         .filter(|id| {
-                            basis.state.operations()[*id].is_uncertain()
-                                || basis.state.operations()[*id].outcome().is_none()
+                            !continuation.provider_recovery.recovered.contains(*id)
+                                && (basis.state.operations()[*id].is_uncertain()
+                                    || basis.state.operations()[*id].outcome().is_none())
                         })
                         .cloned(),
                 );
@@ -2018,7 +2258,7 @@ fn update_account(outcome: &mut TurnOutcome, change: impl FnOnce(&mut Account)) 
 }
 
 fn current_schema_version(schema: &str) -> u32 {
-    if schema == CONTINUATION_SCHEMA { 3 } else { 1 }
+    if schema == CONTINUATION_SCHEMA { 5 } else { 1 }
 }
 
 fn encode<T: Serialize>(schema: &str, value: &T) -> Result<Envelope> {
@@ -2052,22 +2292,61 @@ fn host_response_limit(failure: &InferenceFailure) -> bool {
         )
 }
 
-fn inference_failure_text(inference: &InferenceOutcome) -> &'static str {
+fn inference_failure_text(inference: &InferenceOutcome) -> Cow<'static, str> {
+    if let Some(failure) = &inference.failure {
+        match failure.source {
+            Some(InferenceFailureSource::Http {
+                status: status @ 500..=599,
+            }) if matches!(
+                failure.kind,
+                FailureKind::Transient | FailureKind::RateLimit
+            ) =>
+            {
+                return format!(
+                    "The provider returned HTTP {status}. Review any partial work, then try again."
+                )
+                .into();
+            }
+            Some(InferenceFailureSource::Http { status: 429 })
+                if failure.kind == FailureKind::RateLimit =>
+            {
+                return "The provider rate limit prevented this turn from finishing. Wait before trying again.".into();
+            }
+            Some(InferenceFailureSource::StreamClosed)
+                if failure.kind != FailureKind::Cancelled =>
+            {
+                return "The provider closed the response stream before it finished. Review any partial work, then try again.".into();
+            }
+            Some(InferenceFailureSource::StreamError) if failure.code == "provider_overloaded" => {
+                return "The provider reported that it was overloaded. Review any partial work, then try again.".into();
+            }
+            Some(InferenceFailureSource::StreamError) if failure.kind == FailureKind::RateLimit => {
+                return "The provider rate-limited its response stream. Wait before trying again."
+                    .into();
+            }
+            Some(InferenceFailureSource::StreamError)
+                if matches!(failure.kind, FailureKind::Transient | FailureKind::Protocol) =>
+            {
+                return "The provider reported an error in its response stream. Review any partial work, then try again.".into();
+            }
+            _ => {}
+        }
+    }
     if inference.status == InferenceStatus::Interrupted {
         let deadline = inference.failure.as_ref().is_some_and(|failure| {
             failure.kind == FailureKind::Cancelled && failure.code == "deadline"
         });
-        return if deadline {
+        return (if deadline {
             "The model request reached its time limit. Review any partial work, then try a shorter request."
         } else {
             "The provider did not confirm the result. Review any partial work before trying again."
-        };
+        }).into();
     }
     let Some(failure) = &inference.failure else {
-        return "The model request failed.";
+        return "The model request failed.".into();
     };
     if host_response_limit(failure) {
-        return "The provider response exceeded the agent's size limit. Ask for a shorter response.";
+        return "The provider response exceeded the agent's size limit. Ask for a shorter response.".into();
     }
     match (failure.kind, failure.code.as_str()) {
         (FailureKind::Configuration, "retained_image_unavailable") => {
@@ -2102,6 +2381,7 @@ fn inference_failure_text(inference: &InferenceOutcome) -> &'static str {
         }
         _ => "The model request failed.",
     }
+    .into()
 }
 
 fn answer(messages: &[Message]) -> String {

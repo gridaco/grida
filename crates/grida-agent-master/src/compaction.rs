@@ -1537,18 +1537,8 @@ impl Master {
             // Late accepted input remains outside the captured coverage.
             // Rebuild both requests if fresh input wins the checkpoint race.
             loop {
-                let original = self.prepare(
-                    &current,
-                    &continuation.discovered,
-                    continuation.historical_compaction.as_ref(),
-                    continuation.compacted.as_ref(),
-                );
-                let candidate = self.prepare(
-                    &current,
-                    &continuation.discovered,
-                    next.historical_compaction.as_ref(),
-                    next.compacted.as_ref(),
-                );
+                let original = self.prepare(&current, continuation);
+                let candidate = self.prepare(&current, &next);
                 let (Ok(original), Ok(candidate)) = (original, candidate) else {
                     break;
                 };

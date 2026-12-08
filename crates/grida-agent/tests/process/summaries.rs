@@ -77,7 +77,7 @@ async fn terminal_summaries_reopen_with_exact_turn_status_and_never_start_provid
     let partial = fixture_body(
         Reply::Hold("Unconfirmed partial answer."),
         ProviderProtocol::OpenAiCompatible,
-    );
+    ) + "data: {malformed}\n\n";
     let (mut replies, expected): (Vec<_>, Vec<_>) = [
         (
             reported_usage_answer("Finished and ready to review.", 11, 3),
@@ -136,7 +136,8 @@ async fn terminal_summaries_reopen_with_exact_turn_status_and_never_start_provid
         ),
         (
             Reply::RawHttp(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n{partial}"
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}",
+                partial.len()
             )),
             "uncertain",
             "The provider did not confirm the result. Review any partial work before trying again.",

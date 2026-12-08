@@ -38,6 +38,7 @@ import type {
   NativeChatPermissionMode,
   NativeChatPermissionState,
   NativeChatPermissionReview,
+  NativeChatProviderRetry,
   NativeChatEffort,
   NativeChatPage,
   NativeChatProfileCatalog,
@@ -376,6 +377,7 @@ export type NativeChatView = Readonly<{
   }> | null;
   draftMessageContext: NativeChatMessageContext | null;
   observation: NativeChatObservation | null;
+  providerRetry: NativeChatProviderRetry | null;
   turnSummary: (NativeChatTurnSummary & { detailsUnavailable?: true }) | null;
   gatewayBillingRefresh:
     | (NativeChatGatewayAttemptRef & {
@@ -563,6 +565,7 @@ type Scope = {
   progressRevision: number;
   gaps: Set<string>;
   observation: NativeChatObservation | null;
+  providerRetryUpdate?: Extract<NativeChatUpdate, { kind: "provider-retry" }>;
   summaryRequest?: {
     turnId: string;
     failed?: boolean;
@@ -771,6 +774,7 @@ const EMPTY: NativeChatView = Object.freeze({
   attachmentDraft: null,
   draftMessageContext: null,
   observation: null,
+  providerRetry: null,
   turnSummary: null,
   gatewayBillingRefresh: null,
   gatewayChildPage: { status: "idle" as const, hasPrevious: false },
@@ -11185,6 +11189,7 @@ export class NativeChatController {
           queue = this.view.queue;
         this.update({
           observation: next,
+          providerRetry: observedProviderRetry(scope),
           queue: queuedInputs ? queue : null,
           subagents: scope.subagents ?? null,
           ...(turnChanged && {
@@ -11708,6 +11713,27 @@ export class NativeChatController {
     }
     if (update.kind === "compaction") {
       this.receiveCompaction(scope, update);
+      return;
+    }
+    if (update.kind === "provider-retry") {
+      const snapshot = scope.observation?.snapshot;
+      const current = snapshot?.current;
+      const previous = scope.providerRetryUpdate;
+      if (
+        snapshot?.latest?.turnId === update.turnId ||
+        (current?.turnId === update.turnId &&
+          current.journalPosition >= update.journalPosition) ||
+        (previous?.turnId === update.turnId &&
+          previous.journalPosition >= update.journalPosition)
+      )
+        return;
+      if (current && current.turnId !== update.turnId) {
+        void this.refresh(scope);
+        return;
+      }
+      scope.providerRetryUpdate = update;
+      if (current) this.update({ providerRetry: observedProviderRetry(scope) });
+      else void this.refresh(scope);
       return;
     }
     if (update.kind !== "text") {
@@ -12355,6 +12381,19 @@ function lifecycleBasis(observation: NativeChatObservation | null): string {
     latest?.turnId,
     latest?.status,
   ]);
+}
+
+function observedProviderRetry(scope: Scope): NativeChatProviderRetry | null {
+  const snapshot = scope.observation?.snapshot;
+  const turn = snapshot?.current;
+  if (turn?.disposition !== "running" || turn.paused || turn.cancelled)
+    return null;
+  const live = scope.providerRetryUpdate;
+  // An in-flight observation can predate the update received during that read.
+  return live?.turnId === turn.turnId &&
+    live.journalPosition > turn.journalPosition
+    ? live.providerRetry
+    : (snapshot?.providerRetry ?? null);
 }
 
 function historyPosition(

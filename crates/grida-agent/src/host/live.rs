@@ -7,11 +7,14 @@ use agent_kit_core::messages::{
     Content, OutcomeStatus, ProviderEvidence, Role, SearchAction, SearchStatus, ToolCall,
     ToolResult, UrlCitation,
 };
-use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnBinding, TurnState};
+use agent_kit_core::turn::{
+    JournalPosition, OperationInput, OperationOutcome, TurnBinding, TurnState,
+};
 use agent_kit_core::{ChangeId, Envelope, MessageId, SessionId, ToolCallId, TurnId, WaitId};
 use agent_kit_runtime::TurnUpdate;
 use grida_agent_master::compaction::{self, CompactionActivityStatus};
 use grida_agent_master::questions::QuestionReply;
+use grida_agent_master::{ProviderRetryProgress, pending_provider_retry};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -148,6 +151,10 @@ pub(crate) enum LifecycleFact {
     AutomaticCompactionSettled(OutcomeStatus),
     ApprovalRequired(WaitId),
     QuestionAsked(WaitId),
+    ProviderRetry {
+        position: JournalPosition,
+        progress: Option<ProviderRetryProgress>,
+    },
 }
 
 pub(super) fn publish_lifecycle(
@@ -241,6 +248,7 @@ pub(super) struct Publisher {
     compaction_status: BTreeMap<String, CompactionActivityStatus>,
     compaction_checkpoint: Option<Envelope>,
     compaction_admitted: bool,
+    provider_retry: Option<ProviderRetryProgress>,
 }
 
 fn admits_compaction(state: &TurnState) -> bool {
@@ -261,6 +269,7 @@ impl Publisher {
                 .collect(),
             compaction_checkpoint: state.checkpoint().cloned(),
             compaction_admitted: admits_compaction(state),
+            provider_retry: None,
             compaction_status: compaction::inline_compaction_activity(state)
                 .into_iter()
                 .map(|item| (item.id(&state.binding().turn), item.status))
@@ -375,6 +384,23 @@ impl Publisher {
                 }
             }
             TurnUpdate::Snapshot(view) => {
+                let progress = if view.state.controls().admits_work() && !view.state.is_suspended()
+                {
+                    pending_provider_retry(&view.state).ok().flatten()
+                } else {
+                    None
+                };
+                if progress != self.provider_retry {
+                    self.provider_retry = progress;
+                    let _ = self.sender.send(LiveUpdate::Lifecycle(Lifecycle {
+                        session: self.binding.session.clone(),
+                        turn: self.binding.turn.clone(),
+                        fact: LifecycleFact::ProviderRetry {
+                            position: view.state.position(),
+                            progress,
+                        },
+                    }));
+                }
                 for wait in view.state.waits().values() {
                     if wait.is_pending()
                         && super::questions::is_question(wait)

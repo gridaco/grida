@@ -19,6 +19,7 @@ pub use anthropic::Anthropic;
 pub use gemini::{Gemini, GeminiProfile};
 pub use openai::{ModelProfile, OpenAiCompatible, OutputLimitField, ReasoningField};
 pub use responses::{Responses, ResponsesEndpoint, ResponsesProfile, ResponsesReasoningEffort};
+pub use wire::retry_after_ms;
 
 /// Resolve a host-authorized, immutable image reference to its exact bytes.
 /// This bounded local read runs only when counting or starting a request.
@@ -84,6 +85,10 @@ pub enum TransportFailure {
     ConnectRefused,
     /// Dispatch may have occurred, and the response is incomplete.
     Interrupted,
+    /// A successful HTTP response's body disconnected before the host could
+    /// finish reading it. Body streams use this for a connection failure
+    /// observed while reading, separate from local limits and cancellation.
+    ResponseBodyDisconnected,
 }
 
 /// Sends a JSON POST to the approved operation of the supplied binding. The host applies

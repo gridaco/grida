@@ -28,7 +28,7 @@ pub(super) fn legacy_input_limit(state: &Path, tokens: u64) {
 }
 
 #[tokio::test]
-async fn verified_responses_admission_rejection_retries_once_after_the_advised_delay() {
+async fn verified_responses_admission_rejection_retries_after_the_advised_delay() {
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
     let workspace = TempDir::new().unwrap();
@@ -77,22 +77,18 @@ async fn verified_responses_admission_rejection_retries_once_after_the_advised_d
 }
 
 #[tokio::test]
-async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
+async fn responses_rate_limit_exhausts_the_sampling_budget() {
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
     let workspace = TempDir::new().unwrap();
     let mut endpoint = Endpoint::start_protocol(
         ProviderProtocol::Responses,
-        vec![
-            Reply::RateLimited {
+        (0..6)
+            .map(|_| Reply::RateLimited {
                 code: "rate_limit_exceeded",
                 retry_after: &["0"],
-            },
-            Reply::RateLimited {
-                code: "rate_limit_exceeded",
-                retry_after: &["0"],
-            },
-        ],
+            })
+            .collect(),
         Some(TEST_CREDENTIAL),
     )
     .await;
@@ -112,13 +108,16 @@ async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
     assert_eq!(output.status.code(), Some(1));
     let result = records(&output.stdout);
     let account = &result[1]["account"];
-    assert_eq!(account["steps"], 2);
+    assert_eq!(account["steps"], 6);
     assert_eq!(account["inference_failure"]["kind"], "rate_limit");
     assert_eq!(
         account["inference_failure"]["dispatch"],
         "rejected_before_execution"
     );
-    assert_eq!(endpoint.request().await, endpoint.request().await);
+    let first = endpoint.request().await;
+    for _ in 0..5 {
+        assert_eq!(endpoint.request().await, first);
+    }
     assert!(endpoint.requests.try_recv().is_err());
     endpoint.done().await;
 }
@@ -127,7 +126,7 @@ async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
 async fn responses_leaves_quota_or_unusable_retry_advice_for_the_client() {
     for (code, advice, kind) in [
         ("insufficient_quota", &["0"][..], "quota"),
-        ("rate_limit_exceeded", &["6"][..], "rate_limit"),
+        ("rate_limit_exceeded", &["121"][..], "rate_limit"),
         (
             "rate_limit_exceeded",
             &["Sun, 06 Nov 2094 08:49:37 GMT"][..],
@@ -276,7 +275,7 @@ mod subscription_history {
 
     struct Exchange {
         body: Vec<u8>,
-        response: Option<String>,
+        response: VecDeque<Vec<u8>>,
         held: bool,
     }
 
@@ -585,7 +584,7 @@ mod subscription_history {
                             body: STANDARD
                                 .decode(params["initial"].as_str().unwrap())
                                 .unwrap(),
-                            response: None,
+                            response: VecDeque::new(),
                             held: false,
                         },
                     );
@@ -625,15 +624,27 @@ mod subscription_history {
                     while let Reply::Choose(choose) = response {
                         response = choose(&request);
                     }
-                    exchange.held = matches!(response, Reply::Hold(_));
+                    let request_id = format!("fixture-subscription-{}", self.requests.len() + 1);
                     self.requests.push(request);
-                    exchange.response = Some(fixture_body(response, protocol).replace(
-                        "retained-private-reasoning",
-                        &format!("private-{}", self.model),
-                    ));
-                    json!({"status":"ready","httpStatus":200,"requestId":"fixture-subscription","retryAfterMs":null})
+                    let (status, retry_after_ms) = match response {
+                        Reply::SupervisedHttpFailure {
+                            status,
+                            retry_after_ms,
+                        } => (status, retry_after_ms),
+                        response => {
+                            exchange.held = matches!(response, Reply::Hold(_));
+                            let body = fixture_body(response, protocol).replace(
+                                "retained-private-reasoning",
+                                &format!("private-{}", self.model),
+                            );
+                            exchange.response =
+                                body.as_bytes().chunks(32 * 1024).map(Vec::from).collect();
+                            (200, None)
+                        }
+                    };
+                    json!({"status":"ready","httpStatus":status,"requestId":request_id,"retryAfterMs":retry_after_ms})
                 }
-                "read" => match self.exchanges.get_mut(&id).unwrap().response.take() {
+                "read" => match self.exchanges.get_mut(&id).unwrap().response.pop_front() {
                     Some(body) => json!({"status":"chunk","data":STANDARD.encode(body)}),
                     None => {
                         if self.exchanges.get(&id).unwrap().held {
@@ -682,6 +693,16 @@ mod subscription_history {
             assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
         }
 
+        async fn new_session(&mut self, fixture: &Fixture) -> String {
+            let response = self
+                .request(
+                    "session/new",
+                    json!({"cwd":fixture.primary,"mcpServers":[]}),
+                )
+                .await;
+            response["result"]["sessionId"].as_str().unwrap().into()
+        }
+
         async fn load(&mut self, fixture: &Fixture, session: &str) {
             let result = self
                 .request(
@@ -726,6 +747,490 @@ mod subscription_history {
             .await
             .unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn compatible_recovery_retains_a_tool_from_the_interrupted_stream() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Provider progress before a declared failure.";
+        let fixture = Fixture::new(false);
+        let mut profile: Value =
+            serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
+        profile["directories"][0]["write"] = json!("allow");
+        std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+        let effect = fixture.primary.join("effect.txt");
+        std::fs::write(&effect, "marker\n").unwrap();
+
+        let tool = fixture_tool_body(
+            "edit_file",
+            r#"{"path":"effect.txt","old_string":"marker","new_string":"marker\napplied"}"#,
+        );
+        let delta = json!({"id":"declared-failure","choices":[{"index":0,"delta":{"content":PARTIAL},"finish_reason":null}]});
+        let failure = json!({
+            "id":"declared-failure", "object":"chat.completion.chunk",
+            "error":{"code":429,"message":"fixture rate limit", "metadata":{"error_type":"rate_limit_exceeded"}},
+            "choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]
+        });
+        let mut worker = Worker::open_route(
+            &fixture,
+            "fixture-a",
+            None,
+            vec![
+                Reply::SseBody(tool.strip_suffix("data: [DONE]\n\n").unwrap().into()),
+                Reply::SseBody(format!("data: {delta}\n\ndata: {failure}\n\n")),
+                Reply::Finished("Recovered on the first turn."),
+            ],
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(
+                    &session,
+                    "recover",
+                    "Edit the marker and report the result.",
+                ),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let settled = worker.idle(&session).await;
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert_eq!(settled["latest"]["turnId"], turn, "{settled}");
+        assert_eq!(settled["latest"]["status"], "succeeded", "{summary}");
+        assert_eq!(summary["result"]["steps"], 3, "{summary}");
+        assert_eq!(
+            summary["result"]["toolActivity"]["succeeded"], 1,
+            "{summary}"
+        );
+        assert_eq!(summary["result"]["unresolvedOperations"], 0, "{summary}");
+        assert_eq!(
+            std::fs::read_to_string(effect).unwrap(),
+            "marker\napplied\n"
+        );
+        assert_eq!(worker.requests.len(), 3);
+        let tool_result = |request: &Value| {
+            let results: Vec<_> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["role"] == "tool")
+                .cloned()
+                .collect();
+            assert_eq!(results.len(), 1, "{request}");
+            let call = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|message| message["tool_calls"].as_array())
+                .unwrap();
+            assert_eq!(call.len(), 1, "{request}");
+            assert_eq!(call[0]["id"], results[0]["tool_call_id"]);
+            results
+        };
+        assert_eq!(
+            tool_result(&worker.requests[1]),
+            tool_result(&worker.requests[2])
+        );
+        assert!(worker.requests[2]["messages"].to_string().contains(PARTIAL));
+        let history = worker
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        assert_eq!(
+            history["result"].to_string().matches(PARTIAL).count(),
+            1,
+            "{history}"
+        );
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_continues_the_same_turn_with_the_committed_tool_result() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Progress before the stream closed.";
+        for (failed_request, published) in [
+            (
+                Reply::SupervisedHttpFailure {
+                    status: 503,
+                    retry_after_ms: Some(0),
+                },
+                false,
+            ),
+            (
+                Reply::SupervisedHttpFailure {
+                    status: 504,
+                    retry_after_ms: None,
+                },
+                false,
+            ),
+            (
+                Reply::ResponsesEvents(vec![json!({
+                    "type":"response.created", "response":{"id":"early-close","status":"in_progress"}
+                })]),
+                false,
+            ),
+            (
+                Reply::ResponsesEvents(vec![json!({
+                    "type":"response.output_text.delta", "item_id":"partial", "delta":PARTIAL
+                })]),
+                true,
+            ),
+        ] {
+            let fixture = Fixture::new(false);
+            let mut profile: Value =
+                serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
+            profile["directories"][0]["write"] = json!("allow");
+            std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+            let effect = fixture.primary.join("effect.txt");
+            std::fs::write(&effect, "marker\n").unwrap();
+            // Applying this replace twice would add a second line.
+            let mut worker = Worker::start(
+                &fixture,
+                FIRST,
+                Some('a'),
+                vec![
+                    Reply::Choose(Box::new(|request| {
+                        assert!(request["tools"].as_array().unwrap().iter().any(|tool| {
+                            tool["name"] == "edit_file"
+                        }), "{request}");
+                        Reply::Tool(
+                            "edit_file",
+                            r#"{"path":"effect.txt","old_string":"marker","new_string":"marker\napplied"}"#,
+                        )
+                    })),
+                    failed_request,
+                    Reply::Finished("Recovered in the same turn."),
+                ],
+                &["session/lifecycle", "session/updates"],
+            )
+            .await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(
+                        &session,
+                        "recover",
+                        "Edit the marker and report what happened.",
+                    ),
+                )
+                .await;
+            let turn = accepted["result"]["turnId"].as_str().unwrap();
+            let settled = worker.idle(&session).await;
+            assert_eq!(settled["latest"]["turnId"], turn, "{settled}");
+            let summary = worker
+                .request(
+                    "_co.grida/session/turn-summary",
+                    json!({"sessionId":session,"turnId":turn}),
+                )
+                .await;
+            assert_eq!(settled["latest"]["status"], "succeeded", "{summary}");
+            assert!(settled.get("providerRetry").is_none(), "{settled}");
+            assert_eq!(
+                std::fs::read_to_string(effect).unwrap(),
+                "marker\napplied\n"
+            );
+            assert_eq!(worker.requests.len(), 3);
+            assert_eq!(
+                worker.requests[1]["reasoning"],
+                worker.requests[2]["reasoning"]
+            );
+            let result = |request: &Value| {
+                let items: Vec<_> = request["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|item| item["type"] == "function_call_output")
+                    .cloned()
+                    .collect();
+                assert_eq!(items.len(), 1, "{request}");
+                items
+            };
+            assert_eq!(result(&worker.requests[1]), result(&worker.requests[2]));
+            if published {
+                let history = worker
+                    .request("_co.grida/session/history", json!({"sessionId":session}))
+                    .await;
+                assert_eq!(
+                    history["result"].to_string().matches(PARTIAL).count(),
+                    1,
+                    "{history}"
+                );
+                assert!(worker.requests[2]["input"].to_string().contains(PARTIAL));
+            }
+
+            let summary = &summary["result"];
+            assert_eq!(summary["toolActivity"]["succeeded"], 1, "{summary}");
+            assert_eq!(summary["unresolvedOperations"], 0, "{summary}");
+            assert_eq!(
+                summary["tokenUsage"]["attemptsWithoutCounts"], 1,
+                "{summary}"
+            );
+            let lifecycle =
+                |update: &Value| update["_meta"]["co.grida/session/lifecycle"]["kind"] == "settled";
+            timeout(WAIT, async {
+                while !worker.updates.iter().any(lifecycle) {
+                    let frame = worker.client.read_frame().await;
+                    worker.on_frame(frame).await;
+                }
+            })
+            .await
+            .unwrap();
+            let retry_updates: Vec<_> = worker
+                .updates
+                .iter()
+                .map(|update| &update["_meta"]["co.grida/session/lifecycle"])
+                .filter(|event| event["kind"] == "provider_retry")
+                .collect();
+            assert_eq!(retry_updates.len(), 2, "{retry_updates:?}");
+            assert_eq!(retry_updates[0]["turnId"], turn);
+            assert_eq!(retry_updates[0]["providerRetry"]["attempt"], 1);
+            assert!(retry_updates[1]["providerRetry"].is_null());
+            assert!(
+                retry_updates[1]["journalPosition"].as_u64().unwrap()
+                    > retry_updates[0]["journalPosition"].as_u64().unwrap()
+            );
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_overload_requires_advice_on_the_failure_event() {
+        use super::super::lifecycle::prompt_request;
+
+        for retry in [false, true] {
+            let fixture = Fixture::new(false);
+            let mut error = json!({"code":"server_is_overloaded"});
+            if retry {
+                error["headers"] = json!({"Retry-After":"0"});
+            }
+            let mut replies = vec![Reply::ResponsesEvents(vec![json!({
+                "type":"response.failed", "response":{"id":"overloaded", "status":"failed", "error":error}
+            })])];
+            if retry {
+                replies.push(Reply::Finished("Recovered after provider advice."));
+            }
+            let mut worker = Worker::open(&fixture, FIRST, 'a', replies).await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(&session, "overload", "Answer once."),
+                )
+                .await;
+            let turn = &accepted["result"]["turnId"];
+            assert!(turn.is_string(), "{accepted}");
+            let settled = worker.idle(&session).await;
+            assert_eq!(&settled["latest"]["turnId"], turn, "{settled}");
+            assert_eq!(worker.requests.len(), if retry { 2 } else { 1 });
+            if retry {
+                assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
+            } else {
+                let summary = worker
+                    .request(
+                        "_co.grida/session/turn-summary",
+                        json!({"sessionId":session,"turnId":turn}),
+                    )
+                    .await;
+                let result = &summary["result"];
+                assert!(
+                    result["text"].as_str().unwrap().contains("overloaded"),
+                    "{summary}"
+                );
+                assert_ne!(result["status"], "succeeded");
+            }
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_response_size_limit_preserves_progress_without_retrying() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Saved before the response exceeded the limit.";
+        let fixture = Fixture::new(false);
+        let mut worker = Worker::open(
+            &fixture,
+            FIRST,
+            'a',
+            vec![Reply::ResponsesEvents(vec![
+                json!({"type":"response.output_text.delta", "item_id":"partial", "delta":PARTIAL}),
+                json!({"type":"response.output_text.delta", "item_id":"partial", "delta":"x".repeat(256 * 1024)}),
+            ])],
+        ).await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(&session, "oversized", "Answer once."),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let ended = worker.idle(&session).await;
+        assert_eq!(ended["latest"]["turnId"], turn);
+        assert_eq!(ended["latest"]["status"], "failed", "{ended}");
+        assert!(ended.get("providerRetry").is_none());
+        assert_eq!(worker.requests.len(), 1);
+        let history = worker
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        assert_eq!(
+            history["result"].to_string().matches(PARTIAL).count(),
+            1,
+            "{history}"
+        );
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert!(
+            summary["result"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("size limit"),
+            "{summary}"
+        );
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_wait_survives_pause_and_reattach_or_ends_on_stop() {
+        use super::super::lifecycle::{prompt_request, task_basis};
+
+        for stop in [true, false] {
+            let fixture = Fixture::new(false);
+            let mut worker = Worker::open(
+                &fixture,
+                FIRST,
+                'a',
+                vec![Reply::SupervisedHttpFailure {
+                    status: 503,
+                    retry_after_ms: Some(2_000),
+                }],
+            )
+            .await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(&session, "wait", "Keep my prompt."),
+                )
+                .await;
+            let turn = accepted["result"]["turnId"].as_str().unwrap();
+            let waiting = worker
+                .wait_for_snapshot(&session, |view| view["providerRetry"].is_object())
+                .await;
+            let progress = &waiting["providerRetry"];
+            assert_eq!(progress["notBeforeMs"], waiting["retryNotBeforeMs"]);
+            assert_eq!(progress["attempt"], 1);
+            assert_eq!(waiting["current"]["turnId"], turn);
+            let method = if stop { "stop" } else { "pause" };
+            let held = worker
+                .request(
+                    &format!("_co.grida/session/{method}"),
+                    task_basis(&waiting, &session, method),
+                )
+                .await;
+            assert_eq!(held["result"]["turnId"], turn, "{held}");
+            if stop {
+                let ended = worker.idle(&session).await;
+                assert_eq!(ended["latest"]["status"], "cancelled", "{ended}");
+                assert!(ended.get("providerRetry").is_none());
+                assert_eq!(worker.requests.len(), 1);
+                worker.close().await;
+                continue;
+            }
+            let paused = worker
+                .wait_for_snapshot(&session, |view| {
+                    view["current"]["disposition"] == "suspended"
+                })
+                .await;
+            assert_eq!(&paused["providerRetry"], progress);
+            assert_eq!(worker.requests.len(), 1);
+            let initial = worker.requests[0].clone();
+            worker.close().await;
+
+            let mut reopened =
+                Worker::open(&fixture, FIRST, 'a', vec![Reply::Finished("Recovered.")]).await;
+            reopened.load(&fixture, &session).await;
+            let restored = reopened.wait_for_snapshot(&session, |_| true).await;
+            assert_eq!(&restored["providerRetry"], progress);
+            assert!(reopened.requests.is_empty());
+            let resumed = reopened
+                .request(
+                    "_co.grida/session/resume",
+                    json!({
+                        "task": task_basis(&restored, &session, "resume"),
+                        "expectedEpoch": restored["current"]["epoch"],
+                        "expectedJournalPosition": restored["current"]["journalPosition"],
+                    }),
+                )
+                .await;
+            assert_eq!(resumed["result"]["turn"]["turnId"], turn, "{resumed}");
+            let ended = reopened.idle(&session).await;
+            assert_eq!(ended["latest"]["status"], "succeeded", "{ended}");
+            assert_eq!(reopened.requests, vec![initial]);
+            reopened.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_exhaustion_retains_the_final_http_status() {
+        use super::super::lifecycle::prompt_request;
+
+        // A 504 can be retried at both scopes. Each of the six sampling
+        // requests receives its original dispatch plus four request retries.
+        const REQUESTS: usize = 30;
+        let fixture = Fixture::new(false);
+        let mut worker = Worker::open(
+            &fixture,
+            FIRST,
+            'a',
+            (0..REQUESTS)
+                .map(|_| Reply::SupervisedHttpFailure {
+                    status: 504,
+                    retry_after_ms: Some(0),
+                })
+                .collect(),
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(&session, "exhaust", "Use the original prompt."),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let ended = worker.idle(&session).await;
+        assert_eq!(ended["latest"]["turnId"], turn);
+        assert_eq!(ended["latest"]["status"], "uncertain", "{ended}");
+        assert!(ended.get("providerRetry").is_none());
+        assert_eq!(worker.requests.len(), REQUESTS);
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert!(
+            summary["result"]["text"].as_str().unwrap().contains("504"),
+            "{summary}"
+        );
+        assert_eq!(
+            summary["result"]["tokenUsage"]["attemptsWithoutCounts"], REQUESTS,
+            "{summary}"
+        );
+        worker.close().await;
     }
 
     #[tokio::test]

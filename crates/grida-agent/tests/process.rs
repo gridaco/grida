@@ -174,8 +174,15 @@ enum Reply {
         code: &'static str,
         retry_after: &'static [&'static str],
     },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    SupervisedHttpFailure {
+        status: u16,
+        retry_after_ms: Option<u64>,
+    },
     #[cfg(unix)]
     RawHttp(String),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SseBody(String),
     #[cfg(unix)]
     OversizedEvent,
     Hold(&'static str),
@@ -616,8 +623,12 @@ fn fixture_body(reply: Reply, protocol: ProviderProtocol) -> String {
             unreachable!("count responses use the JSON endpoint")
         }
         Reply::RateLimited { .. } => unreachable!("rate limits use an HTTP error response"),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Reply::SupervisedHttpFailure { .. } => unreachable!("supervised failures have no body"),
         #[cfg(unix)]
         Reply::RawHttp(_) => unreachable!("raw responses include their own HTTP headers"),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Reply::SseBody(body) => return body,
         #[cfg(unix)]
         Reply::OversizedEvent => return format!("data: {}", "x".repeat(256 * 1024 + 1)),
         #[cfg(unix)]
@@ -977,7 +988,7 @@ async fn embedded_run_and_restart_inspect_through_built_executable() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn refused_connection_retries_once_but_a_dispatched_request_is_not_repeated() {
+async fn refused_connections_retry_but_ambiguous_dispatch_is_not_repeated() {
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
     let workspace = TempDir::new().unwrap();
@@ -1014,7 +1025,7 @@ async fn refused_connection_retries_once_but_a_dispatched_request_is_not_repeate
     let session = first[0]["session_id"].as_str().unwrap();
     let failed = &first[1];
     assert_eq!(failed["disposition"], "failed");
-    assert_eq!(failed["account"]["steps"], 2);
+    assert_eq!(failed["account"]["steps"], 5);
     assert_eq!(failed["account"]["unresolved"], json!([]));
     assert_eq!(
         failed["account"]["inference_failure"]["dispatch"],

@@ -31,6 +31,7 @@ pub(crate) fn step_limit(state: &TurnState, configured: u32, child_steps: u32) -
 /// describe recorded evidence; the final proposal must still be evaluated.
 pub(crate) fn evidence_hints(
     state: &TurnState,
+    retained_inference_evidence: impl Fn(&OperationId) -> bool,
     verify: &Verifier,
 ) -> Result<Vec<CriterionEvidence>> {
     let Some(goal) = work_goal(state)? else {
@@ -39,10 +40,7 @@ pub(crate) fn evidence_hints(
     if goal.paused()
         || &goal.reservation().expect("reserved work").basis != goal.basis()
         || !state.controls().admits_work()
-        || state
-            .operations()
-            .values()
-            .any(OperationState::is_uncertain)
+        || has_unresolved_effects(state, retained_inference_evidence)
     {
         return Ok(Vec::new());
     }
@@ -66,6 +64,7 @@ pub(crate) fn evidence_hints(
 
 pub(crate) fn prepare(
     state: &TurnState,
+    recovered_inferences: &BTreeSet<OperationId>,
     status: OutcomeStatus,
     verifier: Option<&Verifier>,
     child: Option<ChildWork>,
@@ -105,10 +104,7 @@ pub(crate) fn prepare(
     let confirmed: BTreeSet<_>;
     let outcome = if child_unsettled
         || status == OutcomeStatus::Uncertain
-        || state
-            .operations()
-            .values()
-            .any(OperationState::is_uncertain)
+        || has_unresolved_effects(state, |id| recovered_inferences.contains(id))
     {
         WorkOutcome::Uncertain {
             observed_steps: inference_steps,
@@ -164,6 +160,16 @@ pub(crate) fn prepare(
         },
         account,
     )))
+}
+
+fn has_unresolved_effects(
+    state: &TurnState,
+    retained_inference_evidence: impl Fn(&OperationId) -> bool,
+) -> bool {
+    state
+        .operations()
+        .iter()
+        .any(|(id, operation)| operation.is_uncertain() && !retained_inference_evidence(id))
 }
 
 pub(crate) fn work_goal(state: &TurnState) -> Result<Option<Goal>> {

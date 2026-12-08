@@ -4,10 +4,10 @@ use agent_kit_core::authority::{
 use agent_kit_core::driver_state::{DriverStateChange, DriverStateRevision, DriverStateSnapshot};
 use agent_kit_core::history::HistoryRecord;
 use agent_kit_core::inference::{
-    DispatchEvidence, FailureKind, InferenceControl, InferenceFailure, InferenceOutcome,
-    InferenceRequest, InferenceRun, InferenceStatus, InferenceUpdate, InputFormat,
-    InputMeasurement, MeasurementKind, Modality, ModelCapabilities, PreparedRequest, Provider,
-    ProviderBinding, ProviderEvent, UsageObservation,
+    DispatchEvidence, FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource,
+    InferenceOutcome, InferenceRequest, InferenceRetry, InferenceRun, InferenceStatus,
+    InferenceUpdate, InputFormat, InputMeasurement, MeasurementKind, Modality, ModelCapabilities,
+    PreparedRequest, Provider, ProviderBinding, ProviderEvent, RetryEligibility, UsageObservation,
 };
 use agent_kit_core::messages::{
     Content, Message, MessagePhase, OutcomeStatus, Provenance, ProvenanceKind, ResultContent, Role,
@@ -49,7 +49,8 @@ use grida_agent_master::hooks::{
 };
 use grida_agent_master::{
     Master, MasterAuthority, MasterConfig, MasterOutcome, OperatingRegime, StopReason,
-    approval_review, lifecycle_hooks, pending_retry_not_before, read_account, subagents,
+    approval_review, lifecycle_hooks, pending_provider_retry, pending_retry_not_before,
+    read_account, subagents, turn_work_is_settled,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -128,6 +129,15 @@ enum Script {
     Failure(FailureKind),
     DeadlineCut,
     ToolThenAnswer,
+    ToolThenProviderRecovery,
+    ToolFromInterruptedResponse,
+    TerminalStreamFailure {
+        malformed: bool,
+    },
+    RequestThenAnswer {
+        advice_ms: u64,
+        failed_requests: usize,
+    },
     DiscoverThenCall,
     ToolAndDeferred,
     Tools,
@@ -152,6 +162,7 @@ enum Script {
 struct ScriptProvider {
     script: Script,
     calls: AtomicUsize,
+    preparations: AtomicUsize,
     requests: Mutex<Vec<InferenceRequest>>,
     measurements: AtomicUsize,
     measurement: Mutex<Option<InputMeasurement>>,
@@ -183,6 +194,7 @@ impl Provider for ScriptProvider {
         Ok(self.capabilities.lock().unwrap().clone())
     }
     fn prepare(&self, mut request: InferenceRequest) -> Result<PreparedRequest> {
+        self.preparations.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = self.prepare_failure.lock().unwrap().clone() {
             return Err(error);
         }
@@ -233,6 +245,36 @@ impl Provider for ScriptProvider {
                     code: code.into(),
                     retry_after_ms,
                     dispatch: Some(DispatchEvidence::RejectedBeforeExecution),
+                    source: None,
+                    retry: None,
+                }),
+                receipt: None,
+                terminal_receipt: None,
+            };
+            return Ok(InferenceRun::from_stream(control, move |_| {
+                Box::pin(stream::iter([ProviderEvent::Finished(outcome)]))
+            }));
+        }
+        if let Script::RequestThenAnswer {
+            advice_ms,
+            failed_requests,
+        } = self.script
+            && index < failed_requests
+        {
+            let outcome = InferenceOutcome {
+                status: InferenceStatus::Interrupted,
+                messages: Vec::new(),
+                usage: Vec::new(),
+                failure: Some(InferenceFailure {
+                    kind: FailureKind::Transient,
+                    code: "provider_unavailable".into(),
+                    retry_after_ms: Some(advice_ms),
+                    dispatch: None,
+                    source: Some(InferenceFailureSource::Http { status: 503 }),
+                    retry: Some(InferenceRetry {
+                        request: Some(RetryEligibility::Backoff),
+                        sampling: Some(RetryEligibility::Backoff),
+                    }),
                 }),
                 receipt: None,
                 terminal_receipt: None,
@@ -244,7 +286,10 @@ impl Provider for ScriptProvider {
         let tools = matches!(self.script, Script::Tools)
             || matches!(
                 self.script,
-                Script::ToolThenAnswer | Script::ToolAndDeferred
+                Script::ToolThenAnswer
+                    | Script::ToolThenProviderRecovery
+                    | Script::ToolFromInterruptedResponse
+                    | Script::ToolAndDeferred
             ) && index == 0;
         let mut content = if tools {
             let call = ToolCall {
@@ -253,6 +298,10 @@ impl Provider for ScriptProvider {
                 arguments: ToolArguments::Json(serde_json::json!({ "value": "echoed" })),
             };
             vec![Content::ToolCall(call)]
+        } else if matches!(self.script, Script::ToolThenProviderRecovery) && index == 1 {
+            vec![Content::Text(
+                "Partial work before the stream closed.".into(),
+            )]
         } else {
             vec![Content::Text("Finished".into())]
         };
@@ -455,7 +504,9 @@ impl Provider for ScriptProvider {
                 _ => None,
             })
             .collect();
-        let usage = if matches!(self.script, Script::UsageAnswer) {
+        let usage = if matches!(self.script, Script::UsageAnswer)
+            || matches!(self.script, Script::ToolThenProviderRecovery) && index != 1
+        {
             [
                 ("input_tokens", 1, 5),
                 ("input_tokens", 2, 7),
@@ -490,6 +541,8 @@ impl Provider for ScriptProvider {
                     code: "fixture_failure".into(),
                     retry_after_ms: None,
                     dispatch: None,
+                    source: None,
+                    retry: None,
                 }),
             )
         } else if matches!(self.script, Script::DeadlineCut) {
@@ -500,6 +553,52 @@ impl Provider for ScriptProvider {
                     code: "deadline".into(),
                     retry_after_ms: None,
                     dispatch: None,
+                    source: None,
+                    retry: None,
+                }),
+            )
+        } else if matches!(self.script, Script::ToolThenProviderRecovery) && index == 1
+            || matches!(self.script, Script::ToolFromInterruptedResponse) && index == 0
+        {
+            (
+                InferenceStatus::Interrupted,
+                Some(InferenceFailure {
+                    kind: FailureKind::Protocol,
+                    code: "missing_terminal_event".into(),
+                    retry_after_ms: None,
+                    dispatch: None,
+                    source: Some(InferenceFailureSource::StreamClosed),
+                    retry: Some(InferenceRetry {
+                        request: matches!(self.script, Script::ToolFromInterruptedResponse)
+                            .then_some(RetryEligibility::Backoff),
+                        sampling: Some(RetryEligibility::Backoff),
+                    }),
+                }),
+            )
+        } else if let Script::TerminalStreamFailure { malformed } = self.script
+            && index == 0
+        {
+            (
+                InferenceStatus::Interrupted,
+                Some(InferenceFailure {
+                    kind: if malformed {
+                        FailureKind::Protocol
+                    } else {
+                        FailureKind::Transient
+                    },
+                    code: if malformed {
+                        "invalid_responses_event"
+                    } else {
+                        "provider_overloaded"
+                    }
+                    .into(),
+                    retry_after_ms: None,
+                    dispatch: None,
+                    source: (!malformed).then_some(InferenceFailureSource::StreamError),
+                    retry: (!malformed).then_some(InferenceRetry {
+                        request: None,
+                        sampling: Some(RetryEligibility::ServerDirected),
+                    }),
                 }),
             )
         } else {
@@ -787,6 +886,7 @@ impl Fixture {
         let provider = Arc::new(ScriptProvider {
             script,
             calls: AtomicUsize::new(0),
+            preparations: AtomicUsize::new(0),
             requests: Mutex::new(vec![]),
             measurements: AtomicUsize::new(0),
             measurement: Mutex::new(None),
@@ -1040,12 +1140,14 @@ enum PublicationInterruption {
     BeforeDispatch,
     AfterRequestCheckpoint,
     ControlAfterCommit(ControlDirective),
+    PauseAfterProviderFailure,
     ControlAfterRetryReservation {
         directive: ControlDirective,
         due: Option<Arc<OnceLock<u64>>>,
     },
     ControlBeforeBoundary(ControlDirective),
     InputAfterCommit,
+    InputBeforeRetryStart,
     InputBeforeCompactionFailure,
     QuestionAfterCommit,
     InputBeforeBoundary,
@@ -1143,10 +1245,22 @@ impl TurnJournal for InterruptPublication {
                 .actions()
                 .iter()
                 .any(|action| matches!(action, JournalAction::StartAttempt { .. })),
+            PublicationInterruption::InputBeforeRetryStart => {
+                change.actions().iter().any(|action| {
+                    matches!(action, JournalAction::StartAttempt { .. })
+                }) && self.loads_before_control.fetch_add(1, Ordering::SeqCst) == 1
+            }
             PublicationInterruption::BeforeOutcome => change
                 .actions()
                 .iter()
                 .any(|action| matches!(action, JournalAction::CompleteAttempt { .. })),
+            PublicationInterruption::PauseAfterProviderFailure => {
+                change.actions().iter().any(|action| {
+                    matches!(action, JournalAction::CompleteAttempt {
+                        outcome: OperationOutcome::Inference(outcome), ..
+                    } if outcome.status == InferenceStatus::Interrupted)
+                })
+            }
             PublicationInterruption::ControlAfterRetryReservation { .. } => {
                 change.actions().iter().any(|action| {
                     matches!(action, JournalAction::SetCheckpoint(checkpoint) if retry_due_time(checkpoint).is_some())
@@ -1187,11 +1301,15 @@ impl TurnJournal for InterruptPublication {
                     Ok(receipt)
                 }
                 PublicationInterruption::ControlAfterCommit(_)
+                | PublicationInterruption::PauseAfterProviderFailure
                 | PublicationInterruption::ControlAfterRetryReservation { .. } => {
                     let receipt = self.lease.journal().commit(change).await?;
                     let state = self.lease.journal().load().await?;
                     let directive = match &self.interruption {
                         PublicationInterruption::ControlAfterCommit(directive) => *directive,
+                        PublicationInterruption::PauseAfterProviderFailure => {
+                            ControlDirective::Pause
+                        }
                         PublicationInterruption::ControlAfterRetryReservation {
                             directive,
                             due,
@@ -1219,6 +1337,10 @@ impl TurnJournal for InterruptPublication {
                     let receipt = self.lease.journal().commit(change).await?;
                     self.append_steering().await?;
                     Ok(receipt)
+                }
+                PublicationInterruption::InputBeforeRetryStart => {
+                    self.append_steering().await?;
+                    self.lease.journal().commit(change).await
                 }
                 PublicationInterruption::InputBeforeCompactionFailure => {
                     self.append_steering().await?;
@@ -5001,6 +5123,441 @@ async fn goal_work_clamps_steps_and_retains_uncertainty() {
             assert!(account.held.is_none());
             assert_eq!(account.spent.inference_steps, 1);
         }
+    }
+}
+
+#[tokio::test]
+async fn recovering_a_provider_stream_keeps_its_attempt_and_settles_goal_work() {
+    let fixture = Fixture::new(Script::ToolThenProviderRecovery);
+    let store = fixture.store();
+    let goal = goal_for_work(3);
+    let claimed = claim_goal_work(&store, &goal).await;
+    let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(8, "Verify the export")
+        .with_goal_verifier(|_, operation| {
+            operation
+                .outcome()
+                .is_some_and(OperationOutcome::is_success)
+        })
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected same-turn recovery to settle");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+    assert_eq!(account.text, "Finished");
+    assert_eq!(account.steps, 3);
+    assert_eq!(account.tool_activity.succeeded, 1);
+    assert!(account.unresolved.is_empty());
+    let goal = account.goal.unwrap();
+    assert_eq!(goal.status, Status::Exhausted);
+    assert_eq!(goal.spent.inference_steps, 3);
+    assert!(goal.held.is_none());
+
+    assert_eq!(fixture.tool.calls.load(Ordering::SeqCst), 1);
+    {
+        let requests = fixture.provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in &requests[1..] {
+            assert!(request.messages.iter().any(|message| {
+                message.content.iter().any(|part| {
+                    matches!(part, Content::ToolResult(result) if result.call.as_str() == "call-0")
+                })
+            }));
+            assert!(request.messages.iter().any(|message| {
+                message.id.as_str() == "grida-goal-evidence"
+                    && message.content.iter().any(
+                        |content| matches!(content, Content::Text(text) if text.contains("call-0")),
+                    )
+            }));
+        }
+        let partial = requests[2]
+            .messages
+            .iter()
+            .find(|message| {
+                message.content.contains(&Content::Text(
+                    "Partial work before the stream closed.".into(),
+                ))
+            })
+            .expect("the replacement retains published work");
+        assert_eq!(partial.phase, Some(MessagePhase::Progress));
+    }
+    let (attempts, interrupted) = store
+        .inspect_turn_with(session_id(), turn_id(), |state| {
+            assert!(turn_work_is_settled(state)?);
+            let mut attempts = BTreeSet::new();
+            let mut interrupted = Vec::new();
+            for operation in state.operations().values() {
+                for attempt in &operation.attempts {
+                    let Some(OperationOutcome::Inference(inference)) = &attempt.outcome else {
+                        continue;
+                    };
+                    attempts.insert(attempt.id.clone());
+                    if inference.status == InferenceStatus::Interrupted {
+                        interrupted.push(attempt.id.clone());
+                    }
+                }
+            }
+            Ok((attempts, interrupted))
+        })
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(account.inference_usage.unreported_attempts, interrupted);
+    assert_eq!(
+        account
+            .inference_usage
+            .observations
+            .iter()
+            .map(|usage| &usage.attempt)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        2,
+    );
+    store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_tool_effect_blocks_transient_stream_recovery() {
+    let fixture = Fixture::new(Script::ToolFromInterruptedResponse);
+    fixture.tool.uncertain.store(true, Ordering::SeqCst);
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(8, "Run the tool")
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected the unresolved effect to settle for review");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Uncertain);
+    let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+    assert_eq!(account.tool_activity.unresolved, 1);
+    assert_eq!(account.unresolved.len(), 2);
+    assert_eq!(
+        account.inference_failure.unwrap().source,
+        Some(InferenceFailureSource::StreamClosed),
+    );
+    assert_eq!(fixture.tool.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+    store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_completed_tool_from_the_interrupted_stream_requires_sampling_reconstruction() {
+    let fixture = Fixture::new(Script::ToolFromInterruptedResponse);
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(3, "Run the tool")
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected the replacement to finish the turn");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    assert_eq!(fixture.tool.calls.load(Ordering::SeqCst), 1);
+    let requests = fixture.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().any(|message| {
+        message.content.iter().any(
+            |part| matches!(part, Content::ToolResult(result) if result.call.as_str() == "call-0"),
+        )
+    }));
+}
+
+#[tokio::test]
+async fn a_request_retry_uses_the_same_preparation_and_respects_the_turn_limit() {
+    for (steps, expected, status) in [
+        (1, 1, OutcomeStatus::Uncertain),
+        (3, 2, OutcomeStatus::Succeeded),
+    ] {
+        let fixture = Fixture::new(Script::RequestThenAnswer {
+            advice_ms: 0,
+            failed_requests: 1,
+        });
+        let store = fixture.store();
+        let claimed = fixture.claim(&store).await;
+        let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(steps, "Finish the task")
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the turn to settle");
+        };
+        assert_eq!(receipt.outcome.status, status);
+        assert_eq!(fixture.provider.preparations.load(Ordering::SeqCst), 1);
+        let requests = fixture.provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), expected);
+        assert!(requests.iter().all(|request| request == &requests[0]));
+    }
+}
+
+#[tokio::test]
+async fn exhausted_request_retries_rebuild_sampling_and_keep_distinct_physical_attempts() {
+    let fixture = Fixture::new(Script::RequestThenAnswer {
+        advice_ms: 0,
+        failed_requests: 8,
+    });
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(12, "Finish the task")
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected sampling recovery to finish the turn");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 9);
+    assert_eq!(fixture.provider.preparations.load(Ordering::SeqCst), 2);
+    let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+    assert_eq!(account.steps, 9);
+    assert!(account.unresolved.is_empty());
+    let attempts = store
+        .inspect_turn_with(session_id(), turn_id(), |state| {
+            assert_eq!(state.operations().len(), 9);
+            assert!(turn_work_is_settled(state)?);
+            Ok(state
+                .operations()
+                .values()
+                .flat_map(|operation| operation.attempts.iter().map(|attempt| attempt.id.clone()))
+                .collect::<BTreeSet<_>>())
+        })
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 9);
+}
+
+#[tokio::test]
+async fn the_request_retry_wait_preserves_the_http_cause_when_advice_exceeds_the_host_deadline() {
+    let fixture = Fixture::new(Script::RequestThenAnswer {
+        advice_ms: 8_000,
+        failed_requests: 1,
+    });
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let opened = fixture
+        .runtime()
+        .open_with_wait_deadline(
+            claimed.lease,
+            Some(std::time::Instant::now() + Duration::from_secs(2)),
+        )
+        .await
+        .unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(3, "Finish the task")
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected the turn to settle without waiting");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Uncertain);
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+    let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+    assert!(account.text.contains("HTTP 503"));
+}
+
+#[tokio::test]
+async fn steering_during_backoff_replaces_the_prepared_request_and_retains_the_due_time() {
+    let fixture = Fixture::new(Script::RequestThenAnswer {
+        advice_ms: 1_000,
+        failed_requests: 1,
+    });
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let mut opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let master = fixture.master(3, "Finish the task");
+    let task = tokio::spawn(async move { master.run(opened.turn, input()).await });
+    let due = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let view = opened.observer.snapshot();
+            if let Some(retry) = pending_provider_retry(&view.state).unwrap() {
+                break retry.not_before_ms;
+            }
+            opened
+                .observer
+                .next()
+                .await
+                .expect("the retry remains observable");
+        }
+    })
+    .await
+    .unwrap();
+    let state = opened.observer.snapshot().state;
+    steer_retrying_turn(&store, &state).await;
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store
+            .inspect_turn_with(session_id(), turn_id(), pending_retry_not_before)
+            .await
+            .unwrap(),
+        Some(due)
+    );
+    let MasterOutcome::Settled(receipt) = task.await.unwrap().unwrap() else {
+        panic!("expected the turn to settle after processing the correction");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    let requests = fixture.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|message| message.id.as_str() != "steering")
+    );
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| message.id.as_str() == "steering")
+    );
+}
+
+#[tokio::test]
+async fn steering_while_checking_retained_inputs_replaces_the_prepared_retry() {
+    let fixture = Fixture::new(Script::RequestThenAnswer {
+        advice_ms: 0,
+        failed_requests: 1,
+    });
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let checking = Arc::new(tokio::sync::Notify::new());
+    let allow_request = Arc::new(tokio::sync::Notify::new());
+    let checks = AtomicUsize::new(0);
+    let master = fixture
+        .master(3, "Finish the task")
+        .with_retained_file_check({
+            let checking = Arc::clone(&checking);
+            let allow_request = Arc::clone(&allow_request);
+            move || {
+                let check = checks.fetch_add(1, Ordering::SeqCst);
+                let checking = Arc::clone(&checking);
+                let allow_request = Arc::clone(&allow_request);
+                Box::pin(async move {
+                    if check == 1 {
+                        checking.notify_one();
+                        allow_request.notified().await;
+                    }
+                    Ok(())
+                })
+            }
+        });
+    let task = tokio::spawn(async move { master.run(opened.turn, input()).await });
+    tokio::time::timeout(Duration::from_secs(3), checking.notified())
+        .await
+        .unwrap();
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+    steer_retrying_turn(&store, &opened.observer.snapshot().state).await;
+    allow_request.notify_one();
+    let MasterOutcome::Settled(receipt) = task.await.unwrap().unwrap() else {
+        panic!("expected the replacement to complete");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    let requests = fixture.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].messages.last().unwrap().id.as_str(), "steering");
+}
+
+#[tokio::test]
+async fn steering_committed_before_retry_admission_prevents_stale_provider_io() {
+    let fixture = Fixture::new(Script::RequestThenAnswer {
+        advice_ms: 0,
+        failed_requests: 1,
+    });
+    let store = fixture.store();
+    let claimed = fixture.claim(&store).await;
+    let lease = intercept_publication(
+        claimed.lease,
+        PublicationInterruption::InputBeforeRetryStart,
+    );
+    let opened = fixture.runtime().open(lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(3, "Finish the task")
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected the replacement to complete");
+    };
+    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+    let requests = fixture.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].messages.last().unwrap().id.as_str(), "steering");
+}
+
+async fn steer_retrying_turn(store: &SqliteStore, state: &TurnState) {
+    let view = store.inspect(session_id()).await.unwrap();
+    store
+        .control(ControlRequest {
+            id: change_id("steer-during-request-retry"),
+            session: session_id(),
+            expected_revision: view.revision,
+            action: SessionControl::AppendHistory {
+                turn: turn_id(),
+                expected: state.controls().revision,
+                expected_history: state.history().position(),
+                records: vec![HistoryRecord::Message(message(
+                    "steering",
+                    Role::User,
+                    Content::Text("Use this direction".into()),
+                ))],
+            },
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pausing_after_a_recorded_terminal_provider_failure_cannot_admit_another_request() {
+    for (malformed, code) in [
+        (false, "provider_overloaded"),
+        (true, "invalid_responses_event"),
+    ] {
+        let fixture = Fixture::new(Script::TerminalStreamFailure { malformed });
+        let store = fixture.store();
+        let claimed = fixture.claim(&store).await;
+        let lease = intercept_publication(
+            claimed.lease,
+            PublicationInterruption::PauseAfterProviderFailure,
+        );
+        let opened = fixture.runtime().open(lease).await.unwrap();
+        let master = fixture.master(3, "Finish the task");
+        let MasterOutcome::Suspended(suspended) = master.run(opened.turn, input()).await.unwrap()
+        else {
+            panic!("expected the racing Pause to hold the turn");
+        };
+        store
+            .verify(CommitReceipt::Suspended(suspended))
+            .await
+            .unwrap();
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        let claimed = resume_paused(&store).await;
+        let opened = fixture.runtime().open(claimed.lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = master.run(opened.turn, input()).await.unwrap()
+        else {
+            panic!("expected the terminal provider failure to settle");
+        };
+        assert_eq!(receipt.outcome.status, OutcomeStatus::Uncertain);
+        let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+        assert_eq!(account.steps, 1);
+        assert_eq!(account.inference_failure.unwrap().code, code);
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
     }
 }
 

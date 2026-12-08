@@ -13,6 +13,7 @@ use agent_kit_core::{
 };
 use agent_kit_providers::{
     StreamingTransport, TransportFailure, TransportOperation, TransportRequest, TransportResponse,
+    retry_after_ms,
 };
 use futures_util::StreamExt;
 use reqwest::header::{
@@ -478,16 +479,9 @@ impl StreamingTransport for HttpTransport {
                         })
                 })
                 .map(str::to_owned);
-            let retry_after = response.headers().get_all(RETRY_AFTER);
-            let mut advice = retry_after.iter();
-            let retry_after_ms = advice
-                .next()
-                .filter(|_| advice.next().is_none())
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-                .and_then(|value| value.parse::<u64>().ok())
-                .and_then(|seconds| seconds.checked_mul(1000));
+            let retry_after_ms = retry_advice(response.headers());
             let maximum = request.max_response_bytes;
+            let successful_response = (200..300).contains(&status);
             let body = if response
                 .content_length()
                 .is_some_and(|size| size > maximum as u64)
@@ -506,13 +500,14 @@ impl StreamingTransport for HttpTransport {
                 move |(mut body, consumed, cancellation)| async move {
                     let chunk = loop {
                         let chunk = tokio::select! {
+                            biased;
                             _ = cancellation.cancelled() => return Err(TransportFailure::Interrupted),
                             chunk = body.next() => chunk,
                         };
                         let Some(chunk) = chunk else {
                             return Ok(None);
                         };
-                        let chunk = chunk.map_err(|_| TransportFailure::Interrupted)?;
+                        let chunk = chunk.map_err(|error| classify_body_error(error, successful_response))?;
                         if !chunk.is_empty() {
                             break chunk;
                         }
@@ -533,6 +528,41 @@ impl StreamingTransport for HttpTransport {
                 body,
             })
         })
+    }
+}
+
+fn retry_advice(headers: &HeaderMap) -> Option<u64> {
+    let retry_after = headers.get_all(RETRY_AFTER);
+    let mut advice = retry_after.iter();
+    let value = advice.next()?.to_str().ok()?;
+    if advice.next().is_some() {
+        return None;
+    }
+    retry_after_ms(value)
+}
+
+fn classify_body_error(error: reqwest::Error, successful_response: bool) -> TransportFailure {
+    // An HTTP body read can also fail on a local deadline or on invalid data.
+    // Only a confirmed incomplete message or connection loss is retry evidence.
+    if successful_response
+        && !error.is_timeout()
+        && std::iter::successors(error.source(), |&cause| cause.source()).any(|cause| {
+            cause
+                .downcast_ref::<hyper::Error>()
+                .is_some_and(hyper::Error::is_incomplete_message)
+                || cause.downcast_ref::<io::Error>().is_some_and(|cause| {
+                    matches!(
+                        cause.kind(),
+                        io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                    )
+                })
+        })
+    {
+        TransportFailure::ResponseBodyDisconnected
+    } else {
+        TransportFailure::Interrupted
     }
 }
 
@@ -752,6 +782,79 @@ mod tests {
             compatible_output_limit_field: None,
             llama_cpp_input_count: false,
             reasoning: Default::default(),
+        }
+    }
+
+    #[test]
+    fn direct_retry_advice_requires_a_single_header() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(retry_advice(&headers), None);
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("2"));
+        assert_eq!(retry_advice(&headers), Some(2_000));
+        headers.append(RETRY_AFTER, HeaderValue::from_static("3"));
+        assert_eq!(retry_advice(&headers), None);
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
+        );
+        assert_eq!(retry_advice(&headers), Some(0));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("not retry advice"));
+        assert_eq!(retry_advice(&headers), None);
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("1000000000000000000000"),
+        );
+        assert_eq!(retry_advice(&headers), Some(u64::MAX));
+    }
+
+    #[tokio::test]
+    async fn direct_http_distinguishes_a_truncated_success_body_from_its_local_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let state = tempfile::tempdir().unwrap();
+        for (status, maximum, expected) in [
+            (200, 512, TransportFailure::ResponseBodyDisconnected),
+            (200, 16, TransportFailure::Interrupted),
+            (503, 512, TransportFailure::Interrupted),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = options(ProviderProtocol::OpenAiCompatible);
+            config.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+            let transport = HttpTransport::new(state.path(), &config, None).unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 512];
+                while !request.ends_with(b"\r\n\r\n{}") {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0 && request.len() + read <= 4_096);
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let frame = format!(
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: 128\r\nConnection: close\r\n\r\npartial"
+                );
+                stream.write_all(frame.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            });
+            let response = transport
+                .send(
+                    TransportRequest {
+                        binding: transport.binding().clone(),
+                        operation: TransportOperation::ChatCompletions,
+                        body: b"{}".to_vec(),
+                        max_response_bytes: maximum,
+                    },
+                    RequestControl {
+                        cancellation: agent_kit_core::CancellationToken::new(),
+                        deadline: Some(std::time::Instant::now() + Duration::from_secs(3)),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status, status);
+            let body = response.body.collect::<Vec<_>>().await;
+            assert_eq!(body.last(), Some(&Err(expected)), "{body:?}");
+            server.await.unwrap();
         }
     }
 

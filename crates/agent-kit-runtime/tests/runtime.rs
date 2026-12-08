@@ -3,10 +3,10 @@ use agent_kit_core::authority::{
 };
 use agent_kit_core::history::{HistoryPosition, HistoryRecord};
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceFailure, InferenceOutcome, InferenceRequest,
-    InferenceRun, InferenceStatus, InferenceUpdate, InputFormat, InputMeasurement, MeasurementKind,
-    Modality, ModelCapabilities, PreparedRequest, Provider, ProviderBinding, ProviderEvent,
-    RequestControl,
+    DispatchEvidence, FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource,
+    InferenceOutcome, InferenceRequest, InferenceRetry, InferenceRun, InferenceStatus,
+    InferenceUpdate, InputFormat, InputMeasurement, MeasurementKind, Modality, ModelCapabilities,
+    PreparedRequest, Provider, ProviderBinding, ProviderEvent, RequestControl, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role, ToolArguments, ToolCall,
@@ -17,8 +17,9 @@ use agent_kit_core::tools::{
 };
 use agent_kit_core::turn::{
     CommitReceipt, ControlDirective, ControlReader, ControlRevision, ControlSnapshot,
-    EphemeralControl, EphemeralJournal, JournalAction, JournalChange, ResponseContract,
-    TurnBinding, TurnJournal, TurnLease, TurnOutcome, TurnState, WaitRecord, bind_lease,
+    EphemeralControl, EphemeralJournal, JournalAction, JournalChange, OperationOutcome,
+    ResponseContract, TurnBinding, TurnJournal, TurnLease, TurnOutcome, TurnState, WaitRecord,
+    bind_lease,
 };
 use agent_kit_core::{
     BindingId, BoxFuture, ChangeId, Envelope, Error, ErrorKind, Fingerprint, GrantId, MessageId,
@@ -2690,6 +2691,8 @@ async fn pause_and_cancel_interrupt_counting_with_no_generation_attempt() {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             }
         );
         let record = turn.operation(&key).unwrap().unwrap();
@@ -2706,12 +2709,17 @@ async fn pause_and_cancel_interrupt_counting_with_no_generation_attempt() {
 }
 
 #[tokio::test]
-async fn a_typed_count_failure_has_no_generation_usage_or_attempt() {
+async fn a_count_failure_retains_diagnostics_without_generation_retry_eligibility() {
     let failure = InferenceFailure {
         kind: FailureKind::RateLimit,
         code: "rate_limit".into(),
         retry_after_ms: Some(750),
-        dispatch: None,
+        dispatch: Some(DispatchEvidence::RejectedBeforeExecution),
+        source: Some(InferenceFailureSource::Http { status: 429 }),
+        retry: Some(InferenceRetry {
+            request: None,
+            sampling: Some(RetryEligibility::ServerDirected),
+        }),
     };
     let provider = CountedProvider::new(false, Err(failure.clone()));
     let tool = CounterTool::new(None);
@@ -2732,11 +2740,19 @@ async fn a_typed_count_failure_has_no_generation_usage_or_attempt() {
         .infer(key.clone(), provider.bounded_request(&tool), grants())
         .await
         .unwrap();
-    assert_eq!(outcome.failure, Some(failure));
+    assert_eq!(
+        outcome.failure,
+        Some(InferenceFailure {
+            dispatch: None,
+            retry: None,
+            ..failure
+        })
+    );
     assert!(outcome.usage.is_empty());
     let record = turn.operation(&key).unwrap().unwrap();
     assert!(record.attempts.is_empty());
-    assert!(record.rejection.is_some());
+    assert_eq!(record.rejection, Some(OperationOutcome::Inference(outcome)));
+    assert_eq!(provider.measured.lock().unwrap().len(), 1);
     assert_eq!(provider.inner.starts.load(Ordering::SeqCst), 0);
 }
 
@@ -3463,6 +3479,44 @@ impl Tool for DeadlineTool {
             success()
         })
     }
+}
+
+#[tokio::test]
+async fn a_foreground_step_cannot_start_provider_io_after_the_host_deadline() {
+    let provider = CountedProvider::exact(false);
+    let tool = CounterTool::new(None);
+    let runtime = runtime(
+        provider.clone(),
+        &tool,
+        Arc::new(Allow),
+        Authority::allowed(),
+    );
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let (lease, _) = fault_lease(
+        0,
+        false,
+        Some(RacePoint::DelayStartUntil(
+            deadline + Duration::from_millis(25),
+        )),
+    );
+    let mut turn = runtime
+        .open_with_wait_deadline(lease, Some(deadline))
+        .await
+        .unwrap()
+        .turn;
+    let result = turn
+        .step(StepPlan {
+            key: OperationKey::new("foreground-deadline").unwrap(),
+            request: request(&provider.inner, &inventory(&tool)),
+            inference_grants: grants(),
+            tools: inventory(&tool),
+            tool_grants: BTreeMap::new(),
+            input_after: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.inference.failure.unwrap().code, "deadline");
+    assert!(provider.generation_deadline.lock().unwrap().is_none());
 }
 
 #[tokio::test]

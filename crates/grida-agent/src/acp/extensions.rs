@@ -598,6 +598,8 @@ struct SnapshotResponse {
     latest: Option<TurnSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_not_before_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_retry: Option<super::live::ProviderRetry>,
     /// Present on a temporary side chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     side: Option<crate::host::side_chats::SideSnapshot>,
@@ -894,11 +896,15 @@ pub(super) fn handlers(
             async move |request: Snapshot, responder, _| {
                 let result = async {
                     require(&snapshot_sessions, SNAPSHOT, Some(&request.session_id))?;
-                    let (snapshot, retry_not_before_ms, idle_queue_resume_available) =
-                        snapshot_host
-                            .inspect_snapshot(request.session_id)
-                            .await
-                            .map_err(host_error)?;
+                    let (
+                        snapshot,
+                        retry_not_before_ms,
+                        provider_retry,
+                        idle_queue_resume_available,
+                    ) = snapshot_host
+                        .inspect_snapshot(request.session_id)
+                        .await
+                        .map_err(host_error)?;
                     let side = snapshot_host
                         .side_snapshot(&snapshot)
                         .await
@@ -976,6 +982,7 @@ pub(super) fn handlers(
                         current,
                         latest,
                         retry_not_before_ms,
+                        provider_retry: provider_retry.map(super::live::ProviderRetry::from),
                     })
                 }
                 .await;

@@ -133,25 +133,22 @@ impl Host {
                 }
                 work.retiring.extend(family.iter().cloned());
             }
-            // Running processes do not keep a chat from being deleted: they
-            // are stopped before its data is removed.
-            let mut result = Ok(());
-            for id in &family {
-                result = host
-                    .processes
-                    .retire(id, std::time::Instant::now() + PROCESS_STOP_WAIT)
-                    .await;
-                if result.is_err() {
-                    break;
+            let result = async {
+                // Check the fenced owner before interrupting its commands.
+                let spending = host.spending.clone();
+                let owner = request.session.clone();
+                tokio::task::spawn_blocking(move || spending.require_settled_for_deletion(&owner))
+                    .await
+                    .map_err(|_| problem(ErrorKind::Uncertain, "task_spending_unavailable"))??;
+                for id in &family {
+                    host.processes
+                        .retire(id, std::time::Instant::now() + PROCESS_STOP_WAIT)
+                        .await?;
                 }
+                host.delete_owned_chat(state_dir, cwd, request, family[1..].to_vec())
+                    .await
             }
-            let result = match result {
-                Ok(()) => {
-                    host.delete_owned_chat(state_dir, cwd, request, family[1..].to_vec())
-                        .await
-                }
-                Err(error) => Err(error),
-            };
+            .await;
             {
                 let mut work = host.work.lock().await;
                 for id in &family {
@@ -329,13 +326,15 @@ fn require_saved_workspace(configuration: &Envelope, cwd: &Path) -> Result<()> {
 }
 
 fn require_resolved_work(turn: &TurnState) -> Result<()> {
+    let recovered = grida_agent_master::recovered_provider_inferences(turn)?;
     if turn
         .outcome()
         .is_some_and(|outcome| outcome.status == OutcomeStatus::Uncertain)
         || turn.waits().values().any(|wait| wait.is_pending())
-        || turn.operations().values().any(|operation| {
+        || turn.operations().iter().any(|(id, operation)| {
             operation.outcome().is_none()
                 || (operation.is_uncertain()
+                    && !recovered.contains(id)
                     && !grida_agent_master::presentation::unconfirmed(
                         operation,
                         &turn.binding().turn,

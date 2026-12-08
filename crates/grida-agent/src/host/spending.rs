@@ -375,14 +375,36 @@ impl Store {
             .map_err(|_| unavailable())
     }
 
+    /// A successful replacement can resolve execution while an earlier paid
+    /// attempt still holds funds. Check before deleting the owning session.
+    pub(super) fn require_settled_for_deletion(&self, session: &SessionId) -> Result<()> {
+        let _guard = self.gate.lock().map_err(|_| unavailable())?;
+        self.retirement_files(session).map(|_| ())
+    }
+
     pub(super) fn retire(&self, session: &SessionId) -> Result<()> {
         let _guard = self.gate.lock().map_err(|_| unavailable())?;
-        if !private_directory(&self.directory, false)? {
+        // Revalidate on receipt replay and while excluding billing updates.
+        let Some((directory, owned)) = self.retirement_files(session)? else {
             return Ok(());
+        };
+        // Validate the whole owner directory before deleting any entry.
+        for path in owned {
+            std::fs::remove_file(path).map_err(|_| unavailable())?;
+        }
+        std::fs::remove_dir(directory).map_err(|_| unavailable())?;
+        File::open(&self.directory)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| unavailable())
+    }
+
+    fn retirement_files(&self, session: &SessionId) -> Result<Option<(PathBuf, Vec<PathBuf>)>> {
+        if !private_directory(&self.directory, false)? {
+            return Ok(None);
         }
         let directory = self.owner_directory(session)?;
         if !private_directory(&directory, false)? {
-            return Ok(());
+            return Ok(None);
         }
         let mut owned = Vec::new();
         for entry in std::fs::read_dir(&directory).map_err(|_| unavailable())? {
@@ -403,16 +425,15 @@ impl Store {
             if &ledger.selection.owner != session || self.path(&ledger.selection) != path {
                 return Err(unavailable());
             }
+            if ledger.inspection()?.unsettled_attempts != 0 {
+                return Err(problem(
+                    ErrorKind::Conflict,
+                    "session_deletion_work_unresolved",
+                ));
+            }
             owned.push(path);
         }
-        // Validate the whole owner directory before deleting any entry.
-        for path in owned {
-            std::fs::remove_file(path).map_err(|_| unavailable())?;
-        }
-        std::fs::remove_dir(directory).map_err(|_| unavailable())?;
-        File::open(&self.directory)
-            .and_then(|file| file.sync_all())
-            .map_err(|_| unavailable())
+        Ok(Some((directory, owned)))
     }
 }
 
@@ -903,9 +924,31 @@ mod tests {
         let _interrupted = interrupted.keep().unwrap();
         store.retire(&SessionId::new("child").unwrap()).unwrap();
         assert_eq!(store.inspect(&selection).unwrap().held_mills, "2.5");
+        store.settle(&selection, &attempt, "0.5").unwrap();
         store.retire(&selection.owner).unwrap();
         store.retire(&selection.owner).unwrap();
         assert!(store.inspect(&selection).is_err());
         assert_eq!(store.inspect(&other).unwrap().remaining_mills, "5");
+    }
+
+    #[test]
+    fn deleting_a_chat_requires_settlement_of_its_spending_holds() {
+        let (_directory, store, selection) = setup();
+        let attempt = AttemptId::new("interrupted-inference").unwrap();
+        store
+            .reserve(&selection, &attempt, Fingerprint::of(&"request").unwrap())
+            .unwrap();
+        let error = store
+            .require_settled_for_deletion(&selection.owner)
+            .unwrap_err();
+        assert_eq!(error.code, "session_deletion_work_unresolved");
+        let error = store.retire(&selection.owner).unwrap_err();
+        assert_eq!(error.code, "session_deletion_work_unresolved");
+        assert_eq!(store.inspect(&selection).unwrap().unsettled_attempts, 1);
+        store.settle(&selection, &attempt, "0.5").unwrap();
+        store
+            .require_settled_for_deletion(&selection.owner)
+            .unwrap();
+        assert_eq!(store.inspect(&selection).unwrap().charged_mills, "0.5");
     }
 }

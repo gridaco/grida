@@ -1,11 +1,14 @@
-use crate::wire::{Incoming, Usage, WireStream, classify_error, json_arguments, short_identity};
+use crate::wire::{
+    Incoming, Usage, WireError, WireStream, classify_stream_error, json_arguments, short_identity,
+    stream_closed_failure,
+};
 use crate::{StreamLimits, StreamingTransport, TransportRequest};
 use agent_kit_core::inference::usage::{
     CACHE_CREATION_INPUT_TOKENS, CACHED_INPUT_TOKENS, OUTPUT_TOKENS, UNCACHED_INPUT_TOKENS,
 };
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceFailure, InferenceOutcome, InferenceStatus,
-    InferenceUpdate, ProviderEvent,
+    FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
+    InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, Message, Provenance, ProvenanceKind, Role, ToolArguments, ToolCall,
@@ -102,7 +105,7 @@ enum Event {
     },
     MessageStop,
     Error {
-        error: WireError,
+        error: Box<WireError>,
     },
     Ping,
     #[serde(other)]
@@ -169,12 +172,6 @@ struct TokenUsage {
     cache_read_input_tokens: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct WireError {
-    #[serde(rename = "type")]
-    kind: String,
-}
-
 impl Response {
     async fn next(&mut self) -> Option<ProviderEvent> {
         loop {
@@ -194,8 +191,11 @@ impl Response {
                         self.fail(code);
                     }
                 }
-                Incoming::End => self.fail("missing_terminal_event"),
-                Incoming::Failure(status, failure) => self.finish(status, Some(failure), false),
+                Incoming::End => self.fail_stream(
+                    InferenceStatus::Interrupted,
+                    stream_closed_failure("missing_terminal_event"),
+                ),
+                Incoming::Failure(status, failure) => self.fail_stream(status, failure),
             }
         }
     }
@@ -351,19 +351,48 @@ impl Response {
                         code: "context_limit".into(),
                         retry_after_ms: None,
                         dispatch: None,
+                        source: None,
+                        retry: None,
                     });
                 self.finish(status, failure, true);
             }
             Event::Error { error } => {
-                self.finish(
+                let code = error.code();
+                let sampling = match code {
+                    Some("overloaded_error" | "provider_overloaded") => {
+                        Some(RetryEligibility::Backoff)
+                    }
+                    Some("rate_limit_error" | "rate_limit_exceeded") => {
+                        Some(RetryEligibility::ServerDirected)
+                    }
+                    _ => None,
+                };
+                self.fail_stream(
                     InferenceStatus::Interrupted,
-                    Some(classify_error(200, Some(&error.kind), None)),
-                    false,
+                    classify_stream_error(code, error.retry_after_ms(), sampling),
                 );
             }
             Event::Ping | Event::Unknown => {}
         }
         Ok(())
+    }
+
+    fn fail_stream(&mut self, status: InferenceStatus, mut failure: InferenceFailure) {
+        if matches!(
+            failure.source,
+            Some(InferenceFailureSource::StreamClosed | InferenceFailureSource::StreamError)
+        ) && matches!(
+            self.stop,
+            Some(
+                Stop::MaxTokens
+                    | Stop::ModelContextWindowExceeded
+                    | Stop::Refusal
+                    | Stop::Unsupported
+            )
+        ) {
+            failure.retry = None;
+        }
+        self.finish(status, Some(failure), false);
     }
 
     fn text_delta(&mut self, text: &str) {
@@ -404,6 +433,8 @@ impl Response {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             }),
             false,
         );

@@ -1,6 +1,7 @@
 use crate::StreamLimits;
 use crate::wire::{
-    Incoming, RateRejectionEvidence, Usage as UsageLedger, WireError, WireStream, classify_error,
+    Incoming, RateRejectionEvidence, Usage as UsageLedger, WireError, WireStream,
+    classify_stream_error, stream_closed_failure,
 };
 use crate::wire::{json_arguments, short_identity};
 use crate::{StreamingTransport, TerminalReceiptDecoder, TransportRequest};
@@ -8,8 +9,8 @@ use agent_kit_core::inference::usage::{
     CACHED_INPUT_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, REASONING_OUTPUT_TOKENS,
 };
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceFailure, InferenceOutcome, InferenceStatus,
-    InferenceUpdate, ProviderEvent,
+    FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
+    InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{Content, Message, Provenance, ProvenanceKind, Role, ToolCall};
 use agent_kit_core::{Envelope, MessageId, ToolCallId, ToolId};
@@ -111,6 +112,26 @@ struct Choice {
     extensions: BTreeMap<String, serde_json::Value>,
 }
 
+impl Choice {
+    fn has_no_content(&self) -> bool {
+        self.extensions.values().all(serde_json::Value::is_null)
+            && self
+                .delta
+                .role
+                .as_deref()
+                .is_none_or(|role| role == "assistant")
+            && self.delta.content.as_deref().is_none_or(str::is_empty)
+            && self.delta.reasoning.as_deref().is_none_or(str::is_empty)
+            && self.delta.refusal.as_deref().is_none_or(str::is_empty)
+            && self.delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            && self
+                .delta
+                .extensions
+                .values()
+                .all(serde_json::Value::is_null)
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct Delta {
     role: Option<String>,
@@ -145,6 +166,7 @@ enum FinishReason {
     Length,
     ToolCalls,
     ContentFilter,
+    Error,
 }
 
 #[derive(Deserialize)]
@@ -183,12 +205,11 @@ impl ResponseStream {
                         self.fail(InferenceStatus::Interrupted, FailureKind::Protocol, code);
                     }
                 }
-                Incoming::End => self.fail(
+                Incoming::End => self.fail_stream(
                     InferenceStatus::Interrupted,
-                    FailureKind::Protocol,
-                    "missing_terminal_event",
+                    stream_closed_failure("missing_terminal_event"),
                 ),
-                Incoming::Failure(status, failure) => self.finish(status, Some(failure), false),
+                Incoming::Failure(status, failure) => self.fail_stream(status, failure),
             }
         }
     }
@@ -207,6 +228,7 @@ impl ResponseStream {
                 FinishReason::ContentFilter => InferenceStatus::Refused,
                 FinishReason::Stop if !self.refusal.is_empty() => InferenceStatus::Refused,
                 FinishReason::Stop | FinishReason::ToolCalls => InferenceStatus::Completed,
+                FinishReason::Error => return Err("missing_provider_error"),
             };
             // A clean `[DONE]` confirms usage reported with or after the finish
             // reason. Usage seen only before the finish remains provisional.
@@ -214,11 +236,6 @@ impl ResponseStream {
             return Ok(());
         }
         let chunk: Chunk = serde_json::from_str(event).map_err(|_| "invalid_completion_chunk")?;
-        if let Some(error) = chunk.error {
-            let failure = classify_error(200, error.code(), None);
-            self.finish(InferenceStatus::Interrupted, Some(failure), false);
-            return Ok(());
-        }
         if let Some(id) = chunk.id {
             if id.is_empty()
                 || id.len() > 256
@@ -230,6 +247,43 @@ impl ResponseStream {
                 return Err("response_identity_changed");
             }
             self.response_id = Some(id);
+        }
+        if let Some(error) = chunk.error {
+            if !chunk.choices.is_empty()
+                && !matches!(chunk.choices.as_slice(), [choice]
+                    if choice.index == 0 && choice.finish_reason == Some(FinishReason::Error) && choice.has_no_content())
+            {
+                return Err("invalid_completion_error");
+            }
+            let sampling = match (error.normalized_code(), error.explicit_code()) {
+                (
+                    Some(
+                        "rate_limit_exceeded"
+                        | "provider_overloaded"
+                        | "provider_unavailable"
+                        | "server"
+                        | "timeout",
+                    ),
+                    _,
+                )
+                | (None, Some("rate_limit_exceeded" | "slow_down" | "server_error")) => {
+                    Some(RetryEligibility::Backoff)
+                }
+                (None, Some("server_is_overloaded" | "policy_capacity_unavailable")) => {
+                    Some(RetryEligibility::ServerDirected)
+                }
+                _ => None,
+            };
+            let failure = classify_stream_error(error.code(), error.retry_after_ms(), sampling);
+            let status = match error.code() {
+                Some("refusal" | "content_policy_violation") => InferenceStatus::Refused,
+                _ => InferenceStatus::Interrupted,
+            };
+            if let Some(usage) = chunk.usage {
+                self.observe_usage(usage, false);
+            }
+            self.fail_stream(status, failure);
+            return Ok(());
         }
         if chunk.choices.is_empty() && chunk.usage.is_none() {
             return Err("empty_completion_chunk");
@@ -279,26 +333,15 @@ impl ResponseStream {
             && choice.index == 0
             && choice.finish_reason == self.finish_reason
             && choice.native_finish_reason == self.native_finish_reason
-            && choice.extensions.values().all(serde_json::Value::is_null)
-            && choice
-                .delta
-                .role
-                .as_deref()
-                .is_none_or(|role| role == "assistant")
-            && choice.delta.content.as_deref().is_none_or(str::is_empty)
-            && choice.delta.reasoning.as_deref().is_none_or(str::is_empty)
-            && choice.delta.refusal.as_deref().is_none_or(str::is_empty)
-            && choice.delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
-            && choice
-                .delta
-                .extensions
-                .values()
-                .all(serde_json::Value::is_null)
+            && choice.has_no_content()
     }
 
     fn choice(&mut self, choice: Choice) -> Result<(), &'static str> {
         if choice.index != 0 {
             return Err("unexpected_choice_index");
+        }
+        if choice.finish_reason == Some(FinishReason::Error) {
+            return Err("missing_provider_error");
         }
         if self.finish_reason.is_some() {
             return Err("choice_after_finish");
@@ -345,6 +388,20 @@ impl ResponseStream {
             self.native_finish_reason = choice.native_finish_reason;
         }
         Ok(())
+    }
+
+    fn fail_stream(&mut self, status: InferenceStatus, mut failure: InferenceFailure) {
+        if matches!(
+            failure.source,
+            Some(InferenceFailureSource::StreamClosed | InferenceFailureSource::StreamError)
+        ) && (matches!(
+            self.finish_reason,
+            Some(FinishReason::Length | FinishReason::ContentFilter)
+        ) || !self.refusal.is_empty())
+        {
+            failure.retry = None;
+        }
+        self.finish(status, Some(failure), false);
     }
 
     fn call_delta(&mut self, delta: CallDelta) -> Result<(), &'static str> {
@@ -456,6 +513,8 @@ impl ResponseStream {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             }),
             false,
         );

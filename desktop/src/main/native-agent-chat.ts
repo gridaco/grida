@@ -41,6 +41,7 @@ import type {
   NativeChatOperatingRegime,
   NativeChatPermissionMode,
   NativeChatPermissionState,
+  NativeChatProviderRetry,
   NativeChatPage,
   NativeChatReadState,
   NativeChatQuestion,
@@ -630,9 +631,8 @@ export class NativeAgentChat {
     const process = await NativeAgentProcess.start(
       {
         ...launch,
-        capabilities: onLifecycle
-          ? { ...CAPABILITIES, [LIFECYCLE]: 1 }
-          : CAPABILITIES,
+        // Retry progress is observable even in chats that suppress Desktop alerts.
+        capabilities: { ...CAPABILITIES, [LIFECYCLE]: 1 },
         onSessionUpdate: (params) => client?.publish(params),
       },
       library
@@ -1887,6 +1887,11 @@ export class NativeAgentChat {
       result.idleQueueResumeAvailable === undefined ||
       flag(result.idleQueueResumeAvailable);
     const retryAt = result.retryNotBeforeMs;
+    const running =
+      current?.disposition === "running" &&
+      !current.paused &&
+      !current.cancelled;
+    const retry = running ? providerRetry(result.providerRetry) : undefined;
     const snapshot = Object.freeze({
       sessionId,
       sessionRevision: revision(result.sessionRevision),
@@ -1940,12 +1945,11 @@ export class NativeAgentChat {
       ...(this.process.acceptsGoalManualContinuation && {
         goalManualContinuationAvailable: true as const,
       }),
-      ...(current?.disposition === "running" &&
-        !current.paused &&
-        !current.cancelled &&
+      ...(running &&
         typeof retryAt === "number" &&
         Number.isSafeInteger(retryAt) &&
         retryAt > 0 && { retryNotBeforeMs: retryAt }),
+      ...(retry && { providerRetry: retry }),
       admissionPaused,
       ...(canResumeIdleQueue &&
         !admissionPaused &&
@@ -3293,14 +3297,26 @@ export class NativeAgentChat {
       const metadata = notification._meta
         ? object(notification._meta)
         : undefined;
+      const listeners = this.listeners.get(sessionId);
       const lifecycle = metadata?.[LIFECYCLE];
       if (lifecycle !== undefined) {
         const session = this.attached.get(sessionId);
-        if (!this.closed && this.onLifecycle && session)
+        if (this.closed || !session) return;
+        if (listeners && object(lifecycle).kind === "provider_retry") {
+          const retry = providerRetryUpdate(lifecycle, notification.update);
+          if (!retry) return;
+          for (const listener of listeners) {
+            try {
+              listener(retry);
+            } catch {
+              /* Observers have independent lifetimes. */
+            }
+          }
+        } else if (this.onLifecycle) {
           this.publishLifecycle(session, lifecycle, notification.update);
+        }
         return;
       }
-      const listeners = this.listeners.get(sessionId);
       const compaction = metadata?.[COMPACTION_ITEMS];
       if (compaction !== undefined) {
         if (
@@ -4518,6 +4534,49 @@ function turn(value: unknown): NativeChatTurn {
     }),
     status:
       result.status === null ? null : choice(result.status, TURN_STATUSES),
+  });
+}
+
+function providerRetry(value: unknown): NativeChatProviderRetry | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { notBeforeMs, attempt, maxAttempts } = object(value);
+  if (
+    typeof notBeforeMs !== "number" ||
+    !Number.isSafeInteger(notBeforeMs) ||
+    notBeforeMs <= 0 ||
+    typeof attempt !== "number" ||
+    !Number.isInteger(attempt) ||
+    attempt <= 0 ||
+    typeof maxAttempts !== "number" ||
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < attempt ||
+    maxAttempts > 0xffffffff
+  )
+    return;
+  return Object.freeze({ notBeforeMs, attempt, maxAttempts });
+}
+
+function providerRetryUpdate(
+  value: unknown,
+  projection: unknown
+): NativeChatStreamUpdate | undefined {
+  const update = object(projection);
+  const content = object(update.content);
+  if (
+    update.sessionUpdate !== "agent_message_chunk" ||
+    content.type !== "text" ||
+    content.text !== ""
+  )
+    return;
+  const record = object(value);
+  const retry =
+    record.providerRetry === null ? null : providerRetry(record.providerRetry);
+  if (retry === undefined) return;
+  return Object.freeze({
+    kind: "provider-retry",
+    turnId: identity(record.turnId),
+    journalPosition: revision(record.journalPosition),
+    providerRetry: retry,
   });
 }
 

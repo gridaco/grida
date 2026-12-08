@@ -882,6 +882,12 @@ question styles can raise it. Consumers deduplicate the identity and read the
 current question through the authorized questions operation. An empty or
 expired result needs no attention. Older consumers ignore unknown fact kinds.
 
+A `provider_retry` fact carries `turnId`, `journalPosition`, and `providerRetry`.
+The progress record has the same shape as in the session snapshot. A null
+record clears the live progress for that turn. Apply facts only to the
+addressed current turn and use the journal position to order them against
+snapshots. Reattachment reads current progress from the snapshot.
+
 A `settled` fact carries `turnId` and `status` for an ordinary turn or a
 manual compaction that ran as a standalone task. An
 `automatic_compaction_settled` fact carries the same fields for host-triggered
@@ -1351,8 +1357,17 @@ An attached snapshot can include `retryNotBeforeMs`, a Unix time in
 milliseconds for the current turn's retained provider retry. It is the earliest
 dispatch time, subject to the same authority and task controls as the original
 request. Pause holds the retry and Stop closes it. The value is absent when
-there is no current retry. An eligible pre-execution failure can reserve this
+there is no current retry. An eligible pre-execution failure can reserve a
 retry, including a connection refusal verified by the direct HTTP host.
+
+During provider recovery the snapshot also includes `providerRetry` with
+`notBeforeMs`, the one-based retry `attempt`, and `maxAttempts` for its current
+request or sampling retry budget. Progress
+can extend through the replacement request, so its earliest dispatch time
+can be in the past. Show the active state only while the turn is running.
+Pause retains the reservation for Resume. A settled turn summary describes
+the final cause and retains the accounting for any attempt with unreported
+usage.
 
 ### Questions and answers
 
@@ -2287,8 +2302,13 @@ prepared provider request to it over the private pipe.
 
 Replies report `accepted` for an open or append, `ready` with `httpStatus`,
 optional `requestId`, and optional `retryAfterMs` after dispatch, `chunk` with
-base64 `data` of at most 32 KiB decoded, `end`, `unavailable`, or
-`interrupted`. Request bodies are at most 8 MiB, uploaded in 64 KiB chunks;
+base64 `data` of at most 32 KiB decoded, `end`, `stream_disconnected`,
+`unavailable`, or `interrupted`. A `stream_disconnected` read reports a failed
+response body after a successful HTTP status while the exchange was still
+authorized. It supplies evidence of a closed stream and leaves dispatch and
+usage accounting intact. Cancellation, revocation, local limits, and a lost
+supervisor reply use the existing interruption path. Request bodies are at
+most 8 MiB, uploaded in 64 KiB chunks;
 responses are at most 4 MiB within the caller's limit, and an exchange lasts at
 most 120 seconds. A stored credential is revalidated after upload and before
 dispatch. The client authorizes the exact route before dispatching. Any failure

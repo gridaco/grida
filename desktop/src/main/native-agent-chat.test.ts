@@ -1006,13 +1006,24 @@ it("projects only a valid retry wait for the currently running turn", async () =
   let wire: Omit<typeof previous, "current"> & {
     current: typeof running | null;
     retryNotBeforeMs?: unknown;
+    providerRetry?: unknown;
   } = previous;
+  let notify: ((params: unknown) => void) | undefined;
   const start = vi.spyOn(NativeAgentProcess, "start");
-  start.mockResolvedValueOnce({
-    request: async (method: string) =>
-      method === "session/new" ? { sessionId: previous.sessionId } : wire,
-    close: async () => {},
-  } as unknown as NativeAgentProcess);
+  start.mockImplementationOnce(async (launch) => {
+    notify = launch.onSessionUpdate;
+    expect(launch.capabilities).toHaveProperty(
+      ["co.grida/session/lifecycle"],
+      1
+    );
+    return {
+      request: async (method: string) =>
+        method === "session/new" ? { sessionId: previous.sessionId } : wire,
+      close: async () => {},
+    } as unknown as NativeAgentProcess;
+  });
+  const onLifecycle =
+    vi.fn<NonNullable<NativeAgentChatLaunch["onLifecycle"]>>();
   let client: NativeAgentChat | undefined;
   try {
     client = await NativeAgentChat.start({
@@ -1022,6 +1033,7 @@ it("projects only a valid retry wait for the currently running turn", async () =
       endpoint: "http://127.0.0.1:1/v1",
       provider: "openai-compatible",
       model: "fixture",
+      onLifecycle,
     });
     const session = await client.create();
     const read = () => client!.observe(session);
@@ -1029,6 +1041,25 @@ it("projects only a valid retry wait for the currently running turn", async () =
     const retryAt = 1_800_000_000_000;
     wire = { ...previous, retryNotBeforeMs: retryAt };
     expect(await read()).toMatchObject({ retryNotBeforeMs: retryAt });
+    expect(await read()).not.toHaveProperty("providerRetry");
+    const providerRetry = { notBeforeMs: retryAt, attempt: 2, maxAttempts: 5 };
+    wire = { ...previous, retryNotBeforeMs: retryAt, providerRetry };
+    expect(await read()).toMatchObject({
+      retryNotBeforeMs: retryAt,
+      providerRetry,
+    });
+    for (const invalid of [
+      [],
+      { ...providerRetry, notBeforeMs: -1 },
+      { ...providerRetry, attempt: 0 },
+      { ...providerRetry, maxAttempts: 1 },
+      { ...providerRetry, maxAttempts: 0x100000000 },
+    ]) {
+      wire = { ...previous, retryNotBeforeMs: retryAt, providerRetry: invalid };
+      const snapshot = await read();
+      expect(snapshot.retryNotBeforeMs).toBe(retryAt);
+      expect(snapshot).not.toHaveProperty("providerRetry");
+    }
     for (const retryNotBeforeMs of [String(retryAt), -1, 1.5, Infinity]) {
       wire = { ...previous, retryNotBeforeMs };
       expect(await read()).not.toHaveProperty("retryNotBeforeMs");
@@ -1039,11 +1070,58 @@ it("projects only a valid retry wait for the currently running turn", async () =
       { ...running, disposition: "suspended" },
       null,
     ]) {
-      wire = { ...previous, current, retryNotBeforeMs: retryAt };
+      wire = { ...previous, current, retryNotBeforeMs: retryAt, providerRetry };
       const result = await read();
       expect(result.current).toEqual(current);
       expect(result).not.toHaveProperty("retryNotBeforeMs");
+      expect(result).not.toHaveProperty("providerRetry");
     }
+
+    const listeners = vi.fn<(update: NativeChatStreamUpdate) => void>();
+    client.subscribe(session, listeners);
+    const publish = (
+      providerRetry: unknown,
+      journalPosition: number,
+      sessionId = session.id
+    ) =>
+      notify!({
+        sessionId,
+        _meta: {
+          "co.grida/session/lifecycle": {
+            kind: "provider_retry",
+            turnId: running.turnId,
+            journalPosition,
+            providerRetry,
+          },
+        },
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "" },
+        },
+      });
+    publish(providerRetry, 3, "unattached-session");
+    publish({ ...providerRetry, attempt: 0 }, 3);
+    publish(providerRetry, 3);
+    publish(null, 4);
+    expect(listeners.mock.calls).toEqual([
+      [
+        {
+          kind: "provider-retry",
+          turnId: running.turnId,
+          journalPosition: 3,
+          providerRetry,
+        },
+      ],
+      [
+        {
+          kind: "provider-retry",
+          turnId: running.turnId,
+          journalPosition: 4,
+          providerRetry: null,
+        },
+      ],
+    ]);
+    expect(onLifecycle).not.toHaveBeenCalled();
   } finally {
     await client?.close();
     start.mockRestore();
@@ -1455,11 +1533,11 @@ it.runIf(Boolean(packaged))(
 );
 
 it.runIf(Boolean(packaged))(
-  "continues a reopened chat after an uncertain provider stream without repeating the original input",
+  "continues a reopened chat after a malformed provider stream without repeating the original input",
   async () => {
     const test = fixture();
     const original = "Keep this context for the next turn.";
-    const partial = "Partial response before the connection closed.";
+    const partial = "Partial response before the malformed event.";
     const followUp = "Continue from the retained request.";
     const answer = "Successful answer after reopening.";
     let interrupted: ServerResponse | undefined;
@@ -1495,7 +1573,7 @@ it.runIf(Boolean(packaged))(
           })
         );
       });
-      interrupted!.destroy();
+      interrupted!.end("data: {invalid json}\n\n");
       await vi.waitFor(async () => {
         const snapshot = await client!.observe(session);
         expect(snapshot.current).toBeNull();
@@ -1518,11 +1596,18 @@ it.runIf(Boolean(packaged))(
         turnId: first.turnId,
         status: "uncertain",
       });
+      const retained = await client.transcript(reopened);
       expect(
-        (await client.transcript(reopened))
+        retained
           .filter((entry) => entry.role === "user")
           .map((entry) => entry.text)
       ).toEqual([original]);
+      expect(retained).toContainEqual(
+        expect.objectContaining({
+          role: "assistant",
+          text: partial,
+        })
+      );
       expect(provider.requests).toHaveLength(1);
 
       const second = await client.submit(reopened, "follow-up-input", followUp);
