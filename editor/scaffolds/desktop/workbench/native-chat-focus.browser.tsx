@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Toaster } from "@app/ui/components/sonner";
 import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
 import type {
+  DesktopBridge,
   DesktopNativeChat,
   DesktopPersonalizationSettings,
   NativeChatCatalogEntry,
@@ -81,6 +82,7 @@ async function setup(
     surfaceHost,
     personalization,
     subagentPlacement,
+    chatCatalog,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
@@ -96,6 +98,7 @@ async function setup(
     subagentPlacement?: ComponentProps<
       typeof NativeAgentPane
     >["subagentPlacement"];
+    chatCatalog?: DesktopBridge["chatCatalog"];
   } = {}
 ) {
   (
@@ -201,6 +204,7 @@ async function setup(
       workspaces: { list: async () => [workspace] },
       nativeChat: bridge,
       personalization,
+      chatCatalog,
     });
   const container = document.createElement("section");
   container.className = "flex h-[760px] w-[820px] flex-col bg-background";
@@ -787,6 +791,64 @@ it("copies the saved chat ID and workspace path and forks through the existing c
   } finally {
     clipboard.mockRestore();
   }
+});
+
+it("shows the workspace unread dot while the picker is closed", async () => {
+  let invalidate!: () => void;
+  const workspace = {
+    id: "0123456789abcdef",
+    name: "Workspace",
+    root: "/fixture",
+    opened_at: 0,
+    pinned: false,
+  };
+  const firstPage = {
+    entries: [
+      {
+        workspaceId: workspace.id,
+        sessionId: "recent",
+        title: "Recent chat",
+        lastMessageAtMs: 100,
+        readState: { unread: false, revision: 1, replyId: "recent-reply" },
+        running: false,
+      },
+    ],
+    nextCursor: "older",
+    hasUnreadChats: false,
+  };
+  const list = vi.fn<NonNullable<DesktopBridge["chatCatalog"]>["list"]>(
+    async () => firstPage
+  );
+  await setup(
+    {
+      observeCatalog: async (changed) => {
+        invalidate = changed;
+        return () => {};
+      },
+    },
+    { workspace, chatCatalog: { list } }
+  );
+  const picker = page.getByRole("dialog", { name: "Chat list" });
+  const button = page.getByRole("button", { name: "Open chat list" });
+  const dot = () => button.element().querySelector("span[aria-hidden]");
+  await expect.element(picker).not.toBeInTheDocument();
+  await expect
+    .poll(() => list.mock.lastCall?.[0])
+    .toEqual({
+      workspaceId: workspace.id,
+      limit: 1,
+    });
+  await expect.element(button).not.toHaveAttribute("aria-description");
+  // An older chat can become unread while the newest row stays read.
+  firstPage.hasUnreadChats = true;
+  await act(async () => invalidate());
+  await expect.element(button).toHaveAccessibleDescription("Unread chats");
+  expect(dot()?.getBoundingClientRect().width).toBeGreaterThan(0);
+  await expect.element(picker).not.toBeInTheDocument();
+  firstPage.hasUnreadChats = false;
+  await act(async () => invalidate());
+  await expect.element(button).not.toHaveAttribute("aria-description");
+  expect(dot()).toBeNull();
 });
 
 it("shows an unread reply in another chat, acknowledges it on display, and preserves a manual mark until revisited", async () => {

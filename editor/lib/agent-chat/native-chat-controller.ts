@@ -291,6 +291,7 @@ export type NativeChatView = Readonly<{
   sessions: readonly string[];
   runningSessionIds?: readonly string[];
   inputNeededSessionIds?: readonly string[];
+  hasUnreadChats?: boolean;
   catalogCursor: string | null;
   nextCatalogCursor: string | null;
   catalogLoading: boolean;
@@ -2540,8 +2541,11 @@ export class NativeChatController {
     return navigation;
   }
 
-  /** One workspace observer serves the selected chat and the open picker. */
-  observeChatList(pickerVisible: () => boolean): () => void {
+  /** One observer serves the workspace unread badge, selected chat and open picker. */
+  observeChatList(
+    pickerVisible: () => boolean,
+    readUnreadChats?: () => Promise<boolean | undefined>
+  ): () => void {
     const observer = new AbortController();
     let stop: (() => void) | null = null;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -2559,6 +2563,9 @@ export class NativeChatController {
           while (this.catalogNavigation) await this.catalogNavigation;
           if (observer.signal.aborted) return;
           dirty = false;
+          const unread = readUnreadChats?.().catch(
+            () => this.view.hasUnreadChats
+          );
           if (pickerVisible()) {
             await this.readChatPage(
               this.view.catalogCursor,
@@ -2577,6 +2584,13 @@ export class NativeChatController {
           )
             await this.readCatalogEntry(scope, "quiet");
           if (scope?.readReceipt) await this.deliverReadReceipt(scope);
+          const hasUnreadChats = await unread;
+          if (
+            unread &&
+            !observer.signal.aborted &&
+            hasUnreadChats !== this.view.hasUnreadChats
+          )
+            this.update({ hasUnreadChats });
         }
       } finally {
         refreshing = false;

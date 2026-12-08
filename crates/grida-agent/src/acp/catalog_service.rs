@@ -166,6 +166,7 @@ impl Catalog {
             .transpose()?;
         let mut rows = Vec::new();
         let mut more = false;
+        let mut workspace_unread = cwd.as_ref().map(|_| false);
         for workspace in &visible {
             let Some(mut reader) = workspace.reader(false)? else {
                 continue;
@@ -174,16 +175,26 @@ impl Catalog {
                 CatalogOrder::MessageActivity => ConversationOrder::Recent,
                 CatalogOrder::Created => ConversationOrder::Created,
             };
-            let page = reader.list(
-                workspace
-                    .cwd
-                    .to_str()
-                    .ok_or_else(|| problem("invalid_workspace_path"))?,
-                order,
-                after.as_ref().map(|c| &c.anchor),
-                after.as_ref().is_some_and(|c| workspace.cwd > c.cwd),
-                limit,
-            )?;
+            let group = workspace
+                .cwd
+                .to_str()
+                .ok_or_else(|| problem("invalid_workspace_path"))?;
+            let anchor = after.as_ref().map(|cursor| &cursor.anchor);
+            let page = if let Some(unread) = &mut workspace_unread {
+                let (page, has_unread) = reader.list_with_unread(group, order, anchor, limit)?;
+                *unread = has_unread;
+                page
+            } else {
+                reader.list(
+                    group,
+                    order,
+                    anchor,
+                    after
+                        .as_ref()
+                        .is_some_and(|cursor| workspace.cwd > cursor.cwd),
+                    limit,
+                )?
+            };
             more |= page.next_after.is_some();
             rows.extend(
                 page.entries
@@ -226,6 +237,12 @@ impl Catalog {
             },
             true,
         )?;
+        if let Some(has_unread) = workspace_unread {
+            result
+                .meta
+                .get_or_insert_default()
+                .insert("co.grida/hasUnreadChats".into(), has_unread.into());
+        }
         if let Some(key) = result.next_cursor.take() {
             let cursor =
                 positions.swap_remove(key.parse().map_err(|_| problem("invalid_session_cursor"))?);

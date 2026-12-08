@@ -166,6 +166,13 @@ the read.
 
 ### Shared reply read state
 
+For a workspace-scoped `session/list` on the dedicated catalog, the response
+may include `_meta["co.grida/hasUnreadChats"]`. This boolean reports whether
+any unarchived public chat in that workspace is unread. The value and the
+page come from the same store snapshot, including when the unread chat falls
+outside the page. An admitted workspace with no store reports `false`.
+Global listings omit the field.
+
 A public catalog row carries `_meta["co.grida/readState"]`, with `unread`,
 `revision`, and `replyId`. For an attached chat, the existing `catalog-entry`
 request returns the same object in `readState` even when the row falls outside

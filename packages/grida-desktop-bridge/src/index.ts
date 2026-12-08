@@ -297,6 +297,8 @@ export type DesktopChatCatalogEntry = Readonly<{
 export type DesktopChatCatalogPage = Readonly<{
   entries: readonly DesktopChatCatalogEntry[];
   nextCursor: string | null;
+  /** On supported workspace queries, includes all active chats regardless of pagination. */
+  hasUnreadChats?: boolean;
 }>;
 
 /** Metadata-only Settings view; ids are opaque native-issued handles. */

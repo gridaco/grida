@@ -788,6 +788,7 @@ export function NativeAgentPane({
         <NativeChatHeader
           controller={controller}
           state={state}
+          workspaceId={workspaceId}
           workingDirectory={workingDirectory}
           disabled={starting || connectionRequired}
           onChatSelected={() => draft.current?.focus()}

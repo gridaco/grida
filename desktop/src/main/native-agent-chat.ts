@@ -5002,6 +5002,9 @@ export function readNativeSessionList(
     meta["co.grida/inputNeededSessionIds"],
     listed
   );
+  const unread = meta["co.grida/hasUnreadChats"];
+  const hasUnreadChats =
+    typeof cwd === "string" && unread !== undefined ? flag(unread) : undefined;
   const nextCursor = result.nextCursor ?? null;
   if (
     (typeof cwd === "string"
@@ -5019,6 +5022,7 @@ export function readNativeSessionList(
     nextCursor,
     ...(runningSessionIds !== undefined && { runningSessionIds }),
     ...(inputNeededSessionIds !== undefined && { inputNeededSessionIds }),
+    ...(hasUnreadChats !== undefined && { hasUnreadChats }),
   };
 }
 
