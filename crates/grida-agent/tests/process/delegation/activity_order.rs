@@ -118,6 +118,24 @@ fn text_order(frames: &[Value], text: &str) -> u64 {
         })
         .unwrap_or_else(|| panic!("missing ordered text {text}: {frames:?}"))
 }
+fn spawn_receipts<'a>(frames: &'a [Value], parent: &str) -> BTreeMap<u64, &'a Value> {
+    frames
+        .iter()
+        .filter_map(|frame| {
+            let params = &frame["params"];
+            let update = &params["update"];
+            (params["sessionId"] == parent
+                && update["title"] == "spawn_agent"
+                && update["status"] == "completed")
+                .then(|| {
+                    (
+                        params["_meta"][ORDER]["activityOrder"].as_u64().unwrap(),
+                        &update["rawOutput"]["structured"]["assignment"],
+                    )
+                })
+        })
+        .collect()
+}
 async fn wait_ordered_finish(client: &mut Client, session: &str, name: &str) -> Value {
     timeout(WAIT, async {
         loop {
@@ -139,13 +157,13 @@ async fn wait_ordered_finish(client: &mut Client, session: &str, name: &str) -> 
     .unwrap_or_else(|_| panic!("missing ordered completion for {name}"))
 }
 
-async fn scenario(detached: bool) {
+async fn scenario(detached: bool, consecutive_starts: bool) {
     let fixture = Fixture::new(false);
     fs::write(fixture.primary.join("note.txt"), "local fixture").unwrap();
     let step = Arc::new(Mutex::new(0_usize));
     let children = Arc::new(Mutex::new(Vec::<Value>::new()));
     let (a_seen, a_ready) = tokio::sync::oneshot::channel();
-    let (b_seen, _b_ready) = tokio::sync::oneshot::channel();
+    let (b_seen, b_ready) = tokio::sync::oneshot::channel();
     let (release_a, hold_a) = tokio::sync::oneshot::channel();
     let (release_b, hold_b) = tokio::sync::oneshot::channel();
     let (middle_seen, middle_ready) = tokio::sync::oneshot::channel();
@@ -155,6 +173,7 @@ async fn scenario(detached: bool) {
     let a_seen = Arc::new(Mutex::new(Some(a_seen)));
     let a_ready = Arc::new(Mutex::new(Some(a_ready)));
     let b_seen = Arc::new(Mutex::new(Some(b_seen)));
+    let b_ready = Arc::new(Mutex::new(Some(b_ready)));
     let hold_a = Arc::new(Mutex::new(Some(hold_a)));
     let hold_b = Arc::new(Mutex::new(Some(hold_b)));
     let middle_seen = Arc::new(Mutex::new(Some(middle_seen)));
@@ -163,7 +182,7 @@ async fn scenario(detached: bool) {
     let hold_later = Arc::new(Mutex::new(Some(hold_later)));
     let replies = (0..8).map(|_| {
         let step = step.clone(); let children = children.clone();
-        let a_seen = a_seen.clone(); let a_ready = a_ready.clone(); let b_seen = b_seen.clone();
+        let a_seen = a_seen.clone(); let a_ready = a_ready.clone(); let b_seen = b_seen.clone(); let b_ready = b_ready.clone();
         let hold_a = hold_a.clone(); let hold_b = hold_b.clone(); let middle_seen = middle_seen.clone(); let hold_middle = hold_middle.clone();
         let later_seen = later_seen.clone(); let hold_later = hold_later.clone();
         Reply::Choose(Box::new(move |request| {
@@ -183,6 +202,8 @@ async fn scenario(detached: bool) {
             let current = { let mut step = step.lock().unwrap(); let current = *step; *step += 1; current };
             match current {
                 0 => reply("Before first worker.", "spawn_agent", json!({"name":"First unit","instructions":"timeline-unit-a: report your independent result."})),
+                1 if consecutive_starts => Reply::After(a_ready.lock().unwrap().take().unwrap(), Box::new(reply("", "spawn_agent", json!({"name":"Second unit","instructions":"timeline-unit-b: report your independent result."})))),
+                2 if consecutive_starts => Reply::After(b_ready.lock().unwrap().take().unwrap(), Box::new(reply("After both workers started.", "read_file", json!({"path":"note.txt"})))),
                 1 => Reply::After(a_ready.lock().unwrap().take().unwrap(), Box::new(reply("Between worker starts.", "read_file", json!({"path":"note.txt"})))),
                 2 => reply("Before second worker.", "spawn_agent", json!({"name":"Second unit","instructions":"timeline-unit-b: report your independent result."})),
                 3 => {
@@ -274,12 +295,38 @@ async fn scenario(detached: bool) {
     assert!(
         text_order(&client.frames, "Before first worker.") < event_order("First unit", "started")
     );
-    assert!(
-        event_order("First unit", "started") < text_order(&client.frames, "Between worker starts.")
-    );
-    assert!(
-        text_order(&client.frames, "Before second worker.") < event_order("Second unit", "started")
-    );
+    if consecutive_starts {
+        let starts = started["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "started");
+        let receipts = spawn_receipts(&client.frames, &session);
+        assert_eq!(receipts.len(), 2);
+        for start in starts {
+            let order = event_order(start["name"].as_str().unwrap(), "started");
+            assert_eq!(
+                receipts.get(&(order - 1)).copied(),
+                Some(&json!({
+                    "child": start["childId"], "input": start["inputId"], "turn": start["childTurnId"]
+                })),
+                "{start}: {receipts:?}"
+            );
+        }
+        let first = event_order("First unit", "started");
+        let second = event_order("Second unit", "started");
+        assert_eq!(second, first + 2, "{receipts:?}");
+        assert!(second < text_order(&client.frames, "After both workers started."));
+    } else {
+        assert!(
+            event_order("First unit", "started")
+                < text_order(&client.frames, "Between worker starts.")
+        );
+        assert!(
+            text_order(&client.frames, "Before second worker.")
+                < event_order("Second unit", "started")
+        );
+    }
     assert!(event_order("Second unit", "started") < event_order("Second unit", "finished"));
     assert!(
         event_order("Second unit", "finished")
@@ -313,6 +360,12 @@ async fn scenario(detached: bool) {
             "{key}: live={live:?} replay={replay:?}"
         );
     }
+    if consecutive_starts {
+        assert_eq!(
+            spawn_receipts(&reopened.frames, &session),
+            spawn_receipts(&client.frames, &session),
+        );
+    }
     assert_eq!(
         reopened.activity(&session).await["events"],
         completed["events"]
@@ -325,10 +378,15 @@ async fn scenario(detached: bool) {
 
 #[tokio::test]
 async fn detached_publication_interleaves_actual_child_lifecycle_and_replays_after_restart() {
-    scenario(true).await;
+    scenario(true, false).await;
 }
 #[tokio::test]
 async fn standard_prompt_publication_interleaves_actual_child_lifecycle_and_replays_after_restart()
 {
-    scenario(false).await;
+    scenario(false, false).await;
+}
+
+#[tokio::test]
+async fn consecutive_workers_publish_spawn_receipts_with_exact_assignment_identity() {
+    scenario(true, true).await;
 }

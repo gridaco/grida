@@ -56,9 +56,11 @@ describe("turn_activity.merge", () => {
         ? item.message.messageId
         : item.kind === "subagent"
           ? item.event.eventId
-          : item.kind === "compaction"
-            ? item.compaction.id
-            : item.calls.map((call) => call.callId).join("+")
+          : item.kind === "subagent-group"
+            ? item.starts.map(({ item }) => item.key).join("+")
+            : item.kind === "compaction"
+              ? item.compaction.id
+              : item.calls.map((call) => call.callId).join("+")
     );
   const work = () =>
     turn_activity.items([
@@ -143,6 +145,94 @@ describe("turn_activity.merge", () => {
       ids(result).filter((id) => !id.startsWith("finish"))
     );
     expect(turn_activity.merge(updated, events(), "parent")).toEqual(result);
+  });
+
+  const firstStart = event("start-a", 2);
+  const secondStart = event("start-b", 4, {
+    childId: "child-b",
+    inputId: "input-b",
+    childTurnId: "child-turn-b",
+    name: "Reviewer",
+  });
+  const spawn = (start: NativeSubagentLifecycleEvent, activityOrder: number) =>
+    ({
+      callId: `spawn-${start.childId}`,
+      title: "spawn_agent",
+      kind: "delegate",
+      outcome: "succeeded",
+      activityOrder,
+      output: {
+        text: "Worker started",
+        truncated: false,
+        structured: {
+          assignment: {
+            child: start.childId,
+            input: start.inputId,
+            turn: start.childTurnId,
+          },
+        },
+      },
+    }) as const;
+  const tools = (...activity: NonNullable<NativeChatMessage["activity"]>) =>
+    turn_activity.items([{ ...message("tools"), text: "", activity }]);
+
+  it("groups adjacent starts and preserves their exact spawn receipts through refresh and replay", () => {
+    const firstSpawn = spawn(firstStart, 1);
+    const secondSpawn = spawn(secondStart, 3);
+    const parent = tools(firstSpawn, secondSpawn);
+    expect(ids(turn_activity.merge(parent, [firstStart], "parent"))).toEqual([
+      firstSpawn.callId,
+      firstStart.eventId,
+      secondSpawn.callId,
+    ]);
+    const initial = turn_activity.merge(
+      parent,
+      [firstStart, secondStart],
+      "parent"
+    );
+    const replay = turn_activity.merge(
+      parent,
+      [secondStart, firstStart, secondStart],
+      "parent"
+    );
+    expect(replay).toEqual(initial);
+    expect(initial.work).toMatchObject([
+      {
+        kind: "subagent-group",
+        key: firstStart.eventId,
+        starts: [
+          { item: { event: firstStart }, spawn: firstSpawn },
+          { item: { event: secondStart }, spawn: secondSpawn },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    { ...spawn(secondStart, 3), outcome: "failed" as const },
+    spawn({ ...secondStart, inputId: "another-assignment" }, 3),
+    spawn({ ...secondStart, childTurnId: "another-turn" }, 3),
+    { ...spawn(secondStart, 3), output: undefined },
+  ])("keeps unverified or failed spawn calls between starts", (receipt) => {
+    expect(
+      ids(
+        turn_activity.merge(tools(receipt), [firstStart, secondStart], "parent")
+      )
+    ).toEqual([firstStart.eventId, receipt.callId, secondStart.eventId]);
+  });
+
+  it("groups starts without receipts and never crosses an unknown position or a finish", () => {
+    const adjacent = { ...secondStart, activityOrder: 3 };
+    const finish = event("finish-a", 3, { kind: "finished", status: "failed" });
+    expect(
+      ids(turn_activity.merge([], [adjacent, firstStart], "parent"))
+    ).toEqual(["start-a+start-b"]);
+    expect(
+      ids(turn_activity.merge([], [firstStart, secondStart], "parent"))
+    ).toEqual(["start-a", "start-b"]);
+    expect(
+      ids(turn_activity.merge([], [secondStart, finish, firstStart], "parent"))
+    ).toEqual(["start-a", "finish-a", "start-b"]);
   });
 
   it.each([

@@ -32,11 +32,23 @@ export namespace turn_activity {
 
   export type TimelineItem =
     | Item
+    | SubagentItem
     | Readonly<{
-        kind: "subagent";
+        kind: "subagent-group";
         key: string;
-        event: NativeSubagentLifecycleEvent;
+        starts: readonly SubagentStart[];
       }>;
+
+  type SubagentItem = Readonly<{
+    kind: "subagent";
+    key: string;
+    event: NativeSubagentLifecycleEvent;
+  }>;
+
+  type SubagentStart = Readonly<{
+    item: SubagentItem;
+    spawn?: NativeChatActivity;
+  }>;
 
   export type Timeline = Readonly<{
     work: readonly TimelineItem[];
@@ -513,7 +525,7 @@ export namespace turn_activity {
       | Readonly<{
           key: string;
           order: number;
-          item: Extract<TimelineItem, { kind: "subagent" }>;
+          item: SubagentItem;
         }>
     )[] = [
       ...parentAtoms,
@@ -525,10 +537,10 @@ export namespace turn_activity {
     ];
     if (parentComplete) atoms.sort((a, b) => a.order! - b.order!);
     const result: TimelineItem[] = [];
-    for (const { item } of atoms) {
+    const push = (item: ParentAtom["item"] | SubagentItem) => {
       if (item.kind !== "call") {
         result.push(item);
-        continue;
+        return;
       }
       const last = result.at(-1);
       if (last?.kind === "activity")
@@ -542,10 +554,74 @@ export namespace turn_activity {
           key: item.call.callId,
           calls: [item.call],
         });
+    };
+    let starts: SubagentStart[] = [];
+    const flushStarts = () => {
+      if (starts.length > 1)
+        result.push({
+          kind: "subagent-group",
+          key: starts[0].item.key,
+          starts,
+        });
+      else
+        for (const { item, spawn } of starts) {
+          if (spawn) push({ kind: "call", call: spawn });
+          push(item);
+        }
+      starts = [];
+    };
+    for (let index = 0; index < atoms.length; index++) {
+      const { item, order: position } = atoms[index];
+      const next = atoms[index + 1];
+      let start: SubagentStart | undefined;
+      if (isStart(item)) start = { item };
+      else if (
+        item.kind === "call" &&
+        position !== undefined &&
+        next?.order === position + 1 &&
+        isStart(next.item) &&
+        matchesSpawn(item.call, next.item.event)
+      ) {
+        start = { item: next.item, spawn: item.call };
+        index++;
+      }
+      if (!start) {
+        flushStarts();
+        push(item);
+        continue;
+      }
+      const previous = starts.at(-1)?.item.event.activityOrder;
+      // A gap can contain activity omitted by bounded history.
+      if (previous !== undefined && position !== previous + 1) flushStarts();
+      starts.push(start);
     }
+    flushStarts();
     for (const [id, item] of unplacedCompactions)
       if (!parent.has(`compaction:${id}`)) result.push(item);
     return { work: result, unplaced };
+  }
+
+  function isStart(
+    item: ParentAtom["item"] | SubagentItem
+  ): item is SubagentItem & { event: { kind: "started" } } {
+    return item.kind === "subagent" && item.event.kind === "started";
+  }
+
+  function matchesSpawn(
+    call: NativeChatActivity,
+    event: NativeSubagentLifecycleEvent
+  ): boolean {
+    if (call.title !== "spawn_agent" || call.outcome !== "succeeded")
+      return false;
+    const result = call.output?.structured as
+      | { assignment?: { child?: unknown; input?: unknown; turn?: unknown } }
+      | undefined;
+    const assignment = result?.assignment;
+    return (
+      assignment?.child === event.childId &&
+      assignment.input === event.inputId &&
+      assignment.turn === event.childTurnId
+    );
   }
 
   function order(value: {

@@ -1,6 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { BoxIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { differenceInCalendarDays } from "date-fns";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@app/ui/components/collapsible";
 import { models } from "@grida/ai/catalogue";
 import {
   CHATGPT_SUBSCRIPTION_MODEL_METADATA,
@@ -71,9 +76,15 @@ export function NativeTurnActivity({
     visibleReviews?.filter((review) => review.decision === "reviewing") ?? [];
   const displayedCalls = new Set(
     pending.length
-      ? timeline.work.flatMap((item) =>
-          item.kind === "activity" ? item.calls.map((call) => call.callId) : []
-        )
+      ? timeline.work.flatMap((item) => {
+          if (item.kind === "activity")
+            return item.calls.map((call) => call.callId);
+          if (item.kind === "subagent-group")
+            return item.starts.flatMap(({ spawn }) =>
+              spawn ? [spawn.callId] : []
+            );
+          return [];
+        })
       : []
   );
   const reviewCounts = new Map<string, number>();
@@ -192,6 +203,13 @@ export function NativeTurnActivity({
               event={item.event}
               onOpen={onOpenSubagent}
             />
+          ) : item.kind === "subagent-group" ? (
+            <SubagentStartGroup
+              key={item.key}
+              group={item}
+              onOpen={onOpenSubagent}
+              reviewCounts={reviewCounts}
+            />
           ) : (
             <ToolCallGroupView
               key={item.key}
@@ -299,6 +317,62 @@ function modelLabel(id: string): string {
   return models.text.modelSpecById(id)?.label ?? id;
 }
 
+const subagentRowClass =
+  "flex w-full items-center gap-2 rounded-md py-1 text-left text-xs text-[color-mix(in_oklab,var(--color-muted-foreground)_80%,var(--color-foreground))]";
+const subagentNames = new Intl.ListFormat("en", { type: "conjunction" });
+
+function SubagentStartGroup({
+  group,
+  onOpen,
+  reviewCounts,
+}: {
+  group: Extract<turn_activity.TimelineItem, { kind: "subagent-group" }>;
+  onOpen?: (childId: string, inputId: string) => void;
+  reviewCounts: ReadonlyMap<string, number>;
+}) {
+  const caption =
+    group.starts.length <= 3
+      ? subagentNames.format(group.starts.map(({ item }) => item.event.name))
+      : `${group.starts.length} subagents`;
+  return (
+    <Collapsible>
+      <CollapsibleTrigger
+        className={`group cursor-pointer hover:text-foreground ${subagentRowClass}`}
+      >
+        <span aria-hidden className="flex shrink-0 items-center gap-1">
+          {group.starts.slice(0, 3).map(({ item }) => (
+            <NativeSubagentIdentity
+              key={item.key}
+              childId={item.event.childId}
+              className="size-5"
+            />
+          ))}
+        </span>
+        <span className="min-w-0 break-words">
+          <bdi>{caption}</bdi> started working
+        </span>
+        <ChevronDownIcon
+          aria-hidden
+          className="size-3.5 shrink-0 group-data-[state=open]:rotate-180"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="ml-2.5 space-y-1 border-l pl-3">
+        {group.starts.map(({ item, spawn }) => (
+          <div key={item.key}>
+            {spawn && (
+              <ToolCallGroupView
+                entries={[native_tool_parts.entry(spawn)]}
+                reviewCounts={reviewCounts}
+              />
+            )}
+            <SubagentEventRow event={item.event} onOpen={onOpen} />
+          </div>
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function SubagentEventRow({
   event,
   onOpen,
@@ -306,8 +380,6 @@ function SubagentEventRow({
   event: NativeSubagentLifecycleEvent;
   onOpen?: (childId: string, inputId: string) => void;
 }) {
-  const className =
-    "flex w-full items-center gap-2 rounded-md py-1 text-left text-xs text-[color-mix(in_oklab,var(--color-muted-foreground)_80%,var(--color-foreground))]";
   const content = (
     <>
       <NativeSubagentIdentity childId={event.childId} className="size-5" />
@@ -330,13 +402,13 @@ function SubagentEventRow({
   return onOpen ? (
     <button
       type="button"
-      className={`group/subagent ${className}`}
+      className={`group/subagent ${subagentRowClass}`}
       onClick={() => onOpen(event.childId, event.inputId)}
     >
       {content}
     </button>
   ) : (
-    <div className={className}>{content}</div>
+    <div className={subagentRowClass}>{content}</div>
   );
 }
 

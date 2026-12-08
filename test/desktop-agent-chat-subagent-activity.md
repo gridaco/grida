@@ -50,6 +50,11 @@ history without ordering evidence keeps reachable lifecycle rows in an
 explicit relative-order-unavailable section; timestamps do not invent their
 placement among parent messages.
 
+Consecutive starts in one parent turn share a collapsed row. Expanding it
+reveals each start and any adjacent successful spawn receipt that identifies
+that exact assignment. Intervening commentary, unrelated tool activity and
+terminal events remain separate.
+
 The Subagents view is read-only, including on older connections with only
 assignment/result inspection. It offers no creation, assignment, steering,
 messaging, pause, resume, stop or withdrawal controls. Closing the viewer stops
@@ -97,6 +102,9 @@ remain visible rather than being presented as complete conversations.
    same facts keep the same order without duplicated rows or new model work.
    Repeat with legacy ordering metadata absent and confirm the separate
    relative-order-unavailable section.
+8. Start two workers back-to-back in the same parent turn. Confirm the combined
+   row is collapsed, expands with Enter, and opens the selected child's exact
+   assignment. Reopen the parent chat and confirm the same group appears.
 
 ## Verification
 
