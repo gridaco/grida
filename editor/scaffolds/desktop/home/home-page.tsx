@@ -183,7 +183,7 @@ function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
       className="flex h-svh w-full flex-col bg-background"
     >
       <WindowContentMarker surface="home" />
-      <TitleBar />
+      <TitleBar className="border-b-0" />
       <div className="flex min-h-0 flex-1">
         <PresetRail
           value={preset}
@@ -209,7 +209,7 @@ function DesktopWelcomeRoute({ videoPage }: { videoPage?: ReactNode }) {
 function StartupRestoreScreen() {
   return (
     <div className="flex h-svh w-full flex-col bg-background">
-      <TitleBar />
+      <TitleBar className="border-b-0" />
       <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
         Restoring window…
       </div>

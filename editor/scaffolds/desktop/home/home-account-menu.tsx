@@ -72,7 +72,7 @@ export function HomeAccountMenu() {
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon-lg"
           className="mt-auto rounded-full data-[state=open]:bg-accent"
           aria-label="Account menu"
         >

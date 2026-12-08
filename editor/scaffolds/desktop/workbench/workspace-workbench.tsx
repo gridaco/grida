@@ -37,7 +37,6 @@
 import {
   lazy,
   Suspense,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -47,24 +46,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { HouseIcon } from "lucide-react";
 import { ErrorBoundary } from "react-error-boundary";
 import { usePanelRef } from "react-resizable-panels";
-import { Button } from "@app/ui/components/button";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@app/ui/components/resizable";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@app/ui/components/tooltip";
-import {
-  DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
-  TitleBar,
-} from "@/scaffolds/desktop/chrome/title-bar";
+import { DESKTOP_WINDOW_CONTROLS_RIGHT_INSET } from "@/scaffolds/desktop/chrome/title-bar";
 import { WindowContentMarker } from "@/scaffolds/desktop/shared/window-content-marker";
 import { useDeferredModule } from "@/scaffolds/desktop/shared/use-deferred-module";
 import {
@@ -85,7 +74,14 @@ import {
   WORKSPACE_TERMINAL_TOGGLE_COMMAND,
   WORKSPACE_WORKBENCH_COMMAND_EVENT,
 } from "./workspace-workbench-keybindings";
-import { WorkspaceTitleMenu } from "./workspace-title-menu";
+import {
+  captureResizeHandlePointer,
+  ChatPaneResizeHandle,
+  finishResizeHandlePointer,
+  RESIZE_HANDLE_HIGHLIGHT_CLASS,
+  WORKBENCH_CHAT_PANEL_SIZE,
+  WorkbenchTitleBar,
+} from "./workbench-layout";
 import { WorkspaceExplorerToggle } from "./workspace-explorer-toggle";
 import { AgentPane } from "./agent-pane";
 import type { NativeFirstMessage } from "./native-agent-pane";
@@ -141,15 +137,10 @@ function WorkspacePaneError({ children }: { children: ReactNode }) {
 const FILE_TREE_PANE_DEFAULT = "24%";
 const FILE_TREE_PANE_MIN = "200px";
 const FILE_TREE_PANE_MAX = "360px";
-const AGENT_PANE_DEFAULT = "30%";
-const AGENT_PANE_MIN = "320px";
 const EDITOR_PANE_MIN = "360px";
 const FLOATING_BOTTOM_SURFACE_GUTTER_CLASS = "h-full min-h-0 pt-1.5 pr-3 pb-3";
 const FLOATING_UTILITY_SURFACE_CLASS =
   "relative h-full min-h-0 overflow-hidden rounded-lg border border-border/60 bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]";
-const RESIZE_HANDLE_HIGHLIGHT_CLASS =
-  "before:pointer-events-none before:absolute before:z-10 before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:bg-linear-to-b before:from-transparent before:via-muted-foreground/55 before:to-transparent before:opacity-0 before:transition-opacity hover:before:opacity-100 data-[separator=hover]:before:opacity-100 data-[separator=active]:before:via-foreground/70 data-[separator=active]:before:opacity-100 focus-visible:before:opacity-100 aria-[orientation=horizontal]:before:inset-x-0 aria-[orientation=horizontal]:before:inset-y-auto aria-[orientation=horizontal]:before:left-0 aria-[orientation=horizontal]:before:top-1/2 aria-[orientation=horizontal]:before:h-px aria-[orientation=horizontal]:before:w-full aria-[orientation=horizontal]:before:-translate-y-1/2 aria-[orientation=horizontal]:before:translate-x-0 aria-[orientation=horizontal]:before:bg-linear-to-r";
-const CHAT_PANE_RESIZE_HANDLE_CLASS = `desktop-no-drag z-20 cursor-col-resize bg-transparent after:pointer-events-none ${RESIZE_HANDLE_HIGHLIGHT_CLASS} ${styles.chatSeparator}`;
 const RESIZE_GUTTER_CLASS = `z-20 w-1.5 cursor-col-resize bg-transparent after:w-3 aria-[orientation=horizontal]:h-1.5 aria-[orientation=horizontal]:cursor-row-resize aria-[orientation=horizontal]:after:h-3 ${RESIZE_HANDLE_HIGHLIGHT_CLASS}`;
 const DOCKED_PANE_RESIZE_HANDLE_CLASS = `desktop-no-drag z-20 -mx-1.5 w-3 cursor-col-resize bg-transparent after:w-3 ${RESIZE_HANDLE_HIGHLIGHT_CLASS}`;
 // Bottom utility panel (VSCode-style). Collapsible: dragging it under
@@ -157,25 +148,6 @@ const DOCKED_PANE_RESIZE_HANDLE_CLASS = `desktop-no-drag z-20 -mx-1.5 w-3 cursor
 // process alive (the panel content stays mounted at zero height).
 const UTILITY_PANE_DEFAULT = "30%";
 const UTILITY_PANE_MIN = "120px";
-
-function captureResizeHandlePointer(event: ReactPointerEvent<HTMLDivElement>) {
-  if (event.isPrimary && event.button === 0) {
-    event.currentTarget.setPointerCapture(event.pointerId);
-    // Electron can route moves into a webview despite shell pointer capture.
-    // Suspend guest hit-testing before the first move, without hiding the page.
-    event.currentTarget.dataset.workbenchResizeCapture = "";
-  }
-}
-
-/**
- * Separators remain keyboard-focusable for arrow-key resizing, but pointer
- * interaction should not leave their focus ring pinned on screen afterward.
- */
-function finishResizeHandlePointer(event: ReactPointerEvent<HTMLDivElement>) {
-  if (!event.isPrimary) return;
-  delete event.currentTarget.dataset.workbenchResizeCapture;
-  event.currentTarget.blur();
-}
 
 /**
  * Whether a keyboard event originated inside an editable surface (text
@@ -544,33 +516,11 @@ export function WorkspaceWorkbench({
   }
 
   const workspaceTitleBar = (
-    <TitleBar
-      className={`border-b-0${poppedOut ? " max-w-[45%]" : ""}`}
-      reserveRightWindowControls={false}
-      hideNavigationTo="home"
-      navigationScope="workspace"
-      leading={
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="desktop-no-drag"
-              aria-label="Home"
-              onClick={goHome}
-            >
-              <HouseIcon className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Home</TooltipContent>
-        </Tooltip>
-      }
-    >
-      <div className="flex min-w-0 flex-1 items-center">
-        <WorkspaceTitleMenu workspace={workspace} />
-      </div>
-    </TitleBar>
+    <WorkbenchTitleBar
+      className={poppedOut ? "max-w-[45%]" : undefined}
+      workspace={workspace}
+      onHome={goHome}
+    />
   );
 
   return (
@@ -589,8 +539,7 @@ export function WorkspaceWorkbench({
               identity, navigation, and utility controls exactly where the
               conversation begins. */}
           <ResizablePanel
-            defaultSize={AGENT_PANE_DEFAULT}
-            minSize={AGENT_PANE_MIN}
+            {...WORKBENCH_CHAT_PANEL_SIZE}
             className="bg-background"
             hidden={poppedOut}
           >
@@ -624,15 +573,9 @@ export function WorkspaceWorkbench({
             </div>
           </ResizablePanel>
 
-          <ResizableHandle
-            aria-label="Resize chat and document"
-            className={CHAT_PANE_RESIZE_HANDLE_CLASS}
+          <ChatPaneResizeHandle
+            label="Resize chat and document"
             hidden={poppedOut}
-            disabled={poppedOut}
-            onPointerDown={captureResizeHandlePointer}
-            onPointerUp={finishResizeHandlePointer}
-            onPointerCancel={finishResizeHandlePointer}
-            onLostPointerCapture={finishResizeHandlePointer}
           />
 
           <ResizablePanel
@@ -772,7 +715,7 @@ export function WorkspaceWorkbench({
                     >
                       <div className="flex h-full min-h-0 flex-col border-l border-border bg-background">
                         <div
-                          className="desktop-drag-area flex h-11 shrink-0 items-center justify-end"
+                          className={`desktop-drag-area flex h-11 shrink-0 items-center justify-end${poppedOut ? ` ${styles.titleBarDivider}` : ""}`}
                           style={{
                             paddingRight: DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
                           }}

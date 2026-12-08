@@ -1,12 +1,11 @@
 import { Skeleton } from "@app/ui/components/skeleton";
+import {
+  WORKBENCH_CHAT_PANEL_PERCENT,
+  WORKBENCH_CHAT_PANEL_SIZE,
+} from "@/scaffolds/desktop/workbench/workbench-layout";
 
-const chatPanelPercent = 30;
-export const videoChatPanelSize = {
-  defaultSize: `${chatPanelPercent}%`,
-  minSize: "320px",
-};
 export const videoEditorFrameClassName =
-  "mr-3 mb-3 ml-1.5 rounded-lg border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]";
+  "mr-3 mb-3 rounded-lg border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]";
 
 export function VideoEditorSkeleton() {
   return (
@@ -26,11 +25,11 @@ export function VideoWorkspaceLoading({ showChat }: { showChat?: boolean }) {
     <div className="flex h-svh flex-col bg-background">
       <div className="desktop-drag-area desktop-title-bar-height shrink-0" />
       <div
-        className="grid min-h-0 flex-1 grid-cols-1 gap-2.5"
+        className="grid min-h-0 flex-1 grid-cols-1"
         style={
           showChat
             ? {
-                gridTemplateColumns: `minmax(${videoChatPanelSize.minSize}, ${chatPanelPercent}fr) minmax(0, ${100 - chatPanelPercent}fr)`,
+                gridTemplateColumns: `minmax(${WORKBENCH_CHAT_PANEL_SIZE.minSize}, ${WORKBENCH_CHAT_PANEL_PERCENT}fr) minmax(0, ${100 - WORKBENCH_CHAT_PANEL_PERCENT}fr)`,
               }
             : undefined
         }

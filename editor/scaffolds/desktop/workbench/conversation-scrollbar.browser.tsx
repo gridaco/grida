@@ -125,6 +125,11 @@ it("keeps the edge scrollbar and workspace divider independently draggable", asy
   )!;
   const divider = container.querySelector<HTMLElement>("[role=separator]")!;
   const frame = divider.nextElementSibling as HTMLElement;
+  const dividerOverlap = () => {
+    const { left, right } = divider.getBoundingClientRect();
+    const edge = frame.getBoundingClientRect().left;
+    return [edge - left, right - edge];
+  };
   const track = () =>
     container.querySelector<HTMLElement>("[data-slot=scroll-area-scrollbar]");
   const thumb = () =>
@@ -133,7 +138,7 @@ it("keeps the edge scrollbar and workspace divider independently draggable", asy
 
   await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
   await expect.poll(thumb).not.toBeNull();
-  expect(divider.getBoundingClientRect().width).toBe(20);
+  expect(dividerOverlap()).toEqual([8, 4]);
   expect(getComputedStyle(track()!).pointerEvents).toBe("none");
   expect(track()!.getBoundingClientRect().right).toBe(
     frame.getBoundingClientRect().left
@@ -155,7 +160,7 @@ it("keeps the edge scrollbar and workspace divider independently draggable", asy
   expect(viewport.clientWidth).toBe(width);
 
   await userEvent.hover(frame);
-  await expect.poll(() => divider.getBoundingClientRect().width).toBe(20);
+  await expect.poll(dividerOverlap).toEqual([8, 4]);
   expect(getComputedStyle(track()!).pointerEvents).toBe("none");
   await userEvent.dragAndDrop(divider, frame, {
     targetPosition: { x: 40, y: 90 },

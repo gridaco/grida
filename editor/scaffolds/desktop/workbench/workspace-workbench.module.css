@@ -2,6 +2,19 @@
   --workspace-chat-gap: 1.25rem;
 }
 
+.titleBarDivider {
+  position: relative;
+}
+
+.titleBarDivider::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 10;
+  border-bottom: 1px solid var(--border);
+  pointer-events: none;
+}
+
 .chatPane {
   --chat-content-end-inset: var(--workspace-chat-gap);
 }
@@ -20,14 +33,21 @@
   z-index: 30;
 }
 
-/* Keep the whole gutter available for resizing while the scrollbar is hidden. */
+/* Extend the hit area across the split without shifting either pane. */
 .chatSeparator {
-  width: var(--workspace-chat-gap);
-  margin-inline-start: calc(-1 * var(--workspace-chat-gap));
+  --resize-hit-left: 0.5rem;
+  --resize-hit-right: 0.25rem;
+  width: calc(var(--resize-hit-left) + var(--resize-hit-right));
+  margin-inline-start: calc(-1 * var(--resize-hit-left));
+  margin-inline-end: calc(-1 * var(--resize-hit-right));
 }
 
 .chatSeparator::before {
-  left: calc(var(--workspace-chat-gap) / 2);
+  /* Start below the title bar and fade out before the bottom frame inset. */
+  inset-block: 3rem 0.75rem;
+  /* The negative margin places the start of the gutter inside chat. */
+  left: var(--resize-hit-left);
+  translate: none;
 }
 
 /* The panel library hit-tests rectangles at the document level. Give the
@@ -46,8 +66,8 @@
       )
   )
   .chatSeparator {
-  width: calc(var(--workspace-chat-gap) / 2);
-  margin-inline-end: calc(var(--workspace-chat-gap) / 2);
+  --resize-hit-left: var(--workspace-chat-gap);
+  --resize-hit-right: calc(var(--workspace-chat-gap) / -2);
 }
 
 .decorativeOverflow {

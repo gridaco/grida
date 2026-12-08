@@ -47,7 +47,7 @@ export function PresetRail({
       <Button
         type="button"
         variant="ghost"
-        size="icon-sm"
+        size="icon-lg"
         data-preset={p.id}
         onClick={unavailable ? undefined : () => onChange(p.id)}
         aria-label={unavailable ? `${label} (${status})` : label}
@@ -149,13 +149,11 @@ export function PresetRail({
         data-testid="desktop-home-preset-rail"
         aria-label="Welcome navigation"
         className={cn(
-          "flex w-12 shrink-0 flex-col items-center gap-0.5 border-r bg-background py-2",
+          "relative flex w-14 shrink-0 flex-col items-center gap-0.5 bg-background py-2 after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-linear-to-b after:from-transparent after:to-border after:to-[3rem]",
           className
         )}
       >
         {renderItem(homeItem)}
-        {/* Divider — sets the neutral Home apart from the marketable modes. */}
-        <div className="my-1 h-px w-6 bg-border" aria-hidden />
         {presetItems.map(renderItem)}
 
         <HomeAccountMenu />
