@@ -27,14 +27,6 @@ body:has(.video-export-dialog[data-state="open"])
     @apply pointer-events-none opacity-50;
   }
 
-  .status {
-    @apply text-xs text-destructive;
-  }
-
-  .status:empty {
-    display: none;
-  }
-
   .editor-shell {
     position: relative;
     /* Blank editor surfaces leave shortcut focus on the shell. */
@@ -66,7 +58,7 @@ body:has(.video-export-dialog[data-state="open"])
     visibility: hidden;
   }
 
-  .editor-shell:is([data-presented], :has(.editor-status[data-error]))
+  .editor-shell:is([data-presented], :has([data-role="preview-error"] button))
     .editor-loading {
     display: none;
   }
@@ -252,24 +244,6 @@ body:has(.video-export-dialog[data-state="open"])
     position: absolute;
     inset: 0;
     pointer-events: none;
-  }
-
-  .editor-status {
-    @apply text-muted-foreground;
-    position: absolute;
-    z-index: 1;
-    visibility: visible;
-    top: 44px;
-    left: 12px;
-    max-width: calc(100% - 24px);
-    margin: 0;
-    padding: 6px 9px;
-    border-radius: 4px;
-    background: var(--popover);
-  }
-
-  .editor-status[data-error] {
-    @apply text-destructive;
   }
 
   .editor-shell[data-comment-target],

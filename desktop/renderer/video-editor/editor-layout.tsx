@@ -103,12 +103,11 @@ export function VideoEditorLayout({
                   data-role="hud"
                   aria-hidden="true"
                 ></canvas>
-                <p
-                  className="status editor-status"
-                  data-role="editor-status"
-                  role="status"
-                />
               </div>
+              <div
+                className="visible absolute top-2 left-2 z-10"
+                data-role="preview-error"
+              />
               <div
                 className="absolute top-2 right-2 z-10"
                 data-role="preview-zoom"

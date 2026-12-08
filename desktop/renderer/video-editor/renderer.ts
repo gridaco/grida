@@ -18,15 +18,12 @@ import type { VideoWorkspaceController } from "../video-workspace-controller";
 import { VideoEditorLayout } from "./editor-layout";
 import { mountVideoComments } from "./comments";
 import { mountVideoMediaPane } from "./media-pane";
+import { mountPreviewError } from "./preview-error";
 import { mountPreviewZoom } from "./preview-zoom";
 import { mountTimelineTime } from "./timeline-time";
 import { bindVideoPlaybackShortcut } from "./playback-shortcut";
 import { SkimHold } from "./skim-hold";
 import { VideoContextDismissal } from "./context-dismissal";
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function mountVideoEditor(
   shell: HTMLElement,
@@ -110,18 +107,15 @@ export function mountVideoEditor(
         })
       )
     );
-  let status: HTMLElement;
   let unsubscribeDocument: (() => void) | undefined;
   let unsubscribeState: (() => void) | undefined;
+  let previewError: ReturnType<typeof mountPreviewError> | undefined;
   let previewZoom: ReturnType<typeof mountPreviewZoom> | undefined;
   let mediaResize: ResizeObserver | undefined;
   let closed = false;
-  const setStatus = (message: string, isError = false) => {
-    if (closed) return;
-    status.toggleAttribute("data-error", isError);
-    status.textContent = message;
+  const report = (error: unknown) => {
+    if (!closed) previewError?.show(error);
   };
-  const report = (error: unknown) => setStatus(errorMessage(error), true);
   const closeSession = async (closeViewer = true) => {
     unsubscribeDocument?.();
     unsubscribeDocument = undefined;
@@ -153,7 +147,10 @@ export function mountVideoEditor(
     if (layout) {
       const root = layout;
       layout = undefined;
-      queueMicrotask(() => root.unmount());
+      queueMicrotask(() => {
+        previewError?.dispose();
+        root.unmount();
+      });
     }
   }
 
@@ -170,7 +167,7 @@ export function mountVideoEditor(
   async function start() {
     layout = createRoot(element("editor-layout"));
     renderLayout();
-    status = element("editor-status");
+    previewError = mountPreviewError(element("preview-error"));
     const playback = element<HTMLButtonElement>("playback");
     const timelinePane = element("timeline");
     let mounted = false;
@@ -209,7 +206,7 @@ export function mountVideoEditor(
       if (!mounted || previewFrame === undefined || closed || readyReported)
         return;
       readyReported = true;
-      setStatus("");
+      previewError?.clear();
       playback.disabled = false;
       shell.dataset.presented = "true";
       void bridge
