@@ -31,11 +31,17 @@ afterEach(() => {
 });
 
 // Keep retained state across mounts while giving each observer a new attachment.
-async function setup(
-  predictPrompt?: DesktopNativeChat["predictPrompt"],
-  refreshAfterCheckout?: Promise<void>,
-  submitGate?: Promise<void>
-) {
+async function setup({
+  predictPrompt,
+  refreshAfterCheckout,
+  submitGate,
+  runningReply,
+}: {
+  predictPrompt?: DesktopNativeChat["predictPrompt"];
+  refreshAfterCheckout?: Promise<void>;
+  submitGate?: Promise<void>;
+  runningReply?: string;
+} = {}) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,6 +114,21 @@ async function setup(
     messages.push({ messageId: inputId, turnId, role: "user", text });
     return turnId;
   };
+  if (runningReply) {
+    startTurn("earlier", "Review the presentation.", 1);
+    settle(
+      "succeeded",
+      Array.from({ length: 40 }, (_, i) => `Review note ${i + 1}.`).join("\n\n")
+    );
+    const turnId = startTurn("active", "Continue the review.", 3);
+    messages.push({
+      messageId: "retained-progress",
+      turnId,
+      role: "assistant",
+      phase: "progress",
+      text: runningReply,
+    });
+  }
   const submit = vi.fn<NonNullable<DesktopNativeChat["submitInRegime"]>>(
     async (action, _attachment, inputId, text) => {
       if (submitGate) await submitGate;
@@ -375,7 +396,7 @@ async function writeDraft(text: string) {
 
 it("preserves user message formatting through send confirmation", async () => {
   const pending = Promise.withResolvers<void>();
-  const f = await setup(undefined, undefined, pending.promise);
+  const f = await setup({ submitGate: pending.promise });
   const text = "Please **review this**";
   const formatted = page.getByText("review this", { exact: true });
   await writeDraft(text);
@@ -399,6 +420,47 @@ it("preserves user message formatting through send confirmation", async () => {
     .toBeVisible();
 });
 
+it("holds the bottom still when Thinking appears after opening a running chat", async () => {
+  const runningReply = "I am checking the last slide.";
+  const f = await setup({ runningReply });
+  await expect.poll(composer).not.toBeNull();
+  const viewport = document.querySelector<HTMLElement>(
+    '[role="log"] [data-slot="scroll-area-viewport"]'
+  )!;
+  const bottomGap = () =>
+    viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+  const thinking = page.getByText("Thinking", { exact: true });
+
+  await expect
+    .element(page.getByText(runningReply, { exact: true }))
+    .toBeVisible();
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(100);
+  await expect.poll(bottomGap).toBeLessThanOrEqual(16);
+  let lastScrollTop = viewport.scrollTop;
+  let lastMovement = performance.now();
+  await expect
+    .poll(() => {
+      if (viewport.scrollTop !== lastScrollTop) {
+        lastScrollTop = viewport.scrollTop;
+        lastMovement = performance.now();
+      }
+      return performance.now() - lastMovement;
+    })
+    .toBeGreaterThan(150);
+  await expect.element(thinking).not.toBeInTheDocument();
+  const { scrollTop, scrollHeight } = viewport;
+
+  await expect.element(thinking).toBeVisible();
+  expect(viewport.scrollHeight).toBe(scrollHeight);
+  expect(Math.abs(viewport.scrollTop - scrollTop)).toBeLessThanOrEqual(2);
+
+  const progress = "I found a spacing issue.";
+  await act(async () => f.partial(progress));
+  await expect.element(page.getByText(progress, { exact: true })).toBeVisible();
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(scrollTop);
+  await expect.poll(bottomGap).toBeLessThanOrEqual(2);
+});
+
 it("shows an inline prediction after a reply, then Tab makes it an editable draft until Send", async () => {
   vi.stubGlobal("grida", {
     protocol: 1,
@@ -412,7 +474,7 @@ it("shows an inline prediction after a reply, then Tab makes it an editable draf
   const predict = vi.fn<NonNullable<DesktopNativeChat["predictPrompt"]>>(
     () => pending.promise
   );
-  const f = await setup(predict);
+  const f = await setup({ predictPrompt: predict });
   const suggestion = "Compare the two <drafts>.";
   const hint = () => document.querySelector("[data-composer-suggestion] kbd");
   await f.send("Review the two slides.");
@@ -478,7 +540,7 @@ it("keeps a draft editable while predicting and discards a reply after typing th
   const predict = vi.fn<NonNullable<DesktopNativeChat["predictPrompt"]>>(
     () => pending.promise
   );
-  const f = await setup(predict);
+  const f = await setup({ predictPrompt: predict });
   await f.send("Review the cover.");
   await act(async () => f.settle("succeeded", "Ready for review."));
   await expect.poll(() => predict.mock.calls.length).toBe(1);
@@ -708,7 +770,7 @@ it("offers an explicit way to end interrupted work while keeping its queue held"
 
 it("returns focus to a recalled queue edit once checkout refresh finishes", async () => {
   const refresh = Promise.withResolvers<void>();
-  const f = await setup(undefined, refresh.promise);
+  const f = await setup({ refreshAfterCheckout: refresh.promise });
   const text = "Check the spacing.";
   await f.send("Compare the layouts.");
   await f.send(text);

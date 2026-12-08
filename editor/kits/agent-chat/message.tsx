@@ -920,12 +920,12 @@ export function PendingTurnIndicator({
     [indicator, progress, immediate]
   );
   // Hide in the same render as a new chunk, before the layout effect resets
-  // the timer. A still-visible snapshot always belongs to its exact progress.
-  if (!state.visible || !Object.is(state.progress, progress)) return null;
+  // the timer. Keep the line in the layout so its reveal cannot scroll the chat.
+  const visible = state.visible && Object.is(state.progress, progress);
   return (
     <Message from="assistant" className="w-full max-w-none">
-      <MessageContent className="w-full max-w-full">
-        <ShimmerWithElapsed label="Thinking" />
+      <MessageContent className="min-h-lh w-full max-w-full text-xs">
+        {visible && <ShimmerWithElapsed label="Thinking" />}
       </MessageContent>
     </Message>
   );
