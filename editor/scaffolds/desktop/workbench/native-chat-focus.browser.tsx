@@ -1373,12 +1373,13 @@ it.each(["main", "side"])(
   }
 );
 
-it("shows review progress and its decision in the open chat while the turn keeps running", async () => {
+it("places reviews on their exact tools and clears them independently", async () => {
   const turnId = "review-turn";
   const action = "/outside/schedule.txt";
   let journalPosition = 1;
   let controlRevision = 1;
   let inputNeeded = false;
+  let notify: ((update: NativeChatUpdate) => void) | undefined;
   let approvalReviews: NativeChatTurnRecord["approvalReviews"] = [];
   const transcript = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>(
     async () => ({
@@ -1419,6 +1420,10 @@ it("shows review progress and its decision in the open chat while the turn keeps
       },
     }),
     transcriptPage: transcript,
+    subscribe: async (id, listener) => {
+      notify = listener;
+      return id;
+    },
   });
   const waitForReplay = () => {
     const reads = transcript.mock.calls.length;
@@ -1433,12 +1438,71 @@ it("shows review progress and its decision in the open chat while the turn keeps
   controlRevision++;
   journalPosition++;
   await waitForReplay();
-  approvalReviews = [{ decision: "reviewing", action }];
+  if (!notify) throw new Error("missing live transcript subscription");
+  const publish = notify;
+  await act(async () => {
+    for (const callId of ["first-tool", "second-tool"]) {
+      publish({
+        kind: "activity",
+        messageId: "tools",
+        turnId,
+        activity: {
+          callId,
+          title: "read_file",
+          kind: "read",
+          outcome: "running",
+          input: { path: action },
+        },
+      });
+    }
+  });
+  const first = {
+    decision: "reviewing",
+    action,
+    toolCallId: "first-tool",
+  } as const;
+  const second = { ...first, toolCallId: "second-tool" };
+  const additional = { ...first, action: "second request from first tool" };
+  approvalReviews = [
+    second,
+    first,
+    additional,
+    { decision: "reviewing", action: "unattributed.txt" },
+  ];
   journalPosition++;
   await waitForReplay();
-  const reviewing = page.getByText(`Reviewing access for "${action}"`);
-  await expect.element(reviewing).toBeVisible();
-  approvalReviews = [{ decision: "approved", action }];
+  const fallback = page.getByText('Reviewing access · "unattributed.txt"');
+  await expect.element(fallback).toBeVisible();
+  const group = page.getByRole("button", { name: /^Reading 2 files/ });
+  await expect.element(group.getByText("Reviewing 3")).toBeVisible();
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  await act(async () => group.click());
+  await expect.element(group.getByText("Reviewing 3")).not.toBeVisible();
+  const tools = page.getByRole("button", {
+    name: /^Reading file · schedule\.txt/,
+  });
+  const firstStatus = tools.nth(0).getByText("Reviewing", { exact: true });
+  const firstCount = tools.nth(0).getByText("Reviewing 2", { exact: true });
+  const secondStatus = tools.nth(1).getByText("Reviewing", { exact: true });
+  await expect.element(firstCount).toBeVisible();
+  await expect.element(secondStatus).toBeVisible();
+
+  approvalReviews = [second, first, { ...additional, decision: "approved" }];
+  journalPosition++;
+  await waitForReplay();
+  await expect.element(firstCount).not.toBeInTheDocument();
+  await expect.element(firstStatus).toBeVisible();
+  await expect.element(secondStatus).toBeVisible();
+
+  const approvedSecond = { ...second, decision: "approved" } as const;
+  approvalReviews = [approvedSecond, first];
+  journalPosition++;
+  await waitForReplay();
+  await expect.element(secondStatus).not.toBeInTheDocument();
+  await expect.element(firstStatus).toBeVisible();
+  await expect.element(fallback).not.toBeInTheDocument();
+
+  approvalReviews = [{ ...first, decision: "approved" }, approvedSecond];
   inputNeeded = false;
   controlRevision++;
   journalPosition++;
@@ -1446,7 +1510,7 @@ it("shows review progress and its decision in the open chat while the turn keeps
   await expect
     .element(page.getByText(`Automatically approved "${action}"`))
     .not.toBeInTheDocument();
-  await expect.element(reviewing).not.toBeInTheDocument();
+  await expect.element(firstStatus).not.toBeInTheDocument();
   // A second review opens and resolves entirely between two observations.
   approvalReviews = [
     ...approvalReviews,

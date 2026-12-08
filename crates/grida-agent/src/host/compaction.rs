@@ -4,18 +4,22 @@
 use super::*;
 use agent_kit_core::history::HistoryRecord;
 use agent_kit_core::inference::{
-    FailureKind, InferenceFailure, InferenceOutcome, InferenceStatus, PreparedRequest,
+    FailureKind, InferenceFailure, InferenceOutcome, InferenceRequest, InferenceStatus,
+    PreparedRequest,
 };
 use agent_kit_core::messages::OutcomeStatus;
 use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnState};
 use agent_kit_runtime::{
     CompletionDraft, FinishOutcome, OpenedTurn, OperationKey, SuspendOutcome, SuspensionDraft,
 };
-use agent_kit_store_sqlite::context::{ContextInstall, UnpromptedClaim};
+use agent_kit_store_sqlite::context::{
+    ContextInstall, ContextPrefix, ModelContextSelection, TurnContextInstall, UnpromptedClaim,
+};
 use agent_kit_store_sqlite::history::{HistoryBasis, HistorySeed, RetainedHistory};
 use grida_agent_master::compaction::{
-    CompactionAccount, CompactionActivityStatus, CompactionFailure, Coverage, SummaryRequest,
-    context_tokens, same_context_scope, summary_request,
+    CompactionAccount, CompactionActivityStatus, CompactionFailure, CompactionProgress, Coverage,
+    HistoricalSuffix, HistoryWindow, SummaryFocus, SummaryRequest, compaction_progress,
+    foreground_pressure, reclaimable_history, same_context_scope, select_history, summary_request,
 };
 use grida_agent_master::read_account;
 use grida_agent_master::usage::InferenceUsage;
@@ -39,6 +43,7 @@ pub struct CompactRequest {
     pub session: SessionId,
     pub request: ChangeId,
     pub recover: bool,
+    pub instructions: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +93,31 @@ pub(super) struct CompactionPlan {
     coverage: Coverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     covered_through: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focus: Option<Fingerprint>,
+}
+
+impl CompactionPlan {
+    fn prepare(
+        route: Option<super::execution_routes::Selection>,
+        execution: &Execution,
+        source: HistoryBasis,
+        summary: SummaryRequest,
+        focus: Option<&SummaryFocus>,
+    ) -> Result<Self> {
+        Ok(Self {
+            route,
+            source,
+            request: execution.provider.prepare(summary.inference)?,
+            coverage: summary.coverage,
+            covered_through: summary.covered_through,
+            focus: focus_fingerprint(focus)?,
+        })
+    }
+
+    fn checkpoint(&self) -> Result<Envelope> {
+        encode(PLAN_SCHEMA, if self.focus.is_some() { 2 } else { 1 }, self)
+    }
 }
 
 pub(super) struct AutomaticCompaction {
@@ -96,16 +126,13 @@ pub(super) struct AutomaticCompaction {
     plan: CompactionPlan,
 }
 
-enum CompactionTrigger {
-    Manual,
-    Automatic {
-        token_pressure: Option<bool>,
-        has_unprojected_suffix: bool,
-    },
-    /// A side chat's inherited history, summarized before its first turn so
-    /// the summary stays background ahead of the side-chat boundary. A side
-    /// chat's own turns are never summarized.
-    Inherited,
+impl StoredPrompt {
+    pub(super) fn allows_automatic_compaction(&self) -> bool {
+        self.goal.is_none()
+            && self.subagent.is_none()
+            // Older inputs captured limits even when their Ultra turn disabled compaction.
+            && self.automatic_compaction.unwrap_or(self.effort.is_none())
+    }
 }
 
 enum ManualCompaction {
@@ -152,20 +179,9 @@ impl Host {
     }
 
     /// Admit manual compaction and leave execution with the registered worker.
-    pub(crate) async fn start_compaction(
-        &self,
-        session: SessionId,
-        request: ChangeId,
-    ) -> Result<Option<TurnId>> {
+    pub(crate) async fn start_compaction(&self, request: CompactRequest) -> Result<Option<TurnId>> {
         self.owned_control(move |host| async move {
-            match host
-                .admit_manual_compaction(CompactRequest {
-                    session,
-                    request,
-                    recover: false,
-                })
-                .await?
-            {
+            match host.admit_manual_compaction(request).await? {
                 ManualCompaction::NoChange => Ok(None),
                 ManualCompaction::Existing(record) => Ok(Some(record.view.binding.turn)),
                 ManualCompaction::Started(started) => Ok(Some(started.turn)),
@@ -229,9 +245,16 @@ impl Host {
             session,
             request,
             recover,
+            instructions,
         } = request;
         self.refuse_in_side_chat(&session, side_chats::Refusal::Compaction)
             .await?;
+        let focus = instructions
+            .as_deref()
+            .map(SummaryFocus::new)
+            .transpose()?
+            .flatten();
+        let expected_focus = focus_fingerprint(focus.as_ref())?;
         let fingerprint = Fingerprint::of(&(&session, &request))?;
         let turn = TurnId::new(format!(
             "compact/{:x}",
@@ -241,7 +264,9 @@ impl Host {
                     .expect("fingerprint prefix")
             )
         ))?;
-        let inspected = self.recorded_compaction(&session, &turn).await?;
+        let inspected = self
+            .recorded_compaction(&session, &turn, expected_focus)
+            .await?;
         let (host, launch) = match inspected {
             Some(record) if recover && record.view.disposition == TurnDisposition::Interrupted => (
                 self.clone(),
@@ -256,7 +281,14 @@ impl Host {
             None if recover => return Err(problem(ErrorKind::InvalidInput, "turn_missing")),
             None => {
                 let (host, revision) = self.for_derived_session(&session).await?;
-                (host, Launch::Compact(request, revision))
+                (
+                    host,
+                    Launch::Compact {
+                        request,
+                        revision,
+                        focus,
+                    },
+                )
             }
         };
         let ticket = {
@@ -264,7 +296,10 @@ impl Host {
             if !recover {
                 // A matching turn may commit after the first lookup. Recheck
                 // before this request can register another worker.
-                if let Some(record) = host.recorded_compaction(&session, &turn).await? {
+                if let Some(record) = host
+                    .recorded_compaction(&session, &turn, expected_focus)
+                    .await?
+                {
                     return Ok(ManualCompaction::Existing(record));
                 }
                 if work
@@ -301,6 +336,7 @@ impl Host {
         &self,
         session: &SessionId,
         turn: &TurnId,
+        expected_focus: Option<Fingerprint>,
     ) -> Result<Option<Box<RecordedCompaction>>> {
         let view = match self.store.inspect_turn(session.clone(), turn.clone()).await {
             Ok(view) => view,
@@ -311,6 +347,9 @@ impl Host {
             .compaction_plan(session.clone(), turn.clone())
             .await?
             .ok_or_else(|| problem(ErrorKind::Conflict, "compaction_identity_reused"))?;
+        if plan.focus != expected_focus {
+            return Err(problem(ErrorKind::Conflict, "compaction_identity_reused"));
+        }
         Ok(Some(Box::new(RecordedCompaction { view, plan })))
     }
 
@@ -342,23 +381,7 @@ impl Host {
         turn: TurnId,
     ) -> Result<Option<CompactionPlan>> {
         self.store
-            .inspect_turn_with(session, turn, |state| {
-                let Some(checkpoint) = state
-                    .checkpoint()
-                    .filter(|value| value.schema().as_str() == PLAN_SCHEMA)
-                else {
-                    return Ok(None);
-                };
-                if checkpoint.version() != 1 {
-                    return Err(problem(
-                        ErrorKind::Unsupported,
-                        "unsupported_compaction_plan",
-                    ));
-                }
-                serde_json::from_slice(checkpoint.bytes())
-                    .map(Some)
-                    .map_err(|_| problem(ErrorKind::InvalidState, "invalid_compaction_plan"))
-            })
+            .inspect_turn_with(session, turn, read_compaction_plan)
             .await
     }
 
@@ -368,6 +391,7 @@ impl Host {
         turn: &TurnId,
         request: ChangeId,
         revision: Option<u64>,
+        focus: Option<&SummaryFocus>,
     ) -> Result<Option<Admitted>> {
         let _admission = self.configuration_admission.lock().await;
         let execution = self.execution()?;
@@ -381,21 +405,29 @@ impl Host {
             return Err(problem(ErrorKind::Conflict, "session_queue_waiting"));
         }
         let prefix = self
-            .store
-            .context_prefix_with(session.clone(), grida_agent_master::history::project)
+            .compaction_prefix(session, &execution.config.model)
             .await?;
         let expected_revision = prefix.history.session_revision;
-        let mut plan = compaction_plan_for(
-            self.selected_route.clone(),
-            execution,
-            &execution.config,
-            prefix.history,
-            CompactionTrigger::Manual,
+        let source = prefix.history.basis.clone();
+        let has_unprojected_suffix = prefix.unprojected_suffix_after.is_some();
+        let (messages, window) = self.compaction_history(session, prefix.history).await?;
+        let summary = select_history(
+            execution.config.model.clone(),
+            execution.config.max_output_tokens,
+            &messages,
+            &window,
+            has_unprojected_suffix,
+            HistoricalSuffix::NoAdditionalTurn,
+            focus,
         )?
         .ok_or_else(|| problem(ErrorKind::InvalidInput, "compaction_nothing_to_do"))?;
-        // A partial projection can replace only the complete prefix it covered.
-        // The summary policy may choose an earlier boundary within that prefix.
-        plan.covered_through = plan.covered_through.or(prefix.unprojected_suffix_after);
+        let plan = CompactionPlan::prepare(
+            self.selected_route.clone(),
+            execution,
+            source,
+            summary,
+            focus,
+        )?;
         let claim = self
             .store
             .claim_unprompted(UnpromptedClaim {
@@ -404,10 +436,35 @@ impl Host {
                 request,
                 expected_revision,
                 expected_context: plan.source.clone(),
-                checkpoint: encode(PLAN_SCHEMA, 1, &plan)?,
+                checkpoint: plan.checkpoint()?,
             })
             .await?;
         self.open_compaction(session, turn, claim, plan).await
+    }
+
+    async fn compaction_prefix(
+        &self,
+        session: &SessionId,
+        model: &ModelId,
+    ) -> Result<ContextPrefix> {
+        self.store
+            .model_context_with(
+                session.clone(),
+                ModelContextSelection::Prefix,
+                compaction_projection(self.execution()?, model)?,
+            )
+            .await
+    }
+
+    async fn compaction_history(
+        &self,
+        session: &SessionId,
+        context: RetainedHistory,
+    ) -> Result<(Vec<Message>, HistoryWindow)> {
+        let mut window = self.history_window(session, None, &context).await?;
+        let (messages, omissions, _) = super::history::context_material(context)?;
+        window.omissions = omissions;
+        Ok((messages, window))
     }
 
     pub(super) async fn select_queued_compaction(
@@ -426,7 +483,11 @@ impl Host {
         {
             return None;
         }
-        let (turn, plan) = self.prepare_automatic_compaction(&view).await.ok()??;
+        let head = &view.queued.first()?.input;
+        let (turn, plan) = self
+            .prepare_automatic_compaction(&view, head)
+            .await
+            .ok()??;
         let mut work = self.work.lock().await;
         if work.closed {
             return None;
@@ -440,27 +501,32 @@ impl Host {
         Some((turn, plan))
     }
 
-    async fn prepare_automatic_compaction(
+    pub(super) async fn prepare_automatic_compaction(
         &self,
         view: &SessionView,
+        head: &Submission,
     ) -> Result<Option<(TurnId, AutomaticCompaction)>> {
-        let Some(head) = view.queued.first().map(|entry| &entry.input) else {
-            return Ok(None);
-        };
         let configuration = session_configuration(view)?;
         let side = configuration.side.is_some();
         if self.inference_only
             || configuration.subagent.is_some()
             || !is_stored_input(&head.payload)
-            || view
-                .latest
-                .as_ref()
-                .is_some_and(|latest| is_automatic_turn(&latest.binding.turn))
         {
             return Ok(None);
         }
         let stored: StoredPrompt = decode_input(head)?;
-        if stored.goal.is_some() || !ordinary_text(stored.effort.is_some(), &stored.parts) {
+        if !stored.allows_automatic_compaction() || !plain_text(&stored.parts) {
+            return Ok(None);
+        }
+        let latest = self.store.latest_history_turn(view.session.clone()).await?;
+        // A revision can inherit an automatic turn from before its edited
+        // input. Only maintenance at the physical tip can preempt this input.
+        if let Some(latest) = latest.as_ref().filter(|turn| is_automatic_turn(turn))
+            && view
+                .latest
+                .as_ref()
+                .is_some_and(|physical| &physical.binding.turn == latest)
+        {
             return Ok(None);
         }
         let fingerprint = Fingerprint::of(&(&view.session, &head.id, 1_u8))?;
@@ -493,11 +559,7 @@ impl Host {
             InputAuthority::RequireCaptured,
         )?;
         let prefix = self
-            .store
-            .context_prefix_with(
-                view.session.clone(),
-                grida_agent_master::history::model_context,
-            )
+            .compaction_prefix(&view.session, &input.config.model)
             .await?;
         let has_unprojected_suffix = prefix.unprojected_suffix_after.is_some();
         let context = prefix.history;
@@ -507,15 +569,14 @@ impl Host {
         if side {
             // Only the inherited history can be summarized, and only while
             // the side chat has no turn of its own to fold into the summary.
-            if has_unprojected_suffix || !context.records.is_empty() || view.latest.is_some() {
+            if has_unprojected_suffix || !context.records.is_empty() || latest.is_some() {
                 return Ok(None);
             }
-            let Some(plan) = compaction_plan_for(
+            let Some(plan) = inherited_compaction_plan(
                 self.selected_route.clone(),
                 execution,
                 &input.config,
                 context,
-                CompactionTrigger::Inherited,
             )?
             else {
                 return Ok(None);
@@ -529,28 +590,64 @@ impl Host {
                 },
             )));
         }
-        let token_pressure = if has_unprojected_suffix {
-            Some(true)
-        } else {
-            self.compaction_pressure(view, execution, &input, &context)
-                .await?
-        };
-        if token_pressure == Some(false) {
-            return Ok(None);
-        }
-        let Some(plan) = compaction_plan_for(
-            self.selected_route.clone(),
-            execution,
-            &input.config,
-            context,
-            CompactionTrigger::Automatic {
-                token_pressure,
-                has_unprojected_suffix,
-            },
+        let source = context.basis.clone();
+        let (messages, window) = self.compaction_history(&view.session, context).await?;
+        let Some(summary) = select_history(
+            input.config.model.clone(),
+            input.config.max_output_tokens,
+            &messages,
+            &window,
+            has_unprojected_suffix,
+            HistoricalSuffix::KeepLatestCompleteTurn,
+            None,
         )?
         else {
             return Ok(None);
         };
+        if has_unprojected_suffix {
+            // This plan can admit input whose current context is unreadable.
+            // The proposed cut must also leave room for the installed summary.
+            let Some(boundary) = summary.covered_through.clone() else {
+                return Ok(None);
+            };
+            let (records, provenance) = summary.replacement_bound(source.fingerprint)?;
+            match self
+                .store
+                .verify_context_replacement_projection_with(
+                    view.session.clone(),
+                    source.clone(),
+                    boundary,
+                    HistorySeed {
+                        records,
+                        provenance,
+                    },
+                    compaction_projection(execution, &input.config.model)?,
+                )
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.code == "history_projection_limit" => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        } else if !self
+            .compaction_pressure(
+                &input,
+                messages,
+                &window,
+                &summary,
+                latest.as_ref().map(|turn| (&view.session, turn)),
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+        let plan = CompactionPlan::prepare(
+            self.selected_route.clone(),
+            execution,
+            source,
+            summary,
+            None,
+        )?;
         Ok(Some((
             turn,
             AutomaticCompaction {
@@ -563,48 +660,87 @@ impl Host {
 
     async fn compaction_pressure(
         &self,
-        view: &SessionView,
-        execution: &Execution,
         input: &PreparedInput,
-        context: &RetainedHistory,
-    ) -> Result<Option<bool>> {
-        let (mut messages, _, _) = super::history::context_material(context.clone())?;
-        let history_len = messages.len();
+        mut messages: Vec<Message>,
+        window: &HistoryWindow,
+        summary: &SummaryRequest,
+        latest: Option<(&SessionId, &TurnId)>,
+    ) -> Result<bool> {
+        let limits = input.context_limits;
+        let Some(limit) = limits.auto_compact else {
+            return Ok(summary.coverage.input_bytes >= AUTOMATIC_SOURCE_BYTES);
+        };
+        let reclaimable = summary
+            .covered_through
+            .as_ref()
+            .map_or(0, |turn| reclaimable_history(&messages, window, turn));
+        let tail = window.turns.last().and_then(|(turn, end)| {
+            let (session, latest) = latest?;
+            if latest != turn {
+                return None;
+            }
+            let start = window.turns.iter().rev().nth(1).map_or(0, |(_, end)| *end);
+            Some((session, turn, messages[start..*end].to_vec()))
+        });
         messages.extend(input.guidance.iter().cloned());
         messages.extend(input.messages.iter().cloned());
-        let limit = input.context_limits.auto_compact;
-        let estimated = || limit.map(|limit| context_tokens(&messages, None) >= limit.get());
-        let Some(latest) = view.latest.as_ref().filter(|latest| {
-            context
-                .records
-                .last()
-                .is_some_and(|record| record.turn == latest.binding.turn)
-        }) else {
-            return Ok(estimated());
+        if let Some(instructions) = input.config.instruction_message()? {
+            messages.insert(0, instructions);
+        }
+        let mut forecast = InferenceRequest {
+            model: input.config.model.clone(),
+            messages,
+            tools: Vec::new(),
+            max_output_tokens: input.config.max_output_tokens,
+            extension: input.config.request_options.extension()?,
+            reasoning: input.config.reasoning,
         };
-        let turn = &latest.binding.turn;
-        let tail_len = context
-            .records
-            .iter()
-            .rev()
-            .take_while(|record| &record.turn == turn)
-            .count();
+        let Some((session, turn, tail)) = tail else {
+            return Ok(foreground_pressure(&forecast, None, None).tokens >= limit.get());
+        };
+        let execution = self.execution()?;
         let authority = execution.authority.inference.authority.clone();
         let provider = execution.provider_id.clone();
-        let model = input.config.model.clone();
+        let covered_through = summary.covered_through.clone();
         self.store
-            .inspect_turn_with(view.session.clone(), turn.clone(), move |state| {
+            .inspect_turn_with(session.clone(), turn.clone(), move |state| {
                 let compatible = |request: &PreparedRequest| {
-                    same_context_scope(request, &model, &provider, &authority)
+                    same_context_scope(request, &forecast.model, &provider, &authority)
+                        && request.request().extension == forecast.extension
                 };
-                if previous_context_rejection(state, compatible) {
-                    return Ok(Some(true));
-                }
+                let rejected = previous_context_rejection(state, compatible);
                 let prior = state
-                    .latest_published_inference(&messages[history_len - tail_len..history_len])
-                    .filter(|(request, _)| compatible(request))
-                    .map(|(request, outcome)| (request.request(), outcome));
-                Ok(limit.map(|limit| context_tokens(&messages, prior) >= limit.get()))
+                    .latest_published_inference(&tail)
+                    .filter(|(request, _)| compatible(request));
+                let last_request = rejected.or(prior.map(|(request, _)| request));
+                if let Some(request) = last_request {
+                    forecast.tools.clone_from(&request.request().tools);
+                }
+                let comparable = prior.filter(|_| rejected.is_none());
+                let mut pressure = foreground_pressure(
+                    &forecast,
+                    None,
+                    comparable.map(|(request, outcome)| (request.request(), outcome)),
+                );
+                if rejected.is_some() {
+                    pressure.tokens = pressure.tokens.max(limit.get());
+                } else if pressure.tokens < limit.get() {
+                    return Ok(false);
+                }
+                if let (Some(request), Some(progress)) = (last_request, compaction_progress(state)?)
+                {
+                    return Ok(progress.permits(
+                        request,
+                        limit,
+                        pressure,
+                        comparable.is_some_and(|(prior, outcome)| {
+                            limits.reported_recovery(prior.request(), outcome)
+                        }),
+                        covered_through.as_ref(),
+                        reclaimable,
+                    ));
+                }
+                Ok(true)
             })
             .await
     }
@@ -630,7 +766,7 @@ impl Host {
                     request: ChangeId::new(turn.as_str())?,
                     expected_revision,
                     expected_context: plan.source.clone(),
-                    checkpoint: encode(PLAN_SCHEMA, 1, &plan)?,
+                    checkpoint: plan.checkpoint()?,
                 },
                 head,
             )
@@ -638,33 +774,93 @@ impl Host {
         self.open_compaction(session, turn, claim, plan).await
     }
 
-    pub(super) async fn install_pending_automatic_compaction(
-        &self,
-        view: &SessionView,
-    ) -> Result<()> {
-        let Some(latest) = &view.latest else {
+    pub(super) async fn restore_compaction_context(&self, session: &SessionId) -> Result<()> {
+        let view = self.store.inspect(session.clone()).await?;
+        if view.current.is_some() {
+            return Ok(());
+        }
+        let Some(latest) = view.latest else {
             return Ok(());
         };
         let turn = &latest.binding.turn;
-        if !is_automatic_turn(turn) {
+        let Some(outcome) = latest.outcome.as_ref() else {
+            return Ok(());
+        };
+        if !is_compaction_turn(turn) {
+            return self.publish_conversation_context(session, turn).await;
+        }
+        if !is_automatic_turn(turn)
+            || outcome.status != OutcomeStatus::Succeeded
+            || self
+                .store
+                .latest_history_turn(session.clone())
+                .await?
+                .as_ref()
+                != Some(turn)
+        {
             return Ok(());
         }
-        let Some(outcome) = latest
-            .outcome
-            .as_ref()
-            .filter(|outcome| outcome.status == OutcomeStatus::Succeeded)
-        else {
-            return Ok(());
-        };
-        let Some(plan) = self
-            .compaction_plan(view.session.clone(), turn.clone())
-            .await?
-        else {
+        let Some(plan) = self.compaction_plan(session.clone(), turn.clone()).await? else {
             return Err(problem(ErrorKind::InvalidState, "compaction_plan_missing"));
         };
-        self.report_compaction(&view.session, turn, &plan, outcome)
+        self.report_compaction(session, turn, &plan, outcome)
             .await?;
         Ok(())
+    }
+
+    /// Carry a live window forward only after its owner has durably settled.
+    /// BeforeTurn excludes its own replacement, including on exact retry.
+    pub(super) async fn publish_conversation_context(
+        &self,
+        session: &SessionId,
+        turn: &TurnId,
+    ) -> Result<()> {
+        let candidate = self
+            .store
+            .inspect_turn_with(session.clone(), turn.clone(), |state| {
+                grida_agent_master::compaction::historical_replacement(state)?
+                    .zip(state.checkpoint())
+                    .map(|(candidate, checkpoint)| Ok((candidate, Fingerprint::of(checkpoint)?)))
+                    .transpose()
+            })
+            .await?;
+        let Some((candidate, expected_checkpoint)) = candidate else {
+            return Ok(());
+        };
+        let source = self
+            .store
+            .context_basis(session.clone(), Some(turn.clone()))
+            .await?;
+        if Fingerprint::of(&source)? != candidate.source {
+            return Ok(());
+        }
+        let (records, provenance) = candidate.replacement()?;
+        match self
+            .store
+            .install_settled_turn_context(TurnContextInstall {
+                session: session.clone(),
+                turn: turn.clone(),
+                expected_context: source,
+                expected_checkpoint,
+                replacement: HistorySeed {
+                    records,
+                    provenance,
+                },
+                covered_through: candidate.covered_through,
+            })
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "context_install_basis_changed" | "history_basis_changed"
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) async fn admit_retained_compaction(
@@ -996,95 +1192,117 @@ impl Host {
     }
 }
 
-pub(super) fn ordinary_text(ultra: bool, parts: &[PromptPart]) -> bool {
-    !ultra
-        && parts
-            .iter()
-            .all(|part| matches!(part, PromptPart::Text { .. }))
+fn compaction_projection(
+    execution: &Execution,
+    model: &ModelId,
+) -> Result<impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + use<>> {
+    let capabilities = execution.provider.capabilities(model)?;
+    let authority = execution.authority.inference.authority.clone();
+    let model = model.clone();
+    Ok(move |state: &TurnState| {
+        super::history::model_context_for_route(state, &model, &capabilities, &authority)
+    })
 }
 
-fn compaction_plan_for(
+fn read_compaction_plan(state: &TurnState) -> Result<Option<CompactionPlan>> {
+    let Some(checkpoint) = state
+        .checkpoint()
+        .filter(|value| value.schema().as_str() == PLAN_SCHEMA)
+    else {
+        return Ok(None);
+    };
+    if !matches!(checkpoint.version(), 1 | 2) {
+        return Err(problem(
+            ErrorKind::Unsupported,
+            "unsupported_compaction_plan",
+        ));
+    }
+    serde_json::from_slice(checkpoint.bytes())
+        .map(Some)
+        .map_err(|_| problem(ErrorKind::InvalidState, "invalid_compaction_plan"))
+}
+
+pub(super) fn failed_maintenance_progress(
+    state: &TurnState,
+    view: SessionRevision,
+    messages: &[Message],
+    window: &HistoryWindow,
+) -> Result<Option<CompactionProgress>> {
+    if !is_automatic_turn(&state.binding().turn)
+        || !state
+            .outcome()
+            .is_some_and(|outcome| outcome.status == OutcomeStatus::Failed)
+        || attempted_summary(state)?.is_none()
+    {
+        return Ok(None);
+    }
+    let Some(plan) = read_compaction_plan(state)?.filter(|plan| plan.source.view == view) else {
+        return Ok(None);
+    };
+    let reclaimable = plan
+        .covered_through
+        .as_ref()
+        .map_or(0, |turn| reclaimable_history(messages, window, turn));
+    CompactionProgress::after_failed_maintenance(
+        state,
+        &plan.request,
+        plan.covered_through,
+        reclaimable,
+    )
+    .map(Some)
+}
+
+pub(super) fn plain_text(parts: &[PromptPart]) -> bool {
+    parts
+        .iter()
+        .all(|part| matches!(part, PromptPart::Text { .. }))
+}
+
+fn focus_fingerprint(focus: Option<&SummaryFocus>) -> Result<Option<Fingerprint>> {
+    focus
+        .map(|focus| Fingerprint::of(&focus.as_str()))
+        .transpose()
+}
+
+/// A side chat only compacts inherited context before its first turn.
+fn inherited_compaction_plan(
     route: Option<super::execution_routes::Selection>,
     execution: &Execution,
     configuration: &MasterConfig,
-    mut context: RetainedHistory,
-    trigger: CompactionTrigger,
+    context: RetainedHistory,
 ) -> Result<Option<CompactionPlan>> {
     let source = context.basis.clone();
-    let records = std::mem::take(&mut context.records);
+    if !context.records.is_empty() {
+        return Ok(None);
+    }
     let (seed, omissions, compacted) = super::history::context_material(context)?;
-    if compacted && records.is_empty() {
+    if compacted {
         return Ok(None);
     }
-    let mut turns: Vec<(TurnId, Vec<Message>)> = Vec::new();
-    for entry in records {
-        let HistoryRecord::Message(message) = entry.record;
-        match turns.last_mut() {
-            Some((turn, messages)) if *turn == entry.turn => messages.push(message),
-            _ => turns.push((entry.turn, vec![message])),
-        }
-    }
-    if matches!(trigger, CompactionTrigger::Inherited) && !turns.is_empty() {
-        return Ok(None);
-    }
-    let prefix_end = if let CompactionTrigger::Automatic {
-        has_unprojected_suffix,
-        ..
-    } = &trigger
-    {
-        // Keep the most recent complete turn. A bounded projection already
-        // leaves that turn outside the summary source.
-        if !has_unprojected_suffix {
-            turns.pop();
-        }
-        let Some((last, _)) = turns.last() else {
-            return Ok(None);
-        };
-        Some(last.clone())
-    } else {
-        None
-    };
-    let Some(SummaryRequest {
-        inference,
-        coverage,
-        covered_through,
-    }) = summary_request(
+    let Some(summary) = summary_request(
         configuration.model.clone(),
         configuration.max_output_tokens,
         seed,
-        turns,
+        Vec::new(),
         omissions,
     )?
     else {
         return Ok(None);
     };
-    let automatic_pressure = match trigger {
-        CompactionTrigger::Manual => None,
-        CompactionTrigger::Automatic { token_pressure, .. } => Some(token_pressure),
-        CompactionTrigger::Inherited => Some(None),
-    };
-    if let Some(token_pressure) = automatic_pressure
-        && (!token_pressure.unwrap_or(coverage.input_bytes >= AUTOMATIC_SOURCE_BYTES)
-            || coverage.omissions.media != 0
-            || coverage.omissions.tool_results_with_media != 0)
+    if summary.coverage.input_bytes < AUTOMATIC_SOURCE_BYTES
+        || summary.coverage.omissions.media != 0
+        || summary.coverage.omissions.tool_results_with_media != 0
     {
         return Ok(None);
     }
-    let request = execution.provider.prepare(inference)?;
-    Ok(Some(CompactionPlan {
-        route,
-        source,
-        request,
-        coverage,
-        covered_through: covered_through.or(prefix_end),
-    }))
+    CompactionPlan::prepare(route, execution, source, summary, None).map(Some)
 }
 
 fn previous_context_rejection(
     state: &TurnState,
     compatible: impl Fn(&PreparedRequest) -> bool,
-) -> bool {
-    let Some(rejection) = state
+) -> Option<&PreparedRequest> {
+    let rejection = state
         .outcome()
         .filter(|outcome| outcome.status == OutcomeStatus::Failed)
         .and_then(|outcome| outcome.account.as_ref())
@@ -1092,25 +1310,23 @@ fn previous_context_rejection(
         .and_then(|account| account.inference_failure)
         .filter(|failure| {
             failure.kind == FailureKind::ContextLimit && failure.code == "context_limit"
-        })
-    else {
-        return false;
-    };
-    let Some(user) = state.history().records().iter().rev().find_map(|record| {
+        })?;
+    let user = state.history().records().iter().rev().find_map(|record| {
         let HistoryRecord::Message(message) = record;
         (message.role == Role::User).then_some(message)
-    }) else {
-        return false;
-    };
-    state.operations().values().any(|operation| {
-        matches!(
-            (&operation.record.input, operation.outcome()),
+    })?;
+    state.operations().values().find_map(|operation| {
+        match (&operation.record.input, operation.outcome()) {
             (OperationInput::Inference(request), Some(OperationOutcome::Inference(outcome)))
                 if compatible(request)
                     && request.request().messages.contains(user)
                     && outcome.status == InferenceStatus::Limited
-                    && outcome.failure.as_ref() == Some(&rejection)
-        )
+                    && outcome.failure.as_ref() == Some(&rejection) =>
+            {
+                Some(request)
+            }
+            _ => None,
+        }
     })
 }
 

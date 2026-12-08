@@ -46,6 +46,7 @@ const PROJECT_CONFIGURATION_CHANNELS = new Set<IpcChannel>([
 
 const WORKBENCH_LIBRARY_CHANNELS = new Set<IpcChannel>([
   IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_SELECTION,
+  IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_REFERENCES,
   IPC_CHANNELS.NATIVE_CHAT_SUBMIT_LIBRARY_SELECTION,
   IPC_CHANNELS.NATIVE_CHAT_LIBRARY_SELECTIONS,
   IPC_CHANNELS.NATIVE_CHAT_ANSWER_LIBRARY_SELECTION,
@@ -98,7 +99,8 @@ export namespace ipc_admission {
           return pathname === "/desktop/settings";
         if (
           channel === IPC_CHANNELS.LIBRARY_PAGE ||
-          channel === IPC_CHANNELS.LIBRARY_ATTACHMENT
+          channel === IPC_CHANNELS.LIBRARY_ATTACHMENT ||
+          channel === IPC_CHANNELS.LIBRARY_PREVIEW
         ) {
           return (
             pathname === "/desktop/welcome" ||

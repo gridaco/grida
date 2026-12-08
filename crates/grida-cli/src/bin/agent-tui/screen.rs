@@ -1,6 +1,6 @@
 //! Terminal ownership and a view that can also draw to a headless backend.
 
-use crate::{App, file_picker::FilePicker, printable};
+use crate::{App, file_picker::FilePicker, printable, protocol::Turn};
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -17,6 +17,7 @@ use std::io::{self, Stdout};
 
 const MESSAGE_HEIGHT: u16 = 4;
 const FIXED_ROWS: u16 = 5; // Header, minimum transcript, and footer.
+const REVIEW_DETAILS: usize = 3;
 
 pub(super) struct Screen(Terminal<CrosstermBackend<Stdout>>);
 
@@ -44,27 +45,23 @@ impl Drop for Screen {
 pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
     let state = &app.state;
     let question = state.question.as_ref().filter(|_| state.question_focused);
-    let input_height = if question.is_some() {
-        9
-    } else {
-        MESSAGE_HEIGHT
-    };
-    let picker_space = frame
-        .area()
-        .height
-        .saturating_sub(input_height + FIXED_ROWS);
-    let picker_height = picker_height(frame.area(), &app.file_picker);
-    let queue_height = if picker_height == 0 {
+    let area = frame.area();
+    let pending = review_actions(app);
+    let review_count = pending.clone().count();
+    let status_height = status_height(area, app, review_count);
+    let picker_height = picker_height(area, app);
+    let queue_height = if status_height == 0 && picker_height == 0 {
         6
     } else {
-        6.min(picker_space - picker_height)
+        6.min(available_height(area, app) - status_height - picker_height)
     };
-    let [header, history, queue, picker, input, footer] = Layout::vertical([
+    let [header, history, queue, picker, live_status, input, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(2),
         Constraint::Length(queue_height),
         Constraint::Length(picker_height),
-        Constraint::Length(input_height),
+        Constraint::Length(status_height),
+        Constraint::Length(input_height(app)),
         Constraint::Length(2),
     ])
     .areas(frame.area());
@@ -131,6 +128,27 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
     if picker_height > 0 {
         render_file_picker(frame, picker, &app.file_picker);
     }
+    if status_height > 0 {
+        let heading = if review_count == 1 {
+            "Reviewing approval request".to_owned()
+        } else if review_count > 1 {
+            format!("Reviewing {review_count} approval requests")
+        } else {
+            "Working".to_owned()
+        };
+        let mut lines = vec![Line::from(heading)];
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let overflow = review_count.saturating_sub(REVIEW_DETAILS);
+        lines.extend(
+            pending
+                .take(REVIEW_DETAILS)
+                .map(|action| Line::styled(format!("  {action}"), dim)),
+        );
+        if overflow > 0 {
+            lines.push(Line::styled(format!("  +{overflow} more"), dim));
+        }
+        frame.render_widget(Paragraph::new(lines), live_status);
+    }
 
     let (title, text) = if let Some(question) = question {
         let item = question.current();
@@ -188,14 +206,48 @@ fn block(title: &str) -> Block<'_> {
     Block::default().borders(Borders::ALL).title(title)
 }
 
-pub(super) fn picker_height(area: Rect, picker: &FilePicker) -> u16 {
+fn input_height(app: &App) -> u16 {
+    if app.state.question_focused && app.state.question.is_some() {
+        9
+    } else {
+        MESSAGE_HEIGHT
+    }
+}
+
+fn available_height(area: Rect, app: &App) -> u16 {
+    area.height.saturating_sub(input_height(app) + FIXED_ROWS)
+}
+
+fn running_turn(app: &App) -> Option<&Turn> {
+    app.state
+        .snapshot
+        .as_ref()
+        .and_then(|view| view.current.as_ref())
+        .filter(|turn| turn.disposition == "running" && !turn.paused && !turn.cancelled)
+}
+
+fn review_actions(app: &App) -> impl Iterator<Item = &str> + Clone {
+    app.transcript
+        .reviewing(running_turn(app).map(|turn| turn.turn_id.as_str()))
+}
+
+fn status_height(area: Rect, app: &App, count: usize) -> u16 {
+    let lines = if count == 0 {
+        usize::from(running_turn(app).is_some_and(|turn| !turn.input_needed))
+    } else {
+        1 + count.min(REVIEW_DETAILS) + usize::from(count > REVIEW_DETAILS)
+    };
+    available_height(area, app).min(lines as u16)
+}
+
+pub(super) fn picker_height(area: Rect, app: &App) -> u16 {
     if area.width < 3 {
         return 0;
     }
     // The picker is available only in the message and queue-edit composers.
-    picker
+    app.file_picker
         .height()
-        .min(area.height.saturating_sub(MESSAGE_HEIGHT + FIXED_ROWS))
+        .min(available_height(area, app) - status_height(area, app, review_actions(app).count()))
 }
 
 fn render_file_picker(frame: &mut Frame<'_>, area: Rect, picker: &FilePicker) {

@@ -29,7 +29,6 @@ async function resolveCover(project: string): Promise<string | null> {
 }
 
 type Visit = {
-  owner: WebContents;
   client: SceneRenderClient;
   scenes: Map<string, Promise<RenderableScene | null>>;
   lifetime: AbortController;
@@ -38,7 +37,7 @@ type Visit = {
 };
 
 export class VideoProjectCovers {
-  private visit?: Visit;
+  private readonly visits = new Map<WebContents, Visit>();
 
   constructor(
     private readonly executable: string,
@@ -60,17 +59,18 @@ export class VideoProjectCovers {
     check();
     if (!project) return null;
 
-    if (this.visit?.owner !== owner) {
-      this.close();
-      this.visit = {
-        owner,
+    let visit = this.visits.get(owner);
+    if (!visit) {
+      visit = {
         client: new SceneRenderClient(this.executable),
         scenes: new Map(),
         lifetime: new AbortController(),
-        unwatch: ipc_sender.watchNavigation(owner, () => this.close()),
+        unwatch: ipc_sender.watchNavigation(owner, () =>
+          this.closeVisit(owner)
+        ),
       };
+      this.visits.set(owner, visit);
     }
-    const visit = this.visit;
     let opening = visit.scenes.get(id);
     if (!opening) {
       opening = resolveCover(project).then((cover) => {
@@ -105,8 +105,8 @@ export class VideoProjectCovers {
     route: AbortSignal,
     check: () => void
   ): Promise<VideoCoverPicture | null> {
-    const visit = this.visit;
-    if (visit?.owner !== owner) return null;
+    const visit = this.visits.get(owner);
+    if (!visit) return null;
     const opening = visit.scenes.get(id);
     if (!opening) return null;
 
@@ -132,15 +132,18 @@ export class VideoProjectCovers {
   }
 
   cancel(owner: WebContents, id: string): void {
-    const visit = this.visit;
-    if (visit?.owner === owner && visit.hover?.id === id)
-      visit.hover.abort.abort();
+    const visit = this.visits.get(owner);
+    if (visit?.hover?.id === id) visit.hover.abort.abort();
   }
 
   close(): void {
-    const visit = this.visit;
+    for (const owner of this.visits.keys()) this.closeVisit(owner);
+  }
+
+  private closeVisit(owner: WebContents): void {
+    const visit = this.visits.get(owner);
     if (!visit) return;
-    this.visit = undefined;
+    this.visits.delete(owner);
     visit.unwatch();
     visit.lifetime.abort();
     void visit.client.close().catch(() => {});

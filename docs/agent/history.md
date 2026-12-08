@@ -146,12 +146,14 @@ data does not reset a connection.
 - Send **`/fork`** on its own to make a separate chat from the latest saved
   message. Choose **Open fork** to switch; the original chat can keep working.
   Both chats work on the same project files.
-- Hover an earlier message you sent and choose **Edit and resubmit** to
+- Hover an earlier message that started a turn and choose **Edit and resubmit** to
   revise the conversation from that point. The panel shows how many later
-  messages the edit replaces; choose **Resubmit** to send it. The chat must be
-  idle, with no waiting or paused messages and no unfinished goal. Editing is
-  not available on a message that included an attachment or started a goal.
-  Earlier file changes stay in their files; undo them in the file's editor.
+  messages the edit replaces. The chat must be idle or have a paused turn, with
+  an empty queue and no unfinished goal. Editing is available for text messages
+  that started an ordinary turn. Choose **Send** to replace that turn and the
+  turns after it. If a turn is paused, confirm with **Stop and send**.
+  Earlier turns keep their messages and tool activity when you reopen
+  the chat. Use the file's editor to undo earlier file changes.
 
 ## Ask a side question
 
@@ -202,8 +204,17 @@ clients can open side chats too.
 
 In an idle chat with nothing queued, send **`/compact`** on its own to
 summarize earlier material for future model requests. Grida can also compact
-automatically before a message or between tool exchanges during a turn.
-Current user messages stay in context.
+automatically before an eligible text message or between tool exchanges during
+a turn, including in Ultra. The foreground turn keeps its selected effort.
+Editing and resending a message checks the retained context again before the
+replacement runs.
+Automatic compaction keeps the latest completed turn and current user input
+in context. It can summarize older completed tool exchanges while keeping
+recent results available. When you run **`/compact`** yourself, Grida can
+also summarize the latest completed turn if it contains no protected
+evidence. Images and recorded answers needed for the conversation can limit
+how much Grida summarizes. Earlier messages, images, and tool activity
+remain available in the transcript.
 
 The chat shows **Compacting context** while it runs. When the summary is
 installed, **Context compacted** appears at that point in the transcript.
@@ -211,3 +222,9 @@ After a turn finishes, expand its **Worked** section to see the markers
 from that turn. Compaction between turns has its own marker in the
 transcript. Open a marker to read the summary when available. Use the
 composer's main button to pause the work.
+
+During a turn, Grida keeps the previous context if the replacement fails to
+reduce the foreground request. A request that still fits within the model's
+window can continue above the automatic threshold without compacting the same
+material again. If the request cannot fit, the turn reports a context limit.
+Reopening uses the latest valid summary and the material it left in context.

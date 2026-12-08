@@ -66,8 +66,33 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
     }
   );
 
-  it("bounds the notification excerpt without splitting a Unicode character", () => {
-    const text = "🌱".repeat(181);
+  it("shows a completion excerpt with Markdown formatting removed", () => {
+    const decision = agent_notifications.decideNative(settled("succeeded"), {
+      title: "Draft",
+      text: "## Ready\n\n- **Bold** and _italic_\n- [View draft](https://example.test) or open `a*b.md`",
+    });
+    expect(decision).toEqual({
+      title: "Draft",
+      body: "Ready Bold and italic View draft or open a*b.md",
+    });
+  });
+
+  it("shows questions in plain text", () => {
+    const decision = agent_notifications.decideNative({
+      kind: "question_asked",
+      session: { id: "chat" },
+      sessionId: "chat",
+      turnId: "turn",
+      waitId: "wait",
+      side: false,
+      title: null,
+      question: "Use the **current** version?",
+    });
+    expect(decision?.body).toBe("Use the current version?");
+  });
+
+  it("bounds the plain-text excerpt without splitting a Unicode character", () => {
+    const text = `**${"🌱".repeat(181)}**`;
     const decision = agent_notifications.decideNative(settled("succeeded"), {
       title: "Garden",
       text,

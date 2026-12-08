@@ -655,6 +655,235 @@ async fn requested_library_selection_survives_restart_and_replays_the_exact_answ
     endpoint.done().await;
 }
 
+#[tokio::test]
+async fn library_reference_answer_keeps_a_batch_and_resolves_explicitly_after_restart() {
+    use sha2::Digest;
+
+    const LIST: &str = "co.grida/session/library-selections";
+    const ANSWER: &str = "co.grida/session/answer-library-selection";
+    const REFERENCES: &str = "co.grida/session/library-references";
+    const SVG_ID: &str = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+    const OTHER_ID: &str = "ac27b30f-12a5-4ca3-aaa3-6206f4227045";
+    const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"example\"/></svg>";
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let mut endpoint = Endpoint::start_protocol_with_wait(
+        ProviderProtocol::Responses,
+        vec![
+            Reply::Tool(
+                "design_search",
+                r#"{"initial_search_query":"print layouts"}"#,
+            ),
+            Reply::Tool(
+                "open_library_reference",
+                r#"{"id":"a75e047b-f359-4a71-96c6-fd656df8d527"}"#,
+            ),
+            Reply::Tool(
+                "open_library_reference",
+                r#"{"id":"2869f043-e4ee-41bd-8965-1d5b739e0542"}"#,
+            ),
+            Reply::Finished("Inspected selected reference."),
+        ],
+        Some(TEST_CREDENTIAL),
+        WAIT * 3,
+    )
+    .await;
+    let mut initialize = extension_initialize();
+    initialize["clientCapabilities"]["_meta"][REFERENCES] = 1.into();
+    let mut client = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    let ready = client.request("initialize", initialize.clone()).await;
+    assert_eq!(ready["result"]["agentCapabilities"]["_meta"][REFERENCES], 1);
+    let created = client
+        .request(
+            "session/new",
+            json!({"cwd":workspace.path(), "mcpServers":[]}),
+        )
+        .await;
+    let session = created["result"]["sessionId"].as_str().unwrap();
+    let mut prompt = super::lifecycle::prompt_request(session, "select", "Find references.");
+    prompt["allowLibrarySelection"] = true.into();
+    let start = client.request("_co.grida/session/submit", prompt).await;
+    let turn = start["result"]["turnId"].as_str().unwrap();
+    assert!(
+        endpoint
+            .request()
+            .await
+            .to_string()
+            .contains("open_library_reference")
+    );
+    let waiting = wait_for_library_selection(&mut client, session).await;
+    let list = client
+        .request(
+            &format!("_{LIST}"),
+            json!({"sessionId":session,"turnId":turn}),
+        )
+        .await;
+    let wait = &list["result"]["selections"][0];
+    assert_eq!(wait["references"], true);
+    let paused = client
+        .request(
+            "_co.grida/session/pause",
+            task_basis(&waiting, session, "pause-before-pick"),
+        )
+        .await;
+    assert!(paused["result"].is_object(), "{paused}");
+    let paused = snapshot(&mut client, session).await;
+    let mut answer = task_basis(&paused, session, "select-batch");
+    answer["waitId"] = wait["waitId"].clone();
+    let sha256 =
+        agent_kit_core::Fingerprint::from_bytes(sha2::Sha256::digest(SVG.as_bytes()).into())
+            .to_hex();
+    let mut references = json!([
+        {"id":SVG_ID,"title":"First study","mime":"image/svg+xml","href":format!("https://library.example/library/o/{SVG_ID}"),"sha256":sha256},
+        {"id":OTHER_ID,"title":"Second study","mime":"image/png","href":format!("https://library.example/library/o/{OTHER_ID}"),"preview":{"url":"https://library.example/preview"}}
+    ]).as_array().unwrap().clone();
+    // A near-limit answer retains its full private receipt while sending the
+    // smaller reference identities to the model.
+    for index in 1..=6 {
+        let id = uuid::Uuid::from_u128(index);
+        references.push(json!({
+            "id": id,
+            "title": "🖼".repeat(120),
+            "mime": "image/png",
+            "href": format!("https://library.example/library/o/{id}"),
+            "preview": {"url": format!("https://library.example/preview/{}", "a".repeat(1240))},
+        }));
+    }
+    let references = json!(references);
+    assert!((11 * 1024..=12 * 1024).contains(&references.to_string().len()));
+    answer["answer"] = json!({"kind":"references", "references":references});
+    let mut duplicate = answer.clone();
+    duplicate["answer"]["references"][1] = references[0].clone();
+    let rejected = client.request(&format!("_{ANSWER}"), duplicate).await;
+    assert_eq!(
+        rejected["error"]["data"],
+        "library_selection_answer_invalid"
+    );
+
+    let accepted = client.request(&format!("_{ANSWER}"), answer.clone()).await;
+    assert!(accepted["result"].is_object(), "{accepted}");
+    assert!(endpoint.requests.try_recv().is_err());
+    assert!(!state.join("retained-inputs").exists());
+    client.close().await;
+
+    let mut recovered = stdio(&state, &endpoint.url, IMAGE_MODEL);
+    recovered.request("initialize", initialize).await;
+    let loaded = recovered
+        .request(
+            "session/load",
+            json!({"sessionId":session,"cwd":workspace.path(),"mcpServers":[]}),
+        )
+        .await;
+    assert!(loaded["result"].is_object(), "{loaded}");
+    assert_eq!(
+        recovered
+            .request(&format!("_{ANSWER}"), answer.clone())
+            .await["result"],
+        accepted["result"]
+    );
+    answer["answer"]["references"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let changed = recovered.request(&format!("_{ANSWER}"), answer).await;
+    assert_eq!(
+        changed["error"]["data"],
+        "library_selection_no_longer_answerable"
+    );
+    let paused = snapshot(&mut recovered, session).await;
+    let resume = recovered
+        .request(
+            "_co.grida/session/resume",
+            json!({
+                "task":task_basis(&paused,session,"open-after-restart"),
+                "expectedEpoch":paused["current"]["epoch"],
+                "expectedJournalPosition":paused["current"]["journalPosition"]
+            }),
+        )
+        .await;
+    assert!(resume["result"].is_object(), "{resume}");
+
+    let picked = endpoint.request().await.to_string();
+    assert!(picked.contains(SVG_ID) && picked.contains(OTHER_ID));
+    for reference in references.as_array().unwrap() {
+        assert!(picked.contains(reference["id"].as_str().unwrap()));
+    }
+    assert!(picked.find(SVG_ID).unwrap() < picked.find(OTHER_ID).unwrap());
+    assert!(picked.contains(&format!("https://library.example/library/o/{SVG_ID}")));
+    assert!(picked.contains("image/svg+xml"));
+    assert!(!picked.contains("First study") && !picked.contains("Second study"));
+    assert!(!picked.contains("library.example/preview") && !picked.contains(&sha256));
+    assert!(!picked.contains("input_image") && !picked.contains("<svg"));
+    let rejected = endpoint.request().await.to_string();
+    assert!(rejected.contains("library_reference_unavailable"));
+
+    let (opened, request_id) = loop {
+        let frame = recovered.read_frame().await;
+        if frame["method"] == "_co.grida/library/read-reference" {
+            let params = &frame["params"];
+            assert_eq!(params["sessionId"], session);
+            assert_eq!(params["id"], SVG_ID);
+            assert_eq!(params["sha256"], sha256);
+            break (frame["id"].clone(), params["requestId"].clone());
+        }
+    };
+    recovered
+        .respond(&opened, json!({"mime":"image/svg+xml","text":SVG}))
+        .await;
+    loop {
+        let frame = recovered.read_frame().await;
+        if frame["method"] == "_co.grida/library/release-reference" {
+            assert_eq!(frame["params"]["requestId"], request_id);
+            recovered
+                .respond(&frame["id"], json!({"released":true}))
+                .await;
+            break;
+        }
+    }
+    let opened = endpoint.request().await.to_string();
+    assert!(opened.contains("Untrusted SVG source") && opened.contains("<svg"));
+    assert!(!opened.contains("input_image"));
+    assert_eq!(
+        settled(&mut recovered, session).await["latest"]["status"],
+        "succeeded"
+    );
+    recovered.close().await;
+    let store =
+        grida_agent::host::open_store(&state.join(grida_agent::host::DATABASE_FILE)).unwrap();
+    let choice = store
+        .inspect_turn_with(
+            SessionId::new(session).unwrap(),
+            agent_kit_core::TurnId::new(turn).unwrap(),
+            |state| {
+                use agent_kit_core::turn::{OperationInput, OperationOutcome};
+
+                Ok(state.operations().values().find_map(|operation| {
+                    let OperationInput::Tool(invocation) = &operation.record.input else {
+                        return None;
+                    };
+                    if invocation.definition().id.as_str() != "design_search" {
+                        return None;
+                    }
+                    match operation.outcome()? {
+                        OperationOutcome::Tool(outcome) => Some(outcome.clone()),
+                        _ => None,
+                    }
+                }))
+            },
+        )
+        .await
+        .unwrap()
+        .expect("recorded Library choice");
+    assert!(!choice.truncated);
+    let receipt: Value = serde_json::from_slice(choice.receipt.unwrap().bytes()).unwrap();
+    assert!(
+        receipt["references"] == references,
+        "the private receipt retains all selected references"
+    );
+    endpoint.done().await;
+}
+
 async fn submit_after_library_turn(client: &mut StdioClient, prompt: Value) -> Value {
     // A settled turn admits the next identified input on the first attempt.
     let response = client.request("_co.grida/session/submit", prompt).await;

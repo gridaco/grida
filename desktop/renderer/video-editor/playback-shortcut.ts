@@ -1,4 +1,12 @@
-import { bindPlaybackFocusRing } from "./playback-focus-ring.mjs";
+import { bindPlaybackFocusRing } from "./playback-focus-ring";
+
+type PlaybackWindow = Window & typeof globalThis;
+
+type PlaybackShortcutOptions = {
+  canToggle(): boolean;
+  toggle(): void;
+  signal: AbortSignal;
+};
 
 const textInputTypes = new Set([
   "text",
@@ -14,7 +22,7 @@ const keyboardSurfaces =
   "select, [role='combobox'][aria-expanded='true'], [role='menu'], [role='listbox'][data-state='open'], " +
   "[role='dialog'], [role='alertdialog'], dialog[open], [aria-haspopup='dialog'], [data-slot='popover-content'][data-state='open']";
 
-function usesSpace(view, event) {
+function usesSpace(view: PlaybackWindow, event: Event) {
   const elements = event
     .composedPath()
     .filter((node) => node instanceof view.HTMLElement);
@@ -31,12 +39,15 @@ function usesSpace(view, event) {
   );
 }
 
-export function bindVideoPlaybackShortcut(view, { canToggle, toggle, signal }) {
+export function bindVideoPlaybackShortcut(
+  view: PlaybackWindow,
+  { canToggle, toggle, signal }: PlaybackShortcutOptions
+) {
   const focusRing = bindPlaybackFocusRing(view, signal, (event) =>
     usesSpace(view, event)
   );
   let spaceHeld = false;
-  const consume = (event) => {
+  const consume = (event: KeyboardEvent) => {
     event.preventDefault();
     event.stopImmediatePropagation();
   };

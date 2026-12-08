@@ -22,6 +22,7 @@ This site is the main entry point for product documentation. If you are new to G
 ## Start Here
 
 - Use [Editor](./editor/features/index.md) if you are working inside the Grida editor and want feature docs or workflow help.
+- Use [Videos](./editor/video/index.md) to make and refine a film with an agent in Grida Desktop.
 - Use [With Figma](./with-figma/index.md) if you are importing from Figma, using Assistant, or working through Figma-related setup.
 - Use [Forms](./forms/respondent-email-notifications.md) if you are building form flows, notifications, or response handling.
 - Use [Platform](./platform/index.md) if you are working with product infrastructure, customers, tags, or platform features.

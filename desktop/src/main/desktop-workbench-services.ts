@@ -34,12 +34,63 @@ export class DesktopWorkbenchServices {
     signal: AbortSignal
   ): Promise<DesktopLibrary.Page> {
     const input = DesktopLibrary.parseRequest(raw);
-    if (!input || input.kind === "attachment")
+    if (!input || !("range" in input))
       throw new Error("library_request_invalid");
     return this.#request(
       DesktopLibrary.path,
       signal,
       DesktopLibrary.readPage,
+      input
+    );
+  }
+
+  async libraryReferences(
+    ids: unknown,
+    signal: AbortSignal
+  ): Promise<DesktopLibrary.References> {
+    const input = DesktopLibrary.parseRequest({ kind: "references", ids });
+    if (input?.kind !== "references")
+      throw new Error("library_request_invalid");
+    return this.#request(
+      DesktopLibrary.path,
+      signal,
+      (response) =>
+        DesktopLibrary.readReferences(response, input.ids, this.#origin),
+      input
+    );
+  }
+
+  async openLibraryReference(
+    id: unknown,
+    signal: AbortSignal,
+    sha256?: string
+  ): Promise<DesktopLibrary.OpenReference> {
+    const input = DesktopLibrary.parseRequest({
+      kind: "open_reference",
+      id,
+      sha256,
+    });
+    if (input?.kind !== "open_reference")
+      throw new Error("library_request_invalid");
+    return this.#request(
+      DesktopLibrary.path,
+      signal,
+      DesktopLibrary.readOpenReference,
+      input
+    );
+  }
+
+  async libraryPreview(
+    id: unknown,
+    signal: AbortSignal,
+    sha256?: string
+  ): Promise<DesktopLibrary.Attachment | null> {
+    const input = DesktopLibrary.parseRequest({ kind: "preview", id, sha256 });
+    if (input?.kind !== "preview") throw new Error("library_request_invalid");
+    return this.#request(
+      DesktopLibrary.path,
+      signal,
+      DesktopLibrary.readPreview,
       input
     );
   }

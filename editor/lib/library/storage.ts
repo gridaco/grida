@@ -50,12 +50,14 @@ export namespace LibraryStorage {
     throw new Error("Invalid Library storage provider");
   }
 
+  function requireSupabaseBaseUrl(): string {
+    const base = supabaseBaseUrl();
+    if (!base) throw new Error("Missing Supabase URL for Library storage");
+    return base;
+  }
+
   export function baseUrl(): string {
-    if (provider() === "supabase") {
-      const base = supabaseBaseUrl();
-      if (!base) throw new Error("Missing Supabase URL for Library storage");
-      return base;
-    }
+    if (provider() === "supabase") return requireSupabaseBaseUrl();
     const configured =
       process.env.NEXT_PUBLIC_GRIDA_LIBRARY_ASSET_ORIGIN ??
       "https://library.grida.co";
@@ -78,12 +80,14 @@ export namespace LibraryStorage {
     return new URL(baseUrl()).origin;
   }
 
+  export function supabaseUrl(path: string): string {
+    return `${requireSupabaseBaseUrl()}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  }
+
   export function url(asset: Asset): string {
-    const path =
-      provider() === "tigris"
-        ? key(asset.sha256 ?? "", asset.mimetype)
-        : asset.path.split("/").map(encodeURIComponent).join("/");
-    return `${baseUrl()}/${path}`;
+    return provider() === "tigris"
+      ? `${baseUrl()}/${key(asset.sha256 ?? "", asset.mimetype)}`
+      : supabaseUrl(asset.path);
   }
 
   /** Public byte URLs that can be rendered from a saved Library reference. */

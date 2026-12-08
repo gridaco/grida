@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { NATIVE_CHAT_MAX_SESSION_ATTACHMENTS } from "@grida/desktop-bridge";
 import type {
   DesktopNativeChat,
   NativeChatPermissionMode,
@@ -49,6 +50,29 @@ const UPDATE = {
   offsetBytes: 0,
   replace: true,
 } as const;
+
+it("reopens an admitted attachment at the frame limit without admitting a new chat", async () => {
+  const { ipc, first, second } = setup();
+  const retained = await ipc.load(first.event, "retained-session");
+  const other = await ipc.load(second.event, retained.sessionId);
+  expect(other.attachmentId).not.toBe(retained.attachmentId);
+  const remaining = await Promise.all(
+    Array.from(
+      { length: NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 1 },
+      (_, index) => ipc.load(first.event, `pending-session-${index}`)
+    )
+  );
+  await expect(ipc.load(first.event, "new-session")).rejects.toThrow(
+    "native_chat_attachment_limit"
+  );
+  await expect(ipc.load(first.event, retained.sessionId)).resolves.toEqual(
+    retained
+  );
+  ipc.detach(first.event, remaining[0].attachmentId);
+  await expect(ipc.load(first.event, "new-session")).resolves.toMatchObject({
+    sessionId: "new-session",
+  });
+});
 
 const HOOK = {
   id: "inspect",
@@ -484,11 +508,12 @@ it("binds requested Library selection and its answer to the observed chat frame"
   chat.submitWithLibrarySelection = vi.fn<
     NonNullable<typeof chat.submitWithLibrarySelection>
   >(async (session, inputId) => chat.submit(session, inputId, "Fixture"));
-  chat.librarySelections = vi.fn<NonNullable<typeof chat.librarySelections>>(
+  const selections = vi.fn<NonNullable<typeof chat.librarySelections>>(
     async (session, observed) => [
       {
         initialSearchQuery: "geometric print",
         waitId: "library-selection/fixture",
+        references: true,
         task: {
           sessionId: session.id,
           turnId: observed.current!.turnId,
@@ -499,6 +524,7 @@ it("binds requested Library selection and its answer to the observed chat frame"
       },
     ]
   );
+  chat.librarySelections = selections;
   const answer = vi.fn<NonNullable<typeof chat.answerLibrarySelection>>();
   chat.answerLibrarySelection = answer;
   const attached = await ipc.create(first.event);
@@ -536,6 +562,7 @@ it("binds requested Library selection and its answer to the observed chat frame"
     selectionId: JSON.stringify(["turn", "library-selection/fixture"]),
     reviewId: expect.any(String),
     initialSearchQuery: "geometric print",
+    references: true,
   });
   expect(
     await ipc.librarySelections(
@@ -556,7 +583,41 @@ it("binds requested Library selection and its answer to the observed chat frame"
     )
   ).rejects.toThrow("native_chat_library_selection_unavailable");
   expect(answer).not.toHaveBeenCalled();
+  const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const response = {
+    kind: "references",
+    references: [
+      {
+        id,
+        title: "Geometric print",
+        mime: "image/svg+xml",
+        href: `${ORIGIN}/library/o/${id}`,
+      },
+    ],
+  } as const;
+  answer.mockRejectedValueOnce(new Error("native_agent_request_timeout"));
+  await expect(
+    ipc.answerLibrarySelection(
+      first.event,
+      attached.attachmentId,
+      selection.reviewId,
+      response
+    )
+  ).rejects.toThrow("native_agent_request_timeout");
+  const firstReview = answer.mock.calls[0][1];
+  const refresh = await ipc.observe(first.event, attached.attachmentId);
+  await expect(
+    ipc.librarySelections(
+      first.event,
+      attached.attachmentId,
+      refresh.observationId
+    )
+  ).resolves.toEqual([selection]);
+  expect(await selections.mock.results.at(-1)?.value).not.toContain(
+    firstReview
+  );
   answer.mockImplementationOnce(async (session, review) => {
+    expect(review).toBe(firstReview);
     first.frame.url = `${ORIGIN}/desktop/welcome`;
     return {
       sessionId: session.id,
@@ -571,10 +632,10 @@ it("binds requested Library selection and its answer to the observed chat frame"
       first.event,
       attached.attachmentId,
       selection.reviewId,
-      { kind: "skipped" }
+      response
     )
   ).rejects.toThrow("native_chat_scope_changed");
-  expect(answer).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledTimes(2);
   await expect(
     ipc.answerLibrarySelection(
       first.event,
@@ -712,6 +773,97 @@ it("keeps an edit review on the current frame and latest observed revision", asy
   await ipc.observe(first.event, a.attachmentId);
   release.resolve();
   await expect(waiting).rejects.toThrow("stale_session_revision");
+});
+
+it("allows a paused revision review while requiring a fresh idle review to apply it", async () => {
+  const { ipc, chat, first } = setup();
+  const { attachmentId } = await ipc.load(first.event, "chat-a");
+  const observe = chat.observe.bind(chat);
+  let paused = true;
+  let checkout = false;
+  chat.observe = async (session) => {
+    const snapshot = await observe(session);
+    return {
+      ...snapshot,
+      current:
+        paused && snapshot.current
+          ? { ...snapshot.current, disposition: "suspended", paused: true }
+          : null,
+      sessionRevision: paused ? 4 : 6,
+      admissionPaused: !paused,
+      ...(checkout && {
+        queueCheckout: { checkoutId: "checkout", inputId: "waiting" },
+      }),
+    };
+  };
+  const reviews = new Map<string, number>();
+  chat.prepareRevision = async (
+    _attachment,
+    _session,
+    snapshot,
+    messageId,
+    check
+  ) => {
+    check(snapshot.sessionRevision);
+    const reviewId = randomUUID();
+    reviews.set(reviewId, snapshot.sessionRevision);
+    return {
+      reviewId,
+      messageId,
+      text: "Original",
+      subsequentMessages: 1,
+      historyView: 1,
+    };
+  };
+  const accepted = vi.fn<() => void>();
+  chat.revise = async (_attachment, session, input, check) => {
+    check(reviews.get(input.reviewId));
+    accepted();
+    return {
+      sessionId: session.id,
+      view: 7,
+      inputId: "replacement",
+      inputPosition: 1,
+    };
+  };
+  const review = async () => {
+    const { observationId } = await ipc.observe(first.event, attachmentId);
+    return ipc.prepareRevision(
+      first.event,
+      attachmentId,
+      observationId,
+      "message"
+    );
+  };
+  const apply = (reviewId: string) =>
+    ipc.revise(first.event, attachmentId, {
+      reviewId,
+      text: "Edited",
+      operatingRegime: "act",
+    });
+
+  const firstReview = await review();
+  await expect(apply(firstReview.reviewId)).rejects.toThrow(
+    "history_revision_requires_idle"
+  );
+  paused = false;
+  const latestReview = await review();
+  expect(latestReview.historyView).toBe(firstReview.historyView);
+  await expect(apply(firstReview.reviewId)).rejects.toThrow(
+    "stale_session_revision"
+  );
+  checkout = true;
+  await expect(review()).rejects.toThrow("history_revision_requires_idle");
+  await expect(apply(latestReview.reviewId)).rejects.toThrow(
+    "history_revision_requires_idle"
+  );
+  expect(accepted).not.toHaveBeenCalled();
+  checkout = false;
+  const ready = await review();
+  await expect(apply(ready.reviewId)).resolves.toMatchObject({
+    inputId: "replacement",
+  });
+  expect(accepted).toHaveBeenCalledTimes(1);
 });
 
 function windowAt(url = WORKSPACE_URL) {

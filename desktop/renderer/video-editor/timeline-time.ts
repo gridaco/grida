@@ -1,12 +1,19 @@
 import {
   formatTimelineTime,
   parseTimelineTime,
+  type TimelineController,
+  type TimelineTimeUnit,
 } from "@nothing-sdk/n4-editor/timeline";
 
-export function mountTimelineTime(input, timeline, getPreviewFrame, seek) {
+export function mountTimelineTime(
+  input: HTMLInputElement,
+  timeline: TimelineController,
+  getPreviewFrame: () => number | undefined,
+  seek: (frame: number) => void
+) {
   const abort = new AbortController();
   const { signal } = abort;
-  let unit = "milliseconds";
+  let unit: TimelineTimeUnit = "milliseconds";
 
   function sync() {
     const [start, end] = timeline.layout().scope;
@@ -63,7 +70,7 @@ export function mountTimelineTime(input, timeline, getPreviewFrame, seek) {
 
   return {
     refresh,
-    setUnit(next) {
+    setUnit(next: TimelineTimeUnit) {
       unit = next;
       input.inputMode = unit === "frames" ? "numeric" : "text";
       input.title =

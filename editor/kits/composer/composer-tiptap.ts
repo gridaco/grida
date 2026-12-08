@@ -269,7 +269,7 @@ const ComposerLink = Link.extend({
     ];
   },
 }).configure({
-  autolink: false,
+  autolink: true,
   linkOnPaste: false,
   openOnClick: false,
   HTMLAttributes: { class: "composer-link" },
@@ -277,7 +277,8 @@ const ComposerLink = Link.extend({
 
 const markdownMarks = {
   code: defaultMarkdownSerializer.marks.code,
-  link: defaultMarkdownSerializer.marks.link,
+  // The user transcript recognizes labeled Markdown links.
+  link: { ...defaultMarkdownSerializer.marks.link, open: "[" },
   bold: defaultMarkdownSerializer.marks.strong,
   italic: defaultMarkdownSerializer.marks.em,
 };
@@ -383,6 +384,28 @@ export namespace ComposerTiptap {
     } catch {
       return;
     }
+  }
+
+  /** Append one group of workspace mentions without replacing selected text. */
+  export function appendWorkspaceMentions(
+    state: EditorState,
+    references: readonly WorkspaceMention.Reference[]
+  ) {
+    if (
+      !references.length ||
+      references.some(({ path }) => !WorkspaceMention.isPath(path))
+    )
+      return;
+
+    const content: JSONContent[] = [];
+    for (const { kind, path } of references) {
+      if (content.length) content.push({ type: "text", text: " " });
+      content.push({
+        type: "composerMention",
+        attrs: { kind, path, id: path, label: WorkspaceMention.name(path) },
+      });
+    }
+    return appendDocument(state, [{ type: "paragraph", content }]);
   }
 
   export function extensions(input: { placeholder: string }) {

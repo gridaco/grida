@@ -3,7 +3,7 @@
 use super::*;
 use crate::host::{
     ImageUpload, TurnControl,
-    library::{Selection, Selections},
+    library::{REFERENCES_CAPABILITY, Reference, Selection, Selections},
 };
 use agent_kit_core::WaitId;
 use uuid::Uuid;
@@ -17,6 +17,14 @@ pub(super) fn available(sessions: &Mutex<ConnectionSessions>) -> bool {
     CAPABILITIES
         .iter()
         .all(|key| sessions.negotiated.contains(key))
+}
+
+pub(super) fn references(sessions: &Mutex<ConnectionSessions>) -> bool {
+    sessions
+        .lock()
+        .unwrap()
+        .negotiated
+        .contains(REFERENCES_CAPABILITY)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
@@ -48,6 +56,7 @@ struct AnswerLibrarySelection {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum SelectedPng {
     Selected { id: String, data: String },
+    References { references: Vec<Reference> },
     Skipped,
 }
 
@@ -59,6 +68,10 @@ impl std::fmt::Debug for SelectedPng {
                 .field("id", id)
                 .finish_non_exhaustive(),
             Self::Skipped => formatter.write_str("Skipped"),
+            Self::References { references } => formatter
+                .debug_struct("References")
+                .field("count", &references.len())
+                .finish(),
         }
     }
 }
@@ -96,6 +109,10 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
                             }
                         }
                         SelectedPng::Skipped => Selection::Skipped,
+                        SelectedPng::References { references } => {
+                            require(&sessions, REFERENCES_CAPABILITY, Some(&request.session_id))?;
+                            Selection::References(references)
+                        }
                     };
                     let receipt = host
                         .answer_library_selection(

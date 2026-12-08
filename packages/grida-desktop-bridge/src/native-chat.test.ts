@@ -1,6 +1,9 @@
 // GRIDA-SEC-004 — typed public identities and renderer-owned File input only.
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { parseNativeChatMessageContext } from "./index";
+import {
+  isValidNativeChatRevisionText,
+  parseNativeChatMessageContext,
+} from "./index";
 import type {
   DesktopNativeChat,
   NativeChatAcceptance,
@@ -27,7 +30,54 @@ import type {
   NativeChatToolImage,
 } from "./index";
 
+it("bounds revision text by both authored and encoded UTF-8 bytes", () => {
+  const limit = 512 * 1024;
+  const overhead = JSON.stringify([{ kind: "text", text: "" }]).length;
+  const largestSimpleText = "a".repeat(limit - overhead);
+  const escapedText = '"'.repeat(Math.floor((limit - overhead) / 2));
+
+  expect(isValidNativeChatRevisionText(largestSimpleText)).toBe(true);
+  expect(isValidNativeChatRevisionText(largestSimpleText + "a")).toBe(false);
+  expect(isValidNativeChatRevisionText(escapedText)).toBe(true);
+  expect(isValidNativeChatRevisionText(escapedText + '"')).toBe(false);
+  expect(isValidNativeChatRevisionText("🧩".repeat(limit / 4 + 1))).toBe(false);
+  expect(isValidNativeChatRevisionText(" \n")).toBe(false);
+  expect(isValidNativeChatRevisionText(undefined)).toBe(false);
+});
+
 describe("Native chat message context", () => {
+  it("accepts Library reference-only input and reserves its display projection to the host", () => {
+    const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+    const libraryReferences = [
+      {
+        id,
+        title: "Paper",
+        mime: "image/png",
+        href: `https://grida.test/library/o/${id}`,
+      },
+    ];
+    const input = { modelText: "", displayParts: [], libraryReferences };
+    expect(parseNativeChatMessageContext(input)).toEqual(input);
+    expect(
+      parseNativeChatMessageContext({
+        ...input,
+        libraryReferences: [...libraryReferences, ...libraryReferences],
+      })
+    ).toBeNull();
+    expect(
+      parseNativeChatMessageContext({
+        ...input,
+        displayParts: [
+          {
+            kind: "library.references",
+            version: 1,
+            data: { references: libraryReferences },
+          },
+        ],
+      })
+    ).toBeNull();
+  });
+
   it("preserves bounded text and ordered versioned display data", () => {
     const context = {
       modelText: "<sample>Reference evidence</sample>",

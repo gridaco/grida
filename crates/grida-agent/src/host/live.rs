@@ -1,6 +1,6 @@
 //! Read-only updates from turns owned independently of an ACP prompt request.
 
-use super::RunResult;
+use super::{RunResult, library};
 use agent_kit_core::history::HistoryRecord;
 use agent_kit_core::inference::InferenceUpdate;
 use agent_kit_core::messages::{
@@ -132,6 +132,7 @@ pub(crate) struct LiveActivity {
     pub call: ToolCall,
     /// The call's result once it has one.
     pub result: Option<Box<ToolResult>>,
+    pub library_picks: Option<Vec<library::Reference>>,
 }
 
 #[derive(Clone)]
@@ -235,6 +236,7 @@ pub(super) struct Publisher {
     offsets: BTreeMap<MessageId, usize>,
     calls: BTreeMap<ToolCallId, (MessageId, ToolCall)>,
     finished: BTreeSet<ToolCallId>,
+    published_library_results: BTreeSet<MessageId>,
     announced_questions: BTreeSet<WaitId>,
     compaction_status: BTreeMap<String, CompactionActivityStatus>,
     compaction_checkpoint: Option<Envelope>,
@@ -253,6 +255,10 @@ impl Publisher {
             offsets: BTreeMap::new(),
             calls: BTreeMap::new(),
             finished: BTreeSet::new(),
+            published_library_results: library::published_choices(state)
+                .into_iter()
+                .map(|choice| choice.result_message)
+                .collect(),
             compaction_checkpoint: state.checkpoint().cloned(),
             compaction_admitted: admits_compaction(state),
             compaction_status: compaction::inline_compaction_activity(state)
@@ -363,7 +369,7 @@ impl Publisher {
                         {
                             self.calls
                                 .insert(call.id.clone(), (message.id.clone(), call.clone()));
-                            self.activity(&message.id, call, None);
+                            self.activity(&message.id, call, None, None);
                         }
                     }
                 }
@@ -381,8 +387,22 @@ impl Publisher {
                         }));
                     }
                 }
+                // A worker resumed after the picker has no live record of the
+                // original call. Publish its completion from the saved exchange.
+                for choice in library::published_choices(&view.state) {
+                    if self.published_library_results.insert(choice.result_message) {
+                        self.activity(
+                            &choice.message,
+                            &choice.call,
+                            Some(Box::new(choice.result)),
+                            Some(choice.references),
+                        );
+                    }
+                }
                 for HistoryRecord::Message(message) in view.state.history().records() {
-                    if message.role != Role::Tool {
+                    if message.role != Role::Tool
+                        || self.published_library_results.contains(&message.id)
+                    {
                         continue;
                     }
                     for item in &message.content {
@@ -395,7 +415,7 @@ impl Publisher {
                         let Some((owner, call)) = self.calls.get(&result.call) else {
                             continue;
                         };
-                        self.activity(owner, call, Some(Box::new(result.clone())));
+                        self.activity(owner, call, Some(Box::new(result.clone())), None);
                         self.finished.insert(result.call.clone());
                     }
                 }
@@ -421,7 +441,13 @@ impl Publisher {
         });
     }
 
-    fn activity(&self, message: &MessageId, call: &ToolCall, result: Option<Box<ToolResult>>) {
+    fn activity(
+        &self,
+        message: &MessageId,
+        call: &ToolCall,
+        result: Option<Box<ToolResult>>,
+        library_picks: Option<Vec<library::Reference>>,
+    ) {
         if self.sender.receiver_count() == 0 {
             return;
         }
@@ -431,6 +457,7 @@ impl Publisher {
             message: message.clone(),
             call: call.clone(),
             result,
+            library_picks,
         }));
     }
 

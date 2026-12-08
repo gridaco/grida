@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { NativeChatActivityUpdate } from "@grida/desktop-bridge";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -1029,21 +1030,27 @@ it.runIf(Boolean(packaged) && supported)(
   async () => {
     const test = workspaceFixture();
     const rationale = "The requested action exceeds the approved scope.";
-    const provider = await fixtureProvider({
-      name: "exec_command",
-      args: {
-        cmd: "printf reviewed",
-        access: "read",
-        sandbox_permissions: "require_escalated",
-        justification: "Inspect the project.",
+    const reviewReply = Promise.withResolvers<void>();
+    const provider = await fixtureProvider(
+      {
+        name: "exec_command",
+        args: {
+          cmd: "printf reviewed",
+          access: "read",
+          sandbox_permissions: "require_escalated",
+          justification: "Inspect the project.",
+        },
+        review: JSON.stringify({
+          outcome: "deny",
+          risk_level: "high",
+          user_authorization: "low",
+          rationale,
+        }),
       },
-      review: JSON.stringify({
-        outcome: "deny",
-        risk_level: "high",
-        user_authorization: "low",
-        rationale,
-      }),
-    });
+      async (index) => {
+        if (index === 1) await reviewReply.promise;
+      }
+    );
     const launch = {
       resourcesPath: packaged!,
       cwd: test.workspace.primary.path,
@@ -1065,11 +1072,32 @@ it.runIf(Boolean(packaged) && supported)(
         "select-review",
         "approve_for_me"
       );
+      const activities: NativeChatActivityUpdate[] = [];
+      chat.subscribe(session, (update) => {
+        if (update.kind === "activity" && update.activity.outcome === "running")
+          activities.push(update);
+      });
       const turn = await chat.submit(
         session,
         "inspect",
         "Inspect the project."
       );
+      await vi.waitFor(() => expect(provider.received).toHaveLength(2), {
+        timeout: 8000,
+      });
+      await vi.waitFor(() => expect(activities).toHaveLength(1));
+      const [command] = activities;
+      expect(command.turnId).toBe(turn.turnId);
+      const { callId } = command.activity;
+      const pending = (await chat.transcriptPage(session)).turns?.find(
+        (record) => record.turnId === turn.turnId
+      )?.approvalReviews?.[0];
+      expect(pending).toMatchObject({
+        decision: "reviewing",
+        toolCallId: callId,
+      });
+      expect(pending).not.toHaveProperty("reviewId");
+      reviewReply.resolve();
       await vi.waitFor(
         async () =>
           expect((await chat!.observe(session)).latest?.status).toBe(
@@ -1083,6 +1111,7 @@ it.runIf(Boolean(packaged) && supported)(
       expect(denial).toMatchObject({
         decision: "declined",
         reviewId: expect.any(String),
+        toolCallId: callId,
         riskLevel: "high",
         userAuthorization: "low",
         rationale,
@@ -1096,6 +1125,11 @@ it.runIf(Boolean(packaged) && supported)(
       await chat.reconsiderDenial(reopened, turn.turnId, denial.reviewId);
       const retained = await chat.transcriptPage(reopened);
       expect(
+        retained.messages.flatMap((message) =>
+          message.turnId === turn.turnId ? (message.activity ?? []) : []
+        )
+      ).toContainEqual(expect.objectContaining({ callId }));
+      expect(
         retained.turns?.find((t) => t.turnId === turn.turnId)
           ?.approvalReviews?.[0]
       ).toMatchObject({ ...denial, reconsidered: true });
@@ -1105,6 +1139,7 @@ it.runIf(Boolean(packaged) && supported)(
       });
       expect(provider.received).toHaveLength(3);
     } finally {
+      reviewReply.resolve();
       try {
         await chat?.close();
       } finally {

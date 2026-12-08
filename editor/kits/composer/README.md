@@ -93,8 +93,9 @@ function ComposerBox() {
 - Select text to add a link or apply bold or italic. Press a link to open it,
   edit its text, or change its destination. Cmd/Ctrl+K opens the destination
   field for the selection. Web links use the same color and destination icons
-  in the draft and the transcript. A host can give `ComposerContent` an
-  `onLinkClick` handler to route the formatting menu's **Open link** action.
+  in the draft and the transcript. Typing a space after a URL formats it as a
+  link. A host can give `ComposerContent` an `onLinkClick` handler to route
+  the formatting menu's **Open link** action.
 - Markdown shortcuts include lists, block quotes, bold, italic, code, and
   explicit links such as `[label](https://example.com)`.
 - Enter submits the draft. Shift+Enter starts a paragraph or adds a list item.
@@ -196,6 +197,12 @@ intake for all consumers. Drops outside the editor enter the surface callback;
 drops handled by the editor are not forwarded a second time. Internal image,
 text and link drags keep their existing behavior. Keep the overlay presentation
 in the kit so refinements apply to every surface.
+
+A pane can accept same-window pointer drags carrying workspace-relative
+references through `onReferenceDrop`. The drag source resolves the hovered
+pane with `ComposerReferenceDrop` and clears the drag when it ends. The pane
+supplies eligibility and insertion. Both paths share the overlay, and the
+caller retains ownership of workspace validation and draft binding.
 
 By default the overlay follows the drop area's bounds. If the drop area is a
 scroll container with a pinned viewport, use a children function to place the

@@ -226,21 +226,31 @@ async fn serve_connection(
                 );
                 let routed =
                     reviewer && provider.is_some() && offered(crate::supervised_provider::ROUTES);
-                let library_selection =
-                    reviewer && (routed || initialized_host.accepts_library_selection());
+                let library_references = crate::host::library::REFERENCES_CAPABILITY;
+                let library_references_negotiated =
+                    reviewer && files && offered(library_references);
+                let library_selection = reviewer
+                    && (routed
+                        || initialized_host.accepts_library_selection()
+                        || library_references_negotiated);
                 let spending = reviewer && (routed || initialized_host.supports_goal_spending());
                 let spending_negotiated = spending && offered(extensions::GOAL_SPENDING);
                 if spending {
                     advertised.insert(extensions::GOAL_SPENDING.into(), 1.into());
                 }
-                let library_negotiated = library_selection
-                    && extensions::library::CAPABILITIES
-                        .iter()
-                        .all(|key| offered(key));
+                let library_negotiated = library_references_negotiated
+                    || (library_selection
+                        && extensions::library::CAPABILITIES
+                            .iter()
+                            .all(|key| offered(key)));
                 if library_selection {
                     advertised.extend(
                         extensions::library::CAPABILITIES.map(|key| (key.into(), 1.into())),
                     );
+                }
+                if library_references_negotiated {
+                    initialized_host.library_reader.attach(connection.clone());
+                    advertised.insert(library_references.into(), 1.into());
                 }
                 if reviewer {
                     advertised.insert(live::CAPABILITY.into(), 1.into());
@@ -414,6 +424,9 @@ async fn serve_connection(
                         sessions
                             .negotiated
                             .extend(extensions::library::CAPABILITIES);
+                    }
+                    if library_references_negotiated {
+                        sessions.negotiated.insert(library_references);
                     }
                     sessions.negotiated.extend(
                         [

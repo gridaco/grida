@@ -214,6 +214,7 @@ export default function VideoWorkspace({
                       key={state.projectId}
                       projectId={state.projectId}
                       projectRoot={state.projectRoot}
+                      projectEntry={state.chatProjectEntry}
                       bridge={bridge}
                       onReady={setReadyProject}
                       submitComment={

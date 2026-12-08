@@ -34,8 +34,9 @@ Grida uses a working window of 272,000 tokens by default and uses the model’s
 capacity when it is smaller. `model_context_window` lets you choose a different
 window within the route’s capacity. If the capacity is unknown, 272,000 tokens
 is the ceiling. `model_auto_compact_token_limit` can trigger compaction earlier
-than the default of 90% of the working window. The provider enforces its own
-limits. Remove either key to restore its default.
+than the default of 90% of the working window. Eligible Ultra turns use the
+same threshold. The provider enforces its own limits. Remove either key to
+restore its default.
 [Agent configuration reference](../reference/agent-configuration.md)
 
 To try compaction, complete two turns with enough text to reach the threshold,

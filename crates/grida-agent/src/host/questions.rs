@@ -56,8 +56,20 @@ impl QuestionAccess {
         operations: TurnOperations,
         inventory: &mut Inventory,
         grants: &mut BTreeMap<ToolId, GrantSelection>,
+        references: bool,
     ) -> Result<()> {
-        let tool = library::LibraryTool::new(operations)?;
+        let tool = library::LibraryTool::new(operations, references)?;
+        grants.insert(tool.definition().id.clone(), self.selection.clone());
+        inventory.insert(Arc::new(tool))?;
+        Ok(())
+    }
+
+    pub(super) fn insert_library_open(
+        &self,
+        tool: library::OpenTool,
+        inventory: &mut Inventory,
+        grants: &mut BTreeMap<ToolId, GrantSelection>,
+    ) -> Result<()> {
         grants.insert(tool.definition().id.clone(), self.selection.clone());
         inventory.insert(Arc::new(tool))?;
         Ok(())
@@ -117,6 +129,7 @@ impl ToolGate for QuestionAccess {
                         .unwrap_or(ToolDecision::Permit))
                 }
                 library::TOOL => library::defer_for_answer(&admission, &context.operations).await,
+                library::OPEN_TOOL => Ok(ToolDecision::Permit),
                 _ => Err(problem(
                     ErrorKind::Unsupported,
                     "tool_execution_unavailable",

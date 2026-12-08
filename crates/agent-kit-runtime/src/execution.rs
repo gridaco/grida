@@ -251,6 +251,26 @@ impl Turn {
             .await
     }
 
+    /// Publish a checkpoint only against the controls and history it was built from.
+    /// Repeating the same key and checkpoint returns the committed receipt.
+    pub async fn checkpoint_at(
+        &mut self,
+        key: OperationKey,
+        expected_control: ControlRevision,
+        expected_history: HistoryPosition,
+        checkpoint: Envelope,
+    ) -> Result<CommitReceipt> {
+        self.inner.ensure_open()?;
+        let _serial = self.inner.serial.lock().await;
+        self.inner
+            .commit_with_basis(
+                change_id(&self.inner, &key, "checkpoint")?,
+                vec![JournalAction::SetCheckpoint(checkpoint)],
+                Some(CommitBasis::Checkpoint(expected_control, expected_history)),
+            )
+            .await
+    }
+
     /// Settle the turn. Requires no live local owner, every operation to have
     /// an outcome, no pending interaction and an unchanged draft basis. A
     /// refusal returns `FinishOutcome::Continue`; only an unknown commit
@@ -1695,6 +1715,7 @@ enum Claim {
 
 enum CommitBasis<'a> {
     Completion(ControlRevision, HistoryPosition),
+    Checkpoint(ControlRevision, HistoryPosition),
     Admission(&'a Admission),
     ToolRejection {
         admission: &'a Admission,
@@ -1961,6 +1982,12 @@ impl Inner {
                         || state.history().position() != *history =>
                 {
                     return Err(Error::new(ErrorKind::Conflict, "stale_completion_basis"));
+                }
+                Some(CommitBasis::Checkpoint(control, history))
+                    if state.controls().revision != *control
+                        || state.history().position() != *history =>
+                {
+                    return Err(Error::new(ErrorKind::Conflict, "stale_checkpoint_basis"));
                 }
                 Some(CommitBasis::Admission(admission)) => admission.check(state.controls())?,
                 Some(CommitBasis::ToolRejection {

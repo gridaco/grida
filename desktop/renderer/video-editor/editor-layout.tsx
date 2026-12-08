@@ -19,29 +19,45 @@ import {
   ResizablePanelGroup,
 } from "@app/ui/components/resizable";
 
-import { useId, useState, type ComponentProps } from "react";
+import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
+import {
+  useCallback,
+  useId,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+} from "react";
 import {
   VideoMediaContextMenu,
   type PrepareMediaComment,
 } from "./media-context-menu";
+import type { MediaContext } from "./media-pane";
+import type { VideoContextDismissal } from "./context-dismissal";
 
 type TimelineTimeUnit = "milliseconds" | "frames";
 
 export function VideoEditorLayout({
   mediaWidth,
   projectRoot,
+  readMediaContext,
   prepareMediaComment,
+  contextDismissal,
   mediaPanelRef,
   timelineHeight,
-  timelineHeader,
+  timeline,
   onTimelineUnitChange,
 }: {
   mediaWidth?: number;
   projectRoot?: string;
+  readMediaContext(
+    target: Element,
+    at?: [number, number]
+  ): MediaContext | undefined;
   prepareMediaComment?: PrepareMediaComment;
+  contextDismissal: VideoContextDismissal;
   mediaPanelRef: ComponentProps<typeof ResizablePanel>["panelRef"];
   timelineHeight: number;
-  timelineHeader?: HTMLElement;
+  timeline?: TimelineController;
   onTimelineUnitChange(unit: TimelineTimeUnit): void;
 }) {
   const unitsId = useId();
@@ -63,7 +79,9 @@ export function VideoEditorLayout({
               >
                 <VideoMediaContextMenu
                   projectRoot={projectRoot}
+                  readContext={readMediaContext}
                   prepareComment={prepareMediaComment}
+                  contextDismissal={contextDismissal}
                 />
               </ResizablePanel>
               <ResizableHandle
@@ -183,7 +201,7 @@ export function VideoEditorLayout({
               spellCheck={false}
               disabled
             />
-            {timelineHeader && (
+            {timeline && (
               <Popover>
                 <PopoverTrigger asChild>
                   <Button
@@ -210,7 +228,13 @@ export function VideoEditorLayout({
                 <PopoverContent
                   aria-label="Timeline options"
                   align="start"
-                  className="video-timeline-options grid w-56 gap-2 p-2"
+                  className="grid w-56 gap-2 p-2"
+                  onOpenAutoFocus={(event) => {
+                    event.preventDefault();
+                    if (event.currentTarget instanceof HTMLElement) {
+                      event.currentTarget.focus({ preventScroll: true });
+                    }
+                  }}
                 >
                   <div className="flex items-center justify-between gap-2 px-1">
                     <label
@@ -241,7 +265,36 @@ export function VideoEditorLayout({
                       </NativeSelectOption>
                     </NativeSelect>
                   </div>
-                  <div ref={(container) => container?.append(timelineHeader)} />
+                  <div className="flex justify-end gap-1 px-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Zoom out"
+                      onClick={() => timeline.navigate("wider")}
+                    >
+                      −
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Zoom in"
+                      onClick={() => timeline.navigate("closer")}
+                    >
+                      +
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      aria-label="Fit timeline"
+                      onClick={() => timeline.navigate("fit")}
+                    >
+                      Fit
+                    </Button>
+                  </div>
+                  <TimelineNavigation timeline={timeline} />
                 </PopoverContent>
               </Popover>
             )}
@@ -249,5 +302,34 @@ export function VideoEditorLayout({
         </section>
       </ResizablePanel>
     </ResizablePanelGroup>
+  );
+}
+
+function TimelineNavigation({ timeline }: { timeline: TimelineController }) {
+  const subscribe = useCallback(
+    (listener: () => void) => timeline.subscribe(listener),
+    [timeline]
+  );
+  const { scopePath, use } = useSyncExternalStore(subscribe, () =>
+    timeline.layout()
+  );
+  if (!scopePath) return null;
+
+  return (
+    <div className="flex items-center justify-between gap-2 px-1">
+      <Button variant="ghost" size="xs" onClick={() => timeline.navigate("up")}>
+        Back to parent timeline
+      </Button>
+      {use && (
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-label="Next use of this sequence"
+          onClick={() => timeline.navigate("nextUse")}
+        >
+          Use {use}
+        </Button>
+      )}
+    </div>
   );
 }

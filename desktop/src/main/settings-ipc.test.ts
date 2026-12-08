@@ -304,7 +304,7 @@ function setup(
   };
 }
 
-it("admits recent video covers only from the canonical entry window", async () => {
+it("lists cover availability and loads a cover from the Videos route", async () => {
   const recentId = "a".repeat(64);
   const covers = new VideoProjectCovers(
     "/fixture/n4-host",
@@ -312,13 +312,11 @@ it("admits recent video covers only from the canonical entry window", async () =
   );
   const hasCover = vi.spyOn(covers, "hasCover").mockResolvedValue(true);
   const load = vi.spyOn(covers, "load").mockResolvedValue(null);
-  const frame = vi.spyOn(covers, "frame").mockResolvedValue(null);
-  const cancel = vi.spyOn(covers, "cancel");
   const f = setup(
     undefined,
     undefined,
     undefined,
-    { admits: (window) => window === fixture.window, covers },
+    { admits: () => true, covers },
     {
       list: async () => [
         {
@@ -345,32 +343,6 @@ it("admits recent video covers only from the canonical entry window", async () =
     }
   );
   f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
-  const secondaryFrame = { url: f.mainFrame.url };
-  const secondary = Object.assign(new EventEmitter(), {
-    mainFrame: secondaryFrame,
-    isDestroyed: () => false,
-  });
-  fixture.windows.push({ webContents: secondary });
-  const invoke = fixture.handlers.get(IPC_CHANNELS.VIDEO_PROJECTS)!;
-  const secondaryEvent = {
-    sender: secondary,
-    senderFrame: secondaryFrame,
-  } as unknown as IpcMainInvokeEvent;
-
-  for (const args of [
-    ["list"],
-    ["load-cover", recentId],
-    ["cover-frame", recentId, 1],
-    ["cancel-cover-frame", recentId],
-  ]) {
-    await expect(invoke(secondaryEvent, ...args)).rejects.toThrow(
-      "Video projects are unavailable"
-    );
-  }
-  expect(load).not.toHaveBeenCalled();
-  expect(frame).not.toHaveBeenCalled();
-  expect(cancel).not.toHaveBeenCalled();
-  expect(hasCover).not.toHaveBeenCalled();
 
   await expect(f.hook(IPC_CHANNELS.VIDEO_PROJECTS, "list")).resolves.toEqual([
     {

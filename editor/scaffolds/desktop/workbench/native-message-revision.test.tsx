@@ -61,7 +61,7 @@ describe("Native message revision presentation", () => {
       draft: { ...draft, unverified: true, reviewExpired: true },
     });
     expect(html).toContain(draft.text);
-    expect(html).toContain("The edit review expired");
+    expect(html).toContain("This edit needs a fresh review.");
     expect(html.match(/disabled=""/g)).toHaveLength(1);
     expect(html).not.toContain('readOnly=""');
   });

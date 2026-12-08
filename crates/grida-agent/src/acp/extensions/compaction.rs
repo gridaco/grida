@@ -23,6 +23,7 @@ struct Compact {
     request_id: ChangeId,
     #[serde(default)]
     recover: bool,
+    instructions: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
@@ -35,6 +36,7 @@ struct CompactResponse(CompactionReport);
 struct Start {
     session_id: SessionId,
     request_id: ChangeId,
+    instructions: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
@@ -70,6 +72,7 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
                             session: request.session_id,
                             request: request.request_id,
                             recover: request.recover,
+                            instructions: request.instructions,
                         })
                         .await
                         .map(CompactResponse)
@@ -88,7 +91,12 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
                     let result = async {
                         require(&sessions, START, Some(&request.session_id))?;
                         let turn = host
-                            .start_compaction(request.session_id, request.request_id.clone())
+                            .start_compaction(CompactRequest {
+                                session: request.session_id,
+                                request: request.request_id.clone(),
+                                recover: false,
+                                instructions: request.instructions,
+                            })
                             .await
                             .map_err(host_error)?;
                         Ok(StartResponse {
@@ -209,6 +217,7 @@ pub(in crate::acp) async fn invoke(
                     session: session.clone(),
                     request,
                     recover: false,
+                    instructions: None,
                 },
                 Some(accepted),
             );

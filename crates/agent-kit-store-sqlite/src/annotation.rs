@@ -1,6 +1,6 @@
 //! Add verified context to the current conversation without admitting new work.
 
-use super::history::View;
+use super::history::HistorySpan;
 use super::*;
 use agent_kit_core::history::{History, HistoryPosition};
 
@@ -168,13 +168,11 @@ fn has_submission(db: &Connection, session: &SessionId, turn: &TurnId) -> Result
 pub(super) fn idle_records(
     db: &Connection,
     session: &SessionId,
-    view: &View,
+    spans: &[HistorySpan],
+    after: i64,
     before: Option<i64>,
 ) -> Result<BTreeMap<u64, Vec<HistoryRecord>>> {
     let mut records = BTreeMap::<_, Vec<_>>::new();
-    let Some(after) = view.annotation_after else {
-        return Ok(records);
-    };
     let mut query = db
         .prepare(
             "SELECT after_turn,record FROM context_annotations
@@ -182,33 +180,71 @@ pub(super) fn idle_records(
         AND (?5 IS NULL OR after_turn<?5) ORDER BY after_turn,ordinal LIMIT ?6",
         )
         .map_err(database_error)?;
-    let mut rows = query
-        .query(params![
-            session.as_str(),
-            sql_number(view.id.0)?,
-            after,
-            view.end,
-            before,
-            MAX_HISTORY_RECORDS as i64 + 1
-        ])
-        .map_err(database_error)?;
     let mut bytes = 0;
     let mut count = 0;
-    while let Some(row) = rows.next().map_err(database_error)? {
-        let data = row
-            .get_ref(1)
-            .map_err(database_error)?
-            .as_blob()
-            .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
-        count += 1;
-        bytes += data.len();
-        if bytes > MAX_HISTORY_BYTES || count > MAX_HISTORY_RECORDS {
-            return Err(error(ErrorKind::LimitExceeded, "history_projection_limit"));
+    for span in spans {
+        let mut rows = query
+            .query(params![
+                session.as_str(),
+                sql_number(span.id.0)?,
+                after.max(span.after.saturating_sub(1)),
+                span.end,
+                before,
+                MAX_HISTORY_RECORDS as i64 + 1
+            ])
+            .map_err(database_error)?;
+        while let Some(row) = rows.next().map_err(database_error)? {
+            let data = row
+                .get_ref(1)
+                .map_err(database_error)?
+                .as_blob()
+                .map_err(|_| error(ErrorKind::InvalidState, "stored_data_invalid"))?;
+            count += 1;
+            bytes += data.len();
+            if bytes > MAX_HISTORY_BYTES || count > MAX_HISTORY_RECORDS {
+                return Err(error(ErrorKind::LimitExceeded, "history_projection_limit"));
+            }
+            records
+                .entry(unsigned(row.get(0).map_err(database_error)?)?)
+                .or_default()
+                .push(decode(data)?);
         }
-        records
-            .entry(unsigned(row.get(0).map_err(database_error)?)?)
-            .or_default()
-            .push(decode(data)?);
     }
     Ok(records)
+}
+
+pub(super) fn has_idle_record_at(
+    db: &Connection,
+    session: &SessionId,
+    spans: &[HistorySpan],
+    after: i64,
+    before: Option<i64>,
+    anchor: i64,
+) -> Result<bool> {
+    if anchor <= after || before.is_some_and(|before| anchor >= before) {
+        return Ok(false);
+    }
+    let mut query = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM context_annotations
+             WHERE session=?1 AND view=?2 AND after_turn=?3)",
+        )
+        .map_err(database_error)?;
+    // Only an annotation at the start of a trimmed span can represent a turn
+    // outside the selected snapshots.
+    for span in spans
+        .iter()
+        .filter(|span| span.after == anchor && span.end.is_none_or(|end| anchor <= end))
+    {
+        if query
+            .query_row(
+                params![session.as_str(), sql_number(span.id.0)?, anchor],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

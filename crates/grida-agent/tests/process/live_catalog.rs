@@ -13,7 +13,7 @@ const TRANSCRIPT: &str = "co.grida/catalog/transcript";
 const READ_TRANSCRIPT: &str = "_co.grida/catalog/transcript";
 const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
 
-fn registry(path: &Path, workspaces: &[(&Path, &Path)]) {
+pub(super) fn registry(path: &Path, workspaces: &[(&Path, &Path)]) {
     let workspaces: Vec<_> = workspaces
         .iter()
         .map(|(cwd, state)| json!({"cwd": cwd, "stateDir": state}))
@@ -272,7 +272,7 @@ async fn catalog_subscription_observes_other_writers_scopes_and_owner_loss() {
     endpoint.done().await;
 }
 
-fn stdio_catalog(manifest: &Path) -> super::approvals::Stdio {
+pub(super) fn stdio_catalog(manifest: &Path) -> super::approvals::Stdio {
     let child = executable()
         .args(["serve-catalog", "--stdio", "--catalog-registry"])
         .arg(manifest)
@@ -284,7 +284,7 @@ fn stdio_catalog(manifest: &Path) -> super::approvals::Stdio {
     super::approvals::Stdio::from_child(child)
 }
 
-async fn stdio_replay(
+pub(super) async fn stdio_replay(
     client: &mut super::approvals::Stdio,
     method: &str,
     params: Value,

@@ -23,9 +23,9 @@ use agent_kit_core::turn::{
     TurnLease, TurnOutcome, TurnState, WaitRecord, bind_lease,
 };
 use agent_kit_core::{
-    BindingId, BoxFuture, ChangeId, Envelope, Error, ErrorKind, GrantId, MessageId, ModelId,
-    PrincipalId, ProviderId, Result, SchemaId, ScopeId, SessionId, ToolCallId, ToolId, TurnId,
-    WaitId,
+    BindingId, BoxFuture, ChangeId, Envelope, Error, ErrorKind, Fingerprint, GrantId, MessageId,
+    ModelId, PrincipalId, ProviderId, Result, SchemaId, ScopeId, SessionId, ToolCallId, ToolId,
+    TurnId, WaitId,
 };
 use agent_kit_runtime::{
     AdmissionContext, CompletionDraft, ExecutionLimits, ExecutionServices, FinishOutcome,
@@ -38,6 +38,9 @@ use agent_kit_sessions::{
 };
 use agent_kit_store_sqlite::SqliteStore;
 use futures_util::stream;
+use grida_agent_master::compaction::{
+    self, CompactionActivityStatus, ContextLimits, HistoryWindow,
+};
 use grida_agent_master::discovery::{self, Catalog, ToolSource};
 use grida_agent_master::effort::{Policy as EffortPolicy, Preset};
 use grida_agent_master::goals::{Allowance, Blocker, Goal, Objective, Status, Usage, WorkOutcome};
@@ -49,7 +52,7 @@ use grida_agent_master::{
     approval_review, lifecycle_hooks, pending_retry_not_before, read_account, subagents,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -118,6 +121,7 @@ fn input() -> Vec<Message> {
 #[derive(Clone, Copy)]
 enum Script {
     Answer,
+    IneffectiveHistoricalSummary,
     AdmissionLimit(u64),
     ConnectRefused,
     UsageAnswer,
@@ -150,18 +154,29 @@ struct ScriptProvider {
     calls: AtomicUsize,
     requests: Mutex<Vec<InferenceRequest>>,
     measurements: AtomicUsize,
+    measurement: Mutex<Option<InputMeasurement>>,
     authority: Mutex<AuthorityBinding>,
     capabilities: Mutex<ModelCapabilities>,
     prepare_failure: Mutex<Option<Error>>,
 }
 
 impl Provider for ScriptProvider {
-    fn measure_input(&self, _: &PreparedRequest) -> Result<InputMeasurement> {
+    fn measure_input(&self, request: &PreparedRequest) -> Result<InputMeasurement> {
         self.measurements.fetch_add(1, Ordering::SeqCst);
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            "input_measurement_unavailable",
-        ))
+        let mut measurement =
+            self.measurement.lock().unwrap().ok_or_else(|| {
+                Error::new(ErrorKind::Unsupported, "input_measurement_unavailable")
+            })?;
+        if matches!(self.script, Script::IneffectiveHistoricalSummary)
+            && request
+                .request()
+                .messages
+                .iter()
+                .any(|item| item.id.as_str() == "steering")
+        {
+            measurement.tokens += 1;
+        }
+        Ok(measurement)
     }
 
     fn capabilities(&self, _: &ModelId) -> Result<ModelCapabilities> {
@@ -241,6 +256,16 @@ impl Provider for ScriptProvider {
         } else {
             vec![Content::Text("Finished".into())]
         };
+        if matches!(self.script, Script::IneffectiveHistoricalSummary) {
+            assert!(
+                request
+                    .request()
+                    .messages
+                    .iter()
+                    .any(|item| item.id.as_str() == "compaction/source")
+            );
+            content = vec![Content::Text("Oversized summary. ".repeat(100))];
+        }
         if matches!(self.script, Script::DiscoverThenCall) && index < 2 {
             let echo = Content::ToolCall(ToolCall {
                 id: ToolCallId::new(format!("echo-{index}"))?,
@@ -764,6 +789,7 @@ impl Fixture {
             calls: AtomicUsize::new(0),
             requests: Mutex::new(vec![]),
             measurements: AtomicUsize::new(0),
+            measurement: Mutex::new(None),
             authority: Mutex::new(authority()),
             capabilities: Mutex::new(ModelCapabilities {
                 revision: BindingId::new("script-v1").unwrap(),
@@ -1020,6 +1046,7 @@ enum PublicationInterruption {
     },
     ControlBeforeBoundary(ControlDirective),
     InputAfterCommit,
+    InputBeforeCompactionFailure,
     QuestionAfterCommit,
     InputBeforeBoundary,
 }
@@ -1030,6 +1057,26 @@ struct InterruptPublication {
     armed: AtomicBool,
     loads_before_control: AtomicUsize,
     interruption: PublicationInterruption,
+}
+impl InterruptPublication {
+    async fn append_steering(&self) -> Result<()> {
+        let state = self.lease.journal().load().await?;
+        let contribution = JournalChange::new(
+            change_id("incoming-steering"),
+            state.binding().clone(),
+            state.position(),
+            state.controls().revision,
+            vec![JournalAction::AppendHistory(vec![HistoryRecord::Message(
+                message(
+                    "steering",
+                    Role::User,
+                    Content::Text("Use the revised direction".into()),
+                ),
+            )])],
+        )?;
+        self.lease.journal().commit(contribution).await?;
+        Ok(())
+    }
 }
 impl TurnJournal for InterruptPublication {
     fn binding(&self) -> &TurnBinding {
@@ -1105,6 +1152,12 @@ impl TurnJournal for InterruptPublication {
                     matches!(action, JournalAction::SetCheckpoint(checkpoint) if retry_due_time(checkpoint).is_some())
                 })
             }
+            PublicationInterruption::InputBeforeCompactionFailure => change.actions().iter().any(|action| {
+                let JournalAction::SetCheckpoint(checkpoint) = action else { return false };
+                let value: serde_json::Value = serde_json::from_slice(checkpoint.bytes()).unwrap();
+                value["compaction_activity"].as_array().and_then(|items| items.last())
+                    .is_some_and(|item| item["status"] == "failed")
+            }),
             _ => publishes_history && publishes_continuation,
         };
         let interrupt = boundary_matches && self.armed.swap(false, Ordering::SeqCst);
@@ -1164,22 +1217,12 @@ impl TurnJournal for InterruptPublication {
                 }
                 PublicationInterruption::InputAfterCommit => {
                     let receipt = self.lease.journal().commit(change).await?;
-                    let state = self.lease.journal().load().await?;
-                    let contribution = JournalChange::new(
-                        change_id("incoming-steering"),
-                        state.binding().clone(),
-                        state.position(),
-                        state.controls().revision,
-                        vec![JournalAction::AppendHistory(vec![HistoryRecord::Message(
-                            message(
-                                "steering",
-                                Role::User,
-                                Content::Text("Use the revised direction".into()),
-                            ),
-                        )])],
-                    )?;
-                    self.lease.journal().commit(contribution).await?;
+                    self.append_steering().await?;
                     Ok(receipt)
+                }
+                PublicationInterruption::InputBeforeCompactionFailure => {
+                    self.append_steering().await?;
+                    self.lease.journal().commit(change).await
                 }
                 PublicationInterruption::QuestionAfterCommit => {
                     let receipt = self.lease.journal().commit(change).await?;
@@ -4015,6 +4058,201 @@ async fn foreground_inference_does_not_require_a_provider_token_count() {
         .unwrap();
     assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.provider.measurements.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn context_budget_reserves_output_once_and_retains_rejected_input() {
+    let exact = |tokens| {
+        Some(InputMeasurement {
+            tokens,
+            kind: MeasurementKind::Exact,
+        })
+    };
+    let upper_bound = Some(InputMeasurement {
+        tokens: 9_000,
+        kind: MeasurementKind::UpperBound,
+    });
+    for (window, threshold, measurement, expected_calls) in [
+        (10_000, Some(8_000), exact(8_976), 1),
+        (10_000, Some(8_000), exact(8_977), 0),
+        (10_000, None, exact(8_976), 1),
+        (10_000, None, exact(8_977), 0),
+        (512, None, None, 0),
+        (512, Some(450), None, 0),
+        (512, None, upper_bound, 0),
+        (10_000, None, None, 1),
+        (10_000, None, upper_bound, 1),
+    ] {
+        let fixture = Fixture::new(Script::Answer);
+        *fixture.provider.measurement.lock().unwrap() = measurement;
+        let limits = ContextLimits {
+            window: NonZeroU64::new(window),
+            auto_compact: threshold.and_then(NonZeroU64::new),
+        };
+        let store = fixture.store();
+        let claim = fixture.claim(&store).await;
+        let opened = fixture.runtime().open(claim.lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(4, "Be concise")
+            .with_auto_compaction(limits.auto_compact)
+            .with_context_window(limits, None)
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected settlement")
+        };
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+        assert_eq!(
+            fixture.provider.calls.load(Ordering::SeqCst),
+            expected_calls
+        );
+        let account = store
+            .inspect_turn_with(session_id(), turn_id(), |state| {
+                assert!(
+                    state
+                        .history()
+                        .records()
+                        .contains(&HistoryRecord::Message(input().remove(0)))
+                );
+                read_account(state.outcome().unwrap().account.as_ref().unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            account.inference_failure.map(|failure| failure.kind),
+            (expected_calls == 0).then_some(FailureKind::ContextLimit),
+        );
+    }
+}
+
+#[tokio::test]
+async fn ineffective_historical_compaction_retains_steering_and_does_not_repeat_the_same_cut() {
+    let fixture = Fixture::new(Script::IneffectiveHistoricalSummary);
+    *fixture.provider.measurement.lock().unwrap() = Some(InputMeasurement {
+        tokens: 8_977,
+        kind: MeasurementKind::Exact,
+    });
+    let limits = ContextLimits {
+        window: NonZeroU64::new(10_000),
+        auto_compact: NonZeroU64::new(9_000),
+    };
+    let mut history = vec![
+        message(
+            "earlier",
+            Role::User,
+            Content::Text("Previous request".into()),
+        ),
+        message("latest", Role::User, Content::Text("Keep this turn".into())),
+    ];
+    let preserved = TurnId::new("latest").unwrap();
+    let mut window = HistoryWindow {
+        source: Fingerprint::of(&history).unwrap(),
+        turns: vec![(TurnId::new("earlier").unwrap(), 1), (preserved.clone(), 2)],
+        omissions: Default::default(),
+        first_protected_turn: Some(preserved),
+    };
+    let store = fixture.store();
+    let claim = fixture.claim(&store).await;
+    let opened = fixture
+        .runtime()
+        .open(intercept_publication(
+            claim.lease,
+            PublicationInterruption::InputBeforeCompactionFailure,
+        ))
+        .await
+        .unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(4, "Be concise")
+        .with_history(history.clone())
+        .with_auto_compaction(limits.auto_compact)
+        .with_context_window(limits, Some(window.clone()))
+        .run(opened.turn, input())
+        .await
+        .unwrap()
+    else {
+        panic!("expected context-limit settlement")
+    };
+    store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+    let (history, progress) = store
+        .inspect_turn_with(session_id(), turn_id(), move |state| {
+            history.extend(state.history().records().iter().map(|record| {
+                let HistoryRecord::Message(message) = record;
+                message.clone()
+            }));
+            assert!(history.iter().any(|item| item.id.as_str() == "steering"));
+            let activities = compaction::inline_compaction_activity(state);
+            assert_eq!(activities.len(), 1);
+            assert_eq!(activities[0].status, CompactionActivityStatus::Failed);
+            assert!(activities[0].finished_at_ms.is_some());
+            assert!(compaction::historical_replacement(state)?.is_none());
+            let account = read_account(state.outcome().unwrap().account.as_ref().unwrap())?;
+            assert_eq!(
+                account.inference_failure.unwrap().kind,
+                FailureKind::ContextLimit
+            );
+            Ok((history, compaction::compaction_progress(state)?))
+        })
+        .await
+        .unwrap();
+    assert!(progress.is_some());
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+
+    window.turns.push((turn_id(), history.len()));
+    window.source = Fingerprint::of(&history).unwrap();
+    let next_turn = TurnId::new("following-turn").unwrap();
+    let next_input = change_id("following-input");
+    store
+        .submit(
+            session_id(),
+            Submission {
+                id: next_input.clone(),
+                payload: envelope("Try again"),
+            },
+        )
+        .await
+        .unwrap();
+    let ClaimOutcome::Acquired(claim) = store
+        .claim(ClaimRequest {
+            id: change_id("claim-following-turn"),
+            session: session_id(),
+            expected_revision: store.inspect(session_id()).await.unwrap().revision,
+            selection: TurnSelection::New {
+                turn: next_turn,
+                inputs: vec![next_input],
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected the following turn")
+    };
+    let opened = fixture.runtime().open(claim.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) = fixture
+        .master(4, "Be concise")
+        .with_history(history)
+        .with_auto_compaction(limits.auto_compact)
+        .with_context_window(limits, Some(window))
+        .with_compaction_progress(progress)
+        .run(
+            opened.turn,
+            vec![message(
+                "next",
+                Role::User,
+                Content::Text("Try again".into()),
+            )],
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected the following turn to settle")
+    };
+    let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        account.inference_failure.unwrap().kind,
+        FailureKind::ContextLimit
+    );
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

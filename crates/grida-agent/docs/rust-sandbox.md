@@ -163,6 +163,11 @@ The profile denies raw network access and unauthorized Unix-socket/IPC paths.
 Environment cleanup and descriptor closure happen before the payload receives
 control.
 
+On Apple Silicon, the command profile admits the Apple GPU device client and
+the Metal shader compiler service. A native probe checks shader compilation,
+GPU execution, and readback through this profile. The filesystem, networking,
+and other IPC restrictions still apply.
+
 Use a private process group for normal cancellation and worker reaping. Seatbelt
 inheritance establishes continuing confinement, while a descendant can escape
 that process group by creating a new session. The backend therefore cannot

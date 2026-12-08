@@ -11,6 +11,8 @@ type MarkdownNode = {
 
 /** A passive relative Markdown link shared by the draft and the sent message. */
 export namespace WorkspaceMention {
+  export type Reference = { kind: "file" | "folder"; path: string };
+
   export function name(path: string): string {
     return path.slice(path.lastIndexOf("/") + 1);
   }
@@ -22,10 +24,19 @@ export namespace WorkspaceMention {
       .replace(/>/g, "&gt;");
   }
 
+  export function isPath(path: string): boolean {
+    return (
+      !/[\\\p{Cc}]/u.test(path) &&
+      path
+        .split("/")
+        .every((part) => part !== "" && part !== "." && part !== "..")
+    );
+  }
+
   export function parse(
     href: string,
     title: string | null | undefined
-  ): { kind: "file" | "folder"; path: string } | undefined {
+  ): Reference | undefined {
     const kind =
       title === "Workspace file"
         ? "file"
@@ -35,13 +46,7 @@ export namespace WorkspaceMention {
     if (!kind || !href.startsWith("./")) return;
     try {
       const path = decodeURIComponent(href.slice(2));
-      const parts = path.split("/");
-      if (
-        /[\\\p{Cc}]/u.test(path) ||
-        parts.some((part) => !part || part === "." || part === "..")
-      )
-        return;
-      return { kind, path };
+      if (isPath(path)) return { kind, path };
     } catch {
       return;
     }

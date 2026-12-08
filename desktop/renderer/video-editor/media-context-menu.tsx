@@ -1,4 +1,10 @@
-import { useRef, useState, type KeyboardEvent, type Ref } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@app/ui/components/button";
 import {
@@ -7,11 +13,16 @@ import {
   PopoverContent,
 } from "@app/ui/components/popover";
 import {
-  copyAbsolutePath,
+  copyAbsolutePaths,
   revealInFinder,
 } from "@/scaffolds/desktop/workbench/workbench-file-actions";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
+import type { MediaContext } from "./media-pane";
+import type {
+  VideoContextDismissal,
+  VideoContextRetarget,
+} from "./context-dismissal";
 
 type MediaCommentDraft = {
   label: string;
@@ -19,7 +30,7 @@ type MediaCommentDraft = {
 };
 
 export type PrepareMediaComment = (
-  tile: HTMLButtonElement,
+  targets: MediaContext["targets"],
   at: [number, number]
 ) => Promise<MediaCommentDraft>;
 
@@ -32,67 +43,103 @@ function commentError(error: unknown) {
 type MediaMenu = {
   id: number;
   open: boolean;
-  tile: HTMLButtonElement;
-  source: string;
+  tile?: HTMLButtonElement;
+  sources: string[];
   at: [number, number];
+  initialText: string;
   capture?: CommentCapture;
 };
 
 export function VideoMediaContextMenu({
   projectRoot,
+  readContext,
   prepareComment,
+  contextDismissal,
 }: {
   projectRoot?: string;
+  readContext(target: Element, at?: [number, number]): MediaContext | undefined;
   prepareComment?: PrepareMediaComment;
+  contextDismissal?: VideoContextDismissal;
 }) {
   const [menu, setMenu] = useState<MediaMenu>();
   const anchor = useRef({ getBoundingClientRect: () => new DOMRect() });
   const nextId = useRef(0);
+  const outsideDismissal = useRef<number>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
   const reveal = useRef<HTMLButtonElement>(null);
   const copy = useRef<HTMLButtonElement>(null);
+  const releaseContext = useRef<() => void>(undefined);
+  useLayoutEffect(() => () => releaseContext.current?.(), []);
+  const requestMenu = useRef(openMenu);
+  requestMenu.current = openMenu;
+  useLayoutEffect(
+    () =>
+      contextDismissal?.onRetarget(
+        (intent) =>
+          intent.input === "contextmenu" &&
+          requestMenu.current(intent.target, intent.at, intent)
+      ),
+    [contextDismissal]
+  );
 
-  function setOpen(open: boolean, id?: number) {
+  function closeMenu(id: number) {
+    if (id !== nextId.current) return;
+    releaseContext.current?.();
+    releaseContext.current = undefined;
     setMenu((current) =>
-      current && (id === undefined || current.id === id)
-        ? { ...current, open }
-        : current
+      current?.id === id ? { ...current, open: false } : current
     );
   }
 
-  function openMenu(target: EventTarget | null, point?: [number, number]) {
+  function openMenu(
+    target: EventTarget | null,
+    point?: [number, number],
+    intent?: VideoContextRetarget
+  ) {
     if (!(target instanceof Element) || (!projectRoot && !prepareComment))
       return false;
-    const tile = target.closest<HTMLButtonElement>(
-      "button[data-role='video-media-item']"
-    );
-    const source = tile?.dataset.source;
-    if (!tile || !source) return false;
-    const bounds = tile.getBoundingClientRect();
+    const context = readContext(target, intent?.at);
+    if (!context) return false;
+    const { card, targets } = context;
+    const bounds = (card ?? target).getBoundingClientRect();
     const at: [number, number] = point ?? [
       bounds.left + bounds.width / 2,
       bounds.top + bounds.height / 2,
     ];
-    const id = ++nextId.current;
-    anchor.current = {
-      getBoundingClientRect: () => new DOMRect(at[0], at[1]),
-    };
-    setMenu({
-      id,
-      open: true,
-      tile,
-      source,
-      at,
-      capture: prepareComment && {},
-    });
-    const updateCapture = (capture: CommentCapture) =>
-      setMenu((current) =>
-        current?.id === id ? { ...current, capture } : current
+    const show = (text: string) => {
+      const id = ++nextId.current;
+      const close = () => closeMenu(id);
+      const release = contextDismissal?.open({
+        kind: "media",
+        readText: () => input.current?.value ?? text,
+        dismiss: close,
+        close,
+      });
+      releaseContext.current?.();
+      releaseContext.current = release;
+      anchor.current = {
+        getBoundingClientRect: () => new DOMRect(at[0], at[1]),
+      };
+      setMenu({
+        id,
+        open: true,
+        tile: card,
+        sources: targets.map(({ item }) => item.source),
+        at,
+        initialText: text,
+        capture: prepareComment && {},
+      });
+      const updateCapture = (capture: CommentCapture) =>
+        setMenu((current) =>
+          current?.id === id && current.open ? { ...current, capture } : current
+        );
+      void prepareComment?.(targets, at).then(
+        (draft) => updateCapture({ draft }),
+        (error: unknown) => updateCapture({ error: commentError(error) })
       );
-    void prepareComment?.(tile, at).then(
-      (draft) => updateCapture({ draft }),
-      (error: unknown) => updateCapture({ error: commentError(error) })
-    );
+    };
+    if (intent) return intent.moveTo("media", show);
+    show("");
     return true;
   }
 
@@ -125,10 +172,15 @@ export function VideoMediaContextMenu({
   }
 
   return (
-    <Popover open={menu?.open ?? false} onOpenChange={setOpen}>
+    <Popover
+      open={menu?.open ?? false}
+      onOpenChange={(open) => {
+        if (!open && menu) closeMenu(menu.id);
+      }}
+    >
       <PopoverAnchor virtualRef={anchor} />
       <aside
-        className="media-pane"
+        className="media-pane select-none"
         data-role="media"
         aria-label="Media"
         onContextMenu={(event) => {
@@ -165,9 +217,18 @@ export function VideoMediaContextMenu({
         <PopoverContent
           key={menu.id}
           aria-label="Media actions"
+          data-role="video-media-actions"
           align="start"
           className="flex w-max max-w-[var(--radix-popover-content-available-width)] flex-col items-start gap-2 border-0 bg-transparent p-0 shadow-none"
           onKeyDown={moveFocus}
+          onPointerDownOutside={(event) => {
+            if (contextDismissal?.owns(event.detail.originalEvent.target)) {
+              // Keep the backdrop mounted until it receives the whole click.
+              event.preventDefault();
+              return;
+            }
+            outsideDismissal.current = menu.id;
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             (input.current ?? reveal.current)?.focus();
@@ -176,17 +237,19 @@ export function VideoMediaContextMenu({
             event.preventDefault();
             if (
               nextId.current === menu.id &&
+              outsideDismissal.current !== menu.id &&
               document.activeElement === document.body
             )
-              menu.tile.focus({ preventScroll: true });
+              menu.tile?.focus({ preventScroll: true });
           }}
         >
           {menu.capture && (
             <MediaCommentForm
               inputRef={input}
               capture={menu.capture}
+              initialText={menu.initialText}
               open={menu.open}
-              onClose={() => setOpen(false, menu.id)}
+              onClose={() => closeMenu(menu.id)}
             />
           )}
           {projectRoot && (
@@ -197,9 +260,10 @@ export function VideoMediaContextMenu({
                 variant="ghost"
                 size="sm"
                 className="w-full justify-start text-xs"
-                onClick={() => {
-                  void revealInFinder({ root: projectRoot }, menu.source);
-                  setOpen(false);
+                onClick={async () => {
+                  closeMenu(menu.id);
+                  for (const source of menu.sources)
+                    await revealInFinder({ root: projectRoot }, source);
                 }}
               >
                 Reveal in Finder
@@ -211,11 +275,11 @@ export function VideoMediaContextMenu({
                 size="sm"
                 className="w-full justify-start text-xs"
                 onClick={() => {
-                  void copyAbsolutePath({ root: projectRoot }, menu.source);
-                  setOpen(false);
+                  void copyAbsolutePaths({ root: projectRoot }, menu.sources);
+                  closeMenu(menu.id);
                 }}
               >
-                Copy path
+                {menu.sources.length > 1 ? "Copy paths" : "Copy path"}
               </Button>
             </div>
           )}
@@ -228,15 +292,17 @@ export function VideoMediaContextMenu({
 function MediaCommentForm({
   inputRef,
   capture,
+  initialText,
   open,
   onClose,
 }: {
   inputRef: Ref<HTMLTextAreaElement>;
   capture: CommentCapture;
+  initialText: string;
   open: boolean;
   onClose(): void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [error, setError] = useState("");
 
   return (

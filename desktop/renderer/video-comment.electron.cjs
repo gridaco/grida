@@ -34,19 +34,21 @@ async function run() {
       await delay(20);
     }
   };
-  const click = async (find, button = "left") => {
-    const point = await evaluate(find);
+  const click = async (find, button = "left", modifiers = 0, ...args) => {
+    const point = await evaluate(find, ...args);
     assert.ok(point, "The control to click is present");
     await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
       type: "mousePressed",
       button,
       clickCount: 1,
+      modifiers,
       ...point,
     });
     await contents.debugger.sendCommand("Input.dispatchMouseEvent", {
       type: "mouseReleased",
       button,
       clickCount: 1,
+      modifiers,
       ...point,
     });
   };
@@ -141,6 +143,59 @@ async function run() {
       ),
       chatDraft
     );
+
+    await evaluate(() => {
+      window.filmCommentTest.openSelectionComment =
+        window.filmCommentTest.mountMediaSelection();
+    });
+    await waitFor(
+      "the two media options",
+      () =>
+        document.querySelectorAll(
+          '[data-testid="media-selection"] [role="option"]'
+        ).length === 2
+    );
+    const mediaOptionCenter = (source) => {
+      const card = document.querySelector(
+        `[data-testid="media-selection"] [role="option"][data-source="${source}"]`
+      );
+      const { x, y, width, height } = card.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    };
+    await click(mediaOptionCenter, "left", 0, "interview.mp4");
+    await click(mediaOptionCenter, "left", 4, "outro.mp4");
+    await waitFor(
+      "both cards to be selected",
+      () =>
+        document.querySelectorAll(
+          '[data-testid="media-selection"] [aria-selected="true"]'
+        ).length === 2
+    );
+    await evaluate(() => window.filmCommentTest.openSelectionComment());
+    await click(mediaOptionCenter, "left", 0, "outro.mp4");
+    await waitFor(
+      "the comment to move",
+      () => !!window.filmCommentTest.retargeted
+    );
+    assert.deepEqual(await evaluate(() => window.filmCommentTest.retargeted), {
+      text: "Keep the note",
+      sources: ["interview.mp4", "outro.mp4"],
+    });
+    await evaluate(() => window.filmCommentTest.openSelectionComment());
+    await click(() => {
+      const { x, y, width, height } = document
+        .querySelector('[data-testid="outside-media-selection"]')
+        .getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    });
+    await waitFor(
+      "an outside click to clear the selection",
+      () =>
+        !document.querySelector(
+          '[data-testid="media-selection"] [aria-selected="true"]'
+        )
+    );
+
     assert.deepEqual(rendererErrors, []);
   } finally {
     window.destroy();

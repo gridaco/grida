@@ -231,6 +231,7 @@ pub struct Host {
     host_tools: Option<Arc<host_tools::HostTools>>,
     pub(crate) editor_surfaces: crate::editor_surfaces::EditorSurfaces,
     pub(crate) desktop_image_generation: Option<image_generation::DesktopImageGeneration>,
+    pub(crate) library_reader: library::Reader,
     subagents_enabled: bool,
     /// Title an untitled chat from its first request (see `titles`).
     chat_titles: bool,
@@ -546,6 +547,9 @@ struct StoredPrompt {
     configuration: ConfigurationSnapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_limits: Option<grida_agent_master::compaction::ContextLimits>,
+    /// Automatic compaction eligibility captured when this input was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic_compaction: Option<bool>,
     max_output_tokens: Option<u64>,
     max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,7 +573,9 @@ struct StoredPrompt {
     allow_wakeups: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_library_selection: bool,
-    // The client opted in, but the accepted route cannot return image tool results.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    library_references: bool,
+    // The client requested inline PNG selection and the route cannot return image tool results.
     // Keep the original request distinguishable when replaying its input ID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unavailable_library_selection_requested: bool,
@@ -671,6 +677,7 @@ struct SubmissionPolicy {
     question_batches: bool,
     allow_wakeups: bool,
     allow_library_selection: bool,
+    library_references: bool,
     allow_host_tools: bool,
     desktop_image_generation: Option<BindingId>,
     allow_image_placement: bool,
@@ -733,7 +740,11 @@ enum Launch {
     Queued(Option<Acceptance>, Option<SessionRevision>),
     Sponsored(Box<sponsorship::SponsoredClaim>),
     Delegated(Box<agent_kit_store_sqlite::OperationClaim>),
-    Compact(ChangeId, Option<u64>),
+    Compact {
+        request: ChangeId,
+        revision: Option<u64>,
+        focus: Option<grida_agent_master::compaction::SummaryFocus>,
+    },
     RecoverCompaction(RecoveryRequest),
     Resume(ClaimRequest),
     ResumeSponsored(sponsorship::SponsoredWake),
@@ -793,11 +804,14 @@ struct PreparedInput {
     messages: Vec<Message>,
     retained_files: Vec<crate::scratch::WorkingCopyReceipt>,
     context_limits: grida_agent_master::compaction::ContextLimits,
+    automatic_compaction: bool,
     questions: bool,
     question_batches: bool,
     wait_tools: bool,
     allow_wakeups: bool,
     allow_library_selection: bool,
+    library_references: bool,
+    composer_references: Vec<library::Reference>,
     permission_capture: Option<crate::permissions::PermissionCapture>,
     host_tools: Vec<Arc<host_tools::HostTools>>,
     desktop_context: bool,
@@ -830,6 +844,7 @@ pub(crate) struct SubmissionContext {
     pub selection_revision: Option<u64>,
     pub allow_wakeups: bool,
     pub allow_library_selection: bool,
+    pub library_references: bool,
     pub editor_endpoint: Option<BindingId>,
     pub editor_presentation: bool,
     pub editor_browser_tools: bool,
@@ -1049,6 +1064,7 @@ impl Host {
             permissions: None,
             host_tools: None,
             editor_surfaces: Default::default(),
+            library_reader: Default::default(),
             desktop_image_generation: None,
             subagents_enabled: false,
             chat_titles: false,
@@ -1560,9 +1576,7 @@ impl Host {
             id, session, parts, ..
         } = request;
         validate_prompt_parts(&parts)?;
-        let launch = if mode != PromptAdmission::Immediate
-            && compaction::ordinary_text(policy.effort.is_some(), &parts)
-        {
+        let launch = if mode != PromptAdmission::Immediate && compaction::plain_text(&parts) {
             Launch::Identified {
                 headless: mode == PromptAdmission::Headless,
                 id,
@@ -1722,6 +1736,7 @@ impl Host {
                 host.wake_ready().await;
             }
             let mut completion_tx = Some(completion_tx);
+            let conversation = matches!(&admitted.work, TurnWork::Conversation { .. });
             let automatic_compaction = matches!(&admitted.work, TurnWork::Compaction(_))
                 && compaction::is_automatic_turn(&worker_turn);
             let mut result = match admitted.work {
@@ -1776,6 +1791,18 @@ impl Host {
                 }
             };
             let settled = matches!(&result, Ok(RunResult::Settled(_)));
+            if conversation
+                && settled
+                && let Err(error) = host
+                    .publish_conversation_context(&worker_session, &worker_turn)
+                    .await
+            {
+                // A subsequent admission will finish the same durable handoff.
+                eprintln!(
+                    "[agent] settled context publication deferred ({})",
+                    error.code
+                );
+            }
             if settled || result.is_err() {
                 if let Err(error) = host
                     .finish_worker_resources(&worker_session, &mut completion_tx)
@@ -1868,6 +1895,16 @@ impl Host {
         if self.work.lock().await.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
+        if matches!(
+            &launch,
+            Launch::Prompt { .. }
+                | Launch::Identified { .. }
+                | Launch::Queued(..)
+                | Launch::Compact { .. }
+        ) {
+            self.restore_compaction_context(session).await?;
+        }
+        let mut identified_history = None;
         let launch = match launch {
             Launch::Sponsored(request) => return self.admit_sponsored(*request).await,
             Launch::Delegated(request) => return self.admit_delegated(*request).await,
@@ -1887,6 +1924,19 @@ impl Host {
                 }
                 let title = self.title_candidate(&view, &parts, initial_title)?;
                 let input = self.capture_input(&view, id, parts, policy).await?;
+                let side = session_configuration(&view)?.side.is_some();
+                match self.provider_history(session.clone(), None, side).await {
+                    Ok(history) => identified_history = Some(history),
+                    // A bounded maintenance read can succeed even when the
+                    // full foreground context cannot be projected yet.
+                    Err(error)
+                        if error.code == "history_projection_limit"
+                            && self
+                                .prepare_automatic_compaction(&view, &input)
+                                .await?
+                                .is_some() => {}
+                    Err(error) => return Err(error),
+                }
                 let accepted = self
                     .accept_with_title(session.clone(), input, Some(view.revision), title)
                     .await?
@@ -1916,9 +1966,13 @@ impl Host {
             return Ok(admitted);
         }
         let maintenance_claim = match &launch {
-            Launch::Compact(request, revision) => {
+            Launch::Compact {
+                request,
+                revision,
+                focus,
+            } => {
                 return self
-                    .admit_compaction(session, turn, request.clone(), *revision)
+                    .admit_compaction(session, turn, request.clone(), *revision, focus.as_ref())
                     .await;
             }
             Launch::Resume(request) => Some(WorkerClaim::Select(request.clone())),
@@ -2005,7 +2059,6 @@ impl Host {
             }
             Launch::Queued(direct, _) => {
                 require_idle(&view)?;
-                self.install_pending_automatic_compaction(&view).await?;
                 if let Some(accepted) = &direct
                     && view.queued.first().map(|head| &head.input.id) != Some(&accepted.input)
                 {
@@ -2020,7 +2073,15 @@ impl Host {
                         next
                     }
                 };
-                let history = self.provider_history(session.clone(), None, side).await?;
+                let history = match identified_history {
+                    Some(history)
+                        if history.basis.as_ref()
+                            == Some(&self.store.context_basis(session.clone(), None).await?) =>
+                    {
+                        history
+                    }
+                    _ => self.provider_history(session.clone(), None, side).await?,
+                };
                 let mut selected = Vec::new();
                 if subagent.is_some() {
                     selected.extend(
@@ -2096,7 +2157,7 @@ impl Host {
                     .await?;
                 (WorkerClaim::Recover(request), None, None, history)
             }
-            Launch::Compact(..) | Launch::RecoverCompaction(_) => {
+            Launch::Compact { .. } | Launch::RecoverCompaction(_) => {
                 return Err(problem(ErrorKind::InvalidState, "compaction_plan_missing"));
             }
             Launch::Sponsored(_) | Launch::Delegated(_) | Launch::Identified { .. } => {
@@ -2368,7 +2429,8 @@ impl Host {
             .filter(|image| image.workspace_reference())
             .and(execution.retained_inputs.as_ref())
             .map(|images| {
-                images.workspace_reference_capture(claim.lease.binding().session.clone(), cwd)
+                images
+                    .workspace_reference_capture(claim.lease.binding().session.clone(), cwd.clone())
             });
         if permission_scope.is_some()
             && prepared.operating_regime.is_act()
@@ -2459,6 +2521,21 @@ impl Host {
         } else {
             None
         };
+        let library_scope = (!cancellation_only
+            && (prepared.library_references || !prepared.composer_references.is_empty()))
+        .then(|| {
+            Ok::<_, Error>(library::Scope::new(
+                self.library_reader.clone(),
+                self.store.clone(),
+                claim.lease.binding().clone(),
+                self.state_dir
+                    .clone()
+                    .ok_or_else(images::retained_unavailable)?,
+                std::mem::take(&mut prepared.composer_references),
+                execution.questions.clone(),
+            ))
+        })
+        .transpose()?;
         if let Some(image_generation) = prepared.image_generation.take() {
             let workspace_capture = authority.tools.get(&agent_kit_core::ToolId::new(
                 crate::file_tools::CAPTURE_IMAGE_REFERENCE,
@@ -2468,6 +2545,7 @@ impl Host {
                 execution,
                 claim.lease.binding(),
                 workspace_capture,
+                library_scope.clone(),
             )?);
         }
         let mut host_tools = prepared
@@ -2635,6 +2713,18 @@ impl Host {
                 operations.clone(),
                 &mut inventory,
                 &mut authority.tools,
+                prepared.library_references,
+            )?;
+        }
+        if let Some(scope) = library_scope {
+            let storage = execution
+                .retained_inputs
+                .clone()
+                .ok_or_else(images::retained_unavailable)?;
+            execution.questions.insert_library_open(
+                library::OpenTool::new(scope, storage, cwd, prepared.image_tool_results)?,
+                &mut inventory,
+                &mut authority.tools,
             )?;
         }
         if let Some(wakeups) = &wakeups {
@@ -2692,12 +2782,14 @@ impl Host {
         prior.extend(prepared.guidance);
         let mut master = Master::new(prepared.config, provider.clone(), tools, authority)?
             .with_history(prior)
-            .with_auto_compaction(prepared.context_limits.auto_compact.filter(|_| {
-                !prepared.subagent
-                    && prepared.goal.is_none()
-                    && prepared.effort.is_none()
-                    && !self.inference_only
-            }));
+            .with_auto_compaction(
+                prepared
+                    .context_limits
+                    .auto_compact
+                    .filter(|_| prepared.automatic_compaction),
+            )
+            .with_context_window(prepared.context_limits, history.window)
+            .with_compaction_progress(history.progress);
         if let Some(catalog) = discovery {
             master = master.with_discovery(catalog);
         }
@@ -2950,6 +3042,7 @@ impl Host {
             question_batches: request.questions && request.question_batches,
             allow_wakeups,
             allow_library_selection: false,
+            library_references: false,
             allow_host_tools: true,
             desktop_image_generation: image_owner
                 .and_then(image_generation::DesktopImageGeneration::capture),
@@ -3001,6 +3094,7 @@ impl Host {
             question_batches,
             allow_wakeups,
             allow_library_selection,
+            library_references,
             allow_host_tools,
             desktop_image_generation,
             allow_image_placement,
@@ -3046,17 +3140,22 @@ impl Host {
         let configuration = self.with_configuration(Configuration::snapshot).await?;
         let context_limits = execution.context_limits(&configuration);
         let child_work = subagent.is_some();
+        let library_references = allow_library_selection && library_references;
+        let has_composer_references = !message_context::library_references(&parts).is_empty();
         let unavailable_library_selection_requested =
-            allow_library_selection && !execution.tool_result_images;
+            allow_library_selection && !library_references && !execution.tool_result_images;
         if (allow_library_selection && child_work)
             || (unavailable_library_selection_requested && !self.has_routes())
+            || ((library_references || has_composer_references)
+                && execution.retained_inputs.is_none())
         {
             return Err(problem(
                 ErrorKind::Unsupported,
                 "library_selection_unavailable",
             ));
         }
-        let allow_library_selection = allow_library_selection && execution.tool_result_images;
+        let allow_library_selection =
+            allow_library_selection && (library_references || execution.tool_result_images);
         if session_config.side.is_some() {
             if allow_wakeups {
                 return Err(side_chats::Refusal::Wakeups.error());
@@ -3123,7 +3222,7 @@ impl Host {
             optional_skills.push(crate::skills::BROWSER_EXTENSION.to_owned());
         }
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
-        let allow_image_reference = allow_library_selection
+        let allow_image_reference = (allow_library_selection || has_composer_references)
             && desktop_image_generation.is_some()
             && self
                 .desktop_image_generation
@@ -3214,6 +3313,7 @@ impl Host {
                 parts,
                 configuration,
                 context_limits: Some(context_limits),
+                automatic_compaction: Some(!self.inference_only && !selection_goal && !child_work),
                 max_output_tokens: execution.config.max_output_tokens,
                 max_steps: Some(if child_work {
                     grida_agent_master::subagents::INFERENCE_STEPS_PER_ASSIGNMENT
@@ -3235,6 +3335,7 @@ impl Host {
                 wait_tools: true,
                 allow_wakeups,
                 allow_library_selection,
+                library_references,
                 unavailable_library_selection_requested,
                 permission_capture,
                 allow_reviewer_primary_read,
@@ -3282,6 +3383,7 @@ impl Host {
         let image_tool_results;
         let image_view;
         let shell_exploration;
+        let automatic_compaction;
         let lifecycle_hooks;
         let spending;
         let cancellation_only = matches!(authority, InputAuthority::CancellationOnly);
@@ -3307,6 +3409,8 @@ impl Host {
             wait_tools,
             allow_wakeups,
             allow_library_selection,
+            library_references,
+            composer_references,
             permission_capture,
             guidance,
             goal,
@@ -3314,6 +3418,7 @@ impl Host {
         ) = match input.payload.version() {
             INPUT_VERSION if input.payload.schema().as_str() == INPUT_SCHEMA => {
                 let stored: StoredPrompt = decode_input(input)?;
+                automatic_compaction = !self.inference_only && stored.allows_automatic_compaction();
                 if stored.workbench_tools && stored.editor_tool_catalog.is_none() {
                     return Err(problem(
                         ErrorKind::InvalidState,
@@ -3508,6 +3613,7 @@ impl Host {
                 }
                 if !cancellation_only
                     && stored.allow_library_selection
+                    && !stored.library_references
                     && !execution.tool_result_images
                 {
                     return Err(problem(
@@ -3629,7 +3735,9 @@ impl Host {
                         || stored.allow_wakeups
                         || stored.goal.is_some()
                         || subagent
-                        || (stored.allow_image_reference && !stored.allow_library_selection)
+                        || (stored.allow_image_reference
+                            && !stored.allow_library_selection
+                            && message_context::library_references(&stored.parts).is_empty())
                     {
                         return Err(problem(
                             ErrorKind::InvalidState,
@@ -3696,6 +3804,9 @@ impl Host {
                 }
                 if let Some(permission) = &stored.permission_capture {
                     config.instructions.push_str(permission.context());
+                    if let Some(instructions) = permission.shell_instructions() {
+                        config.instructions.push_str(instructions);
+                    }
                 }
                 if stored.allow_reviewer_primary_read {
                     config.instructions.push('\n');
@@ -3788,6 +3899,14 @@ impl Host {
                     stored.wait_tools,
                     !cancellation_only && stored.operating_regime.is_act() && stored.allow_wakeups,
                     !cancellation_only && stored.allow_library_selection,
+                    !cancellation_only
+                        && stored.allow_library_selection
+                        && stored.library_references,
+                    if cancellation_only {
+                        Vec::new()
+                    } else {
+                        message_context::library_references(&stored.parts).to_vec()
+                    },
                     if cancellation_only {
                         None
                     } else {
@@ -3867,11 +3986,14 @@ impl Host {
             messages,
             retained_files,
             context_limits,
+            automatic_compaction,
             questions,
             question_batches,
             wait_tools,
             allow_wakeups,
             allow_library_selection,
+            library_references,
+            composer_references,
             permission_capture,
             host_tools,
             desktop_context,
@@ -4071,6 +4193,7 @@ impl Host {
         policy.request_options = options;
         host.bind_editor(&mut policy, &request, &context)?;
         policy.allow_library_selection = context.allow_library_selection;
+        policy.library_references = context.library_references;
         let result = async {
             let ticket = host
                 .register_prompt(

@@ -5,6 +5,7 @@ use super::*;
 use agent_kit_core::messages::ResultContent;
 use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnState};
 use agent_kit_store_sqlite::catalog_reader::CatalogReader;
+use agent_kit_store_sqlite::context::ModelContextSelection;
 use agent_kit_store_sqlite::history::{
     HistoryBasis, HistoryRevised, HistoryRevision, HistorySeed, HistorySelection, ReplayCursor,
     ReplayTurnSource, ReplayWindow, RetainedHistory, SeededSession,
@@ -91,9 +92,13 @@ pub struct ConversationDerivation {
     pub anchor: ConversationAnchor,
 }
 
+#[derive(Default)]
 pub(super) struct PriorContext {
+    pub(super) basis: Option<HistoryBasis>,
     pub(super) messages: Vec<Message>,
     pub(super) disclosure: Option<String>,
+    pub(super) window: Option<grida_agent_master::compaction::HistoryWindow>,
+    pub(super) progress: Option<grida_agent_master::compaction::CompactionProgress>,
 }
 
 #[derive(Default)]
@@ -109,6 +114,7 @@ pub(crate) struct TranscriptInputFacts {
     pub(crate) editor_tool_contexts: BTreeSet<MessageId>,
     pub(crate) display_parts: BTreeMap<MessageId, Vec<message_context::DisplayPart>>,
     pub(crate) skill_message_text: BTreeMap<MessageId, String>,
+    pub(crate) library_choices: BTreeMap<TurnId, Vec<library::PublishedChoice>>,
 }
 
 pub(crate) struct TranscriptPage {
@@ -307,10 +313,15 @@ impl Host {
         let authority = execution.authority.inference.authority.clone();
         let retained = self
             .store
-            .context_history_with(session.clone(), before_turn, move |state| {
-                model_context_for_route(state, &model, &capabilities, &authority)
-            })
-            .await?;
+            .model_context_with(
+                session.clone(),
+                ModelContextSelection::Full {
+                    before_turn: before_turn.clone(),
+                },
+                move |state| model_context_for_route(state, &model, &capabilities, &authority),
+            )
+            .await?
+            .history;
         // The boundary follows the records copied from another chat. A
         // revision can fold the side chat's own earlier records into its seed;
         // those keep their origin and stay after the boundary.
@@ -327,13 +338,128 @@ impl Host {
             }
             _ => 0,
         };
-        let (mut messages, omissions, _) = context_material(retained)?;
+        let mut window = if side {
+            None
+        } else {
+            Some(
+                self.history_window(&session, before_turn.as_ref(), &retained)
+                    .await?,
+            )
+        };
+        let basis = retained.basis.clone();
+        let view = basis.view;
+        let predecessor = retained.basis.tail.as_ref().map(|tail| tail.turn.clone());
+        let (messages, omissions, _) = context_material(retained)?;
+        if let Some(window) = &mut window {
+            window.omissions = omissions.clone();
+        }
+        let (mut messages, progress) = match (before_turn, predecessor, &window) {
+            (_, Some(turn), Some(window)) if super::compaction::is_automatic_turn(&turn) => {
+                let window = window.clone();
+                self.store
+                    .inspect_turn_with(session, turn, move |state| {
+                        let progress = super::compaction::failed_maintenance_progress(
+                            state, view, &messages, &window,
+                        )?;
+                        Ok((messages, progress))
+                    })
+                    .await?
+            }
+            (None, Some(turn), Some(_)) => {
+                let progress = self
+                    .store
+                    .inspect_turn_with(
+                        session,
+                        turn,
+                        grida_agent_master::compaction::compaction_progress,
+                    )
+                    .await?;
+                (messages, progress)
+            }
+            _ => (messages, None),
+        };
         if side {
             messages.insert(inherited, grida_agent_master::side_chat::boundary()?);
         }
         Ok(PriorContext {
+            basis: Some(basis),
             messages,
             disclosure: omissions.context_disclosure(),
+            window,
+            progress,
+        })
+    }
+
+    pub(super) async fn history_window(
+        &self,
+        session: &SessionId,
+        before_turn: Option<&TurnId>,
+        retained: &RetainedHistory,
+    ) -> Result<grida_agent_master::compaction::HistoryWindow> {
+        let seed_len = retained.seed.as_ref().map_or(0, |seed| seed.records.len());
+        let mut turns: Vec<(TurnId, usize)> = Vec::new();
+        for (index, record) in retained.records.iter().enumerate() {
+            let end = seed_len + index + 1;
+            match turns.last_mut() {
+                Some((turn, boundary)) if *turn == record.turn => *boundary = end,
+                _ => turns.push((record.turn.clone(), end)),
+            }
+        }
+        let first_protected_turn = if let Some(last) = retained.records.last()
+            && retained.records.iter().any(|record| {
+                let HistoryRecord::Message(message) = &record.record;
+                grida_agent_master::history::is_route_portable(message)
+            }) {
+            // Route portability can flatten a protected tool result to text.
+            // Read its original turn boundary without exposing the original
+            // result to the selected provider or to the summary seed. A
+            // bounded prefix cannot require assembling its omitted suffix.
+            let protection = self
+                .store
+                .model_context_with(
+                    session.clone(),
+                    ModelContextSelection::Through {
+                        before_turn: before_turn.cloned(),
+                        turn: last.turn.clone(),
+                    },
+                    |state| {
+                        model_context(state)
+                            .into_iter()
+                            .find_map(|HistoryRecord::Message(mut message)| {
+                                lower_historical_tool_images(&mut message);
+                                if !grida_agent_master::compaction::has_protected_evidence(&message)
+                                {
+                                    return None;
+                                }
+                                message.content.clear();
+                                Some(HistoryRecord::Message(message))
+                            })
+                            .into_iter()
+                            .collect()
+                    },
+                )
+                .await?
+                .history;
+            if protection.basis != retained.basis {
+                return Err(problem(ErrorKind::Conflict, "history_basis_changed"));
+            }
+            protection
+                .records
+                .into_iter()
+                .find(|record| {
+                    let HistoryRecord::Message(message) = &record.record;
+                    message.content.is_empty()
+                })
+                .map(|record| record.turn)
+                .filter(|turn| turns.iter().any(|(id, _)| id == turn))
+        } else {
+            None
+        };
+        Ok(grida_agent_master::compaction::HistoryWindow {
+            source: Fingerprint::of(&retained.basis)?,
+            turns,
+            omissions: SeedOmissions::default(),
+            first_protected_turn,
         })
     }
 
@@ -352,10 +478,14 @@ impl Host {
             floor = floor.max(self.processes.issued_numbers(&current));
             let retained = match self
                 .store
-                .context_history_with(current.clone(), None, model_context)
+                .model_context_with(
+                    current.clone(),
+                    ModelContextSelection::Full { before_turn: None },
+                    model_context,
+                )
                 .await
             {
-                Ok(retained) => retained,
+                Ok(retained) => retained.history,
                 // A source chat deleted since the fork shows nothing more.
                 Err(error) if &current != session && error.code == "session_missing" => break,
                 Err(error) => return Err(error),
@@ -592,35 +722,40 @@ impl Host {
         original: &MessageId,
         visible: &Message,
     ) -> Result<StoredPrompt> {
-        for input in self.store.turn_submissions(session.clone(), turn).await? {
-            if !is_stored_input(&input.payload) {
-                continue;
-            }
-            let stored: StoredPrompt = decode_input(&input)?;
-            if stored.goal.is_some()
-                || stored.subagent.is_some()
-                || !stored.parts.iter().all(|part| {
-                    matches!(
-                        part,
-                        PromptPart::Text { .. } | PromptPart::MessageContext { .. }
-                    )
-                })
-                || (message_context::context(&stored.parts).is_some()
-                    && (stored.editor_svg_target.is_some()
-                        || stored.editor_tool_context_id.is_some()))
-            {
-                continue;
-            }
-            let messages =
-                prompt_input_with_predecessor(&input.id, &stored.parts, stored.preceding_turn)?;
-            if messages.first().is_some_and(|message| {
-                &message.id == original && message.content == visible.content
-            }) && !revision_text(&stored.parts).trim().is_empty()
-            {
-                return Ok(stored);
-            }
+        let Some(input) = self
+            .store
+            .turn_submissions(session.clone(), turn)
+            .await?
+            .into_iter()
+            .next()
+            .filter(|input| is_stored_input(&input.payload))
+        else {
+            return Err(revision_target_unavailable());
+        };
+        let stored: StoredPrompt = decode_input(&input)?;
+        if stored.goal.is_some()
+            || stored.subagent.is_some()
+            || !stored.parts.iter().all(|part| {
+                matches!(
+                    part,
+                    PromptPart::Text { .. } | PromptPart::MessageContext { .. }
+                )
+            })
+            || (message_context::context(&stored.parts).is_some()
+                && (stored.editor_svg_target.is_some() || stored.editor_tool_context_id.is_some()))
+        {
+            return Err(revision_target_unavailable());
         }
-        Err(revision_target_unavailable())
+        let messages =
+            prompt_input_with_predecessor(&input.id, &stored.parts, stored.preceding_turn)?;
+        if !messages
+            .first()
+            .is_some_and(|message| &message.id == original && message.content == visible.content)
+            || revision_text(&stored.parts).trim().is_empty()
+        {
+            return Err(revision_target_unavailable());
+        }
+        Ok(stored)
     }
 
     pub async fn fork_session(
@@ -824,21 +959,30 @@ impl Host {
                 )
                 .await?
             };
-            let revised = host
-                .store
-                .revise_history(
-                    HistoryRevision {
-                        session: session.clone(),
-                        request: derivation.request,
-                        expected_revision,
-                        expected_history: derivation.basis,
-                        intent,
-                        replacement: input,
-                    },
-                    project,
-                    move |history| lower_seed(session, cut, history),
-                )
-                .await?;
+            let revision = HistoryRevision {
+                session: session.clone(),
+                request: derivation.request,
+                expected_revision,
+                expected_history: derivation.basis,
+                intent,
+                replacement: input,
+            };
+            let revised = match derivation.anchor {
+                ConversationAnchor::Turn { turn, .. } => {
+                    host.store
+                        .revise_history_before_turn(revision, turn, project)
+                        .await?
+                }
+                ConversationAnchor::Inherited { .. } => {
+                    // A materialized seed is already the retained starting history.
+                    // An edit within it cannot recover records omitted when it was made.
+                    host.store
+                        .revise_history(revision, project, move |history| {
+                            lower_seed(session, cut, history)
+                        })
+                        .await?
+                }
+            };
             if new_input {
                 host.kick_queue(revised.acceptance.session.clone()).await;
             }
@@ -852,7 +996,7 @@ impl Host {
 /// route's encrypted continuation or protocol-owned tool-call identities.
 /// A different principal or scope also receives portable context, even when
 /// the visible model name and provider capabilities are unchanged.
-fn model_context_for_route(
+pub(super) fn model_context_for_route(
     state: &agent_kit_core::turn::TurnState,
     model: &ModelId,
     capabilities: &ModelCapabilities,
@@ -963,6 +1107,10 @@ impl TranscriptInputFacts {
     ) -> Result<()> {
         let binding = state.binding();
         let turn = &binding.turn;
+        let choices = library::published_choices(state);
+        if !choices.is_empty() {
+            self.library_choices.insert(turn.clone(), choices);
+        }
         let display = self.add_submissions(turn, source.submissions()?)?;
         for input in source.transferred_input_ids()? {
             let message = super::queue_actions::steering_message_id(&input)?;
@@ -981,6 +1129,12 @@ impl TranscriptInputFacts {
         }
         if display.automatic_review {
             let mut reviews = super::permissions::approval_review_facts(state)?;
+            if !source.is_current_view() {
+                // Reconsideration admits annotations only from turns owned by the current view.
+                for review in &mut reviews {
+                    review.review_id = None;
+                }
+            }
             let with_ids = reviews
                 .iter_mut()
                 .filter_map(|review| {
@@ -1048,24 +1202,28 @@ pub(super) fn context_material(
         records
             .into_iter()
             .map(|HistoryRecord::Message(mut message)| {
-                for part in &mut message.content {
-                    if let Content::ToolResult(result) = part {
-                        // Prior observations keep their description. The current turn
-                        // can still replay its verified retained pixels.
-                        result.content.retain(|part| {
-                            !matches!(part, ResultContent::Media(media)
-                                if (media.id.as_str().starts_with(retained_inputs::WORKSPACE_VIEW)
-                                    || media.id.as_str().starts_with(retained_inputs::LIBRARY_SELECTION))
-                                    && images::is_retained_image(media))
-                        });
-                    }
-                }
+                lower_historical_tool_images(&mut message);
                 message
             })
             .collect(),
         omissions,
         compacted,
     ))
+}
+
+fn lower_historical_tool_images(message: &mut Message) {
+    for part in &mut message.content {
+        if let Content::ToolResult(result) = part {
+            // Prior observations keep their description. The current turn
+            // can still replay its verified retained pixels.
+            result.content.retain(|part| {
+                !matches!(part, ResultContent::Media(media)
+                    if (media.id.as_str().starts_with(retained_inputs::WORKSPACE_VIEW)
+                        || media.id.as_str().starts_with(retained_inputs::LIBRARY_SELECTION))
+                        && images::is_retained_image(media))
+            });
+        }
+    }
 }
 
 pub(super) fn decode_seed(seed: Option<HistorySeed>) -> Result<Option<ConversationSeed>> {

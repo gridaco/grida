@@ -6,8 +6,8 @@ use crate::permissions::{
     ApprovalDecision, ApprovalRequest, PermissionCapture, PermissionProfile, TurnPermissions,
     is_approval, read_approval,
 };
-use agent_kit_core::ScopeId;
 use agent_kit_core::turn::{ControlRevision, TurnState};
+use agent_kit_core::{ScopeId, ToolCallId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -499,6 +499,8 @@ impl Host {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApprovalReview {
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<ToolCallId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) review_id: Option<agent_kit_core::OperationId>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) reconsidered: bool,
@@ -567,6 +569,7 @@ pub(super) fn approval_review_facts(state: &TurnState) -> Result<Vec<ApprovalRev
         reviews.push((
             position,
             ApprovalReview {
+                tool_call_id: call.cloned(),
                 review_id: (can_reconsider && complete).then(|| review.record.id.clone()),
                 reconsidered: false,
                 user_authorization: assessment.as_ref().map(|a| a.user_authorization),

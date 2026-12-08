@@ -127,6 +127,12 @@
   @apply rounded-none border-0 bg-transparent p-2 text-xs;
 }
 
+/* Streamdown emits inline row spans without separators when line numbers are off. */
+.markdown [data-streamdown="code-block-body"] pre > code > span {
+  display: block;
+  min-block-size: 1lh;
+}
+
 .markdown [data-streamdown="code-block-actions"] {
   @apply border-0 bg-transparent px-1 py-0 shadow-none backdrop-blur-none;
 }

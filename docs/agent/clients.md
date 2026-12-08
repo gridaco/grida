@@ -910,10 +910,16 @@ replacement. Enter sends the edit; Shift+Enter inserts a new line. Your unsent
 composer draft stays in place.
 
 Editing is available for retained text messages without attachments, in an idle
-chat with an empty queue and a resolved Goal. When you edit an eligible message,
-any guidance supplied automatically with it stays with the revised request.
-A message that started a Goal cannot be edited. While sending the edit, its text
-and Cancel action are locked.
+chat or a chat with a paused turn. The queue must be empty and any Goal must be
+resolved. A message that started a Goal cannot be edited. Opening or cancelling
+an edit leaves a paused turn resumable. Choose **Stop and send** to confirm.
+If the edit fails after Stop, your text stays available. If you switch chats
+while sending, return to the original chat to review your text again. A
+successful edit releases the queue hold introduced by stopping for that edit
+when the replacement is the only waiting message. Use **Resume queue** if it
+remains held. Guidance supplied automatically with the original message stays
+with the revised request. While sending the edit, its text and Cancel action
+are locked.
 If the reply cannot be confirmed, **Retry edit** checks the same request; keep
 using that action until the outcome is known. The host keeps the view an edit
 replaced; ACP history can read it, and Desktop does not show it.
@@ -923,11 +929,13 @@ a separate chat from that prefix while the source can continue running. Open
 the new chat to send its first prompt. The copied context includes portable text
 and reports omitted media, tool material, and provider continuation.
 
-Revising an earlier text message requires an idle chat and an empty queue. The
-host saves the previous view and accepts the replacement with fresh input
-settings and permissions. A paused queue still needs Resume Queue. Use the
-document or file owner's editing controls to undo changes made during earlier
-work. The history operations retain evidence of those earlier effects.
+An ACP revision requires an idle chat and an empty queue. The host retains the
+original turns before the selected turn and accepts the
+replacement with fresh input settings and permissions. The previous view
+remains readable. The transcript keeps earlier tools and compaction activity.
+The model uses the retained turns under the selected connection's context rules.
+A paused queue still needs Resume Queue. Use the document or file owner's
+editing controls to undo changes made during earlier work.
 
 ### Compact model context
 
@@ -936,36 +944,42 @@ prompt or call the identified compaction operation. Start from an idle chat
 with an open, empty queue. The summary uses the selected model. New prompts
 can enter the queue while it runs.
 
-For ordinary **Plan** or **Act** text, the native host can summarize a large earlier part
-of the conversation before starting an accepted queued message or an
-identified submit. An identified submit reports the same accepted input as
-queued while the summary runs. The host keeps the most recent turn verbatim
-and preserves queue order and input settings. If the summary attempt fails,
-work can continue with the previous context. Standard ACP `session/prompt`
-still waits for its user turn to finish. Automatic compaction uses a
-compatible provider measurement and estimates the context that measurement
-didn't cover. During a turn it can also summarize earlier completed tool
-exchanges while retaining the current user messages and later exchanges.
-A provider's explicit context-limit result can also trigger compaction before
-the next eligible message on the same connection and model. The failed turn
-remains in the transcript and is not replayed. The provider can still report a
-context limit on a later request. Both forms of compaction preserve the
-visible transcript.
+Grida's negotiated `compact` and `compact/start` operations accept optional
+`instructions` to focus the summary on details that matter to the next task.
+The same history eligibility, evidence protections and summary rules apply.
+Send the same `instructions` with the same request ID when retrying or
+recovering a manual compaction. Desktop's `/compact` command uses the
+default summary rules.
+[Compaction protocol](https://github.com/gridaco/grida/blob/main/crates/grida-agent/docs/rust-client-protocol.md#compact-model-context)
 
-After a successful compaction, future model requests use the summary and any
-turns it did not cover. If the history is too large for one summary request,
-the host summarizes complete early turns and keeps the later turns verbatim.
-You can compact again to cover more of the conversation. The original
-transcript remains available. If compaction fails or its result is uncertain,
-the host keeps the previous context. Pause and Stop apply while the summary
-runs. An identified request can inspect the retained attempt after reconnecting.
+For ordinary **Plan** or **Act** text, including Ultra, the host can compact
+older context before starting an accepted queued message or identified submit.
+This also applies after a context-limit result on the same connection and
+model. The input stays queued with its original settings, and the latest
+completed turn stays in context. The failed turn remains available in the
+transcript.
+Standard ACP `session/prompt` still waits for its user turn to finish.
+During a turn, automatic compaction can also summarize older
+completed tool exchanges while keeping current user messages and recent
+evidence. The same turn continues with its captured effort.
 
-For a history too large to load as one context, manual compaction can summarize
-a bounded prefix while keeping later complete turns. More than one compaction
-may be needed before another message fits. Resolve or remove queued input first;
-the command requires an idle chat with an empty queue. If an individual turn or
-the retained history exceeds the recovery limits, compaction reports an error
-and leaves the transcript available.
+Compaction summarizes a bounded prefix of complete turns. Protected media and
+interactive answers can shorten that prefix. Manual compaction can include
+the latest completed turn when that turn is eligible, even in a one-turn
+chat. When the full history exceeds the projection limit, manual compaction
+can still summarize a bounded prefix and keep later turns. After installation,
+future model requests use the summary and the conversation it left in context.
+Run manual compaction again if the remaining history still needs to fit.
+Standard load and history reads still return the original transcript.
+
+Automatic compaction uses compatible provider measurements or estimates of
+the complete foreground request. If a summary is ineffective, the host
+keeps usable context and avoids spending another summary request on the
+same ineffective material. If the foreground request cannot fit after
+recovery, the turn reports a context limit and preserves accepted input and
+completed tool activity. Failed, stale or uncertain compactions keep the
+previous context. Pause and Stop apply to an active compaction, and an
+identified request can inspect a retained manual attempt after reconnecting.
 
 ### Work toward a persistent goal
 

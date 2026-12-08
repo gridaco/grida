@@ -13,6 +13,7 @@ function fixture() {
   };
   const state = { document: original as unknown | null, ready: true };
   const editor: AgentComposerEditSession.Editor = {
+    readOnly: false,
     get ready() {
       return state.ready;
     },

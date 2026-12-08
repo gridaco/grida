@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { bindVideoPlaybackShortcut } from "./playback-shortcut.mjs";
+import { bindVideoPlaybackShortcut } from "./playback-shortcut";
 
 function setup() {
   class Control {
@@ -30,7 +30,7 @@ function setup() {
   const lifetime = new AbortController();
   const canToggle = vi.fn<() => boolean>(() => true);
   const toggle = vi.fn<() => void>();
-  bindVideoPlaybackShortcut(view, {
+  bindVideoPlaybackShortcut(view as unknown as Window & typeof globalThis, {
     canToggle,
     toggle,
     signal: lifetime.signal,

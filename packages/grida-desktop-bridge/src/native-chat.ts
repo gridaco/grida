@@ -10,6 +10,7 @@ import type {
   NativeChatSkillReference,
 } from "./native-chat-skills";
 import type { NativeSubagentClient } from "./native-subagents";
+import type { DesktopLibrary } from "./library";
 import type {
   NativeChatDisplayPart,
   NativeChatMessageContext,
@@ -291,6 +292,8 @@ export type NativeChatFileReferenceInput = Readonly<{
 export const NATIVE_CHAT_MAX_ATTACHMENTS = 8;
 /** Total selected original raster bytes per negotiated attachment batch. */
 export const NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES = 64 * 1024 * 1024;
+/** Maximum number of native chat sessions attached to one Desktop frame. */
+export const NATIVE_CHAT_MAX_SESSION_ATTACHMENTS = 16;
 
 /** One explicitly selected item, in the order shown in the composer. */
 export type NativeChatAttachmentInput = Readonly<
@@ -523,8 +526,26 @@ export type NativeChatRevisionTarget = Readonly<{
   messageId: string;
   text: string;
   subsequentMessages: number;
+  /** Identifies the reviewed history view independently of turn controls. */
+  historyView?: number;
   effort?: "ultra";
 }>;
+
+const NATIVE_CHAT_MAX_REVISION_TEXT_BYTES = 512 * 1024;
+const revisionTextEncoder = new TextEncoder();
+
+/** Validate the authored and encoded text limits before a revision is sent. */
+export function isValidNativeChatRevisionText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= NATIVE_CHAT_MAX_REVISION_TEXT_BYTES &&
+    !!value.trim() &&
+    revisionTextEncoder.encode(value).length <=
+      NATIVE_CHAT_MAX_REVISION_TEXT_BYTES &&
+    revisionTextEncoder.encode(JSON.stringify([{ kind: "text", text: value }]))
+      .length <= NATIVE_CHAT_MAX_REVISION_TEXT_BYTES
+  );
+}
 
 export type NativeChatRevisionInput = Readonly<{
   reviewId: string;
@@ -796,6 +817,8 @@ export type NativeChatTurnRecord = Readonly<{
   approvalReviews?: readonly Readonly<{
     decision: "reviewing" | "approved" | "declined" | "needs_human";
     action: string;
+    /** Display identity of the originating tool call when present in the turn. */
+    toolCallId?: string;
     /** Present only on a policy denial eligible for user-requested reconsideration. */
     reviewId?: string;
     reconsidered?: true;
@@ -1219,10 +1242,15 @@ export type NativeChatLibrarySelection = Readonly<{
   selectionId: string;
   reviewId: string;
   initialSearchQuery: string;
+  references?: true;
 }>;
 
 export type NativeChatLibrarySelectionAnswer =
   | Readonly<{ kind: "selected"; id: string; png: Uint8Array }>
+  | Readonly<{
+      kind: "references";
+      references: readonly DesktopLibrary.Reference[];
+    }>
   | Readonly<{ kind: "skipped" }>;
 
 export type NativeChatControlResult =
@@ -1569,6 +1597,7 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** Uses the composer's selected model or the attached side chat's inherited model. */
   acceptsPng?(attachmentId?: string): Promise<boolean>;
   acceptsLibrarySelection?(): Promise<boolean>;
+  acceptsLibraryReferences?(): Promise<boolean>;
   submitWithLibrarySelection?(
     attachmentId: string,
     inputId: string,

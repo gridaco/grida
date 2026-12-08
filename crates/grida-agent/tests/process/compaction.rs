@@ -718,48 +718,99 @@ async fn after_provider_rejection(provider_code: &str, terminal_code: &str, comp
 }
 
 #[tokio::test]
-async fn automatic_compaction_fails_once_and_uses_the_previous_context() {
+async fn automatic_compaction_fails_once_per_input_and_reconsiders_an_edit() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
+    limits::limits(&fixture_config_home(&state), 20_000, 8_000);
+    let original = "Continue using the retained history.";
+    let replacement = "Continue from the retained decisions instead.";
+    let summary = "Earlier archival requirements and decisions.";
+    let (release, held) = tokio::sync::oneshot::channel();
     let mut endpoint = Endpoint::start(vec![
         Reply::Finished("First original answer."),
-        reported_usage_answer("Recent original answer.", 245_000, 20),
+        reported_usage_answer("Recent original answer.", 11_000, 20),
         Reply::Stop("length"),
         Reply::Finished("Handled the original input."),
+        Reply::Release(summary, held),
+        Reply::Finished("Handled the revised input."),
     ])
     .await;
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
     let session = create(&mut socket, workspace.path()).await;
-    let older = prime_automatic_history(&mut endpoint, &mut socket, &session).await;
+    // The local request estimate alone still exceeds the soft limit once
+    // the input moves from the standalone compaction to its own turn.
+    let older = format!("Earlier archival records. {}", "x".repeat(40_000));
+    for (id, text) in [(3, older.as_str()), (4, "Keep this recent turn verbatim.")] {
+        let result = prompt(&mut socket, id, &session, text).await;
+        assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+        endpoint.request().await;
+    }
     let queued = ws_rpc(
         &mut socket,
         5,
         "_co.grida/session/enqueue",
-        prompt_request(
-            &session,
-            "input-after-failure",
-            "Continue using the retained history.",
-        ),
+        prompt_request(&session, "input-after-failure", original),
     )
     .await;
     assert_eq!(queued["result"]["disposition"], "queued", "{queued}");
-    assert!(
-        endpoint.request().await["messages"]
-            .to_string()
-            .contains(&older)
-    );
+    let helper = endpoint.request().await;
+    assert!(helper["messages"].to_string().contains(&older));
+    assert!(helper["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(!helper["messages"].to_string().contains(original));
     let next = endpoint.request().await;
     assert!(next["messages"].to_string().contains(&older));
     assert_eq!(
         next["messages"].as_array().unwrap().last().unwrap()["content"],
-        "Continue using the retained history."
+        original
     );
-    wait_for_snapshot(&mut socket, &session, |snapshot| {
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
         snapshot["current"].is_null()
     })
     .await;
+    assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
+
+    let history = super::history::page(&mut socket, &session, None).await;
+    let original = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["preview"] == original)
+        .unwrap();
+    let edited = ws_rpc(
+        &mut socket,
+        6,
+        "_co.grida/session/revise",
+        json!({
+            "sessionId": session,
+            "requestId": "edit-after-maintenance",
+            "replacementInputId": "revised-input",
+            "expectedSessionRevision": history["sessionRevision"],
+            "expectedHistory": history["basis"],
+            "anchor": original["anchor"],
+            "prompt": [{"type": "text", "text": replacement}],
+        }),
+    )
+    .await;
+    assert_eq!(edited["result"]["inputId"], "revised-input", "{edited}");
+    let helper = endpoint.request().await;
+    assert!(helper["messages"].to_string().contains(&older));
+    assert!(!helper["messages"].to_string().contains(replacement));
+    let compacting = session_snapshot(&mut socket, &session).await;
+    assert_eq!(compacting["queuedInputs"], 1, "{compacting}");
+    release.send(()).unwrap();
+    let foreground = endpoint.request().await;
+    let conversation = foreground["messages"].to_string();
+    assert!(conversation.contains(summary));
+    assert!(conversation.contains("Keep this recent turn verbatim."));
+    assert!(conversation.contains(replacement));
+    assert!(!conversation.contains("Handled the original input."));
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+    })
+    .await;
+    assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
     drop(socket);
     terminate_shared_server(host).await;
     endpoint.done().await;
@@ -957,7 +1008,24 @@ async fn seed_oversized_context(
     state: &Path,
     session: &str,
     middle_count: usize,
-    mut older_extra: Vec<HistoryRecord>,
+    older_extra: Vec<HistoryRecord>,
+) -> Vec<String> {
+    seed_compaction_history(
+        state,
+        session,
+        [
+            ("older", 2_000, 0, older_extra),
+            ("middle", middle_count, 96, Vec::new()),
+            ("recent", 98, 0, Vec::new()),
+        ],
+    )
+    .await
+}
+
+async fn seed_compaction_history(
+    state: &Path,
+    session: &str,
+    turns: impl IntoIterator<Item = (&'static str, usize, usize, Vec<HistoryRecord>)>,
 ) -> Vec<String> {
     use agent_kit_core::messages::{
         Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role,
@@ -972,11 +1040,7 @@ async fn seed_oversized_context(
         grida_agent::host::open_store(&state.join(grida_agent::host::DATABASE_FILE)).unwrap();
     let session_id = SessionId::new(session).unwrap();
     let mut original = Vec::new();
-    for (turn, count, padding) in [
-        ("older", 2_000, 0),
-        ("middle", middle_count, 96),
-        ("recent", 98, 0),
-    ] {
+    for (turn, count, padding, extras) in turns {
         let mut records = Vec::with_capacity(count);
         for index in 0..count {
             let id = format!("{turn}-{index}");
@@ -998,9 +1062,7 @@ async fn seed_oversized_context(
                 },
             }));
         }
-        if turn == "older" {
-            records.append(&mut older_extra);
-        }
+        records.extend(extras);
         let context = store
             .context_history_with(session_id.clone(), None, |_| Vec::new())
             .await
@@ -1127,6 +1189,377 @@ async fn manual_compaction_recovers_a_chat_beyond_the_context_projection_limit()
 }
 
 #[tokio::test]
+async fn manual_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limit() {
+    recover_a_revised_chat_beyond_the_snapshot_scan_limit(false).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_recovers_a_revised_chat_beyond_the_snapshot_scan_limit() {
+    recover_a_revised_chat_beyond_the_snapshot_scan_limit(true).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_declines_when_a_safe_cut_leaves_too_many_snapshot_bytes() {
+    automatic_compaction_checks_projectable_snapshot_suffix(false).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_accepts_a_projectable_protected_snapshot_suffix() {
+    automatic_compaction_checks_projectable_snapshot_suffix(true).await;
+}
+
+async fn automatic_compaction_checks_projectable_snapshot_suffix(projectable: bool) {
+    use agent_kit_core::messages::{
+        Content, Message, OutcomeStatus, Provenance, ProvenanceKind, ResultContent, Role,
+        ToolArguments, ToolCall, ToolResult,
+    };
+    use agent_kit_core::{MessageId, ToolCallId, ToolId};
+
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let summary = "Older decisions recap.";
+    let answer = "Kept the required answer.";
+    let mut replies = vec![Reply::Finished(summary)];
+    if projectable {
+        replies.push(Reply::Finished(answer));
+    }
+    let mut endpoint = Endpoint::start(replies).await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    let session = create(&mut socket, workspace.path()).await;
+    drop(socket);
+    terminate_shared_server(host).await;
+
+    let record = |id, role, content| {
+        HistoryRecord::Message(Message {
+            id: MessageId::new(id).unwrap(),
+            role,
+            phase: None,
+            content: vec![content],
+            provenance: Provenance {
+                source: "fixture".into(),
+                kind: ProvenanceKind::Observed,
+                fingerprint: None,
+            },
+        })
+    };
+    let call = ToolCallId::new("protected-question").unwrap();
+    let evidence = "Use the user's exact answer.";
+    let protected = vec![
+        record(
+            "protected-call",
+            Role::Assistant,
+            Content::ToolCall(ToolCall {
+                id: call.clone(),
+                tool: ToolId::new("ask_user").unwrap(),
+                arguments: ToolArguments::Json(json!({})),
+            }),
+        ),
+        record(
+            "protected-result",
+            Role::Tool,
+            Content::ToolResult(ToolResult {
+                call,
+                status: OutcomeStatus::Succeeded,
+                content: vec![ResultContent::Text(evidence.into())],
+                structured: Some(json!({"wait":"fixture-question","status":"answered"})),
+                truncated: false,
+            }),
+        ),
+    ];
+    let mut turns = vec![
+        ("older", 20, 16, Vec::new()),
+        ("protected", 2, 0, protected),
+    ];
+    if !projectable {
+        turns.push(("next", 2, 0, Vec::new()));
+    }
+    turns.push(("recent", 2, 0, Vec::new()));
+    seed_compaction_history(&state, &session, turns).await;
+    // After compaction the protected suffix is either 88 MiB or 132 MiB.
+    let database = state.join(grida_agent::host::DATABASE_FILE);
+    let db = rusqlite::Connection::open(database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET stored_bytes=CASE WHEN id='older' THEN ?2 ELSE 44 END * 1024 * 1024
+             WHERE session=?1",
+            rusqlite::params![session, if projectable { 44 } else { 4 }],
+        )
+        .unwrap(),
+        if projectable { 3 } else { 4 }
+    );
+    drop(db);
+
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    let mut original = load(&mut socket, &session, workspace.path()).await;
+    let followup = "Continue with the selected answer.";
+    let request = prompt_request(&session, "protected-suffix-repair", followup);
+    if projectable {
+        let accepted = ws_rpc(&mut socket, 3, "_co.grida/session/submit", request).await;
+        assert_eq!(accepted["result"]["disposition"], "queued", "{accepted}");
+        let helper = endpoint.request().await["messages"].to_string();
+        assert!(helper.contains("Original older-0."));
+        assert!(!helper.contains("Original protected-0."));
+        assert!(!helper.contains(evidence));
+        let foreground = endpoint.request().await["messages"].to_string();
+        for text in [
+            summary,
+            evidence,
+            "Original protected-0.",
+            "Original recent-0.",
+            followup,
+        ] {
+            assert!(foreground.contains(text), "missing {text}");
+        }
+        assert!(!foreground.contains("Original older-0."));
+        let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+            snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+        })
+        .await;
+        assert_eq!(settled["latest"]["status"], "succeeded");
+        original.extend([followup.into(), answer.into()]);
+        assert_eq!(
+            load(&mut socket, &session, workspace.path()).await,
+            original
+        );
+        drop(socket);
+        terminate_shared_server(host).await;
+        endpoint.done().await;
+        return;
+    }
+    for id in [3, 4] {
+        let rejected = ws_rpc(&mut socket, id, "_co.grida/session/submit", request.clone()).await;
+        assert_eq!(
+            rejected["error"]["data"], "history_projection_limit",
+            "{rejected}"
+        );
+    }
+    let snapshot = session_snapshot(&mut socket, &session).await;
+    assert_eq!(snapshot["queuedInputs"], 0);
+    assert_eq!(snapshot["latest"]["turnId"], "recent");
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let partial = ws_rpc(
+        &mut socket,
+        5,
+        "_co.grida/session/compact",
+        compact(&session, "partial"),
+    )
+    .await;
+    assert_eq!(partial["result"]["status"], "installed", "{partial}");
+    assert_eq!(partial["result"]["coveredRecords"], 20);
+    let helper = endpoint.request().await["messages"].to_string();
+    assert!(helper.contains("Original older-0."));
+    assert!(!helper.contains("Original protected-0."));
+    assert!(!helper.contains(evidence));
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        original
+    );
+    let still_overflowed = prompt(&mut socket, 6, &session, "After the partial summary.").await;
+    assert_eq!(
+        still_overflowed["error"]["data"], "history_projection_limit",
+        "{still_overflowed}"
+    );
+    drop(socket);
+    terminate_shared_server(host).await;
+    endpoint.done().await;
+}
+
+async fn recover_a_revised_chat_beyond_the_snapshot_scan_limit(automatic: bool) {
+    use agent_kit_core::messages::{
+        Content, Message, OutcomeStatus, Provenance, ProvenanceKind, Role,
+    };
+    use agent_kit_core::turn::{JournalAction, JournalChange, TurnOutcome};
+    use agent_kit_core::{ChangeId, Envelope, Fingerprint, MessageId, SchemaId, SessionId, TurnId};
+    use agent_kit_sessions::{ClaimOutcome, ClaimRequest, SessionStore, Submission, TurnSelection};
+    use agent_kit_store_sqlite::history::{HistoryRevision, HistorySelection};
+
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let summary = "Retained decisions after the edit.";
+    let answer = "Continued after recovery.";
+    let (release, held) = tokio::sync::oneshot::channel();
+    let compaction = if automatic {
+        Reply::Release(summary, held)
+    } else {
+        Reply::Finished(summary)
+    };
+    let mut endpoint = Endpoint::start(vec![compaction, Reply::Finished(answer)]).await;
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    let session = create(&mut socket, workspace.path()).await;
+    drop(socket);
+    terminate_shared_server(host).await;
+
+    let original = seed_oversized_context(&state, &session, 2, Vec::new()).await;
+    let session_id = SessionId::new(session.clone()).unwrap();
+    let database = state.join(grida_agent::host::DATABASE_FILE);
+    let store = grida_agent::host::open_store(&database).unwrap();
+    let view = store
+        .retained_history_with(session_id.clone(), HistorySelection::Current, |state| {
+            state.history().records().to_vec()
+        })
+        .await
+        .unwrap();
+    let replacement = "Revised latest message.";
+    let input = Submission {
+        id: ChangeId::new("edited-input").unwrap(),
+        payload: Envelope::new(SchemaId::new("fixture.history").unwrap(), 1, Vec::new()).unwrap(),
+    };
+    let revised = store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session_id.clone(),
+                request: ChangeId::new("edit").unwrap(),
+                expected_revision: view.session_revision,
+                expected_history: view.basis,
+                intent: Fingerprint::of(&replacement).unwrap(),
+                replacement: input.clone(),
+            },
+            TurnId::new("recent").unwrap(),
+            |state| state.history().records().to_vec(),
+        )
+        .await
+        .unwrap();
+    let ClaimOutcome::Acquired(owner) = store
+        .claim(ClaimRequest {
+            id: ChangeId::new("claim-edit").unwrap(),
+            session: session_id.clone(),
+            expected_revision: revised.view,
+            selection: TurnSelection::New {
+                turn: TurnId::new("edited").unwrap(),
+                inputs: vec![input.id],
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected edited turn ownership");
+    };
+    let journal = owner.lease.journal();
+    let turn = journal.load().await.unwrap();
+    journal
+        .commit(
+            JournalChange::new(
+                ChangeId::new("finish-edit").unwrap(),
+                turn.binding().clone(),
+                turn.position(),
+                turn.controls().revision,
+                vec![
+                    JournalAction::AppendHistory(vec![HistoryRecord::Message(Message {
+                        id: MessageId::new("edited-user-message").unwrap(),
+                        role: Role::User,
+                        phase: None,
+                        content: vec![Content::Text(replacement.into())],
+                        provenance: Provenance {
+                            source: "fixture".into(),
+                            kind: ProvenanceKind::Supplied,
+                            fingerprint: None,
+                        },
+                    })]),
+                    JournalAction::Settle(TurnOutcome {
+                        status: OutcomeStatus::Succeeded,
+                        account: None,
+                        evidence: Vec::new(),
+                    }),
+                ],
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    drop(store);
+    // Exercise the full-snapshot scan budget without building a 132 MiB fixture.
+    let db = rusqlite::Connection::open(&database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET stored_bytes=CASE WHEN id='edited' THEN 12 ELSE 60 END * 1024 * 1024
+         WHERE session=?1 AND id IN ('older', 'middle', 'edited')",
+            [session_id.as_str()],
+        )
+        .unwrap(),
+        3
+    );
+    drop(db);
+
+    let mut expected: Vec<_> = original[..2_002]
+        .iter()
+        .cloned()
+        .chain([replacement.into()])
+        .collect();
+    let (host, url) = shared_server(&state, &endpoint.url).await;
+    let mut socket = client(&url).await;
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        expected
+    );
+    let overflow = prompt(&mut socket, 3, &session, "Before repair.").await;
+    assert_eq!(
+        overflow["error"]["data"], "history_projection_limit",
+        "{overflow}"
+    );
+    assert!(endpoint.requests.try_recv().is_err());
+
+    let followup = "After repair.";
+    if automatic {
+        let accepted = ws_rpc(
+            &mut socket,
+            4,
+            "_co.grida/session/submit",
+            prompt_request(&session, "queued-repair-scan", followup),
+        )
+        .await;
+        assert_eq!(accepted["result"]["disposition"], "queued", "{accepted}");
+    } else {
+        let repaired = ws_rpc(
+            &mut socket,
+            4,
+            "_co.grida/session/compact",
+            compact(&session, "repair-scan"),
+        )
+        .await;
+        assert_eq!(repaired["result"]["status"], "installed", "{repaired}");
+    }
+    let helper = endpoint.request().await["messages"].to_string();
+    assert!(helper.contains("Original older-0."));
+    assert!(!helper.contains(replacement));
+
+    if automatic {
+        release.send(()).unwrap();
+    } else {
+        assert_eq!(
+            load(&mut socket, &session, workspace.path()).await,
+            expected
+        );
+        let continued = prompt(&mut socket, 5, &session, followup).await;
+        assert_eq!(continued["result"]["stopReason"], "end_turn", "{continued}");
+    }
+    let output = endpoint.request().await["messages"].to_string();
+    assert!(output.contains(summary));
+    assert!(output.contains(replacement));
+    assert!(output.contains(followup));
+    assert!(!output.contains("Original older-0."));
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+    })
+    .await;
+    assert_eq!(settled["latest"]["status"], "succeeded");
+    expected.extend([followup.to_owned(), answer.to_owned()]);
+    assert_eq!(
+        load(&mut socket, &session, workspace.path()).await,
+        expected
+    );
+    drop(socket);
+    terminate_shared_server(host).await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn automatic_compaction_recovers_queued_work_from_one_projectable_turn() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
@@ -1200,17 +1633,35 @@ async fn automatic_compaction_recovers_queued_work_from_one_projectable_turn() {
 }
 
 #[tokio::test]
-async fn automatic_compaction_does_not_omit_a_retained_tool_image_on_overflow() {
+async fn automatic_compaction_recovers_from_overflow_with_an_old_tool_image() {
+    recover_from_overflow_with_tool_image("retained-input:fixture", true).await;
+}
+
+#[tokio::test]
+async fn automatic_compaction_does_not_discard_required_media_on_overflow() {
+    recover_from_overflow_with_tool_image("external-image:fixture", false).await;
+}
+
+async fn recover_from_overflow_with_tool_image(locator: &str, can_reclaim: bool) {
     use agent_kit_core::messages::{
         Content, MediaRef, Message, OutcomeStatus, Provenance, ProvenanceKind, ResultContent,
         Retention, Role, ToolArguments, ToolCall, ToolResult,
     };
-    use agent_kit_core::{ArtifactId, BindingId, MessageId, ToolCallId, ToolId};
+    use agent_kit_core::{ArtifactId, BindingId, MessageId, SessionId, ToolCallId, ToolId, TurnId};
 
+    const SUMMARY: &str = "The older visual work used an archived proof.";
+    const ANSWER: &str = "Continued the visual work.";
+    const DESCRIPTION: &str = "The archived proof was inspected.";
+    const FOLLOWUP: &str = "Continue the visual work.";
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
-    let mut endpoint = Endpoint::start(vec![Reply::Finished("Unexpected inference.")]).await;
+    let mut endpoint = Endpoint::start(if can_reclaim {
+        vec![Reply::Finished(SUMMARY), Reply::Finished(ANSWER)]
+    } else {
+        Vec::new()
+    })
+    .await;
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
     let session = create(&mut socket, workspace.path()).await;
@@ -1247,43 +1698,87 @@ async fn automatic_compaction_does_not_omit_a_retained_tool_image_on_overflow() 
             Content::ToolResult(ToolResult {
                 call,
                 status: OutcomeStatus::Succeeded,
-                content: vec![ResultContent::Media(MediaRef {
-                    id: ArtifactId::new("workspace-view/fixture").unwrap(),
-                    media_type: "image/png".into(),
-                    locator: "retained-input:fixture".into(),
-                    access_scope: BindingId::new("fixture").unwrap(),
-                    retention: Retention::Retained,
-                })],
+                content: vec![
+                    ResultContent::Text(DESCRIPTION.into()),
+                    ResultContent::Media(MediaRef {
+                        id: ArtifactId::new("workspace-view/fixture").unwrap(),
+                        media_type: "image/png".into(),
+                        locator: locator.into(),
+                        access_scope: BindingId::new("fixture").unwrap(),
+                        retention: Retention::Retained,
+                    }),
+                ],
                 structured: None,
                 truncated: false,
             }),
         ),
     ];
-    seed_oversized_context(&state, &session, 2_100, exchange).await;
+    let original = seed_oversized_context(&state, &session, 2_100, exchange.clone()).await;
 
     let (host, url) = shared_server(&state, &endpoint.url).await;
     let mut socket = client(&url).await;
     load(&mut socket, &session, workspace.path()).await;
-    let reply = ws_rpc(
-        &mut socket,
-        3,
-        "_co.grida/session/submit",
-        prompt_request(&session, "after-tool-image", "Continue the visual work."),
-    )
-    .await;
-    // The input was already accepted. Admission refusal retains its queue slot.
+    let submit = prompt_request(&session, "after-tool-image", FOLLOWUP);
+    let reply = ws_rpc(&mut socket, 3, "_co.grida/session/submit", submit.clone()).await;
+    if !can_reclaim {
+        assert_eq!(
+            reply["error"]["data"], "history_projection_limit",
+            "{reply}"
+        );
+        let retry = ws_rpc(&mut socket, 4, "_co.grida/session/submit", submit).await;
+        assert_eq!(
+            retry["error"]["data"], "history_projection_limit",
+            "{retry}"
+        );
+        let retained = session_snapshot(&mut socket, &session).await;
+        assert_eq!(retained["queuedInputs"], 0);
+        assert_eq!(retained["latest"]["turnId"], "recent");
+        assert!(retained["current"].is_null());
+        drop(socket);
+        terminate_shared_server(host).await;
+        endpoint.done().await;
+        return;
+    }
     assert_eq!(reply["result"]["disposition"], "queued", "{reply}");
-    let retained = session_snapshot(&mut socket, &session).await;
-    assert_eq!(retained["queuedInputs"], 1);
-    assert_eq!(retained["latest"]["turnId"], "recent");
-    assert!(retained["current"].is_null());
-    assert!(matches!(
-        endpoint.requests.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
+    let summary = endpoint.request().await;
+    let source = summary["messages"][1]["content"].as_str().unwrap();
+    assert!(source.contains(&original[0]));
+    assert!(source.contains("Prior tool result (Succeeded)"));
+    assert!(!source.contains(&original[2_000]));
+    let continued = endpoint.request().await;
+    let messages = continued["messages"].to_string();
+    for present in [
+        SUMMARY,
+        FOLLOWUP,
+        original[2_000].as_str(),
+        original.last().unwrap().as_str(),
+    ] {
+        assert!(messages.contains(present), "missing {present}");
+    }
+    assert!(!messages.contains(&original[0]));
+    let settled = wait_for_snapshot(&mut socket, &session, |snapshot| {
+        snapshot["current"].is_null() && snapshot["queuedInputs"] == 0
+    })
+    .await;
+    assert_eq!(settled["latest"]["status"], "succeeded");
     drop(socket);
     terminate_shared_server(host).await;
-    endpoint.abort().await;
+
+    let store =
+        grida_agent::host::open_store(&state.join(grida_agent::host::DATABASE_FILE)).unwrap();
+    let retained = store
+        .inspect_turn_with(
+            SessionId::new(&session).unwrap(),
+            TurnId::new("older").unwrap(),
+            |turn| Ok(turn.history().records().to_vec()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        retained.ends_with(&exchange),
+        "the original tool image is retained"
+    );
+    endpoint.done().await;
 }
 
 async fn compact_on_peer(

@@ -522,9 +522,11 @@ visible messages and still have an older cursor. When a cursor's view or its
 active-turn boundary changes, restart from the latest page. Reading starts
 no work. `session/load` without this metadata retains full ACP replay.
 
-For a main chat, the negotiated `_co.grida/session/snapshot` response can
-include `modelId` on each of `current` and `latest`. The transcript window's
-`turns` use the same optional field on every page. It identifies the foreground
+For a main chat, `latest` in the negotiated `_co.grida/session/snapshot`
+response is the last turn in the active transcript. A replacement held in the
+queue leaves `latest` at the end of the retained prefix, or `null` if the
+prefix is empty. Both `current` and `latest` in the snapshot, as well as each
+turn in the transcript window, can include `modelId`. It identifies the foreground
 model captured for the input the turn claimed, including inputs accepted into
 the queue. Later chat selections and auxiliary model calls have their own
 scope. The host omits `modelId` when a turn has no captured foreground model.
@@ -911,7 +913,8 @@ fact after reconnecting.
 | `revision-target`                        | `sessionId`, visible `messageId`, and `expectedSessionRevision`. Read the original editable text, its effort and reasoning level, exact current basis and anchor, and subsequent visible message count.         |
 | `fork`                                   | `sessionId`, `requestId`, `expectedHistory`, and `anchor`. Return the independent `sessionId` for a committed prefix through that message.                                                                      |
 | `revise`                                 | Fork parameters plus `expectedSessionRevision`, `replacementInputId`, ACP `prompt`, and optional `effort` and `reasoning`. Return the installed view and accepted input.                                        |
-| `compact`                                | `sessionId`, `requestId`, and optional `recover`. Run or inspect one retained context compaction. Return its status and available usage/failure evidence.                                                       |
+| `compact`                                | `sessionId`, `requestId`, optional `recover`, and optional `instructions`. Run or inspect one retained context compaction. Return its status and available usage/failure evidence.                              |
+| `compact/start`                          | `sessionId`, `requestId`, and optional `instructions`. Return the durable admission while the compaction worker continues. Requires its own version 1 capability.                                               |
 | `skills`                                 | `sessionId`. Read names, descriptions, sources, and versioned ACP resource-link URIs for available skills.                                                                                                      |
 | `processes`                              | `sessionId`. Read the chat's command processes: running ones first, then ended ones the model has not read yet. Requires `co.grida/session/processes` on private stdio.                                         |
 | `stop-processes`                         | `sessionId`, optional `processIds` (1 to 64 distinct positive numbers; omitted stops all). Stop them, wait a bounded time for each to end, and return the `stopped` numbers that have ended.                    |
@@ -1001,9 +1004,9 @@ and optional `seed` provenance. The basis carries `view`, `tail` and a
 also returns `latestAnchor` for the latest visible message in that same basis,
 or null for an empty view. Older hosts may omit this field. Echo the basis as `expectedHistory` on later pages and
 writes. A changed basis requires a fresh history read. Anchors are
-scoped to the selected view and carry either a local turn and message ID or an
-inherited message ID. `view` can read an earlier retained view. Standard session
-load captures the current view and streams its transcript in causal order.
+scoped to the selected view and carry either an original turn and message ID
+or a materialized seed message ID. `view` can read an earlier retained view.
+Standard session load captures the current view and streams its transcript in causal order.
 Replay uses bounded reads, with the active turn captured at the start of the
 operation. Model context assembly uses its own request limits.
 
@@ -1015,15 +1018,19 @@ can be edited within the session that accepted it.
 
 A fork leaves source ownership unchanged and starts with no active work. Load
 its returned ID with the same workspace to attach it. An earlier-message revision
-cuts strictly before the chosen editable user message and atomically accepts the
-replacement in the same session. Send only the revised text in `prompt`. The
+cuts before the turn started by the chosen editable user message and atomically
+accepts the replacement in the same session. An input steered into a running
+turn cannot be edited separately. Send only the revised text in `prompt`. The
 host copies the original accepted `messageContext`, including its display parts,
 to the replacement. It requires idle work and an empty queue.
 Stop a running or input-required turn before revising. Existing admission
-pause still applies. Prior turns and input receipts remain
-retained. Portable seeds expose categorized omission counts and carry no source
-execution grants, pending interactions, or usage. The agent receives a notice
-about omitted media, tool data, or provider continuation in the selected view.
+pause still applies. The new view references the original earlier turns so
+their IDs, tool activity, and compaction markers remain available on replay.
+The former view and its input receipts remain retained. Model context follows
+the selected route's projection and uses only compactions within the retained
+prefix. Forks use portable seeds with categorized omissions and carry no
+source execution grants, pending interactions, or usage. Existing portable
+seeds continue to replay their saved contents.
 The revised input captures current settings and uses the same explicit
 configuration-change opt-in as a new submission. A client keeps the original
 effort by resending the target's `effort` and `reasoning`. Retrying a revision returns
@@ -1036,8 +1043,10 @@ setup. An exact bare `/compact` or `/fork` in `session/prompt` runs the same
 host control and returns its result under the negotiated key in `_meta`.
 Identified control requests support exact retries across reconnects.
 
+### Compact model context
+
 An attached client can negotiate `co.grida/session/compact/start` version 1
-and call `_co.grida/session/compact/start` with `{sessionId, requestId}`.
+and call `_co.grida/session/compact/start` with `sessionId` and `requestId`.
 The reply reports admission while the compaction worker continues:
 
 - `{requestId, status: "admitted", turnId}` identifies the durable manual
@@ -1054,6 +1063,22 @@ Read the current session snapshot after admission and use the existing
 compaction items and lifecycle events to observe progress and settlement.
 Clients that need the outcome as a reply can use
 `_co.grida/session/compact` with its original capability.
+
+Both Grida extensions accept an optional `instructions` string on an
+authorized attachment over either supported transport. It gives the summary
+a focus, such as preserving decisions and open questions for the next task.
+The fixed summary rules, eligible history, and evidence protections still
+apply. The host trims surrounding whitespace and treats an empty result as
+omission. A trimmed value over 4,096 UTF-8 bytes returns
+`compaction_focus_too_long`. The focus is sent only to the compactor. Later
+model requests and transcript records can contain the resulting summary.
+Omit `instructions` when calling older hosts. The bare `/compact` command
+through ACP `session/prompt` uses the default summary rules.
+
+Send the same normalized `instructions` with the original `requestId` when
+retrying, observing, or recovering a focused attempt, including when switching
+between `compact/start` and `compact`. Changing or omitting a retained focus
+returns `compaction_identity_reused`.
 
 Compaction starts from an idle session with open admission and an empty queue.
 It owns a real turn that can be paused or stopped. New queued input remains
@@ -1226,6 +1251,50 @@ The host receives no Library URL or access grant. The Desktop workbench
 selects and normalizes one image with its existing Library attachment owner.
 Main keeps the ACP wait and revision basis behind an opaque review ID tied to
 the attached workbench frame.
+
+Private stdio clients may negotiate
+`co.grida/session/library-references` version 1. It changes newly admitted
+`design_search` requests to accept a bounded, ordered selection of Library
+references. A pending reference request has `references: true` in the
+existing listing. `_co.grida/session/answer-library-selection` accepts
+`{ "kind": "references", "references": [...] }` or `skipped` for this request.
+Earlier requests use their recorded answer version. An exact retry repeats the
+same request identity, revision basis, and ordered references. It returns the
+original receipt without resolving catalog contents.
+
+A reference contains a catalog UUID `id`, `title`, `mime`, `href`, and an
+optional `preview: { url }` and lowercase `sha256`. Desktop submits verified
+catalog metadata. One selection can contain up to eight distinct references.
+
+The tool records the full selection in the durable Library wait receipt. Its
+model-facing structured result publishes `status: "selected"` and
+`references` with the ordered `id`, `href`, and `mime` for each item. The model
+result omits catalog titles, previews, digests, and inline media. For Desktop,
+the native ACP projection reads the matching receipt for the completed tool
+invocation and emits `status: "selected"` and `picked` containing the full
+descriptors as the structured display result. This lets the transcript show
+the saved selection after reopen without another catalog lookup. Shared
+model and history projections use the ordinary tool result.
+
+The same reference records may be sent as `messageContext.libraryReferences`
+on a user message independently of a pending request. The host describes
+those records to the model and projects one `library.references` version 1
+display part with `data.references` for the transcript. The generic client
+display input cannot claim that kind.
+
+`open_library_reference` resolves one catalog ID from the active turn's
+accepted user input or a confirmed Library answer. A reference alone does not
+grant access to URLs or local paths. The host asks Desktop over the private
+`_co.grida/library/read-reference` reverse request for `{ sessionId, requestId,
+id, sha256? }`. Desktop resolves via the selected account's Library service.
+For raster content it returns a `selectedImage` snapshot descriptor under the
+existing private custody root. The host verifies the path, exact bytes, and
+recorded digest when present, and prepares pixels with the normal raster image
+pipeline. A bounded UTF-8 SVG can instead return `{ mime: "image/svg+xml",
+text }`. The host checks its digest when present and presents the SVG as
+untrusted text. Desktop may return `{ error }` with `changed`, `unavailable`,
+or `unsupported`. `_co.grida/library/release-reference` releases temporary
+snapshot custody by `{ sessionId, requestId, id }`.
 
 Private stdio clients may negotiate `co.grida/session/selected-file` version 1
 when the host has retained input storage. Identified Submit and Enqueue then
@@ -1517,10 +1586,12 @@ The command controls its bind address. The listener grant does not include Inter
 exclusions and can remain live after the turn. A client must be able to present
 the captured filesystem and network scope to approve it.
 A transcript turn can include `approvalReviews` with bounded action text and
-a decision of `reviewing`, `approved`, `declined` or `needs_human`. Scoped
-assessments can carry `riskLevel`, `userAuthorization`, a bounded plain-text `rationale` and a
-technical `failure` when applicable. Desktop shows pending review as activity.
-Approval clears that activity. A denial or timeout appears with the action.
+a decision of `reviewing`, `approved`, `declined` or `needs_human`. A review
+with a source call includes its ACP `toolCallId` for display. Its matching
+tool row can arrive separately. Scoped assessments can carry `riskLevel`,
+`userAuthorization`, a bounded plain-text `rationale` and a technical
+`failure` when applicable. Approval clears the pending status. A denial or
+timeout appears with the action.
 Concurrent connections to distinct destinations have independent reviews. A
 resolved decision leaves the other pending reviews visible.
 The acting model receives the public reason for a blocked action alongside its
@@ -1929,6 +2000,12 @@ from that turn's successful Library tool receipt. The worker checks the
 chat-owned bytes and sends one bounded `referencePng` to Main. The media
 service verifies the same provider variant and constructs its inline image
 input. A missing or stale selection fails before generation.
+
+With negotiated Library references, `library_reference_id` can also address an
+accepted composer reference on the current turn. The worker resolves the
+original using the scoped Library read operation and prepares a PNG within the
+generation request's existing size limit. SVG remains available for source
+inspection and does not supply raster pixels to the image generator.
 
 The same reviewed profile can negotiate
 `co.grida/media/attachment-reference` version 1 independently. An ordinary

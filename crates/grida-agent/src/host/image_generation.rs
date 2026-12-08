@@ -204,6 +204,7 @@ impl Prepared {
         execution: &Execution,
         turn: &TurnBinding,
         workspace_capture: Option<&GrantSelection>,
+        library_scope: Option<super::library::Scope>,
     ) -> Result<Arc<HostTools>> {
         let reference = if self.references {
             Some(ReferenceScope {
@@ -214,6 +215,7 @@ impl Prepared {
                     .clone()
                     .ok_or_else(reference_unavailable)?,
                 access: execution.questions.clone(),
+                library_scope,
             })
         } else {
             None
@@ -723,6 +725,7 @@ struct ReferenceScope {
     turn: TurnBinding,
     storage: Arc<RetainedInputs>,
     access: Arc<QuestionAccess>,
+    library_scope: Option<super::library::Scope>,
 }
 
 struct AttachmentScope {
@@ -764,6 +767,11 @@ fn reference_unavailable() -> agent_kit_core::Error {
 
 impl ReferenceScope {
     async fn read(&self, id: String) -> Result<String> {
+        if let Some(scope) = &self.library_scope {
+            let id = Uuid::parse_str(&id).map_err(|_| reference_unavailable())?;
+            let image = scope.open_for_generation(id).await?;
+            return Ok(STANDARD.encode(image.bytes));
+        }
         let binding = self.turn.clone();
         let access = self.access.clone();
         let media = self
@@ -840,6 +848,9 @@ impl GenerateImage {
             };
             match resolved {
                 Ok(png) => Some(ImageReference::Library(png)),
+                Err(error) if error.code == "library_reference_unsupported" => {
+                    return ToolOutcome::failed(&error.code);
+                }
                 Err(_) => return ToolOutcome::failed("image_generation_reference_unavailable"),
             }
         } else {

@@ -1176,6 +1176,8 @@ const bridge: DesktopBridge = {
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_PNG, attachmentId),
     acceptsLibrarySelection: () =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_SELECTION),
+    acceptsLibraryReferences: () =>
+      nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_ACCEPTS_LIBRARY_REFERENCES),
     submitWithLibrarySelection: (
       attachmentId,
       inputId,
@@ -1549,6 +1551,8 @@ const bridge: DesktopBridge = {
   library: {
     page: (input) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_PAGE, input),
     attachment: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ATTACHMENT, id),
+    preview: (id, sha256) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_PREVIEW, id, sha256),
   },
 
   // GRIDA-SEC-004 — onboarding gets two purpose-scoped main-process

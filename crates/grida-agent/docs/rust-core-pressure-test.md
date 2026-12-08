@@ -112,7 +112,7 @@ been exercised.
 | R7 — open Desktop while provider networking is slow              | Local services start without waiting for provider proxy setup. Authorized provider work waits for readiness, remains cancellable and rechecks its grant before dispatch; network failure grants no fallback access. Native API requests retain an application client identity even when the provider adapter supplies none; they never borrow browser cookies.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | [Private channel regression tests](../../../desktop/src/main/provider-network-host.test.ts) exercise held and failed initialization, cancellation, shutdown and revoked grants.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | R8 — start a development chat without a ready default connection | Starting Desktop preserves its native executables across build cleanup. A login shell that waits for input cannot prevent the workspace worker from opening. If default Gateway access is unavailable, the user can inspect and explicitly select a configured connection before opening chat; old default history is not loaded under that choice. A pane reconnect waits for any outstanding selection before restoring its connection and opening history.                                                                                                                                                                                                                                                                                                                                                                           | [Shell capture](../../../desktop/src/main/native-agent-command-profile.test.ts), [composer recovery](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx), [development resources](../../../desktop/src/main/native-desktop-profile.test.ts), [Main recovery](../../../desktop/src/main/native-chat-ipc.test.ts), [configured worker](../../../desktop/src/main/native-desktop-agent.test.ts) and [client controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts) cover the boundary.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | R13 — read finished work in a long chat                          | Each finished turn collapses its commentary and actions beneath a timed header, with the final answer visible outside it. Expanding shows the recorded work in order; reopening and earlier pages keep each turn's grouping. Neither repeats work nor requests inference. Stopped and failed turns stay distinct, and pending questions or approvals stay actionable. Recognized shell commands show their targets during work and after reopening. Their actual command and outcome stay available in details. [Finished turns](https://grida.co/docs/wg/ai/agent/experience#read-each-finished-turn) owns the outcome; the master identifies answers and the host projects command actions.                                                                                                                                           | [Store tests](../../agent-kit-store-sqlite/tests/store.rs) record turn timing and attribution; [master tests](../../grida-agent-master/src/activity.rs) classify answers, stopped turns and tools; [native process tests](../tests/process/history.rs) replay attributed activity and [stream it live](../tests/process/live.rs); [retained tool-image process tests](../tests/process/tool_images.rs) read published result pixels before settlement and preserve exact prepared result identity and pixels after source replacement, deletion and reopen, with scoped refusals and honest missing-byte outcomes; the [Main](../../../desktop/src/main/native-agent-process.test.ts), [controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts) and [grouping](../../../editor/lib/agent-chat/turn-activity.test.ts) cases cover projection and disclosure. The [manual case](../../../test/desktop-agent-chat-turn-activity.md) was exercised in the isolated Electron app with a loopback model: successive turns, disclosure, stop, rejection, restart and an earlier page, with no added model request. |
-| R14 — pause, then resume or move on                              | Pause takes effect at once and keeps the turn; Resume continues the same turn. Sending instead ends the paused turn as stopped and runs the message next. A response cut off by the interruption stays in the transcript but not in model context: after Resume the model reads a note asking it to continue from where it stopped, and after Stop the next turn reads an interruption note. Completed tool work is kept. [Interrupted responses](https://grida.co/docs/wg/ai/agent/master#interrupted-responses-in-model-context) owns the rule.                                                                                                                                                                                                                                                                                       | [Native process tests](../tests/process/lifecycle.rs) cover resume with the note in place of the cut-off reply, a stopped reply's note in the next turn, and resume after restart with steering; the [controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts) orders stop, enqueue, place and resume for a message sent while paused. The [manual case](../../../test/desktop-agent-chat-composer-intents.md) was exercised in Electron with a loopback model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| R14 — pause, then resume or move on                              | Pause takes effect at once and keeps the turn for Resume. Sending a new message stops the paused turn and runs the message next. A cut-off reply stays visible. The model gets a continuation note after Resume or an interruption note after Stop. Completed tool work stays. Opening or cancelling an earlier-message edit leaves the turn resumable. Confirming Send stops it before rewinding. Editing needs an empty queue and a resolved Goal. A failure after Stop preserves the draft. Switching chats while Stop is pending leaves the draft with the original chat for a fresh review. Desktop releases a hold introduced by the edit only when the replacement is the sole waiting input. [Interrupted responses](https://grida.co/docs/wg/ai/agent/master#interrupted-responses-in-model-context) owns the rule.            | [Native process tests](../tests/process/lifecycle.rs) cover resume with the note in place of the cut-off reply, a stopped reply's note in the next turn, and resume after restart with steering; the [controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts) orders stop, enqueue, place and resume for a message sent while paused. Its revision cases cover a chat switch during Stop and a queue arrival before rewind. The [native history test](../tests/process/history.rs) reads the edit target while paused, then verifies Stop, stale-review refusal, receipt replay with only the replacement held, and provider context after queue Resume. The [manual case](../../../test/desktop-agent-chat-composer-intents.md) was exercised in Electron with a loopback model.                                                                                                                                                                                                                                                                                                                           |
 | R15 — plan with a folder that Act may change                     | With a command-capable workspace, Plan can find, search and read files through a confined command while project files stay unchanged. Desktop’s default launch permits ordinary disk reads outside the project. A narrow profile limits those reads to its existing grants. Requested writes and command networking are denied even when the chat uses Full access. Eligible new Act and Plan turns use the shell for exploration. A disk-read profile reads ordinary files directly. A narrow profile can also supply one independently granted file. Restricted commands keep the global agent configuration protected. A replaced outside-project file needs fresh approval. A queued or interrupted turn retains its accepted tools and permissions through queue edits and restart. Acting on the plan takes a new Act submission. | [Native command cases](../tests/process/approvals.rs) cover workspace exploration, broad and narrow Plan reads, separately granted file input, global configuration protection, and read-only confinement. [Operating-regime cases](../tests/process/operating_regime.rs) cover retained Plan work and the separate Act transition.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | R16 — find a saved chat by local activity                        | A saved-chat list can report the latest retained local turn’s start or first settlement time without opening the chat, reading its transcript or starting work. A chat without local turns has no date. Rename, archive, restore, retries and reopen preserve that fact; turn timing preserves creation order and grants no mutation authority.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | [Store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs) establish retained timing, ordinal selection, bounded indexed reads, scope, cursors and unchanged mutation preconditions. [Native catalog process tests](../tests/process/catalog.rs) compare standard/archived ACP metadata, organization entry reads, live Settings archives and the detached command through start, Stop, rename/archive retries and reopen; they require absent fields without turns and refuse timestamp write inputs. Providers are synthetic. Calendar formatting and composed Desktop interaction need their own evidence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -148,7 +148,12 @@ checks the public wire operations from two clients against a synthetic provider.
 When a user edits an earlier message, the catalog must follow the current
 history view. The [history revision regression](../tests/process/history.rs)
 holds the replacement turn open so a new reply cannot mask an obsolete read
-position. Catalog recovery must also preserve observation across a replaced
+position. The retained prefix must preserve original message and tool identities
+through repeated edits, earlier pages, and restart. The replacement request
+uses the original tool exchanges under the ordinary route checks. A revised
+view accepts only compaction checkpoints produced by retained turns. Exact
+edit retries return the original receipt and leave the queue unchanged.
+Catalog recovery must also preserve observation across a replaced
 store directory and allow a worker to open an older store during discovery.
 Private journal changes should leave an unrelated catalog observer idle.
 
@@ -654,23 +659,27 @@ artifact. It is distinct from a recovery checkpoint for the master program.
 
 ### Rich human results and model input
 
-The Library picker starts from an agent query, but the user can refine the
-search and select a different set of references. The returned value contains
-structured asset identities and URLs. Text questions use another schema.
-The requesting tool therefore owns the wait's response schema. A narrow adapter
-to the existing Runtime wait mechanism supplies correlation, durable receipt,
-and cancellation.
+The Library picker starts from an agent query. The user can refine the search
+and answer with an ordered set of catalog references or skip. The requesting
+tool owns the versioned wait schema and uses the existing Runtime wait
+mechanism for correlation, durable receipt, and cancellation. The Library
+process fixture answers, reopens, and retries the exact selection. A changed
+answer cannot replace an accepted one.
 
-Selected asset titles remain asset-supplied metadata. The user's selection does
-not turn those titles into instructions. Grida's current model projection
-deliberately omits them. The full result and its model-facing projection must
-remain separate.
+The model-facing tool result contains the selected catalog IDs, links, and
+MIME types. Titles, thumbnails, and digests remain in the durable wait
+receipt. The native Desktop transcript reconstructs the richer card from
+that receipt for the matching completed invocation. The live completion after
+the turn resumes and the reopened transcript show the same card. Process
+coverage must verify the model-facing result, exact invocation attribution,
+and the saved card's availability with the Library reader disabled.
 
-Grida also retains image-bearing tool results and derives a provider-compatible
-model input from them. A pressure case must verify that the next inference
-receives actual image content and preserves call/result correlation, rather
-than receiving base64 as text. Image-retention policy belongs to the master,
-and the transformation retains source provenance.
+The reference answer carries metadata. Opening a selected item is a separate
+tool call scoped to the accepting turn. The Desktop process fixture selects
+two items and opens only the raster used for image generation. The native
+fixture also checks explicit SVG source inspection and refuses an unrelated
+catalog ID. Legacy image-bearing results retain their existing replay and
+provider call/result correlation.
 
 ### Paid media, artifact retention, and authority
 
@@ -762,20 +771,20 @@ outcome. Registering a question differs from awaiting its answer. These
 distinctions require an intentional suspension receipt as well as a terminal
 receipt from the driver.
 
-| Interaction                                     | Required result                                                                                                                              |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| User pauses active work                         | Admit no new task effects, account for existing work, preserve the continuation, and release the worker after verified suspension.           |
-| User resumes                                    | Wait for the exact suspended turn's retiring host worker, then claim that logical turn with a fresh epoch under the original observed basis. |
-| Question tool returns immediately               | Commit the question and return its registration receipt. Independent work can continue.                                                      |
-| Optional question is dismissed                  | Its card can reopen until settlement. Another client can still answer the same wait.                                                         |
-| An optional answer races with completion        | Either commit the correlated answer once or expire the still-open wait with the terminal receipt.                                            |
-| Question requires an answer before further work | Preserve the pending interaction and optionally suspend the worker. No open inference request is needed.                                     |
-| User reviews several questions in one request   | Preserve display order and correlation. Accept complete typed answers and skips in one settlement, rejecting partial network submissions.    |
-| Tool contract changes across a restart          | An earlier pending singleton retains its exact original execution and answer contract. A newer client can inspect and answer it.             |
-| Script runs a task with questions enabled       | The existing flag exposes version 1 singleton entries that a v1 client can answer. Selecting batches explicitly exposes version 2 entries.   |
-| An answer races with suspension                 | Commit the correlated answer once and make it visible to the current or resumed owner.                                                       |
-| Answer arrives during explicit Pause            | Retain the answer while preserving the user's pause.                                                                                         |
-| User edits an earlier message                   | Cut at the selected boundary, preserve original later history and effects, supersede affected waits, and continue from the revised input.    |
+| Interaction                                     | Required result                                                                                                                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| User pauses active work                         | Admit no new task effects, account for existing work, preserve the continuation, and release the worker after verified suspension.               |
+| User resumes                                    | Wait for the exact suspended turn's retiring host worker, then claim that logical turn with a fresh epoch under the original observed basis.     |
+| Question tool returns immediately               | Commit the question and return its registration receipt. Independent work can continue.                                                          |
+| Optional question is dismissed                  | Its card can reopen until settlement. Another client can still answer the same wait.                                                             |
+| An optional answer races with completion        | Either commit the correlated answer once or expire the still-open wait with the terminal receipt.                                                |
+| Question requires an answer before further work | Preserve the pending interaction and optionally suspend the worker. No open inference request is needed.                                         |
+| User reviews several questions in one request   | Preserve display order and correlation. Accept complete typed answers and skips in one settlement, rejecting partial network submissions.        |
+| Tool contract changes across a restart          | An earlier pending singleton retains its exact original execution and answer contract. A newer client can inspect and answer it.                 |
+| Script runs a task with questions enabled       | The existing flag exposes version 1 singleton entries that a v1 client can answer. Selecting batches explicitly exposes version 2 entries.       |
+| An answer races with suspension                 | Commit the correlated answer once and make it visible to the current or resumed owner.                                                           |
+| Answer arrives during explicit Pause            | Retain the answer while preserving the user's pause.                                                                                             |
+| User edits an earlier message                   | Cut before the selected turn, retain original earlier activity and preserve the previous view and effects, then continue from the revised input. |
 
 The live `wait` convenience remains useful. `request_input` supplies registration
 without waiting, and `try_suspend` supplies durable worker release. A resumed
@@ -803,34 +812,68 @@ coexist with running work and that settlement clears it. Desktop verifies
 the corresponding [notification routing](../../../desktop/src/main/agent-notifications.test.ts)
 and [main and side chat interactions](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx).
 The [built-process compaction cases](../tests/process/compaction.rs) verify
-that automatic compaction has its own settlement and that reopening keeps
-installed summaries in the transcript without replaying settlements. A held
-manual summary also proves that start returns on durable admission, follow-up
-input can queue before completion, and exact retries through another
+that compaction before a queued input has its own settlement and that reopening
+keeps installed summaries in the transcript without replaying settlements.
+After a failed automatic attempt, the original input uses the retained context
+without repeating that attempt. Editing that input can trigger a new automatic
+attempt while the replacement is still queued.
+A held manual summary verifies that start returns on durable admission,
+follow-up input can queue before completion, and exact retries through another
 attachment and after restart return the same turn. The
 [notification routing test](../../../desktop/src/main/agent-notifications.test.ts)
 exercises an unfocused workspace. Automatic compaction stays silent on
 success and failure, while the following reply and manual compaction notify.
+Compare compaction requests with the same route, historical prefix,
+protected suffix and budget to verify that manual and automatic selection use
+the same source and produce the same omission accounting. An idle manual
+request can cover the latest eligible completed turn, including in a chat
+with one turn. Exercise portable history after a model switch, an older
+workspace or library preview whose description remains available, and required
+media or an interactive answer that stays outside the covered prefix.
+
+For a focused manual request, check that negotiated `compact` and `compact/start`
+send a separate instruction to the compactor with the same fixed rules,
+source, and coverage as the default request. The focus itself stays out of
+foreground requests and transcript records. Exercise old clients omitting
+the field, whitespace normalization, and the byte limit. Reconnect, retry,
+and recover with the original normalized value. Changed or omitted focus on
+the same request ID must fail before another provider call or context write.
+
 The [context limits cases](../tests/process/compaction/limits.rs) exercise the
 exact threshold for both built-in and explicit defaults, the context window
 ceiling, a model downshift, and queued work accepted before a settings
-reload. A one-shot run with an existing session checks that its foreground
-request follows the maintenance attempt and uses the installed summary or
-the retained original after failure. When an earlier tool result puts the
-current turn over its threshold,
-a summary can replace that result in model context while the reopened
-transcript retains the original. The compactor receives the active request
-and the tool call paired with its result. The active request also remains in foreground context. If the
-summary fails, the next request still receives the original result. A
-same-turn summary produces no additional lifecycle settlement. The
+reload. Run the same threshold scenarios at Standard and Ultra effort through
+identified Submit and the queue. A one-shot run with an existing session checks
+that its foreground request follows the maintenance attempt and uses the
+installed summary or the retained original after failure. When a tool result
+puts the current turn over its threshold, a summary can replace an older
+committed prefix or a completed exchange. The current request and protected
+call/result pairs stay in foreground context. The reopened transcript retains
+the original media and tool activity. Compare complete foreground requests and reported usage to
+verify that the same ineffective source triggers no further summaries.
+Exercise both safe continuation and a terminal context limit. A failed
+before-turn summary must not repeat when the foreground turn starts under the
+same pressure. After a provider context rejection without assistant output,
+the next input must still respect the recorded attempt. Verify that a second
+compaction can follow real relief and subsequent growth. A same-turn summary
+produces no additional lifecycle settlement. The
 compaction item regression covers multiple starts and completions in the
 same foreground turn, clearing an unsuccessful attempt, and preserving
-item identity and position after settlement and reopen. When a turn resumes
-after a question, the activity-order audit uses the same visible operations
-as live publication. Resuming after an interrupted summary keeps one
-failed item and issues no new summary request. The headless transcript
+item identity and position after settlement and reopen. In Ultra the
+continuing request keeps its captured reasoning and review tools. A saved
+Ultra turn that started under the previous policy resumes with its completed
+operations intact, and subsequent accepted work uses the shared policy.
+When a turn resumes after a question, the activity-order audit uses the same
+visible operations as live publication. Resuming after an interrupted summary
+keeps one failed item and issues no new summary request. The headless transcript
 projection verifies that replay merges items by identity and preserves
 their interleaving with other work.
+The [SQLite lineage case](../../agent-kit-store-sqlite/tests/store/context_lineage.rs)
+verifies that only the settled turn's accepted checkpoint can publish its
+historical prefix, and that a retry after a rewind cannot reintroduce a
+replacement removed from the current view. The next foreground request must
+use the retained replacement across a restart while preserving the queued
+input, original transcript and uncovered suffix.
 The [queue recovery case](../tests/process/lifecycle.rs) also reopens a
 previously accepted input from the retired hard-cap format and verifies that
 it generates after Resume Queue without an input-count request.
@@ -1085,6 +1128,9 @@ platform qualification must identify which OS was actually exercised.
 | A review decision is committed just before restart                 | Restore its action binding and consumption state before dispatch                |
 | An allowed network destination is used for a sensitive operation   | Product policy can still require semantic review of the action                  |
 
+When two calls have the same label, each review follows its tool-call identity.
+A decision clears only its own pending status.
+
 A user can select **Auto**, request an exact external file, and see
 the file read once or the request return for manual review. Changing the file
 while a decision is pending invalidates it. Earlier instructions in the same
@@ -1211,16 +1257,16 @@ from the terminal and Desktop clients.
 The complete input budget, error classification, and recovery path need explicit
 contracts even when the happy path is one model request.
 
-| Pressure case                                            | Required result                                                                                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Messages fit but tool schemas/framing exceed the budget  | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                |
-| Rate limiting includes retry-delay advice                | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                    |
-| A connection fails before the provider receives input    | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence. |
-| Authentication, quota, or refusal prevents a request     | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                          |
-| A stream fails after one of its tools ran                | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.    |
-| A model emits malformed arguments or an unavailable tool | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                    |
-| Compaction finishes after input or lineage changes       | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.               |
-| Compaction fails or still leaves input too large         | Retain previous context and stop after bounded recovery with a clear explanation.                                                    |
+| Pressure case                                            | Required result                                                                                                                                                                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Messages fit but tool schemas/framing exceed the budget  | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                                                                           |
+| Rate limiting includes retry-delay advice                | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                                                                               |
+| A connection fails before the provider receives input    | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence.                                                            |
+| Authentication, quota, or refusal prevents a request     | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                                                                                     |
+| A stream fails after one of its tools ran                | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.                                                               |
+| A model emits malformed arguments or an unavailable tool | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                                                                               |
+| Compaction finishes after input or lineage changes       | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.                                                                          |
+| Compaction fails or frees too little space               | Preserve the last usable context. Continue if the request fits, and avoid retrying the same ineffective coverage. If it cannot fit, settle with a context-limit outcome after bounded recovery. |
 
 Counting the provider representation of the complete request, and classifying
 a retryable failure separately from the wait that reports progress and handles
@@ -1386,6 +1432,13 @@ The [native sandbox binding](./rust-sandbox.md) uses one crate with Seatbelt on
 macOS and bubblewrap plus a trusted seccomp helper on Linux. The raw-command
 profile denies direct networking. Ordinary Act commands on a managed profile receive the proxy at launch. A connection needs a destination decision. Native Windows raw execution is deferred behind
 capability checks.
+
+On Apple Silicon, an offscreen Metal command must complete through the real
+Seatbelt profile. The native probe checks shader compilation and readback
+alongside the existing protected-file, IPC, and networking cases. The packaged
+Film Chat check verifies one rendered frame. Both GPU cases require native
+Apple Silicon Metal. Hosted runners exposing only a virtual Metal device
+still run the other confinement and packaged command checks.
 
 | Pressure case                                              | Required result                                                                                                                                                                                             |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

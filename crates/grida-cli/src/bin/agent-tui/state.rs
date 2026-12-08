@@ -32,7 +32,7 @@ pub struct Observed {
 }
 
 impl State {
-    /// Returns true when the active turn has changed and history needs a read.
+    /// Returns true when the active turn or its retained activity has changed.
     pub fn observe(&mut self, observed: Observed) -> bool {
         let previous = self
             .snapshot
@@ -40,6 +40,8 @@ impl State {
             .and_then(|view| view.current.as_ref());
         let current = observed.snapshot.current.as_ref();
         let changed = previous.map(|turn| &turn.turn_id) != current.map(|turn| &turn.turn_id);
+        let journal_changed =
+            previous.map(|turn| turn.journal_position) != current.map(|turn| turn.journal_position);
         let selected = self
             .snapshot
             .as_ref()
@@ -99,7 +101,7 @@ impl State {
             _ => {}
         }
         self.snapshot = Some(observed.snapshot);
-        changed
+        changed || journal_changed
     }
 
     pub fn completion_draft(&self) -> Option<&str> {

@@ -44,7 +44,11 @@ import {
   type NativeChatInitialComposer,
   type NativeChatFirstInput,
 } from "@/lib/agent-chat/native-chat-controller";
-import { useDesktopBridge } from "@/lib/desktop/bridge";
+import {
+  getDesktopBridge,
+  useDesktopBridge,
+  workspaces as bridgeWorkspaces,
+} from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { PanelIsPresented } from "./workbench-panel-content";
 import { subscribeToNativeNotificationFocus } from "@/lib/desktop/agent-focus-session";
@@ -83,6 +87,7 @@ import { ChatActivityIndicators } from "./chat-activity-indicators";
 import layout from "./native-chat-layout.module.css";
 import { ChatControllerDemand } from "./chat-controller-demand";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
+import { WorkspaceComposerDrop } from "./workspace-composer-drop";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { toast } from "sonner";
 
@@ -670,6 +675,7 @@ export function NativeAgentPane({
       SideChatPlacement.connect(controller, sideChatPlacement, {
         bridge,
         workspaceId,
+        workingDirectory,
         readWorkspaceDirectory,
         editorSurfaces,
       }),
@@ -678,6 +684,7 @@ export function NativeAgentPane({
       sideChatPlacement,
       bridge,
       workspaceId,
+      workingDirectory,
       readWorkspaceDirectory,
       editorSurfaces,
     ]
@@ -765,6 +772,7 @@ export function NativeAgentPane({
       autofocus={autofocus}
       initialSession={initialSession}
       workspaceId={workspaceId}
+      workingDirectory={workingDirectory}
       readWorkspaceDirectory={readWorkspaceDirectory}
       projectFolderId={projectFolderId}
       libraryRequestSource={libraryRequestSource}
@@ -814,6 +822,7 @@ export function NativeSideChatPane({
       controller={chat}
       bridge={host.bridge}
       workspaceId={host.workspaceId}
+      workingDirectory={host.workingDirectory}
       readWorkspaceDirectory={host.readWorkspaceDirectory}
       draftRef={draft}
       autofocus
@@ -855,6 +864,7 @@ function NativeChatPane({
   predictionPreferences,
   initialSession,
   workspaceId,
+  workingDirectory,
   readWorkspaceDirectory,
   projectFolderId = workspaceId,
   libraryRequestSource,
@@ -873,6 +883,7 @@ function NativeChatPane({
   predictionPreferences?: ComposerPredictionPreferences;
   initialSession?: string | null;
   workspaceId?: string;
+  workingDirectory?: string;
   readWorkspaceDirectory?: WorkspaceArtifact.Readdir;
   projectFolderId?: string;
   libraryRequestSource?: LibraryRequestSource;
@@ -975,6 +986,26 @@ function NativeChatPane({
       : undefined;
   const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
+  const dropAvailable =
+    panelPresented && !activityOpen && !homeInput && !windowHandoff;
+  const dropOwner = useRef<object | null>(null);
+  const queuedInput = state.queueDraft?.inputId;
+  const queueCheckout = state.queueDraft?.checkoutId;
+  useLayoutEffect(() => {
+    dropOwner.current = dropAvailable ? {} : null;
+    return () => {
+      dropOwner.current = null;
+    };
+  }, [
+    controller,
+    dropAvailable,
+    state.scope,
+    queuedInput,
+    queueCheckout,
+    workspaceId,
+    workingDirectory,
+    readWorkspaceDirectory,
+  ]);
   const conversationPane = useRef<HTMLDivElement>(null);
   const attachmentId = controller.presentedAttachmentId;
   useEffect(() => {
@@ -1073,7 +1104,9 @@ function NativeChatPane({
       disconnected={!!state.connectionRecovery}
       onChange={(text) => controller.changeRevisionText(text)}
       onCancel={() => controller.cancelRevision()}
-      onSubmit={() => void controller.submitRevision()}
+      onSubmit={(confirmPaused) =>
+        void controller.submitRevision(confirmPaused)
+      }
     />
   );
   const readState = state.selected
@@ -1123,8 +1156,7 @@ function NativeChatPane({
             ? {
                 // Inline revision is for plain-text requests.
                 ...(editHistory &&
-                  !message.questionReply &&
-                  !message.questionReplies &&
+                  NativeChatController.isRevisionCandidate(message) &&
                   !message.attachments?.length &&
                   !message.displayParts?.length &&
                   !goalStart && {
@@ -1159,9 +1191,33 @@ function NativeChatPane({
   // A drop anywhere in the pane takes the same intake as one on the composer
   // editor; the composer consumes its own drops first, so each is handled once.
   // (see test/desktop-agent-chat-pane-drop.md)
-  const transferAttachment = ({ resources }: ComposerTransfer.Event) => {
-    if (activityOpen || homeInput || windowHandoff) return;
-    void controller.pickTransferredAttachment(state.scope, resources);
+  const transferAttachment = (event: ComposerTransfer.Event) => {
+    const owner = dropOwner.current;
+    if (!owner) return;
+    const pathForFile = getDesktopBridge()?.shell.get_path_for_file;
+    const readDirectory =
+      readWorkspaceDirectory ??
+      (workspaceId &&
+        ((path: string) => bridgeWorkspaces.readdir(workspaceId, path)));
+    void WorkspaceComposerDrop.deliver(event, {
+      workspace:
+        workingDirectory && pathForFile && readDirectory
+          ? { root: workingDirectory, pathForFile, readDirectory }
+          : undefined,
+      isCurrent: () => {
+        const current = controller.read();
+        return (
+          dropOwner.current === owner &&
+          !controller.composerHandoffBlocked &&
+          current.scope === state.scope &&
+          current.queueDraft?.inputId === queuedInput &&
+          current.queueDraft?.checkoutId === queueCheckout
+        );
+      },
+      appendReferences: draft.current?.appendWorkspaceMentions,
+      attach: (resources) =>
+        controller.pickTransferredAttachment(state.scope, resources),
+    });
   };
 
   if (unavailableNotice && !state.messages.length) return unavailableNotice;
@@ -1629,6 +1685,14 @@ function NativeChatPane({
       data-chat-list-swipe-surface=""
       className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
       onTransfer={transferAttachment}
+      onReferenceDrop={{
+        accepts: () =>
+          !!dropOwner.current &&
+          !controller.composerHandoffBlocked &&
+          !!draft.current?.appendWorkspaceMentions,
+        receive: (references) =>
+          draft.current?.appendWorkspaceMentions?.(references) ?? false,
+      }}
     >
       {(dropOverlay) => (
         <>

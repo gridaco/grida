@@ -26,6 +26,7 @@ pub(super) const WORKSPACE_VIEW: &str = "workspace-view/";
 pub(super) const BROWSER_CAPTURE: &str = "browser-capture/";
 pub(super) const WORKSPACE_REFERENCE: &str = "workspace-reference/";
 pub(super) const LIBRARY_SELECTION: &str = "library-selection/";
+pub(super) const LIBRARY_VIEW: &str = "library-view/";
 const LIMITS: ScratchLimits = ScratchLimits {
     max_assets: 32,
     max_asset_bytes: super::image_preparation::MAX_SOURCE_BYTES as u64,
@@ -213,6 +214,17 @@ impl RetainedInputs {
         self.retain_png(session, cwd, LIBRARY_SELECTION, identity, &upload.bytes)
     }
 
+    pub(super) fn retain_library_view(
+        &self,
+        session: &SessionId,
+        cwd: &Path,
+        upload: ImageUpload,
+    ) -> Result<MediaRef> {
+        let identity = Fingerprint::of(&(LIBRARY_VIEW, upload.digest))?;
+        let asset = self.retain_png(session, cwd, LIBRARY_VIEW, identity, &upload.bytes)?;
+        media(&asset)
+    }
+
     pub(super) fn workspace_image_capture(
         self: &Arc<Self>,
         session: SessionId,
@@ -357,6 +369,7 @@ impl RetainedInputs {
                 if retained_raster(media).is_some()
                     || media.id.as_str().starts_with(WORKSPACE_VIEW)
                     || media.id.as_str().starts_with(BROWSER_CAPTURE)
+                    || media.id.as_str().starts_with(LIBRARY_VIEW)
                 {
                     super::image_preparation::MAX_PREPARED_BYTES
                 } else {

@@ -6,6 +6,7 @@ import type { WorkspaceDirectoryIdentity } from "@grida/daemon/server";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeNestedDeckGrant } from "./native-workspace-catalog";
 import {
+  NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   NativeEditorSelection,
   NativeEditorSurfaces,
   NativeEditorSvgText,
@@ -87,6 +88,7 @@ import type {
   NativeEditorSurfaceSelection,
 } from "./native-editor-surfaces";
 import { NativeAgentDeletion } from "./native-agent-deletion";
+import { NativeAgentRevisions } from "./native-agent-revisions";
 import { RetainedFileExport } from "./retained-file-export";
 import { NativeChatProfiles } from "./native-chat-profiles";
 import {
@@ -95,7 +97,7 @@ import {
 } from "./native-chat-selections";
 import type { DesktopBrowserTools } from "./desktop-browser-tools";
 
-const MAX_ATTACHMENTS = 16;
+const MAX_ATTACHMENTS = NATIVE_CHAT_MAX_SESSION_ATTACHMENTS;
 const MAX_ARCHIVE_UNDOS = 16;
 const ARCHIVE_UNDO_TTL_MS = 60_000;
 const MAX_OBSERVATIONS = 16;
@@ -238,6 +240,7 @@ export type ActiveNativeChat = Readonly<{
         | "acceptsAttachments"
         | "submitAttachments"
         | "acceptsLibrarySelection"
+        | "acceptsLibraryReferences"
         | "submitWithLibrarySelection"
         | "librarySelections"
         | "answerLibrarySelection"
@@ -2146,7 +2149,7 @@ export class NativeChatIpc {
     sessionId: string
   ): Promise<NativeChatAttachment> {
     return ChatStartupTiming.measure("session-attach", () =>
-      this.attach(event, (chat) => chat.load(sessionId))
+      this.attach(event, (chat) => chat.load(sessionId), sessionId)
     );
   }
 
@@ -2354,7 +2357,8 @@ export class NativeChatIpc {
       attachment.session,
       snapshot,
       messageId,
-      (expected) => this.revalidateRevision(owner, attachment, expected)
+      (expected) =>
+        this.revalidateRevision(owner, attachment, "prepare", expected)
     );
   }
 
@@ -2389,7 +2393,8 @@ export class NativeChatIpc {
           operatingRegime,
           ...(effort && { effort }),
         },
-        (expected) => this.revalidateRevision(owner, attachment, expected)
+        (expected) =>
+          this.revalidateRevision(owner, attachment, "apply", expected)
       )
     );
   }
@@ -3312,6 +3317,10 @@ export class NativeChatIpc {
   acceptsLibrarySelection(event: IpcMainInvokeEvent): boolean {
     const { chat } = this.owner(event).active;
     return chat.acceptsLibrarySelection === true;
+  }
+
+  acceptsLibraryReferences(event: IpcMainInvokeEvent): boolean {
+    return this.owner(event).active.chat.acceptsLibraryReferences === true;
   }
 
   async submitWithLibrarySelection(
@@ -4568,11 +4577,11 @@ export class NativeChatIpc {
       reviewId: retainReview(
         attachment.librarySelections,
         review,
-        (left, right) =>
-          left.task.requestId === right.task.requestId &&
-          left.initialSearchQuery === right.initialSearchQuery
+        isDeepStrictEqual,
+        { preserveValue: true }
       ),
       initialSearchQuery: review.initialSearchQuery,
+      ...(review.references && { references: review.references }),
     }));
   }
 
@@ -4786,11 +4795,20 @@ export class NativeChatIpc {
     open: (
       chat: ActiveNativeChat["chat"],
       check: () => void
-    ) => Promise<NativeChatSession>
+    ) => Promise<NativeChatSession>,
+    sessionId?: string
   ): Promise<NativeChatAttachment> {
     const owner = this.owner(event);
-    if (owner.pending + owner.attachments.size >= MAX_ATTACHMENTS)
-      throw new Error("native_chat_attachment_limit");
+    if (owner.pending + owner.attachments.size >= MAX_ATTACHMENTS) {
+      const existing = [...owner.attachments.values()].find(
+        (entry) => !entry.sideOf && entry.session.id === sessionId
+      );
+      if (!existing) throw new Error("native_chat_attachment_limit");
+      const chat = owner.active.chat;
+      if (chat.ownsSession && !chat.ownsSession(existing.session))
+        throw new Error("native_chat_session_deleted");
+      return { attachmentId: existing.id, sessionId: existing.session.id };
+    }
     owner.pending += 1;
     try {
       const session = await open(owner.active.chat, () =>
@@ -4877,6 +4895,7 @@ export class NativeChatIpc {
   private revalidateRevision(
     owner: Owner,
     attachment: Attachment,
+    phase: "prepare" | "apply",
     expected?: number
   ): void {
     this.revalidate(owner, attachment);
@@ -4884,7 +4903,10 @@ export class NativeChatIpc {
     const latest = attachment.latestObservation;
     if (latest?.sessionRevision !== expected)
       throw new Error("stale_session_revision");
-    if (latest.current || latest.queuedInputs)
+    if (
+      !NativeAgentRevisions.canPrepare(latest) ||
+      (phase === "apply" && latest.current)
+    )
       throw new Error("history_revision_requires_idle");
   }
 
@@ -5294,14 +5316,15 @@ function sameActive(
 function retainReview<T>(
   reviews: Map<string, T>,
   review: T,
-  same: (left: T, right: T) => boolean
+  same: (left: T, right: T) => boolean,
+  { preserveValue = false } = {}
 ): string {
   const existing = [...reviews].find(([, value]) => same(value, review));
   const id = existing?.[0] ?? randomUUID();
   reviews.delete(id);
   const oldest = reviews.keys().next().value;
   if (oldest && reviews.size >= MAX_REVIEWS) reviews.delete(oldest);
-  reviews.set(id, review);
+  reviews.set(id, preserveValue && existing ? existing[1] : review);
   return id;
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { NATIVE_CHAT_MAX_SESSION_ATTACHMENTS } from "@grida/desktop-bridge";
 import { ComposerDraftBinding } from "./composer-draft-binding";
 import type {
   NativeChatAcceptance,
@@ -4362,6 +4363,654 @@ it("revises the exact earlier message and keeps the same receipt request after a
   controller.disconnect();
 });
 
+function pausedRevisionFixture() {
+  const { bridge, controller, transcripts } = fixture();
+  const detach = vi.spyOn(bridge, "detach");
+  const load = vi.spyOn(bridge, "load");
+  const goal = vi.fn<NonNullable<DesktopNativeChat["goal"]>>(async () => ({
+    observationId: null,
+    goal: null,
+  }));
+  bridge.goal = goal;
+  const session = "paused-chat";
+  const state = {
+    revision: 5,
+    historyView: 2,
+    current: {
+      turnId: "paused-turn",
+      epoch: 1,
+      journalPosition: 2,
+      historyPosition: 2,
+      controlRevision: 1,
+      paused: true,
+      cancelled: false,
+      disposition: "suspended",
+      status: null,
+    } as NativeChatTurn | null,
+    latest: null as NativeChatTurn | null,
+    held: false,
+    queue: [] as string[],
+  };
+  const calls: string[] = [];
+  const original = {
+    messageId: "earlier",
+    role: "user",
+    text: "Original",
+  } as const;
+  transcripts.set(session, [original]);
+  const queue = () => ({
+    items: state.queue.map((inputId) => ({ inputId, preview: inputId })),
+    offset: 0,
+    previousOffset: null,
+    nextOffset: null,
+  });
+  bridge.queue = async () => queue();
+  const observe = bridge.observe.bind(bridge);
+  bridge.observe = async (id) =>
+    id === session
+      ? {
+          observationId: `observed-${state.revision}`,
+          snapshot: {
+            sessionId: session,
+            sessionRevision: state.revision,
+            historyRevisionAvailable: true,
+            admissionPaused: state.held,
+            queuedInputs: state.queue.length,
+            queuePreview: queue(),
+            current: state.current,
+            latest: state.latest,
+          },
+        }
+      : observe(id);
+  const control = vi.fn<NonNullable<DesktopNativeChat["control"]>>(
+    async (id, input) => {
+      expect(input.action).toBe("stop");
+      expect(input.observationId).toBe("observed-5");
+      calls.push("stop");
+      state.latest = {
+        ...state.current!,
+        disposition: "settled",
+        cancelled: true,
+        status: "cancelled",
+      };
+      state.current = null;
+      state.held = true;
+      return {
+        action: "stop",
+        receipt: {
+          sessionId: id,
+          turnId: "paused-turn",
+          requestId: input.requestId,
+          sessionRevision: ++state.revision,
+          journalPosition: 3,
+        },
+      };
+    }
+  );
+  bridge.control = control;
+  const prepare = vi.fn<NonNullable<DesktopNativeChat["prepareRevision"]>>(
+    async (_id, observationId, messageId) => {
+      calls.push(`prepare:${observationId}`);
+      expect(messageId).toBe(original.messageId);
+      return {
+        reviewId: `review-${state.revision}`,
+        historyView: state.historyView,
+        messageId,
+        text: original.text,
+        subsequentMessages: 1,
+      };
+    }
+  );
+  bridge.prepareRevision = prepare;
+  const commit = async () => {
+    const inputId = "replacement";
+    state.queue.push(inputId);
+    return {
+      sessionId: session,
+      view: ++state.revision,
+      inputId,
+      inputPosition: 3,
+    };
+  };
+  const revise = vi.fn<NonNullable<DesktopNativeChat["revise"]>>(
+    async (_id, input) => {
+      calls.push("revise");
+      expect(input).toMatchObject({ reviewId: "review-6", text: "Edited" });
+      return commit();
+    }
+  );
+  bridge.revise = revise;
+  const editQueue = vi.fn<NonNullable<DesktopNativeChat["editQueue"]>>(
+    async (id, input) => {
+      calls.push(input.action);
+      expect(input.observationId).toBe("observed-7");
+      expect(state.queue).toEqual(["replacement"]);
+      state.held = false;
+      return {
+        sessionId: id,
+        requestId: input.requestId,
+        sessionRevision: ++state.revision,
+      };
+    }
+  );
+  bridge.editQueue = editQueue;
+  const openEdit = async () => {
+    await controller.select(session);
+    await controller.prepareRevision(original.messageId);
+    controller.changeRevisionText("Edited");
+  };
+  return {
+    controller,
+    session,
+    transcripts,
+    state,
+    calls,
+    openEdit,
+    detach,
+    load,
+    goal,
+    control,
+    prepare,
+    revise,
+    commit,
+    editQueue,
+  };
+}
+
+it("requires confirmed goal state before editing a paused turn", async () => {
+  const f = pausedRevisionFixture();
+  f.goal.mockRejectedValue(new Error("goal read unavailable"));
+  try {
+    await f.openEdit();
+    await f.controller.submitRevision(true);
+    expect(f.controller.canReviseHistory).toBe(false);
+    expect(f.controller.read().revisionDraft).toBeNull();
+    expect(f.controller.hasPausedTurn).toBe(true);
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.control).not.toHaveBeenCalled();
+  } finally {
+    f.controller.disconnect();
+  }
+});
+
+it.each([false, true])(
+  "confirms the paused edit and releases only its own queue hold (already held: %s)",
+  async (held) => {
+    const f = pausedRevisionFixture();
+    f.state.held = held;
+    try {
+      await f.openEdit();
+      expect(f.controller.read().revisionDraft?.pausedTurnId).toBe(
+        "paused-turn"
+      );
+      await f.controller.submitRevision();
+      expect(f.control).not.toHaveBeenCalled();
+      f.controller.changeRevisionText("x".repeat(512 * 1024 + 1));
+      await f.controller.submitRevision(true);
+      expect(f.control).not.toHaveBeenCalled();
+      f.controller.changeRevisionText("Edited");
+      await f.controller.submitRevision(true);
+      expect(f.calls).toEqual([
+        "prepare:observed-5",
+        "stop",
+        "prepare:observed-6",
+        "revise",
+        ...(held ? [] : ["resume"]),
+      ]);
+      expect(f.state.held).toBe(held);
+      expect(f.controller.read().revisionDraft).toBeNull();
+      expect(f.controller.canResumeQueue).toBe(held);
+    } finally {
+      f.controller.disconnect();
+    }
+  }
+);
+
+it("leaves a different paused turn resumable after the original review changes", async () => {
+  const f = pausedRevisionFixture();
+  try {
+    await f.openEdit();
+    f.state.current = { ...f.state.current!, turnId: "different-paused-turn" };
+    f.state.revision++;
+    await f.controller.repair();
+    await f.controller.submitRevision(true);
+    expect(f.control).not.toHaveBeenCalled();
+    expect(f.revise).not.toHaveBeenCalled();
+    expect(f.controller.hasPausedTurn).toBe(true);
+    expect(f.controller.read().revisionDraft).toMatchObject({
+      text: "Edited",
+      reviewExpired: true,
+    });
+  } finally {
+    f.controller.disconnect();
+  }
+});
+
+it("keeps the paused edit in its original chat when switching during Stop", async () => {
+  const f = pausedRevisionFixture();
+  const stop = f.control.getMockImplementation()!;
+  const stopping = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  f.control.mockImplementationOnce(async (...args) => {
+    const receipt = await stop(...args);
+    stopping.resolve();
+    await deliver.promise;
+    return receipt;
+  });
+  try {
+    await f.openEdit();
+    const edited = f.controller.submitRevision(true);
+    await stopping.promise;
+    await f.controller.select("other-chat");
+    expect(f.controller.read().selected).toBe("other-chat");
+    expect(f.controller.read().revisionDraft).toBeNull();
+    deliver.resolve();
+    await edited;
+    await f.controller.select(f.session);
+    expect(f.controller.read().revisionSubmitting).toBe(false);
+    expect(f.controller.read().revisionDraft).toMatchObject({
+      text: "Edited",
+      reviewExpired: true,
+    });
+    await f.controller.submitRevision(true);
+    expect(f.control).toHaveBeenCalledTimes(1);
+    expect(f.revise).not.toHaveBeenCalled();
+  } finally {
+    deliver.resolve();
+    f.controller.disconnect();
+  }
+});
+
+it("retries the same dispatched edit on return after switching chats before losing its receipt", async () => {
+  const f = pausedRevisionFixture();
+  const committed = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  f.revise.mockImplementationOnce(async () => {
+    const receipt = await f.commit();
+    f.revise.mockResolvedValue(receipt);
+    f.transcripts.set(f.session, []);
+    committed.resolve();
+    await deliver.promise;
+    throw new Error("native_chat_revision_unverified");
+  });
+  try {
+    await f.openEdit();
+    const edited = f.controller.submitRevision(true);
+    await committed.promise;
+    await f.controller.select("other-chat");
+    expect(f.controller.read().revisionDraft).toBeNull();
+    expect(f.detach).not.toHaveBeenCalledWith(f.session);
+    deliver.resolve();
+    await edited;
+    await f.controller.select(f.session);
+    expect(f.controller.read().revisionDraft).toMatchObject({
+      text: "Edited",
+      unverified: true,
+    });
+    expect(f.controller.read().messages).toEqual([]);
+    expect(f.controller.read().revisionDraft?.reviewExpired).toBeUndefined();
+    f.controller.changeRevisionText("Different");
+    await f.controller.submitRevision();
+    expect(f.control).toHaveBeenCalledTimes(1);
+    expect(f.revise.mock.calls[1]).toEqual(f.revise.mock.calls[0]);
+    expect(f.editQueue).toHaveBeenCalledTimes(1);
+    expect(f.controller.read().revisionDraft).toBeNull();
+    await f.controller.select("other-chat");
+    expect(f.detach).toHaveBeenCalledWith(f.session);
+  } finally {
+    deliver.resolve();
+    f.controller.disconnect();
+  }
+});
+
+it("keeps navigation and exact retry available when parked edits reach their limit", async () => {
+  const { bridge, controller, transcripts } = fixture();
+  const attached = new Set<string>();
+  const detach = bridge.detach.bind(bridge);
+  bridge.load = async (id) => {
+    if (
+      !attached.has(id) &&
+      attached.size >= NATIVE_CHAT_MAX_SESSION_ATTACHMENTS
+    )
+      throw new Error("native_chat_attachment_limit");
+    attached.add(id);
+    return { sessionId: id, attachmentId: id };
+  };
+  bridge.detach = async (id) => {
+    attached.delete(id);
+    await detach(id);
+  };
+  const observe = bridge.observe.bind(bridge);
+  bridge.observe = async (id) => {
+    const observed = await observe(id);
+    return {
+      ...observed,
+      snapshot: {
+        ...observed.snapshot,
+        historyRevisionAvailable: true,
+        ...(id === "next-edit" && {
+          current: {
+            turnId: "still-paused",
+            epoch: 1,
+            journalPosition: 1,
+            historyPosition: 1,
+            controlRevision: 1,
+            paused: true,
+            cancelled: false,
+            disposition: "suspended" as const,
+            status: null,
+          },
+        }),
+      },
+    };
+  };
+  bridge.goal = async () => ({ observationId: null, goal: null });
+  const stop = vi.spyOn(bridge, "control");
+  bridge.prepareRevision = async (attachmentId, _, messageId) => ({
+    reviewId: attachmentId,
+    historyView: 1,
+    messageId,
+    text: "Original",
+    subsequentMessages: 1,
+  });
+  const revise = vi.fn<NonNullable<DesktopNativeChat["revise"]>>(async () => {
+    throw new Error("native_chat_revision_unverified");
+  });
+  bridge.revise = revise;
+  const openEdit = async (id: string) => {
+    transcripts.set(id, [{ messageId: id, role: "user", text: "Original" }]);
+    await controller.select(id);
+    await controller.prepareRevision(id);
+    controller.changeRevisionText("Revision");
+  };
+  const parkedLimit = NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 2;
+  try {
+    for (let index = 0; index < parkedLimit; index++) {
+      await openEdit(`parked-${index}`);
+      await controller.submitRevision();
+      expect(controller.read().revisionDraft?.unverified).toBe(true);
+    }
+    await openEdit("next-edit");
+    expect(controller.hasPausedTurn).toBe(true);
+    await controller.submitRevision(true);
+    expect(revise).toHaveBeenCalledTimes(parkedLimit);
+    expect(stop).not.toHaveBeenCalled();
+    expect(controller.read().error).toContain("Retry a pending edit");
+    expect(controller.read().revisionDraft).toBeNull();
+    await controller.select("another-chat");
+    expect(controller.read().selected).toBe("another-chat");
+    expect(attached.has("another-chat")).toBe(true);
+    expect(attached.size).toBe(parkedLimit + 1);
+
+    await controller.select("parked-0");
+    expect(controller.read().revisionDraft?.unverified).toBe(true);
+    revise.mockResolvedValueOnce({
+      sessionId: "parked-0",
+      inputId: "edited",
+      inputPosition: 3,
+      view: 3,
+    });
+    await controller.submitRevision();
+    expect(revise.mock.calls.at(-1)).toEqual(revise.mock.calls[0]);
+    expect(controller.read().revisionDraft).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it.each([
+  { held: false, interveningInput: false },
+  { held: true, interveningInput: false },
+  { held: false, interveningInput: true },
+])(
+  "settles a receipt in another chat (already held: $held, intervening input: $interveningInput)",
+  async ({ held, interveningInput }) => {
+    const f = pausedRevisionFixture();
+    f.state.held = held;
+    const committed = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    f.revise.mockImplementationOnce(async () => {
+      const receipt = await f.commit();
+      committed.resolve();
+      await deliver.promise;
+      return receipt;
+    });
+    try {
+      await f.openEdit();
+      const edited = f.controller.submitRevision(true);
+      await committed.promise;
+      await f.controller.select("other-chat");
+      if (interveningInput) {
+        f.state.queue.push("another-input");
+        f.state.revision++;
+      }
+      deliver.resolve();
+      await edited;
+      await f.controller.select(f.session);
+      expect(f.controller.read().revisionDraft).toBeNull();
+      expect(f.detach).toHaveBeenCalledWith(f.session);
+      expect(f.revise).toHaveBeenCalledTimes(1);
+      expect(f.editQueue).toHaveBeenCalledTimes(
+        held || interveningInput ? 0 : 1
+      );
+      expect(f.state.held).toBe(held || interveningInput);
+    } finally {
+      deliver.resolve();
+      f.controller.disconnect();
+    }
+  }
+);
+
+it.each(["opening", "open"])(
+  "settles the original receipt if its chat is %s again",
+  async (phase) => {
+    const f = pausedRevisionFixture();
+    const committed = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const reopening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    f.revise.mockImplementationOnce(async () => {
+      const receipt = await f.commit();
+      committed.resolve();
+      await deliver.promise;
+      return receipt;
+    });
+    try {
+      await f.openEdit();
+      const edited = f.controller.submitRevision(true);
+      await committed.promise;
+      await f.controller.select("other-chat");
+      if (phase === "opening") {
+        f.load.mockImplementationOnce(async (id) => {
+          reopening.resolve();
+          await finishOpening.promise;
+          return { sessionId: id, attachmentId: id };
+        });
+      }
+      const returning = f.controller.select(f.session);
+      await (phase === "opening" ? reopening.promise : returning);
+      expect(f.controller.canResumeQueue).toBe(false);
+      await expect(f.controller.editQueue({ action: "resume" })).resolves.toBe(
+        false
+      );
+      expect(f.editQueue).not.toHaveBeenCalled();
+      const retry =
+        phase === "open" ? f.controller.submitRevision() : undefined;
+      deliver.resolve();
+      await Promise.all([edited, retry]);
+      finishOpening.resolve();
+      await returning;
+      expect(f.controller.read().revisionDraft).toBeNull();
+      expect(f.detach).not.toHaveBeenCalledWith(f.session);
+      expect(f.revise).toHaveBeenCalledTimes(1);
+      expect(f.editQueue).toHaveBeenCalledTimes(1);
+      expect(f.state.held).toBe(false);
+    } finally {
+      deliver.resolve();
+      finishOpening.resolve();
+      f.controller.disconnect();
+    }
+  }
+);
+
+it.each([
+  { phase: "away", unverified: false },
+  { phase: "opening", unverified: false },
+  { phase: "open", unverified: false },
+  { phase: "open", unverified: true },
+])(
+  "reconciles a revision rejection when its chat is $phase (unverified: $unverified)",
+  async ({ phase, unverified }) => {
+    const f = pausedRevisionFixture();
+    const sending = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const reopening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    f.revise.mockImplementationOnce(async () => {
+      sending.resolve();
+      await deliver.promise;
+      throw new Error(
+        unverified
+          ? "native_chat_revision_unverified"
+          : "stale_session_revision"
+      );
+    });
+    try {
+      await f.openEdit();
+      const edited = f.controller.submitRevision(true);
+      await sending.promise;
+      await f.controller.select("other-chat");
+      if (phase === "opening") {
+        f.load.mockImplementationOnce(async (id) => {
+          reopening.resolve();
+          await finishOpening.promise;
+          return { sessionId: id, attachmentId: id };
+        });
+      }
+      const returning =
+        phase === "away" ? undefined : f.controller.select(f.session);
+      if (phase === "opening") await reopening.promise;
+      if (phase === "open") await returning;
+      deliver.resolve();
+      await edited;
+      finishOpening.resolve();
+      await (returning ?? f.controller.select(f.session));
+
+      expect(f.controller.read().revisionDraft).toMatchObject({
+        text: "Edited",
+        unverified,
+        ...(!unverified && { reviewExpired: true }),
+      });
+      expect(f.controller.canResumeQueue).toBe(!unverified);
+      expect(f.editQueue).not.toHaveBeenCalled();
+      f.controller.cancelRevision();
+      const remaining = f.controller.read().revisionDraft;
+      expect(remaining !== null).toBe(unverified);
+      expect(remaining?.unverified ?? false).toBe(unverified);
+      if (unverified) await f.controller.submitRevision();
+      expect(f.revise).toHaveBeenCalledTimes(unverified ? 2 : 1);
+      expect(f.revise.mock.calls.at(-1)).toEqual(f.revise.mock.calls[0]);
+    } finally {
+      deliver.resolve();
+      finishOpening.resolve();
+      f.controller.disconnect();
+    }
+  }
+);
+
+it("holds an intervening queue item until the paused edit finishes", async () => {
+  const f = pausedRevisionFixture();
+  const recheck = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  try {
+    await f.openEdit();
+    const prepare = f.prepare.getMockImplementation()!;
+    f.prepare.mockImplementationOnce(async (...args) => {
+      const target = await prepare(...args);
+      recheck.resolve();
+      await deliver.promise;
+      return target;
+    });
+    const edited = f.controller.submitRevision(true);
+    await recheck.promise;
+    f.state.queue.push("newly-queued");
+    f.state.revision++;
+    await f.controller.repair();
+    expect(f.controller.canResumeQueue).toBe(false);
+    await expect(f.controller.editQueue({ action: "resume" })).resolves.toBe(
+      false
+    );
+    deliver.resolve();
+    await edited;
+    expect(f.revise).not.toHaveBeenCalled();
+    expect(f.editQueue).not.toHaveBeenCalled();
+    expect(f.state.queue).toEqual(["newly-queued"]);
+    expect(f.controller.canResumeQueue).toBe(true);
+  } finally {
+    deliver.resolve();
+    f.controller.disconnect();
+  }
+});
+
+it.each(["queue", "history"])(
+  "keeps the edit when %s changes after Stop",
+  async (changed) => {
+    const f = pausedRevisionFixture();
+    const stop = f.control.getMockImplementation()!;
+    f.control.mockImplementationOnce(async (...args) => {
+      const receipt = await stop(...args);
+      if (changed === "queue") f.state.queue.push("newly-queued");
+      else f.state.historyView++;
+      f.state.revision++;
+      return receipt;
+    });
+    try {
+      await f.openEdit();
+      await f.controller.submitRevision(true);
+      expect(f.state.held).toBe(true);
+      expect(f.state.queue).toEqual(
+        changed === "queue" ? ["newly-queued"] : []
+      );
+      expect(f.revise).not.toHaveBeenCalled();
+      expect(f.editQueue).not.toHaveBeenCalled();
+      expect(f.controller.read().error).toContain("The paused turn stopped.");
+      expect(f.controller.read().revisionDraft).toMatchObject({
+        text: "Edited",
+        reviewExpired: true,
+      });
+    } finally {
+      f.controller.disconnect();
+    }
+  }
+);
+
+it("checks the same paused edit after a lost receipt and holds intervening inputs", async () => {
+  const f = pausedRevisionFixture();
+  f.revise.mockImplementationOnce(async () => {
+    const receipt = await f.commit();
+    f.revise.mockResolvedValueOnce(receipt);
+    throw new Error("native_chat_revision_unverified");
+  });
+  try {
+    await f.openEdit();
+    await f.controller.submitRevision(true);
+    expect(f.controller.read().revisionDraft?.unverified).toBe(true);
+    expect(f.editQueue).not.toHaveBeenCalled();
+    f.state.queue.push("intervening");
+    f.state.revision++;
+    await f.controller.submitRevision();
+    expect(f.control).toHaveBeenCalledTimes(1);
+    expect(f.revise.mock.calls[1]).toEqual(f.revise.mock.calls[0]);
+    expect(f.editQueue).not.toHaveBeenCalled();
+    expect(f.state.queue).toEqual(["replacement", "intervening"]);
+    expect(f.state.held).toBe(true);
+    expect(f.controller.read().revisionDraft).toBeNull();
+    expect(f.controller.read().error).toContain("Your edit was accepted.");
+  } finally {
+    f.controller.disconnect();
+  }
+});
+
 function manualCompactionFixture() {
   const f = fixture();
   const { bridge } = f;
@@ -5422,6 +6071,147 @@ it("retries a Library answer with its original review and exact selected PNG", a
   );
   expect(controller.read().librarySelection).toBeNull();
   controller.disconnect();
+});
+
+it("keeps ordered Library references in the draft and retries the same request answer", async () => {
+  const { bridge, waiting } = fixture();
+  const controller = new NativeChatController(
+    bridge,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  const first = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const second = "ff64e8dd-fd7a-4dd6-ae07-e29b47bfbd88";
+  const references = [
+    {
+      id: first,
+      title: "Paper",
+      mime: "image/png",
+      href: `https://grida.test/library/o/${first}`,
+    },
+    {
+      id: second,
+      title: "Drawing",
+      mime: "image/svg+xml",
+      href: `https://grida.test/library/o/${second}`,
+    },
+  ];
+  bridge.submitMessage = (attachment, request) =>
+    bridge.submit(attachment, request.inputId, request.text);
+  bridge.acceptsLibrarySelection = async () => true;
+  bridge.acceptsLibraryReferences = async () => true;
+  bridge.goal = async () => ({ observationId: null, goal: null });
+  bridge.startGoal = vi.fn<NonNullable<DesktopNativeChat["startGoal"]>>();
+  bridge.submitWithLibrarySelection = bridge.submit;
+  bridge.librarySelections = async () =>
+    waiting.size
+      ? [
+          {
+            selectionId: "selection",
+            reviewId: "review",
+            initialSearchQuery: "Paper",
+            references: true,
+          },
+        ]
+      : [];
+  const send = vi
+    .fn<NonNullable<DesktopNativeChat["answerLibrarySelection"]>>(
+      async (sessionId) => {
+        waiting.clear();
+        return {
+          sessionId,
+          turnId: `turn-${sessionId}`,
+          requestId: "answer",
+          sessionRevision: 3,
+          journalPosition: 2,
+        };
+      }
+    )
+    .mockRejectedValueOnce(new Error("lost answer"));
+  bridge.answerLibrarySelection = send;
+  waiting.add("chat-a");
+  try {
+    await controller.select("chat-a");
+    const scope = controller.read().scope;
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    expect(controller.read().draftMessageContext?.libraryReferences).toEqual(
+      references
+    );
+    expect(
+      await controller.answerLibrarySelection("selection", { references })
+    ).toBe(false);
+    expect(controller.read().librarySelectionRetry).toBe(true);
+    expect(await controller.answerLibrarySelection("selection", "retry")).toBe(
+      true
+    );
+    expect(send.mock.calls.map((call) => call[2])).toEqual([
+      { kind: "references", references },
+      { kind: "references", references },
+    ]);
+    controller.removeLibraryReference(scope, first);
+    expect(controller.read().draftMessageContext?.libraryReferences).toEqual([
+      references[1],
+    ]);
+    controller.selectGoalIntent(true);
+    expect(controller.read().goalIntent).toBe(true);
+    expect(controller.canRemoveLibraryReferences).toBe(true);
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      false
+    );
+    controller.removeLibraryReference(scope, second);
+    expect(controller.read().draftMessageContext).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("reuses an unconfirmed send when the same Library reference is picked again", async () => {
+  const { bridge } = fixture();
+  const controller = new NativeChatController(
+    bridge,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  const id = "2869f043-e4ee-41bd-8965-1d5b739e0542";
+  const references = [
+    {
+      id,
+      title: "Paper",
+      mime: "image/png",
+      href: `https://grida.test/library/o/${id}`,
+    },
+  ];
+  bridge.acceptsLibraryReferences = async () => true;
+  const send = vi.fn<NonNullable<DesktopNativeChat["submitMessage"]>>(
+    (attachment, request) =>
+      bridge.submit(attachment, request.inputId, request.text)
+  );
+  send.mockRejectedValueOnce(new Error("lost Library receipt"));
+  bridge.submitMessage = send;
+  try {
+    await controller.select("chat-a");
+    const { scope } = controller.read();
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    await expect(controller.submit("Use this reference.")).rejects.toThrow(
+      "lost Library receipt"
+    );
+    expect(await controller.pickLibraryReferences(scope, references)).toBe(
+      true
+    );
+    await controller.submit("Use this reference.");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  } finally {
+    controller.disconnect();
+  }
 });
 
 it("does not send a Library image materialized after changing chats", async () => {

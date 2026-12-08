@@ -21,7 +21,11 @@ import create_menu, {
 } from "./menu";
 import { createDesktopArchives } from "./main/native-desktop-archives";
 import { createDesktopChatCatalog } from "./main/native-desktop-chat-catalog";
-import { create_desktop_window, open_document_window } from "./window";
+import {
+  configureVideoEditor,
+  create_desktop_window,
+  open_document_window,
+} from "./window";
 import { DESKTOP_LAUNCH, EDITOR_BASE_URL } from "./env";
 import {
   BUNDLED_RENDERER_BASE_URL as RENDERER_BASE_URL,
@@ -104,7 +108,6 @@ import { DesktopUpdateFeed } from "./main/desktop-update-feed";
 import { DesktopUpdates } from "./main/desktop-updates";
 import { DesktopProfile } from "./main/desktop-profile";
 import { VideoEditorHost } from "./main/video-editor-host";
-import { N4_EDITOR_ARGUMENT, N4_EDITOR_CHAT_ARGUMENT } from "./bridge/contract";
 import { resolveFilmHost } from "../film-extension.mjs";
 import { FilmCommand } from "./main/film-command";
 
@@ -1049,6 +1052,7 @@ app.on("ready", async () => {
       {
         const options = {
           provider,
+          library: workbenchServices,
           bundledCommands,
           mcp,
           onLifecycle: onNativeLifecycle,
@@ -1176,6 +1180,7 @@ app.on("ready", async () => {
           {
             onLifecycle: onNativeLifecycle,
             bundledCommands,
+            library: workbenchServices,
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             modelCatalogue,
@@ -1247,8 +1252,7 @@ app.on("ready", async () => {
   const n4Editor = filmHost
     ? new VideoEditorHost(
         filmHost,
-        (window) =>
-          window === entryWindow?.window && windowAdmission.admits(window),
+        windowAdmission.admits,
         filmChatAvailable,
         async (id) => {
           const entry = await projectHistory.find(id);
@@ -1260,6 +1264,7 @@ app.on("ready", async () => {
         }
       )
     : undefined;
+  if (n4Editor) configureVideoEditor({ chatAvailable: filmChatAvailable });
   desktopProjects = new DesktopProjects(
     projectHistory,
     servicesSidecarClient.workspaces,
@@ -1292,12 +1297,6 @@ app.on("ready", async () => {
       closeAccount: () => hostedAccount.closeAccount(),
     },
     preferences: desktopPreferences,
-    additional_arguments: n4Editor
-      ? [
-          `--${N4_EDITOR_ARGUMENT}=1`,
-          `--${N4_EDITOR_CHAT_ARGUMENT}=${filmChatAvailable ? 1 : 0}`,
-        ]
-      : undefined,
     startup_main_path:
       startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"

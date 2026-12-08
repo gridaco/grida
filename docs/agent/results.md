@@ -92,13 +92,12 @@ in a Desktop project chat, without the **Plan** badge. The agent generates one
 image from text and can honor an explicit background where the provider
 supports it. The request uses your saved provider key.
 
-On an OpenRouter model that takes images, you can ask the agent to use a
-Library reference. The agent pauses its turn and asks for one: choose
-**Choose reference** to see the suggested search, refine it if needed, select
-one image and choose **Use reference**. The generator receives it in the same
-turn, and your composer draft stays separate. Choose **Skip** to continue
-without an image; closing the picker leaves the request open. If Grida cannot
-confirm your answer, open it again and choose **Retry answer**.
+Ask the agent to find Library references. When it pauses to ask you to choose,
+open the picker, refine the suggested search, and select the items you want to
+use. The tool card records your choices. On a supported image-generation
+connection the agent can use a selected raster image for the generation. Choose
+**Skip** to continue without references. Closing the picker leaves the request
+open, and **Retry answer** resends the same selection after an unconfirmed reply.
 
 On such a model, you can also attach one unchanged PNG of at most 256 KiB and
 ask the agent to generate an image using it. Raster perception does not broaden

@@ -1,21 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import type { ViewerBridge } from "@nothing-sdk/n4-editor/types";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
 import type { VideoHostBridge } from "../../src/bridge/video-comment";
 import { VideoEditorSkeleton } from "./editor-skeleton";
-import { mountVideoEditor } from "./renderer.mjs";
+import { mountVideoEditor } from "./renderer";
 
 export function VideoEditorSurface({
   bridge,
   projectId,
   projectRoot,
+  projectEntry,
   onReady,
   submitComment,
 }: {
   bridge: VideoHostBridge;
   projectId: string;
   projectRoot?: string;
+  projectEntry?: string;
   onReady(projectId: string | undefined): void;
   submitComment?: VideoWorkspaceController["trySubmitComment"];
 }) {
@@ -26,18 +29,19 @@ export function VideoEditorSurface({
   }>();
   useEffect(() => {
     if (!shell.current) return;
-    const viewer = (window as Window & { n4Viewer?: unknown }).n4Viewer;
+    const viewer = (window as Window & { n4Viewer?: ViewerBridge }).n4Viewer;
     return mountVideoEditor(
       shell.current,
       bridge,
       projectId,
       projectRoot,
+      projectEntry,
       viewer,
       submitComment,
       setComment,
       onReady
     );
-  }, [bridge, projectId, projectRoot, submitComment, onReady]);
+  }, [bridge, projectId, projectRoot, projectEntry, submitComment, onReady]);
 
   return (
     <section
@@ -52,6 +56,12 @@ export function VideoEditorSurface({
         <VideoEditorSkeleton />
       </div>
       <div className="editor-frame" data-role="editor-layout" />
+      <div
+        className="absolute inset-0 z-40"
+        data-role="context-dismissal"
+        aria-hidden
+        hidden
+      />
       <div data-role="marker-icon" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />

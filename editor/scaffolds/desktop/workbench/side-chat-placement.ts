@@ -70,6 +70,7 @@ export namespace SideChatPlacement {
   export type Host = Readonly<{
     bridge: DesktopNativeChat;
     workspaceId?: string;
+    workingDirectory?: string;
     readWorkspaceDirectory?: WorkspaceArtifact.Readdir;
     editorSurfaces?: NativeChatEditorSurfaces;
   }>;

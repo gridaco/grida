@@ -423,6 +423,9 @@ fn append_message_context(
 ) -> Result<()> {
     if let Some(context) = context {
         require(sessions, MESSAGE_CONTEXT, None)?;
+        if !context.library_references.is_empty() {
+            require(sessions, crate::host::library::REFERENCES_CAPABILITY, None)?;
+        }
         parts.push(PromptPart::MessageContext { context });
     }
     Ok(())
@@ -870,6 +873,7 @@ pub(super) fn handlers(
                                 )?,
                                 allow_wakeups: request.allow_wakeups,
                                 allow_library_selection: request.allow_library_selection,
+                                library_references: library::references(&submit_sessions),
                                 editor_endpoint: request.editor_endpoint_id,
                                 editor_presentation: request.editor_presentation,
                                 editor_browser_tools: request.editor_browser_tools,

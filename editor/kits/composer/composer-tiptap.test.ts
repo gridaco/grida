@@ -1,11 +1,65 @@
 import { describe, expect, it } from "vitest";
-import { generateText, getSchema } from "@tiptap/core";
-import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { generateText, getExtensionField, getSchema } from "@tiptap/core";
+import { EditorState, type Plugin, TextSelection } from "@tiptap/pm/state";
 import { ComposerCore } from "./composer-core";
 import { ComposerTiptap } from "./composer-tiptap";
 import { WorkspaceMention } from "./workspace-mention";
 
 describe("ComposerTiptap", () => {
+  it("formats a typed URL after a space and keeps it clickable in the submitted Markdown", () => {
+    const extensions = ComposerTiptap.extensions({ placeholder: "" });
+    const schema = getSchema(extensions);
+    const link = extensions.find((extension) => extension.name === "link")!;
+    const plugins = getExtensionField<() => Plugin[]>(
+      link,
+      "addProseMirrorPlugins",
+      { options: link.options, type: schema.marks.link }
+    )();
+    const url = "https://example.com/watch";
+    const empty = EditorState.create({ schema, plugins });
+    const typing = empty.apply(empty.tr.insertText(url));
+    const finished = typing.apply(typing.tr.insertText(" "));
+
+    expect(finished.doc.firstChild?.firstChild?.marks[0]?.attrs.href).toBe(url);
+    expect(ComposerTiptap.formattedMarkdown(finished.doc)).toBe(
+      `[${url}](${url}) `
+    );
+  });
+
+  it("appends dropped workspace files and folders to an existing draft in one transaction", () => {
+    const schema = getSchema(ComposerTiptap.extensions({ placeholder: "" }));
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, schema.text("Use these assets.")),
+    ]);
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, 1, 4),
+    });
+    const transaction = ComposerTiptap.appendWorkspaceMentions(state, [
+      { kind: "file", path: "assets/first shot.mp4" },
+      { kind: "folder", path: "assets/B-Roll" },
+    ]);
+
+    expect(transaction?.doc.firstChild?.textContent).toBe("Use these assets.");
+    expect(transaction?.steps).toHaveLength(1);
+    const prompt = ComposerTiptap.formattedMarkdown(transaction!.doc)!;
+    expect(WorkspaceMention.inline(prompt)).toMatchObject([
+      { kind: "file", path: "assets/first shot.mp4" },
+      { kind: "folder", path: "assets/B-Roll" },
+    ]);
+  });
+
+  it("refuses a mixed drop containing a path outside the workspace", () => {
+    const schema = getSchema(ComposerTiptap.extensions({ placeholder: "" }));
+    const state = EditorState.create({ schema });
+    expect(
+      ComposerTiptap.appendWorkspaceMentions(state, [
+        { kind: "file", path: "assets/film.mp4" },
+        { kind: "file", path: "../outside.mp4" },
+      ])
+    ).toBeUndefined();
+  });
+
   it("appends a recovered mention to nonempty text without replacing the caret or the typed block", () => {
     const schema = getSchema(ComposerTiptap.extensions({ placeholder: "" }));
     const doc = schema.nodeFromJSON({

@@ -524,6 +524,7 @@ async fn an_edited_side_question_keeps_earlier_side_turns_after_the_boundary() {
         .await);
     assert_eq!(target["text"], "Second side question.", "{target}");
     assert_eq!(target["subsequentMessages"], 1, "{target}");
+    let first_anchor = history["messages"][0]["anchor"].clone();
     let revised = ok(client
         .request(
             "_co.grida/session/revise",
@@ -538,9 +539,8 @@ async fn an_edited_side_question_keeps_earlier_side_turns_after_the_boundary() {
     let request = endpoint.request().await;
     let done = settled(&mut client, &side).await;
 
-    // The revision folded the first side turn into the seed after the
-    // inherited history. It stays in the transcript and stays editable; the
-    // parent's history stays hidden.
+    // The first side turn keeps its original anchor and stays editable. The
+    // inherited parent's history stays hidden.
     let (previews, history) = history_previews(&mut client, &side).await;
     assert_eq!(
         previews,
@@ -551,7 +551,7 @@ async fn an_edited_side_question_keeps_earlier_side_turns_after_the_boundary() {
             "Edited side answer.",
         ]
     );
-    assert_eq!(history["messages"][0]["anchor"]["kind"], "inherited");
+    assert_eq!(history["messages"][0]["anchor"], first_anchor);
     assert_eq!(history["messages"][0]["editable"], true);
     let target = ok(client
         .request(

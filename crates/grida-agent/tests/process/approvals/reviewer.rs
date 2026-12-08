@@ -7,6 +7,7 @@ const READ: &str = r#"{"directory":"extra","path":"note.txt"}"#;
 const OTHER_READ: &str = r#"{"directory":"extra","path":"other.txt"}"#;
 const PRIVATE_TEXT: &str = "isolated authorized reference";
 const PROMPT: &str = "Read note.txt before preparing a short draft.";
+const WINDOW: &str = "co.grida/session/transcript-window";
 
 fn profile(fixture: &Fixture, selected: bool) {
     fs::write(fixture.extra.join("note.txt"), PRIVATE_TEXT).unwrap();
@@ -57,6 +58,36 @@ async fn snapshot(client: &mut Stdio, session: &str) -> Value {
         .await;
     assert!(read.get("error").is_none(), "{read}");
     read["result"].clone()
+}
+
+async fn read_review_window(
+    client: &mut Stdio,
+    fixture: &Fixture,
+    session: &str,
+    request_id: &str,
+) -> (Value, Vec<Value>) {
+    let id = client
+        .send(
+            "session/load",
+            json!({"cwd":fixture.primary,"sessionId":session,"mcpServers":[],
+                "_meta":{WINDOW:{"kind":"read","requestId":request_id}}}),
+        )
+        .await;
+    let mut calls = Vec::new();
+    loop {
+        let frame = client.read_frame().await;
+        if frame["id"] == id {
+            let window = &frame["result"]["_meta"][WINDOW];
+            assert_eq!(window["requestId"], request_id, "{frame}");
+            return (window.clone(), calls);
+        }
+        let params = &frame["params"];
+        if params["_meta"][WINDOW]["requestId"] == request_id
+            && params["update"]["sessionUpdate"] == "tool_call"
+        {
+            calls.push(params["update"].clone());
+        }
+    }
 }
 
 async fn wait_for(client: &mut Stdio, session: &str, matches: impl Fn(&Value) -> bool) -> Value {
@@ -239,7 +270,6 @@ async fn approve_for_me_runs_a_command_once_after_a_responses_verdict_with_provi
     assert!(!continued.contains(PRIVATE_EVIDENCE));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(PRIVATE_EVIDENCE));
     assert!(!continued.contains("retained-private-reasoning"));
-    const WINDOW: &str = "co.grida/session/transcript-window";
     let child = fixture
         .process(&endpoint.url, "serve")
         .args(["--provider", "responses", "--stdio"])
@@ -627,7 +657,7 @@ async fn pause_and_stop_interrupt_review_without_authorizing_the_read() {
 
 #[tokio::test]
 async fn scoped_review_owns_the_decision_until_it_completes() {
-    const WINDOW: &str = "co.grida/session/transcript-window";
+    const LIVE: &str = "co.grida/session/updates";
     let fixture = automatic_external_reads();
     let path = fixture.primary.parent().unwrap().join("outside.txt");
     fs::write(&path, PRIVATE_TEXT).unwrap();
@@ -662,11 +692,12 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
     const RECONSIDER: &str = "co.grida/session/reconsider-denial";
     init["clientCapabilities"]["_meta"][RECONSIDER] = json!(1);
     init["clientCapabilities"]["_meta"][WINDOW] = json!(1);
+    init["clientCapabilities"]["_meta"][LIVE] = json!(1);
     let mut client = Stdio::start(&fixture, &endpoint.url);
     client.request("initialize", init.clone()).await;
     let chat = session(&mut client, &fixture).await;
-    let accepted = client
-        .request(
+    let submitted = client
+        .send(
             "_co.grida/session/submit",
             prompt_request(
                 &chat,
@@ -675,7 +706,26 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
             ),
         )
         .await;
-    let turn = accepted["result"]["turnId"].as_str().unwrap();
+    let mut submission = None;
+    let mut live_call = None;
+    while submission.is_none() || live_call.is_none() {
+        let frame = client.read_frame().await;
+        if frame["id"] == submitted {
+            assert_eq!(frame["result"]["disposition"], "claimed", "{frame}");
+            submission = Some(frame);
+        } else if frame["params"]["_meta"][LIVE]["outcome"] == "running"
+            && frame["params"]["update"]["sessionUpdate"] == "tool_call"
+        {
+            live_call = Some(frame);
+        }
+    }
+    let submission = submission.unwrap();
+    let turn = submission["result"]["turnId"].as_str().unwrap();
+    let live_call = live_call.unwrap();
+    let call_id = live_call["params"]["update"]["toolCallId"]
+        .as_str()
+        .unwrap();
+    assert_eq!(live_call["params"]["_meta"][LIVE]["turnId"], turn);
     endpoint.request().await;
     endpoint.request().await;
     let view = snapshot(&mut client, &chat).await;
@@ -688,6 +738,11 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
         .await;
     let approval = &pending["result"]["approvals"][0];
     assert_eq!(approval["reviewing"], true, "{pending}");
+    let (window, _) = read_review_window(&mut client, &fixture, &chat, "live-review").await;
+    let review = &window["turns"][0]["approvalReviews"][0];
+    assert_eq!(review["decision"], "reviewing", "{window}");
+    assert_eq!(review["toolCallId"], call_id, "{window}");
+    assert!(review.get("reviewId").is_none(), "{review}");
     let answered = client.request("_co.grida/session/answer-approval", json!({
         "sessionId":chat,"turnId":turn,"requestId":"premature-manual-answer","waitId":approval["waitId"],
         "decision":"approve_once", "expectedSessionRevision":view["sessionRevision"],
@@ -719,9 +774,14 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
         )
         .await;
     assert!(loaded.get("error").is_none(), "{loaded}");
-    let window = client.request("session/load",json!({"cwd":fixture.primary,"sessionId":chat,"mcpServers":[],"_meta":{WINDOW:{"kind":"read","requestId":"review-replay"}}})).await;
-    let review = &window["result"]["_meta"][WINDOW]["turns"][0]["approvalReviews"][0];
+    let (window, calls) = read_review_window(&mut client, &fixture, &chat, "review-replay").await;
+    let review = &window["turns"][0]["approvalReviews"][0];
     assert_eq!(review["decision"], "declined", "{window}");
+    let [call] = calls.as_slice() else {
+        panic!("expected one replayed tool call: {calls:?}");
+    };
+    assert_eq!(call["toolCallId"], call_id);
+    assert_eq!(review["toolCallId"], call_id, "{window}");
     assert_eq!(
         review["rationale"],
         "The requested file may contain unrelated private data."
@@ -734,7 +794,7 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
     let forged = client
         .request(
             &method,
-            json!({"sessionId":chat,"turnId":turn,"reviewId":"different-review"}),
+            json!({"sessionId":chat,"turnId":turn,"reviewId":call_id}),
         )
         .await;
     assert!(forged.get("error").is_some(), "{forged}");
@@ -754,9 +814,9 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
         )
         .await;
     assert!(attached.get("error").is_none(), "{attached}");
-    let window = client.request("session/load",json!({"cwd":fixture.primary,"sessionId":chat,"mcpServers":[],"_meta":{WINDOW:{"kind":"read","requestId":"reopened-denial"}}})).await;
+    let (window, _) = read_review_window(&mut client, &fixture, &chat, "reopened-denial").await;
     assert_eq!(
-        window["result"]["_meta"][WINDOW]["turns"][0]["approvalReviews"][0]["reconsidered"], true,
+        window["turns"][0]["approvalReviews"][0]["reconsidered"], true,
         "{window}"
     );
     let duplicate = client.request(&method, request).await;
@@ -833,7 +893,6 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
 
 #[tokio::test]
 async fn masked_action_displays_a_denial_without_offering_reconsideration() {
-    const WINDOW: &str = "co.grida/session/transcript-window";
     let fixture = automatic_external_reads();
     let file = fixture
         .primary
@@ -876,7 +935,6 @@ async fn masked_action_displays_a_denial_without_offering_reconsideration() {
 
 #[tokio::test]
 async fn scoped_review_times_out_without_user_fallback() {
-    const WINDOW: &str = "co.grida/session/transcript-window";
     let fixture = automatic_external_reads();
     let path = fixture.primary.parent().unwrap().join("deadline.txt");
     fs::write(&path, PRIVATE_TEXT).unwrap();
@@ -1606,7 +1664,6 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
 #[tokio::test]
 async fn approve_for_me_reviews_only_a_named_external_file_under_the_accepted_mode() {
     const MODE: &str = "co.grida/session/permission-mode";
-    const WINDOW: &str = "co.grida/session/transcript-window";
     let fixture = Fixture::new(false);
     let path = fixture
         .primary
@@ -1783,14 +1840,20 @@ async fn approve_for_me_reviews_only_a_named_external_file_under_the_accepted_mo
         "{result}"
     );
     settle(&mut client, &chat).await;
-    let window = client.request("session/load",json!({"cwd":fixture.primary,"sessionId":chat,"mcpServers":[],"_meta":{WINDOW:{"kind":"read","requestId":"reviewed-turn"}}})).await;
-    let mut reviews = window["result"]["_meta"][WINDOW]["turns"]
+    let (window, calls) = read_review_window(&mut client, &fixture, &chat, "reviewed-turn").await;
+    let mut reviews = window["turns"]
         .as_array()
         .unwrap()
         .iter()
         .find(|entry| entry["turnId"] == turn)
         .unwrap()["approvalReviews"]
         .clone();
+    let [first_call, second_call] = calls.as_slice() else {
+        panic!("expected two tool calls across the transcript window: {calls:?}");
+    };
+    let first_id = first_call["toolCallId"].as_str().unwrap();
+    let second_id = second_call["toolCallId"].as_str().unwrap();
+    assert_ne!(first_id, second_id);
     assert!(
         reviews[1]
             .as_object_mut()
@@ -1802,8 +1865,8 @@ async fn approve_for_me_reviews_only_a_named_external_file_under_the_accepted_mo
     assert_eq!(
         reviews,
         json!([
-            {"action":path,"decision":"approved","riskLevel":"low","userAuthorization":"unknown","rationale":"Automatic review allowed this action."},
-            {"action":second_path,"decision":"declined","riskLevel":"high","userAuthorization":"unknown","rationale":"Automatic review declined this action."}
+            {"action":path,"toolCallId":first_id,"decision":"approved","riskLevel":"low","userAuthorization":"unknown","rationale":"Automatic review allowed this action."},
+            {"action":second_path,"toolCallId":second_id,"decision":"declined","riskLevel":"high","userAuthorization":"unknown","rationale":"Automatic review declined this action."}
         ]),
         "{window}"
     );

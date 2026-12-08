@@ -86,7 +86,9 @@ export namespace turn_activity {
     transcriptGapBefore?: string
   ): Block[] {
     const known = new Map(records.map((record) => [record.turnId, record]));
-    const order = new Map(records.map((record, at) => [record.turnId, at]));
+    const turnPositions = new Map(
+      records.map((record, at) => [record.turnId, at])
+    );
     const turnsWithMessages = new Set(
       messages.map((message) => message.turnId)
     );
@@ -123,7 +125,8 @@ export namespace turn_activity {
         previousTurn = undefined;
       }
       const turnId = first.turnId;
-      const position = turnId === undefined ? undefined : order.get(turnId);
+      const position =
+        turnId === undefined ? undefined : turnPositions.get(turnId);
       if (position !== undefined) placeCompactionsBefore(position);
       // The currently observed turn may stream messages before its first page.
       else if (turnId !== undefined && current?.turnId === turnId)
@@ -176,6 +179,21 @@ export namespace turn_activity {
         !members[opening].questionReplies
       )
         opening++;
+      // A saved steer can precede live commentary in the merged transcript.
+      // Keep it in the timeline so it is ordered with the work it arrived during.
+      if (opening > 0 && opening < members.length) {
+        let firstWorkOrder = Number.POSITIVE_INFINITY;
+        for (const message of members.slice(opening)) {
+          firstWorkOrder = Math.min(firstWorkOrder, order(message) ?? Infinity);
+          for (const call of message.activity ?? []) {
+            firstWorkOrder = Math.min(firstWorkOrder, order(call) ?? Infinity);
+          }
+        }
+        const lateInput = members
+          .slice(0, opening)
+          .findIndex((message) => (order(message) ?? 0) > firstWorkOrder);
+        if (lateInput !== -1) opening = lateInput;
+      }
       const requests = members.slice(0, opening);
       const rest = members.slice(opening);
       const showTimeDivider =

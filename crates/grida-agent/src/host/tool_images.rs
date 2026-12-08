@@ -26,7 +26,9 @@ fn reference(media: &MediaRef, owner: &SessionId, index: usize) -> Option<ToolIm
         .strip_prefix(super::retained_inputs::BROWSER_CAPTURE)
         .is_some_and(|suffix| suffix.len() == 36 && uuid::Uuid::parse_str(suffix).is_ok());
     if index >= MAX_CONTENT
-        || (!id.starts_with(super::retained_inputs::WORKSPACE_VIEW) && !browser_capture)
+        || (!id.starts_with(super::retained_inputs::WORKSPACE_VIEW)
+            && !id.starts_with(super::retained_inputs::LIBRARY_VIEW)
+            && !browser_capture)
         || id.len() > 512
     {
         return None;

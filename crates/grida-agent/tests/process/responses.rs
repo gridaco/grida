@@ -2723,7 +2723,10 @@ mod subscription_history {
             &fixture,
             "fixture-model",
             None,
-            vec![Reply::Finished("Selected another provider")],
+            vec![
+                Reply::Finished("Selected another provider"),
+                Reply::Finished("Revised under the selected provider"),
+            ],
         )
         .await;
         another_provider.load(&fixture, &session).await;
@@ -2735,6 +2738,68 @@ mod subscription_history {
         assert!(portable.contains("Selected new principal"));
         assert!(!portable.contains("encrypted_content"));
         assert!(!portable.contains(&format!("private-{SECOND}")));
+
+        another_provider.idle(&session).await;
+        let history = another_provider
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        let history = &history["result"];
+        let target = history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|message| message["role"] == "user")
+            .expect("prompt on the selected provider");
+        let changed = another_provider
+            .request(
+                "_co.grida/session/revise",
+                json!({
+                    "sessionId":session,"requestId":"revise-selected-provider",
+                    "replacementInputId":"revised-compatible-input",
+                    "expectedSessionRevision":history["sessionRevision"],
+                    "expectedHistory":history["basis"],"anchor":target["anchor"],
+                    "prompt":[{"type":"text","text":"Revise on the selected provider."}],
+                }),
+            )
+            .await;
+        assert_eq!(changed["result"]["sessionId"], session, "{changed}");
+        assert_eq!(changed["result"]["inputId"], "revised-compatible-input");
+        // Rewinding can expose an earlier settled turn before the replacement is claimed.
+        timeout(WAIT, async {
+            loop {
+                let input = another_provider
+                    .request(
+                        "_co.grida/session/input",
+                        json!({"sessionId":session,"inputId":"revised-compatible-input"}),
+                    )
+                    .await;
+                assert!(input.get("error").is_none(), "{input}");
+                if input["result"]["receipt"]["disposition"] == "completed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the revised input should settle on the selected provider");
+        assert_eq!(another_provider.requests.len(), 2);
+        let revised = another_provider.requests[1]["messages"].as_array().unwrap();
+        assert!(
+            revised
+                .iter()
+                .all(|message| message["role"] != "tool" && !message["tool_calls"].is_array())
+        );
+        assert_eq!(
+            revised.last().unwrap()["content"],
+            "Revise on the selected provider."
+        );
+        let revised = serde_json::to_string(revised).unwrap();
+        assert!(revised.contains("Earlier tool result (history only)"));
+        assert!(revised.contains("observed fixture note"));
+        assert!(!revised.contains("Selected another provider"));
+        assert!(!revised.contains("encrypted_content"));
+        assert!(!revised.contains(&format!("private-{FIRST}")));
+        assert!(!revised.contains(&format!("private-{SECOND}")));
         another_provider.close().await;
     }
 }

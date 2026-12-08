@@ -2,7 +2,9 @@
 
 use super::transport::Delivery;
 use super::unavailable;
-use crate::host::{TranscriptInputFacts, TranscriptPage, command_actions, message_context};
+use crate::host::{
+    TranscriptInputFacts, TranscriptPage, command_actions, library, message_context,
+};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, ResourceLink, SessionId, SessionNotification, SessionUpdate,
@@ -24,6 +26,7 @@ use grida_agent_master::questions::QuestionReply;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -343,7 +346,20 @@ impl Projection {
                 let Content::ToolCall(call) = part else {
                     continue;
                 };
-                let result = results.get(&call.id);
+                let library_choice = if call.tool.as_str() == library::TOOL {
+                    turn.as_ref()
+                        .and_then(|turn| input_facts.library_choices.get(turn))
+                        .and_then(|choices| {
+                            choices.iter().find(|choice| {
+                                choice.message == message.id && choice.call.id == call.id
+                            })
+                        })
+                } else {
+                    None
+                };
+                let result = library_choice
+                    .map(|choice| &choice.result)
+                    .or_else(|| results.get(&call.id));
                 let outcome = match result {
                     Some(result) => Outcome::Finished(result.status),
                     None => match settled {
@@ -364,6 +380,7 @@ impl Projection {
                     result,
                     attribution,
                     turn.as_ref().and(self.image_owner().as_ref()),
+                    library_choice.map(|choice| choice.references.as_slice()),
                 );
                 let notification = SessionNotification::new(self.session.clone(), update.0)
                     .meta(self.metadata(Some((TRANSCRIPT_WINDOW, update.1.clone())), &update.1));
@@ -400,6 +417,7 @@ impl Projection {
                 }
             }
             TurnUpdate::Snapshot(view) if self.ordering.is_some() || self.tool_images => {
+                let library_choices = OnceCell::new();
                 let mut updates = Vec::new();
                 for HistoryRecord::Message(message) in view.state.history().records() {
                     if message.role != Role::Tool {
@@ -408,15 +426,38 @@ impl Projection {
                     for part in &message.content {
                         if let Content::ToolResult(result) = part
                             && !self.finished.contains(&result.call)
-                            && let Some((message, call)) = self.calls.get(&result.call)
+                            && let Some((owner, call)) = self.calls.get(&result.call)
                         {
-                            updates.push((message.clone(), call.clone(), result.clone()));
+                            let library_picks = if call.tool.as_str() == library::TOOL {
+                                library_choices
+                                    .get_or_init(|| library::published_choices(&view.state))
+                                    .iter()
+                                    .find(|choice| {
+                                        choice.matches_result(owner, &call.id, &message.id)
+                                    })
+                                    .map(|choice| choice.references.as_slice())
+                            } else {
+                                None
+                            };
+                            updates.push((
+                                owner.clone(),
+                                call.clone(),
+                                result.clone(),
+                                library_picks,
+                            ));
                         }
                     }
                 }
-                for (message, call, result) in updates {
-                    self.tool(connection, delivery, &message, &call, Some(&result))
-                        .await?;
+                for (message, call, result, library_picks) in updates {
+                    self.tool(
+                        connection,
+                        delivery,
+                        &message,
+                        &call,
+                        Some(&result),
+                        library_picks,
+                    )
+                    .await?;
                     self.finished.insert(call.id);
                 }
             }
@@ -493,7 +534,7 @@ impl Projection {
                 {
                     self.calls
                         .insert(call.id.clone(), (message.id.clone(), call.clone()));
-                    self.tool(connection, delivery, &message.id, call, None)
+                    self.tool(connection, delivery, &message.id, call, None, None)
                         .await?;
                 }
             }
@@ -508,6 +549,7 @@ impl Projection {
         message: &MessageId,
         call: &ToolCall,
         result: Option<&ToolResult>,
+        library_picks: Option<&[library::Reference]>,
     ) -> Result<()> {
         let mut meta = json!({});
         if let Some(turn) = &self.turn {
@@ -522,6 +564,7 @@ impl Projection {
             result,
             meta,
             self.turn.as_ref().and(self.image_owner().as_ref()),
+            library_picks,
         );
         let notification = SessionNotification::new(self.session.clone(), update)
             .meta(self.metadata(Some((super::live::CAPABILITY, meta.clone())), &meta));
@@ -851,6 +894,7 @@ pub(super) fn activity_update(
     result: Option<&ToolResult>,
     mut attribution: Value,
     image_owner: Option<&agent_kit_core::SessionId>,
+    library_picks: Option<&[library::Reference]>,
 ) -> (SessionUpdate, Value) {
     let classified = activity::classify(&call.tool);
     let (status, label) = match outcome {
@@ -887,6 +931,12 @@ pub(super) fn activity_update(
         .raw_input(tool_input(&call.arguments))
         .raw_output(result.map(|result| {
             let mut output = tool_output(result);
+            if let Some(picks) = library_picks {
+                let display = library::display_result(picks);
+                if fits_structured(&display, library::MAX_DISPLAY_RESULT_BYTES) {
+                    output["structured"] = display;
+                }
+            }
             if let Some(owner) = image_owner {
                 let images = crate::host::tool_images::references(result, owner);
                 if !images.is_empty() {
@@ -958,12 +1008,18 @@ fn tool_output(result: &ToolResult) -> Value {
         .join("\n");
     let (text, shortened) = shorten(&text, MAX_OUTPUT_TEXT);
     let mut output = json!({"text": text, "truncated": result.truncated || shortened});
-    if let Some(structured) = result.structured.as_ref().filter(|value| {
-        serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MAX_STRUCTURED_BYTES)
-    }) {
+    if let Some(structured) = result
+        .structured
+        .as_ref()
+        .filter(|value| fits_structured(value, MAX_STRUCTURED_BYTES))
+    {
         output["structured"] = structured.clone();
     }
     output
+}
+
+fn fits_structured(value: &Value, maximum: usize) -> bool {
+    serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= maximum)
 }
 
 fn shorten(text: &str, maximum: usize) -> (String, bool) {

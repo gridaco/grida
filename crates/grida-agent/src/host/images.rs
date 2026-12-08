@@ -382,6 +382,10 @@ impl SelectedImage {
     }
 
     pub(super) fn read(&self) -> Result<ImageUpload> {
+        self.read_with_max(super::image_preparation::MAX_PREPARED_BYTES)
+    }
+
+    pub(super) fn read_with_max(&self, max_bytes: usize) -> Result<ImageUpload> {
         self.validate()?;
         let bytes = super::selected_file::read_selected(
             Path::new(&self.path),
@@ -393,7 +397,7 @@ impl SelectedImage {
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.sha256 {
             return Err(problem(ErrorKind::Conflict, "selected_image_changed"));
         }
-        ImageUpload::from_raster(bytes, self.name.clone(), Some(self.clone()))
+        ImageUpload::from_raster_with_max(bytes, self.name.clone(), Some(self.clone()), max_bytes)
     }
 }
 
@@ -556,12 +560,13 @@ impl ImageUpload {
         })
     }
 
-    pub(super) fn from_raster(
+    fn from_raster_with_max(
         bytes: Vec<u8>,
         name: String,
         selection: Option<SelectedImage>,
+        max_bytes: usize,
     ) -> Result<Self> {
-        let prepared = super::image_preparation::prepare(&bytes)?;
+        let prepared = super::image_preparation::prepare_bounded(&bytes, max_bytes)?;
         Ok(Self {
             digest: Sha256::digest(&prepared.bytes).into(),
             bytes: prepared.bytes,

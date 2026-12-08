@@ -77,6 +77,10 @@ pub(crate) struct PreparedImage {
 }
 
 pub(crate) fn prepare(bytes: &[u8]) -> Result<PreparedImage> {
+    prepare_bounded(bytes, MAX_PREPARED_BYTES)
+}
+
+pub(super) fn prepare_bounded(bytes: &[u8], max_bytes: usize) -> Result<PreparedImage> {
     if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES {
         return Err(problem(ErrorKind::LimitExceeded, "image_source_size_limit"));
     }
@@ -123,7 +127,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<PreparedImage> {
         && source_width <= MAX_PREPARED_SIDE
         && source_height <= MAX_PREPARED_SIDE
         && u64::from(source_width) * u64::from(source_height) <= MAX_PREPARED_PIXELS
-        && bytes.len() <= MAX_PREPARED_BYTES
+        && bytes.len() <= max_bytes
     {
         return Ok(PreparedImage {
             bytes: bytes.to_vec(),
@@ -165,7 +169,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<PreparedImage> {
             .write_to(&mut encoded, ImageFormat::Png)
             .map_err(|_| invalid())?;
         let encoded = encoded.into_inner();
-        if encoded.len() <= MAX_PREPARED_BYTES {
+        if encoded.len() <= max_bytes {
             return Ok(PreparedImage {
                 bytes: encoded,
                 mime,

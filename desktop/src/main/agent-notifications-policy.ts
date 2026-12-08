@@ -8,6 +8,7 @@
  * `agent-notifications.ts`.
  */
 
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type {
   NativeChatCompletionPreview,
   NativeChatLifecycle,
@@ -16,6 +17,31 @@ import type {
 /** Default title for lifecycle notifications without a chat title. */
 export const FALLBACK_TITLE = "Grida Agent";
 const MAX_PREVIEW_LENGTH = 180;
+
+type MarkdownNode = {
+  type: string;
+  value?: string;
+  alt?: string | null;
+  children?: readonly MarkdownNode[];
+};
+
+function plainText(node: MarkdownNode): string {
+  switch (node.type) {
+    case "html":
+      return "";
+    case "break":
+      return "\n";
+    case "root":
+    case "list":
+    case "listItem":
+    case "blockquote":
+      return node.children?.map(plainText).join("\n") ?? "";
+    default:
+      return (
+        node.value ?? node.alt ?? node.children?.map(plainText).join("") ?? ""
+      );
+  }
+}
 
 export namespace agent_notifications {
   export type Decision = {
@@ -41,7 +67,9 @@ export namespace agent_notifications {
     if (event.kind === "question_asked")
       return {
         title: event.title ?? (event.side ? "Side chat" : title),
-        body: event.question,
+        body:
+          plainText(fromMarkdown(event.question)).trim() ||
+          "Waiting for your answer",
       };
     if (event.kind === "approval_required")
       return { title, body: "Waiting for your approval" };
@@ -65,7 +93,10 @@ export namespace agent_notifications {
   }
 
   function responsePreview(text: string | null | undefined): string {
-    const line = (text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+    if (!text) return "";
+    const line = plainText(fromMarkdown(text))
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim();
     const characters = Array.from(line);
     if (characters.length <= MAX_PREVIEW_LENGTH) return line;
     return (

@@ -56,6 +56,13 @@ replaces the entire list in order; an empty list clears it, and omitting both
 text and attachments restores the accepted message. On uncertain delivery use
 the original input or checkout action receipt before preparing sources again.
 
+`nativeChat.prepareRevision()` reads a message from an exact observation of an
+idle or confirmed paused chat with no waiting or checked-out inputs. The
+optional `historyView` identifies the reviewed history independently of changes
+to turn controls. Applying a review still requires an idle chat. After stopping
+a paused turn, use a fresh observation and review. `isValidNativeChatRevisionText()`
+checks the same text limit that Main enforces at revision admission.
+
 `nativeChat.skills(workspaceId?)` lists source-labeled skill metadata in Home
 and workspace composers. A workspace composer can omit the ID to use its
 current workspace. A Home composer without a destination sees personal and

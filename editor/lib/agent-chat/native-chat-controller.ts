@@ -32,6 +32,7 @@ import type {
   NativeChatSkillReference,
   NativeChatObservation,
   NativeChatRevisionInput,
+  NativeChatRevisionReceipt,
   NativeChatRevisionTarget,
   NativeChatOperatingRegime,
   NativeChatPermissionMode,
@@ -57,6 +58,7 @@ import type {
   NativeChatReadiness,
   NativeChatSideAttachment,
   NativeChatSideRefusal,
+  NativeChatSnapshot,
   NativeChatTextUpdate,
   NativeChatRetainedTranscriptPage,
   NativeChatTranscriptPage,
@@ -69,8 +71,11 @@ import type {
   NativeSubagentClient,
 } from "@grida/desktop-bridge";
 import {
+  DesktopLibrary,
+  isValidNativeChatRevisionText,
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
+  NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   parseNativeChatMessageContext,
 } from "@grida/desktop-bridge";
 import { attachedChatActivity } from "./native-chat-activity";
@@ -89,6 +94,7 @@ import { NativeBackgroundProcessController } from "./native-background-process-c
 import { NativeChatOutgoing } from "./native-chat-outgoing";
 import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
 import { AttachmentBatch } from "./attachment-batch";
+import { LibraryReferenceDisplay } from "./library-reference-display";
 import { SkillMentions } from "./skill-mentions";
 
 /** Composer choices made before opening a workspace; all execution uses existing APIs. */
@@ -313,6 +319,10 @@ export type NativeChatView = Readonly<{
     | (NativeChatRevisionTarget & {
         unverified: boolean;
         reviewExpired?: true;
+        pausedTurnId?: string;
+        pausedSessionRevision?: number;
+        /** A settled Stop, with whether this edit took the queue hold. */
+        resumeAfterStop?: boolean;
       })
     | null;
   revisionSubmitting: boolean;
@@ -383,6 +393,7 @@ export type NativeChatView = Readonly<{
   questionReady: boolean;
   questionError: string | null;
   librarySelection: NativeChatLibrarySelection | null;
+  libraryReferencesInput: boolean;
   librarySelectionError: string | null;
   librarySelectionRetry: boolean;
   queue: NativeChatQueuePage | null;
@@ -456,6 +467,17 @@ type ChatOpening = SavedChatOpening | { kind: "draft"; sessionId: null };
 type WorkbenchStart = {
   initialWorkbenchPath?: string;
   origin?: ChatOpening["kind"];
+};
+
+type RevisionAttempt = {
+  attachment: NativeChatAttachment;
+  input: NativeChatRevisionInput;
+  resumeAfterStop: boolean;
+  delivery?: Promise<NativeChatRevisionReceipt>;
+  receipt?: NativeChatRevisionReceipt;
+  finishing?: Promise<void>;
+  queueHeldAfterReceipt?: boolean;
+  refused?: true;
 };
 
 type Scope = {
@@ -589,7 +611,8 @@ type Scope = {
   pendingCommand?: { command: NativeChatCommand; requestId: string };
   pendingCompactionStart?: string;
   compactionStartLoaded?: true;
-  pendingRevision?: NativeChatRevisionInput;
+  pendingRevision?: RevisionAttempt;
+  restoringRevision?: RevisionAttempt;
   replay: boolean;
   historyLoaded?: true;
   readReceipt?: {
@@ -757,6 +780,7 @@ const EMPTY: NativeChatView = Object.freeze({
   questionReady: false,
   questionError: null,
   librarySelection: null,
+  libraryReferencesInput: false,
   librarySelectionError: null,
   librarySelectionRetry: false,
   queue: null,
@@ -823,6 +847,13 @@ export class NativeChatController {
   private readonly listeners = new Set<() => void>();
   private scope?: Scope;
   private readonly outgoing = new Map<string, Outgoing>();
+  private readonly revisionDrafts = new Map<
+    string,
+    {
+      draft: NonNullable<NativeChatView["revisionDraft"]>;
+      attempt?: RevisionAttempt;
+    }
+  >();
   private generation = 0;
   private attachments = Promise.resolve();
   private catalogConnection?: object;
@@ -1314,7 +1345,109 @@ export class NativeChatController {
     const scope = this.scope;
     if (!scope || scope.id !== scopeId || !this.canRemoveMessageContext) return;
     void this.discardPending(scope).catch(() => {});
-    this.setDraftMessageContext(scope, undefined);
+    const { libraryReferences } = scope.messageContext ?? {};
+    this.setDraftMessageContext(
+      scope,
+      libraryReferences
+        ? {
+            modelText: "",
+            displayParts: [],
+            libraryReferences,
+          }
+        : undefined
+    );
+  }
+
+  async pickLibraryReferences(
+    scopeId: number,
+    references: readonly DesktopLibrary.Reference[]
+  ): Promise<boolean> {
+    const scope = this.scope;
+    if (scope?.draftReady && !scope.draftRestored) await scope.draftReady;
+    if (
+      !scope ||
+      !this.owns(scope) ||
+      scope.id !== scopeId ||
+      !this.view.libraryReferencesInput ||
+      this.view.goalIntent ||
+      !this.canChangeLibraryReferences()
+    )
+      return false;
+    const incoming = DesktopLibrary.parseReferences(references);
+    const context = scope.messageContext;
+    const selected = new Map(
+      context?.libraryReferences?.map((ref) => [ref.id, ref])
+    );
+    if (incoming) for (const ref of incoming) selected.set(ref.id, ref);
+    const updated =
+      incoming &&
+      parseNativeChatMessageContext({
+        modelText: context?.modelText ?? "",
+        displayParts: context?.displayParts ?? [],
+        libraryReferences: [...selected.values()],
+      });
+    if (!updated) {
+      this.update({
+        attachmentNotice: "Choose up to eight Library references.",
+      });
+      return false;
+    }
+    if (
+      JSON.stringify(updated.libraryReferences) ===
+      JSON.stringify(context?.libraryReferences)
+    ) {
+      this.update({ attachmentNotice: null });
+      return true;
+    }
+    if (scope.pending) await this.discardPending(scope);
+    if (
+      !this.owns(scope) ||
+      scope.messageContext !== context ||
+      this.view.goalIntent ||
+      !this.canChangeLibraryReferences()
+    )
+      return false;
+    this.setDraftMessageContext(scope, updated);
+    this.update({ attachmentNotice: null });
+    return true;
+  }
+
+  get canRemoveLibraryReferences(): boolean {
+    return (
+      !!this.scope?.messageContext?.libraryReferences?.length &&
+      this.canChangeLibraryReferences()
+    );
+  }
+
+  removeLibraryReference(scopeId: number, id: string): void {
+    const scope = this.scope;
+    if (!scope || scope.id !== scopeId || !this.canRemoveLibraryReferences)
+      return;
+    const context = scope.messageContext;
+    if (!context?.libraryReferences?.some((ref) => ref.id === id)) return;
+    const { libraryReferences, ...rest } = context;
+    const remaining = libraryReferences.filter((ref) => ref.id !== id);
+    void this.discardPending(scope).catch(() => {});
+    this.setDraftMessageContext(
+      scope,
+      remaining.length
+        ? { ...rest, libraryReferences: remaining }
+        : rest.modelText.trim()
+          ? rest
+          : undefined
+    );
+  }
+
+  private canChangeLibraryReferences(): boolean {
+    return (
+      !this.view.loading &&
+      !this.view.profileBusy &&
+      !this.view.queueDraft &&
+      !this.view.acting &&
+      !this.view.submitting &&
+      !this.view.steering &&
+      !this.scope?.pendingGoalStart
+    );
   }
 
   /** Bring back one complete retry capture before accepting another send. */
@@ -2357,7 +2490,20 @@ export class NativeChatController {
   disconnect({ keepSavedHistory = false } = {}): void {
     const previous = this.scope;
     this.scope = undefined;
-    if (!keepSavedHistory) this.retainedHistory = undefined;
+    if (keepSavedHistory) this.rememberRevisionDraft(previous, false);
+    else this.retainedHistory = undefined;
+    for (const [id, entry] of this.revisionDrafts) {
+      if (entry.attempt)
+        void this.bridge
+          .detach(entry.attempt.attachment.attachmentId)
+          .catch(() => {});
+      if (keepSavedHistory) {
+        this.revisionDrafts.set(id, {
+          draft: { ...entry.draft, reviewExpired: true },
+        });
+      }
+    }
+    if (!keepSavedHistory) this.revisionDrafts.clear();
     this.chatStart = undefined;
     this.catalogConnection = undefined;
     this.profileRead = undefined;
@@ -2907,6 +3053,7 @@ export class NativeChatController {
       earlierError: null,
       ...(revision && {
         revisionDraft: { ...revision, reviewExpired: true },
+        revisionSubmitting: false,
       }),
       steering: false,
       pausing: null,
@@ -3187,7 +3334,15 @@ export class NativeChatController {
         : undefined;
     this.restoredDraftId = undefined;
     if (!sameView) previous?.workbench?.retire();
-    this.queueRelease(previous);
+    const retainedAttempt = this.rememberRevisionDraft(
+      previous,
+      !reattach && !this.fixed
+    );
+    const retainedRevision = sessionId
+      ? this.revisionDrafts.get(sessionId)
+      : undefined;
+    if (sessionId) this.revisionDrafts.delete(sessionId);
+    this.queueRelease(previous, retainedAttempt?.attachment);
     const scope: Scope = {
       id: ++this.generation,
       requested: sessionId,
@@ -3199,6 +3354,7 @@ export class NativeChatController {
       gaps: new Set(),
       observation: null,
       replay: true,
+      restoringRevision: retainedRevision?.attempt,
       manualApproval,
       startupComposer:
         this.startupComposer ??
@@ -3230,6 +3386,7 @@ export class NativeChatController {
       ...pickSessionIndependent(this.view),
       scope: scope.id,
       selected: sessionId,
+      revisionDraft: retainedRevision?.draft ?? null,
       permissionModeLoading:
         sessionId !== null && this.supportsPermissionModeRead,
       ...(this.fixed && { effort: this.fixed.effort }),
@@ -3466,7 +3623,10 @@ export class NativeChatController {
         ({ input }) => input?.kind === "image" || input?.kind === "png"
       );
     return (
-      !!messageContext && (!!messageContext.displayParts.length || !!attachment)
+      !!messageContext &&
+      (!!messageContext.displayParts.length ||
+        !!messageContext.libraryReferences?.length ||
+        !!attachment)
     );
   }
 
@@ -4514,6 +4674,7 @@ export class NativeChatController {
       attachmentBatches,
       permissionMode,
       draftAutomaticReview,
+      libraryReferences,
     ] = await Promise.all([
       this.bridge.submitImage &&
         this.bridge.acceptsPng?.(attachment?.attachmentId).catch(() => false),
@@ -4543,6 +4704,9 @@ export class NativeChatController {
       !this.fixed &&
         !attachment &&
         this.bridge.acceptsAutomaticApprovalReview?.().catch(() => false),
+      this.libraryPicker &&
+        this.bridge.submitMessage &&
+        this.bridge.acceptsLibraryReferences?.().catch(() => false),
     ]);
     if (
       !this.owns(scope) ||
@@ -4563,6 +4727,7 @@ export class NativeChatController {
       selectedImageInput: image === true,
       fileInput: file === true,
       attachmentBatches: attachmentBatches === true,
+      libraryReferencesInput: libraryReferences === true,
       fileReferenceInput: reference === true,
       directoryReferenceInput: directoryAvailable,
       ...(directoryAvailable &&
@@ -6323,7 +6488,7 @@ export class NativeChatController {
     };
     const displayParts = SkillMentions.display(
       skills,
-      messageContext?.displayParts
+      messageContext ? LibraryReferenceDisplay.parts(messageContext) : undefined
     );
     const outgoing: Outgoing = {
       view: {
@@ -6402,6 +6567,9 @@ export class NativeChatController {
           ? `${guidance}\n\n${messageContext.modelText}`
           : guidance,
         displayParts: messageContext?.displayParts ?? [],
+        ...(messageContext?.libraryReferences && {
+          libraryReferences: messageContext.libraryReferences,
+        }),
       }) ?? undefined
     );
   }
@@ -7820,17 +7988,17 @@ export class NativeChatController {
   }
 
   get canReviseHistory(): boolean {
-    const snapshot = this.scope?.observation?.snapshot;
-    const goal = this.view.goal?.goal?.state.status;
+    const scope = this.scope;
+    const snapshot = scope?.observation?.snapshot;
     return (
       !!this.bridge.prepareRevision &&
       !!this.bridge.revise &&
+      !!scope &&
       !!snapshot?.historyRevisionAvailable &&
-      !snapshot.current &&
+      (!snapshot.current || (!!this.pausedTurn && !!this.bridge.control)) &&
       snapshot.queuedInputs === 0 &&
-      !snapshot.pendingGoalId &&
-      goal !== "active" &&
-      goal !== "blocked" &&
+      !snapshot.queueCheckout &&
+      this.revisionGoalEligible(scope, snapshot) &&
       !this.view.loading &&
       !this.view.connectionRecovery &&
       !this.view.repairing &&
@@ -7840,9 +8008,50 @@ export class NativeChatController {
     );
   }
 
+  private revisionGoalEligible(
+    scope: Scope,
+    snapshot: NativeChatSnapshot
+  ): boolean {
+    const goal = this.view.goal?.goal?.state.status;
+    return (
+      !snapshot.pendingGoalId &&
+      goal !== "active" &&
+      goal !== "blocked" &&
+      (!snapshot.current ||
+        (this.view.goalReady &&
+          scope.goalRevision === snapshot.sessionRevision))
+    );
+  }
+
+  private admitNewRevision(): boolean {
+    // Leave room for the selected attachment and the next navigation.
+    if (
+      [...this.revisionDrafts.values()].filter(({ attempt }) => !!attempt)
+        .length <
+      NATIVE_CHAT_MAX_SESSION_ATTACHMENTS - 2
+    )
+      return true;
+    this.update({
+      error: "Retry a pending edit in another chat before starting this edit.",
+    });
+    return false;
+  }
+
+  /** The native host checks the exact target after this local filter. */
+  static isRevisionCandidate(message: NativeChatMessage): boolean {
+    return (
+      message.role === "user" &&
+      // Both native steering paths identify mid-turn inputs with this prefix.
+      !message.messageId.startsWith("steer/") &&
+      !message.questionReply &&
+      !message.questionReplies
+    );
+  }
+
   async prepareRevision(messageId: string): Promise<void> {
     const scope = this.scope;
     const observation = scope?.observation;
+    const pausedTurn = this.pausedTurn;
     if (
       !scope?.attachment ||
       !observation ||
@@ -7855,12 +8064,11 @@ export class NativeChatController {
       ].some(
         (message) =>
           message.messageId === messageId &&
-          message.role === "user" &&
-          !message.questionReply &&
-          !message.questionReplies
+          NativeChatController.isRevisionCandidate(message)
       )
     )
       return;
+    if (!this.admitNewRevision()) return;
     this.update({ revisionSubmitting: true, error: null });
     try {
       const target = await this.bridge.prepareRevision(
@@ -7875,7 +8083,18 @@ export class NativeChatController {
           observation.snapshot.sessionRevision
       )
         throw new Error("stale_session_revision");
-      this.update({ revisionDraft: { ...target, unverified: false } });
+      if (pausedTurn && target.historyView === undefined)
+        throw new Error("native_chat_revision_target_invalid");
+      this.update({
+        revisionDraft: {
+          ...target,
+          unverified: false,
+          ...(pausedTurn && {
+            pausedTurnId: pausedTurn.turnId,
+            pausedSessionRevision: observation.snapshot.sessionRevision,
+          }),
+        },
+      });
     } catch (error) {
       if (this.owns(scope)) this.update({ error: revisionError(error) });
     } finally {
@@ -7952,6 +8171,35 @@ export class NativeChatController {
       this.update({ revisionDraft: { ...draft, text }, error: null });
   }
 
+  private rememberRevisionDraft(
+    scope: Scope | undefined,
+    keepAttempt: boolean
+  ) {
+    const sessionId = scope?.attachment?.sessionId ?? scope?.requested;
+    const draft = this.view.revisionDraft;
+    if (!scope || !sessionId || !draft) return;
+    const attempt = scope.pendingRevision ?? scope.restoringRevision;
+    if (attempt && keepAttempt && !attempt.refused) {
+      // Main's exact request and receipt belong to this attachment.
+      this.revisionDrafts.set(sessionId, {
+        draft: { ...draft, unverified: true },
+        attempt,
+      });
+      return attempt;
+    }
+    if (
+      attempt ||
+      draft.resumeAfterStop !== undefined ||
+      (draft.pausedTurnId &&
+        (this.view.revisionSubmitting || draft.reviewExpired))
+    ) {
+      // Stop may have reached the host. Preserve the text for a fresh review.
+      this.revisionDrafts.set(sessionId, {
+        draft: { ...draft, reviewExpired: true },
+      });
+    }
+  }
+
   cancelRevision(): void {
     const draft = this.view.revisionDraft;
     if (
@@ -7961,7 +8209,7 @@ export class NativeChatController {
       this.update({ revisionDraft: null, error: null });
   }
 
-  async submitRevision(): Promise<void> {
+  async submitRevision(confirmPaused = false): Promise<void> {
     const scope = this.scope;
     const draft = this.view.revisionDraft;
     const attachment = scope?.attachment;
@@ -7973,14 +8221,30 @@ export class NativeChatController {
       !draft.text.trim() ||
       !this.bridge.revise ||
       this.view.connectionRecovery ||
-      this.view.revisionSubmitting
+      this.view.revisionSubmitting ||
+      (draft.pausedTurnId && !confirmPaused)
     )
       return;
-    if (!scope.pendingRevision && !this.canReviseHistory) {
+    if (
+      !scope.pendingRevision &&
+      (!this.canReviseHistory ||
+        (!draft.pausedTurnId && !!scope.observation?.snapshot.current))
+    ) {
       this.update({ error: "Resolve the current work before resubmitting." });
       return;
     }
-    if (draft.effort === "ultra" && !this.view.effortAvailable) {
+    if (!scope.pendingRevision && !this.admitNewRevision()) return;
+    if (!isValidNativeChatRevisionText(draft.text)) {
+      this.update({
+        error: revisionError(new Error("native_chat_revision_text_invalid")),
+      });
+      return;
+    }
+    if (
+      !scope.pendingRevision &&
+      draft.effort === "ultra" &&
+      !this.view.effortAvailable
+    ) {
       this.update({ error: "Ultra effort is unavailable on this connection." });
       return;
     }
@@ -7988,42 +8252,245 @@ export class NativeChatController {
       draft.effort === "ultra" && this.view.effortAvailable
         ? draft.effort
         : undefined;
-    const input = (scope.pendingRevision ??= {
-      reviewId: draft.reviewId,
-      text: draft.text,
-      operatingRegime: this.view.operatingRegime,
-      ...(effort && { effort }),
-    });
+    const operatingRegime = this.view.operatingRegime;
+    let reviewed = draft;
+    let stop: "requested" | "accepted" | "settled" | undefined;
+    let dispatched: RevisionAttempt | undefined;
     this.update({ revisionSubmitting: true, error: null });
     try {
-      const receipt = await this.bridge.revise(attachment.attachmentId, input);
-      if (!this.owns(scope)) return;
+      if (draft.pausedTurnId) {
+        const observation = scope.observation;
+        if (
+          !observation ||
+          scope.observationUnavailable ||
+          !this.bridge.control ||
+          !this.bridge.prepareRevision ||
+          this.pausedTurn?.turnId !== draft.pausedTurnId ||
+          observation.snapshot.sessionRevision !==
+            draft.pausedSessionRevision ||
+          !this.revisionGoalEligible(scope, observation.snapshot)
+        )
+          throw new Error("stale_session_revision");
+        const requestId = crypto.randomUUID();
+        stop = "requested";
+        const result = await this.bridge.control(attachment.attachmentId, {
+          action: "stop",
+          observationId: observation.observationId,
+          requestId,
+        });
+        if (!this.owns(scope)) return;
+        if (
+          result.action !== "stop" ||
+          result.receipt.requestId !== requestId ||
+          result.receipt.sessionId !== attachment.sessionId ||
+          result.receipt.turnId !== draft.pausedTurnId
+        )
+          throw new Error("native_chat_stop_unverified");
+        stop = "accepted";
+        const settled = await this.waitForStoppedTurn(scope, {
+          turnId: draft.pausedTurnId,
+          sessionRevision: result.receipt.sessionRevision,
+        });
+        stop = "settled";
+        if (
+          !settled.snapshot.admissionPaused ||
+          settled.snapshot.queuedInputs !== 0 ||
+          settled.snapshot.queueCheckout
+        )
+          throw new Error("history_revision_requires_empty_queue");
+        const target = await this.bridge.prepareRevision(
+          attachment.attachmentId,
+          settled.observationId,
+          draft.messageId
+        );
+        if (!this.owns(scope)) return;
+        if (
+          target.messageId !== draft.messageId ||
+          target.historyView !== draft.historyView ||
+          target.effort !== draft.effort ||
+          scope.observation?.snapshot.sessionRevision !==
+            settled.snapshot.sessionRevision
+        )
+          throw new Error("history_basis_changed");
+        reviewed = {
+          ...target,
+          text: draft.text,
+          unverified: false,
+          resumeAfterStop: !observation.snapshot.admissionPaused,
+        };
+        this.update({ revisionDraft: reviewed });
+      }
+      const attempt = (scope.pendingRevision ??= {
+        attachment,
+        input: {
+          reviewId: reviewed.reviewId,
+          text: reviewed.text,
+          operatingRegime,
+          ...(effort && { effort }),
+        },
+        resumeAfterStop: reviewed.resumeAfterStop === true,
+      });
+      dispatched = attempt;
+      const receipt =
+        attempt.receipt ??
+        (await (attempt.delivery ??= this.bridge
+          .revise(attachment.attachmentId, attempt.input)
+          .finally(() => {
+            attempt.delivery = undefined;
+          })));
       if (receipt.sessionId !== attachment.sessionId)
         throw new Error("native_chat_revision_unverified");
-      scope.pendingRevision = undefined;
-      this.update({ revisionDraft: null });
-      // An observation already in flight may have started replaying the old view.
-      void Promise.resolve(scope.refreshing).then(() => {
-        if (!this.owns(scope)) return;
-        scope.replay = true;
-        void this.refresh(scope);
-      });
+      attempt.receipt = receipt;
+      await (attempt.finishing ??= this.finishRevision(attempt, receipt));
     } catch (error) {
-      if (!this.owns(scope)) return;
+      const current = this.scope;
+      let recipient: Scope | undefined;
+      if (dispatched) {
+        if (
+          current?.pendingRevision === dispatched ||
+          current?.restoringRevision === dispatched
+        )
+          recipient = current;
+      } else if (this.owns(scope)) {
+        recipient = scope;
+      }
+      const retained = this.revisionDrafts.get(attachment.sessionId);
+      if (!recipient && (!dispatched || retained?.attempt !== dispatched))
+        return;
       const reason = error instanceof Error ? error.message : "";
       const unverified =
-        reason.includes("native_chat_revision_unverified") ||
-        reason.includes("native_chat_revision_in_progress") ||
-        (draft.unverified && reason.includes("native_chat_effort_unavailable"));
-      if (!unverified) scope.pendingRevision = undefined;
+        !!dispatched &&
+        (reason.includes("native_chat_revision_unverified") ||
+          reason.includes("native_chat_revision_in_progress") ||
+          (draft.unverified &&
+            reason.includes("native_chat_effort_unavailable")));
+      if (!recipient) {
+        if (!unverified) {
+          this.revisionDrafts.set(attachment.sessionId, {
+            draft: { ...reviewed, unverified: false, reviewExpired: true },
+          });
+          this.detachRevisionAttachment(attachment);
+        }
+        return;
+      }
+      if (!unverified) {
+        recipient.pendingRevision = undefined;
+        if (dispatched && recipient.restoringRevision === dispatched)
+          dispatched.refused = true;
+      }
+      const chatChanged =
+        revisionChanged(error) || reason.includes("history_basis_changed");
+      const reviewExpired =
+        !unverified && (chatChanged || (!!reviewed.pausedTurnId && !!stop));
+      const stopped =
+        stop === "settled" || reviewed.resumeAfterStop !== undefined;
+      let message = revisionError(error);
+      if (stopped) message = `The paused turn stopped. ${message}`;
+      else if (stop === "accepted")
+        message = chatChanged
+          ? `Stop was accepted. ${message}`
+          : "Stop was accepted, but the turn hasn't settled. Your edit is still here.";
+      else if (stop === "requested" && !chatChanged)
+        message =
+          "Couldn't confirm that the paused turn stopped. Your edit is still here.";
       this.update({
-        revisionDraft: { ...draft, unverified },
-        error: revisionError(error),
+        revisionDraft: {
+          ...reviewed,
+          unverified,
+          ...(reviewExpired && { reviewExpired: true }),
+        },
+        error: message,
       });
-      if (unverified) void this.refresh(scope);
+      if (unverified || stop) void this.refresh(recipient);
     } finally {
       if (this.owns(scope)) this.update({ revisionSubmitting: false });
     }
+  }
+
+  private async finishRevision(
+    attempt: RevisionAttempt,
+    receipt: NativeChatRevisionReceipt
+  ): Promise<void> {
+    const { attachment } = attempt;
+    const ownsAttempt = () =>
+      this.scope?.pendingRevision === attempt ||
+      this.scope?.restoringRevision === attempt ||
+      this.revisionDrafts.get(attachment.sessionId)?.attempt === attempt;
+    attempt.queueHeldAfterReceipt =
+      attempt.resumeAfterStop &&
+      ownsAttempt() &&
+      (await this.releaseRevisionQueue(attachment, receipt, ownsAttempt));
+    const scope = this.scope;
+    if (scope?.pendingRevision === attempt) {
+      const refresh = this.presentRevisionReceipt(scope, attempt);
+      if (attempt.resumeAfterStop) await refresh;
+    } else if (
+      this.revisionDrafts.get(attachment.sessionId)?.attempt === attempt
+    ) {
+      this.revisionDrafts.delete(attachment.sessionId);
+      this.detachRevisionAttachment(attachment);
+    }
+  }
+
+  private detachRevisionAttachment(attachment: NativeChatAttachment): void {
+    this.attachments = this.attachments.then(() =>
+      this.bridge.detach(attachment.attachmentId).catch(() => {})
+    );
+  }
+
+  private async releaseRevisionQueue(
+    attachment: NativeChatAttachment,
+    receipt: NativeChatRevisionReceipt,
+    ownsAttempt: () => boolean
+  ): Promise<boolean> {
+    const { attachmentId, sessionId } = attachment;
+    try {
+      const observation = await this.bridge.observe(attachmentId);
+      if (!ownsAttempt()) return false;
+      const { snapshot } = observation;
+      if (!snapshot.admissionPaused) return false;
+      if (
+        !this.bridge.editQueue ||
+        snapshot.sessionId !== sessionId ||
+        snapshot.sessionRevision !== receipt.view ||
+        snapshot.current ||
+        snapshot.queueCheckout ||
+        snapshot.queuedInputs !== 1 ||
+        snapshot.queuePreview?.items[0]?.inputId !== receipt.inputId
+      )
+        return true;
+      await this.bridge.editQueue(attachmentId, {
+        action: "resume",
+        observationId: observation.observationId,
+        requestId: crypto.randomUUID(),
+      });
+      return false;
+    } catch {
+      if (!ownsAttempt()) return false;
+      return this.bridge.observe(attachmentId).then(
+        ({ snapshot }) => snapshot.admissionPaused,
+        () => true
+      );
+    }
+  }
+
+  private async presentRevisionReceipt(
+    scope: Scope,
+    attempt: RevisionAttempt
+  ): Promise<void> {
+    scope.pendingRevision = undefined;
+    this.update({
+      revisionDraft: null,
+      ...(attempt.queueHeldAfterReceipt && {
+        error:
+          "Your edit was accepted. Use Resume queue to start waiting work.",
+      }),
+    });
+    // A refresh in flight may still be replaying the previous history.
+    await scope.refreshing;
+    if (!this.owns(scope)) return;
+    scope.replay = true;
+    await this.refresh(scope);
   }
 
   private async submitSteering(scope: Scope, text: string): Promise<void> {
@@ -8933,6 +9400,7 @@ export class NativeChatController {
     const snapshot = this.view.observation?.snapshot;
     return (
       !this.view.connectionRecovery &&
+      !this.revisionBlocksQueueResume &&
       !!this.bridge.editQueue &&
       !!snapshot &&
       !snapshot.current &&
@@ -8942,6 +9410,14 @@ export class NativeChatController {
 
   async editQueue(action: NativeChatQueueAction): Promise<boolean> {
     return this.applyQueueChange(action);
+  }
+
+  private get revisionBlocksQueueResume(): boolean {
+    return (
+      this.view.revisionSubmitting ||
+      !!this.scope?.pendingRevision ||
+      !!this.scope?.restoringRevision
+    );
   }
 
   private async applyQueueChange(
@@ -8954,6 +9430,7 @@ export class NativeChatController {
       !this.bridge.editQueue ||
       this.view.connectionRecovery ||
       this.view.acting ||
+      (action.action === "resume" && this.revisionBlocksQueueResume) ||
       ((action.action === "replace" || action.action === "replaceText") &&
         scope.observation.snapshot.pendingGoalId === action.inputId)
     )
@@ -9225,12 +9702,7 @@ export class NativeChatController {
         observationId: observation.observationId,
         requestId: crypto.randomUUID(),
       });
-      for (let attempt = 0; attempt < 100; attempt++) {
-        await this.refresh(scope);
-        if (!scope.observation?.snapshot.current) return;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      throw new Error("native_chat_paused_turn_not_settled");
+      await this.waitForStoppedTurn(scope);
     } catch (error) {
       if (this.owns(scope))
         this.update({
@@ -9241,6 +9713,37 @@ export class NativeChatController {
     } finally {
       if (this.owns(scope)) this.update({ acting: false });
     }
+  }
+
+  private async waitForStoppedTurn(
+    scope: Scope,
+    stopped?: { turnId: string; sessionRevision: number }
+  ): Promise<NativeChatObservation> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      await this.refresh(scope);
+      if (!this.owns(scope)) throw new Error("native_chat_scope_changed");
+      const observation = scope.observation;
+      if (!scope.observationUnavailable && observation) {
+        const { current, latest, sessionRevision } = observation.snapshot;
+        if (!stopped || sessionRevision >= stopped.sessionRevision) {
+          if (current) {
+            if (stopped && current.turnId !== stopped.turnId)
+              throw new Error("stale_session_revision");
+          } else {
+            if (
+              stopped &&
+              (latest?.turnId !== stopped.turnId ||
+                latest.disposition !== "settled" ||
+                !latest.cancelled)
+            )
+              throw new Error("stale_session_revision");
+            return observation;
+          }
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("native_chat_paused_turn_not_settled");
   }
 
   /**
@@ -9916,6 +10419,7 @@ export class NativeChatController {
     choice:
       | "skip"
       | "retry"
+      | { references: readonly DesktopLibrary.Reference[] }
       | { id: string; readPng: (maxBytes: number) => Promise<ArrayBuffer> }
   ): Promise<boolean> {
     const scope = this.scope;
@@ -9939,7 +10443,14 @@ export class NativeChatController {
       let pending = scope.pendingLibraryAnswer;
       if (!pending && choice !== "retry") {
         let answer: NativeChatLibrarySelectionAnswer = { kind: "skipped" };
-        if (choice !== "skip") {
+        if (choice !== "skip" && "references" in choice) {
+          const references = DesktopLibrary.parseReferences(choice.references);
+          if (!selection.references || !references)
+            throw new Error("library_selection_answer_invalid");
+          answer = { kind: "references", references };
+        } else if (choice !== "skip") {
+          if (selection.references)
+            throw new Error("library_selection_answer_invalid");
           const bytes = await choice.readPng(MAX_ATTACHMENT_BYTES);
           if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES)
             throw new Error("image_size_limit");
@@ -9978,9 +10489,22 @@ export class NativeChatController {
       return true;
     } catch (error) {
       if (owns()) {
+        const rejected = scope.pendingLibraryAnswer?.answer;
+        const missing =
+          rejected?.kind === "references" && error instanceof Error
+            ? /library_reference_unavailable:([a-f0-9,-]+)/
+                .exec(error.message)?.[1]
+                ?.split(",")
+            : undefined;
+        const unavailable =
+          rejected?.kind === "references" && missing
+            ? rejected.references
+                .filter(({ id }) => missing.includes(id))
+                .map(({ title }) => title)
+            : [];
         if (
           error instanceof Error &&
-          /library_selection_(no_longer_answerable|unavailable|answer_invalid)|invalid_png_image|image_size_limit|stale_(session|control)_revision|request_identity_reused/.test(
+          /library_selection_(no_longer_answerable|unavailable|answer_invalid)|library_reference_unavailable|invalid_png_image|image_size_limit|stale_(session|control)_revision|request_identity_reused/.test(
             error.message
           )
         ) {
@@ -9992,7 +10516,9 @@ export class NativeChatController {
           librarySelectionRetry: retry,
           librarySelectionError: retry
             ? "Couldn't confirm the Library answer. Retry the same answer."
-            : "Couldn't use this Library choice. Review the request and try again.",
+            : unavailable.length
+              ? `Unavailable in Library: ${unavailable.join(", ")}. Remove those items or choose replacements.`
+              : "Couldn't use this Library choice. Review the request and try again.",
         });
       }
       return false;
@@ -10075,6 +10601,27 @@ export class NativeChatController {
       scope.attachment = attachment;
       scope.requested = attachment.sessionId;
       if (!this.owns(scope)) return;
+      const revision = scope.restoringRevision;
+      if (revision) {
+        scope.restoringRevision = undefined;
+        if (
+          attachment.attachmentId === revision.attachment.attachmentId &&
+          attachment.sessionId === revision.attachment.sessionId
+        ) {
+          if (!revision.refused) {
+            scope.pendingRevision = revision;
+            if (revision.queueHeldAfterReceipt !== undefined)
+              void this.presentRevisionReceipt(scope, revision);
+          }
+        } else {
+          void this.bridge
+            .detach(revision.attachment.attachmentId)
+            .catch(() => {});
+          const draft = this.view.revisionDraft;
+          if (draft)
+            this.update({ revisionDraft: { ...draft, reviewExpired: true } });
+        }
+      }
       const retained = this.retainedHistory;
       if (retained && retained.opening.sessionId !== attachment.sessionId)
         this.retainedHistory = undefined;
@@ -10214,7 +10761,10 @@ export class NativeChatController {
     }
   };
 
-  private queueRelease(scope: Scope | undefined): void {
+  private queueRelease(
+    scope: Scope | undefined,
+    retainRevisionAttachment?: NativeChatAttachment
+  ): void {
     if (!scope) return;
     const subscription = scope.subscription?.id;
     scope.subscription = undefined;
@@ -10236,8 +10786,14 @@ export class NativeChatController {
     if (this.fixed) return;
     this.attachments = this.attachments.then(async () => {
       // Detach removes the subscription. It does not stop accepted work.
-      if (scope.attachment)
-        await this.bridge.detach(scope.attachment.attachmentId).catch(() => {});
+      const attachments = new Set([
+        scope.attachment?.attachmentId,
+        scope.restoringRevision?.attachment.attachmentId,
+      ]);
+      for (const id of attachments) {
+        if (id && id !== retainRevisionAttachment?.attachmentId)
+          await this.bridge.detach(id).catch(() => {});
+      }
     });
   }
 
@@ -10942,7 +11498,7 @@ export class NativeChatController {
     attachment: NativeChatAttachment,
     observation: NativeChatObservation
   ): Promise<void> {
-    if (!this.bridge.goal || !this.bridge.startGoal) return;
+    if (!this.bridge.goal) return;
     const snapshot = observation.snapshot;
     if (scope.goalRevision === snapshot.sessionRevision) return;
     if (this.view.goalReady) this.update({ goalReady: false });
@@ -11538,6 +12094,7 @@ export class NativeChatController {
     }
     const session = scope.attachment?.sessionId ?? scope.requested;
     if (!session) return;
+    this.revisionDrafts.delete(session);
     try {
       this.windowDraft?.handoff.forgetSession(session);
     } catch {
@@ -11563,6 +12120,7 @@ export class NativeChatController {
     }
     let replacement;
     if (selected) {
+      this.update({ revisionDraft: null });
       if (scope.preparedStart)
         this.update({ error: PREPARED_MESSAGE_NOT_SENT });
       else replacement = this.bind(null, { skipWorkbenchGuard: true });
@@ -11711,6 +12269,7 @@ function revisionError(error: unknown): string {
     return "Finish or stop the current work and clear the queue before editing history.";
   if (
     reason.includes("stale_session_revision") ||
+    reason.includes("history_anchor_missing") ||
     reason.includes("history_basis_changed")
   )
     return "The chat changed. Reopen the message before resubmitting.";
@@ -12001,6 +12560,8 @@ function describe(error: unknown, fallback: string): string {
     return "Select the editor item again to send this draft.";
   if (error.message.includes("native_chat_message_context_unavailable"))
     return MESSAGE_CONTEXT_UNAVAILABLE;
+  if (error.message.includes("library_reference_unavailable"))
+    return "A Library reference is unavailable. Review the selected items and try again.";
   if (error.message.includes("native_chat_model_change_"))
     return modelChangeRefusal(error);
   if (selectionRouteRefused(error))

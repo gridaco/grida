@@ -83,8 +83,10 @@ export { DesktopCompatibility } from "./compatibility";
 export type { DesktopFxViewer } from "./fx-viewer";
 export type * from "./native-chat";
 export {
+  isValidNativeChatRevisionText,
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
+  NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
 } from "./native-chat";
 export * from "./native-chat-message-context";
 export * from "./native-chat-skills";
@@ -406,6 +408,10 @@ export type DesktopBridge = {
   library?: {
     page: (input: DesktopLibrary.PageRequest) => Promise<DesktopLibrary.Page>;
     attachment: (id: string) => Promise<DesktopLibrary.Attachment | null>;
+    preview?: (
+      id: string,
+      sha256?: string
+    ) => Promise<DesktopLibrary.Attachment | null>;
   };
   /**
    * Purpose-scoped first-run workspace setup owned by Electron main.

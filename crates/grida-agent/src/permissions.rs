@@ -189,6 +189,9 @@ pub struct PermissionCapture {
     scope: ScopeId,
     profile: Fingerprint,
     context: String,
+    /// Model guidance from the captured shell scope. It does not issue grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell_instructions: Option<String>,
     #[serde(default, skip_serializing_if = "PermissionMode::is_restricted")]
     mode: PermissionMode,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -230,6 +233,10 @@ impl PermissionCapture {
 
     pub(crate) fn context(&self) -> &str {
         &self.context
+    }
+
+    pub(crate) fn shell_instructions(&self) -> Option<&str> {
+        self.shell_instructions.as_deref()
     }
 }
 
@@ -822,6 +829,7 @@ impl PermissionProfile {
             scope,
             profile: self.identity,
             context: String::new(),
+            shell_instructions: None,
             mode,
             external_file_read: self.allow_external_file_read && mode != PermissionMode::FullAccess,
             command_escalation: self.allow_command_escalation && mode != PermissionMode::FullAccess,
@@ -887,7 +895,48 @@ impl PermissionProfile {
             capture.external_file_read = false;
         }
         capture.context = self.captured_context(&capture);
+        capture.shell_instructions = self.shell_instructions(&capture);
         Ok(capture)
+    }
+
+    fn shell_instructions(&self, capture: &PermissionCapture) -> Option<String> {
+        if self.command.is_none()
+            || self.hooks_only
+            || (!capture.plan && capture.mode == PermissionMode::FullAccess)
+        {
+            return None;
+        }
+        let read = self
+            .directories
+            .values()
+            .any(|rule| !rule.command_read.is_deny());
+        let read_write = !capture.plan
+            && self
+                .directories
+                .values()
+                .any(|rule| !rule.command_read_write.is_deny());
+        if !read && !read_write {
+            return None;
+        }
+
+        let mut text = String::from("\n\n<permissions instructions>\n");
+        if read_write {
+            text.push_str("The writable roots for `exec_command` with `read_write` access are the selected workspace directory");
+            if shared_temporary_directory().is_some() {
+                text.push_str(
+                    ", `/tmp`, and `$TMPDIR`. Files in `/tmp` can be reused across commands.\n",
+                );
+            } else {
+                text.push_str(" and `$TMPDIR`.\n");
+            }
+            if read {
+                text.push_str("With `read` access, only `$TMPDIR` is writable.\n");
+            }
+        } else {
+            text.push_str("The writable root for `exec_command` is `$TMPDIR`.\n");
+        }
+        text.push_str("`$TMPDIR` is removed when the command exits.\n</permissions instructions>");
+        Some(text)
     }
 
     fn shell_covers_text_read(&self, rule: &DirectoryAccess) -> bool {
@@ -988,6 +1037,7 @@ impl PermissionProfile {
             scope,
             profile: self.identity,
             context: PRIMARY_REVIEW_CONTEXT.into(),
+            shell_instructions: None,
             mode: PermissionMode::Restricted,
             external_file_read: false,
             command_network: false,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useContext } from "react";
+import type { DesktopLibrary } from "@grida/desktop-bridge";
 import { cn } from "@app/ui/lib/utils";
 import { ArrowUpRightIcon, BookOpenIcon, PresentationIcon } from "lucide-react";
 import {
@@ -12,6 +13,7 @@ import {
   readImageReferencePreviews,
 } from "@/lib/desktop/images-message-context";
 import { SkillMentions } from "@/lib/agent-chat/skill-mentions";
+import { LibraryReferenceDisplay } from "@/lib/agent-chat/library-reference-display";
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import { SLIDES_TEMPLATE_PART } from "@/lib/desktop/slides-message-context";
 import {
@@ -19,12 +21,14 @@ import {
   WORKFLOW_REFERENCE_PART,
 } from "@/lib/desktop/workflow-message-context";
 import { EditorSelectionIndicator } from "./editor-selection-indicator";
+import { LibraryReferenceCard } from "./library-reference-card";
 
 type ContextChip =
   | { group: "film"; title: string }
   | { group: "slides"; title: string }
   | { group: "skills"; title: string; source?: string }
   | { group: "images"; title: string; href: string; thumbnail: string }
+  | { group: "library"; reference: DesktopLibrary.Reference }
   | {
       group: "workflows";
       title: string;
@@ -38,6 +42,7 @@ const labels = {
   slides: "Slides templates",
   skills: "Selected skills",
   images: "Image references",
+  library: "Library references",
   workflows: "Workflow references",
 };
 
@@ -98,6 +103,18 @@ function readChips(part: unknown): ContextChip[] {
     }));
   }
   if (
+    kind === LibraryReferenceDisplay.part.kind &&
+    version === LibraryReferenceDisplay.part.version &&
+    data &&
+    typeof data === "object" &&
+    "references" in data
+  ) {
+    return LibraryReferenceDisplay.read(data.references).map((reference) => ({
+      group: "library",
+      reference,
+    }));
+  }
+  if (
     kind === SLIDES_TEMPLATE_PART.kind &&
     version === SLIDES_TEMPLATE_PART.version &&
     data &&
@@ -113,9 +130,11 @@ function readChips(part: unknown): ContextChip[] {
 export function MessageContextParts({
   parts,
   className,
+  onRemoveLibraryReference,
 }: {
   parts: readonly unknown[];
   className?: string;
+  onRemoveLibraryReference?: (id: string) => void;
 }) {
   const openLink = useContext(BrowserOpen);
   const chips = parts.flatMap(readChips);
@@ -130,6 +149,14 @@ export function MessageContextParts({
         <li key={index} className="max-w-full min-w-0">
           {chip.group === "film" ? (
             <EditorSelectionIndicator label={chip.title} />
+          ) : chip.group === "library" ? (
+            <LibraryReferenceCard
+              reference={chip.reference}
+              onRemove={
+                onRemoveLibraryReference &&
+                (() => onRemoveLibraryReference(chip.reference.id))
+              }
+            />
           ) : chip.group === "slides" || chip.group === "skills" ? (
             <span
               title={chip.group === "skills" ? chip.source : undefined}

@@ -1,4 +1,4 @@
-import type { NativeChatSnapshot } from "@grida/desktop-bridge";
+import type { NativeChatSnapshot, NativeChatTurn } from "@grida/desktop-bridge";
 import { expect, it, vi } from "vitest";
 import { NativeAgentRevisions } from "./native-agent-revisions";
 
@@ -10,6 +10,17 @@ const observation: NativeChatSnapshot = {
   admissionPaused: false,
   current: null,
   latest: null,
+};
+const pausedTurn: NativeChatTurn = {
+  turnId: "latest",
+  epoch: 1,
+  journalPosition: 12,
+  historyPosition: 8,
+  controlRevision: 2,
+  disposition: "suspended",
+  paused: true,
+  cancelled: false,
+  status: null,
 };
 const messageId = "input/source";
 const target = {
@@ -23,6 +34,44 @@ const target = {
   text: "Original wording beyond the preview. ".repeat(16),
   subsequentMessages: 2,
 };
+
+it("reads a history view while a turn is confirmed paused and refuses other active or held work", async () => {
+  const request =
+    vi.fn<(_method: string, _params: unknown) => Promise<unknown>>();
+  request.mockResolvedValue(target);
+  const adapter = new NativeAgentRevisions(request);
+  const prepare = (state: Partial<NativeChatSnapshot>) =>
+    adapter.prepare(
+      {},
+      session,
+      { ...observation, ...state },
+      messageId,
+      () => {}
+    );
+
+  await expect(prepare({ current: pausedTurn })).resolves.toMatchObject({
+    messageId,
+    historyView: target.basis.view,
+  });
+  for (const state of [
+    { current: { ...pausedTurn, disposition: "running" as const } },
+    { current: { ...pausedTurn, paused: false } },
+    { current: { ...pausedTurn, cancelled: true } },
+    { current: pausedTurn, queuedInputs: 1 },
+    {
+      current: pausedTurn,
+      queueCheckout: { checkoutId: "checkout", inputId: "waiting" },
+    },
+  ]) {
+    await expect(prepare(state)).rejects.toThrow(
+      "history_revision_requires_idle"
+    );
+  }
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "_co.grida/session/revision-target",
+    { sessionId: session.id, messageId, expectedSessionRevision: 8 }
+  );
+});
 
 it("retains both IDs, the exact history cut, and the replacement across a lost reply", async () => {
   const attachment = {};

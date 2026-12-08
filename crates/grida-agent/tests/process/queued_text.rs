@@ -371,7 +371,7 @@ async fn revising_authored_text_preserves_passive_context_and_its_receipt() {
     endpoint.request().await;
     settled(&mut client, session).await;
 
-    // The earlier message now has an inherited anchor in this same session.
+    // A fresh review reaches the same retained turn and message through the new view.
     let stale = client
         .request(
             "_co.grida/session/revise",
@@ -393,7 +393,10 @@ async fn revising_authored_text_preserves_passive_context_and_its_receipt() {
             target_request(&history["result"], 0),
         )
         .await;
-    assert_eq!(target["result"]["anchor"]["kind"], "inherited", "{target}");
+    assert_eq!(
+        target["result"]["anchor"], first_target["result"]["anchor"],
+        "{target}"
+    );
     assert_eq!(target["result"]["text"], ORIGINAL);
     let revision = revision_request(&target["result"], "edit-first", "revised-first", REVISED);
     let accepted = client

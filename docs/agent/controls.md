@@ -139,6 +139,12 @@ From there:
   Completed work is kept; a reply that was cut off is written again.
 - Or send a new message. The paused turn ends as stopped, and your message
   runs next, ahead of anything already waiting. Waiting messages follow it.
+- To change an earlier message, choose **Edit and resubmit** while the queue is
+  empty and any goal is resolved. The turn stays resumable while you edit or if
+  you cancel. Choose **Send**, then **Stop and send** to stop the paused turn
+  and resubmit. If the edit fails after stopping the turn, your edited text
+  stays available. If the replacement remains held, use **Resume queue** when
+  prompted. [Edit an earlier message](./history.md#try-a-different-direction)
 
 A turn paused from another client also shows ▶ here. If you paused a goal from
 its strip, choose **Resume goal** on that strip instead.

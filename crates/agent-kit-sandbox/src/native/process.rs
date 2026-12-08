@@ -312,6 +312,13 @@ fn confined_command(prepared: &Prepared, status: i32) -> Command {
     // the system's top-level links such as /tmp. None grants file contents or
     // network access.
     profile.push_str(PLATFORM_DEFAULTS);
+    // Offscreen Metal work on Apple Silicon uses the GPU device client and the
+    // named shader compiler service.
+    #[cfg(target_arch = "aarch64")]
+    profile.push_str(
+        "(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\"))\n\
+         (allow mach-lookup (global-name \"com.apple.MTLCompilerService\"))\n",
+    );
     if let Some(port) = prepared.listen_port {
         profile.push_str(&format!(
             "(allow network-bind (local tcp \"localhost:{port}\"))\n\

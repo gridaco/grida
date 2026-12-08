@@ -277,8 +277,12 @@ async fn reopening_a_clock_wait_is_observational_and_resume_does_not_repeat_the_
     )
     .await;
     let resumed = endpoint.request().await;
-    let result = results(&resumed).last().unwrap();
-    assert_eq!(result["structured"]["status"], "cancelled", "{result}");
+    let mut outcomes = results(&resumed);
+    let result = outcomes
+        .next()
+        .expect("the resumed request has a clock result");
+    assert_eq!(result["status"], "cancelled", "{result}");
+    assert!(outcomes.next().is_none(), "{resumed}");
     client.close().await;
     endpoint.done().await;
 }
