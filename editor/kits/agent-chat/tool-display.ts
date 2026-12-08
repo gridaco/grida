@@ -47,6 +47,13 @@ export namespace toolDisplay {
     const tone = describeTone(entry);
 
     switch (toolName) {
+      case "wait_agent":
+        return {
+          action: "tool",
+          title: tone === "running" ? "Waiting for agents" : "Finished waiting",
+          tone,
+        };
+
       case chat_vocabulary.TOOL_NAMES.read_file:
         return {
           action: "read",

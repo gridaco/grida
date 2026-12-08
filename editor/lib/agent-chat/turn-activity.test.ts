@@ -176,6 +176,41 @@ describe("turn_activity.merge", () => {
   const tools = (...activity: NonNullable<NativeChatMessage["activity"]>) =>
     turn_activity.items([{ ...message("tools"), text: "", activity }]);
 
+  it("skips clock sleeps and leaves agent waits visible between ordinary tool groups", () => {
+    const sleep = { ...command, title: "clock_sleep", callId: "sleep" };
+    const wait = { ...command, title: "wait_agent", callId: "wait" };
+    const result = turn_activity.merge(
+      tools(
+        { ...read, activityOrder: 1 },
+        { ...sleep, activityOrder: 2 },
+        { ...command, activityOrder: 3 },
+        { ...wait, activityOrder: 4 },
+        { ...docs, activityOrder: 5 }
+      ),
+      [],
+      "parent"
+    );
+    expect(ids(result)).toEqual(["call-1+call-2", "wait", "call-3"]);
+    expect(turn_activity.merge(tools(sleep), [], "parent").work).toEqual([]);
+  });
+
+  it("groups subagent activity across a known hidden sleep but preserves unknown gaps", () => {
+    const sleep = { ...command, title: "clock_sleep", activityOrder: 3 };
+    const agents = [firstStart, secondStart];
+    expect(ids(turn_activity.merge(tools(sleep), agents, "parent"))).toEqual([
+      "start-a+start-b",
+    ]);
+    expect(
+      ids(
+        turn_activity.merge(
+          tools({ ...sleep, activityOrder: 1 }),
+          agents,
+          "parent"
+        )
+      )
+    ).toEqual(["start-a", "start-b"]);
+  });
+
   it("groups adjacent starts and preserves their exact spawn receipts through refresh and replay", () => {
     const firstSpawn = spawn(firstStart, 1);
     const secondSpawn = spawn(secondStart, 3);

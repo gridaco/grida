@@ -30,6 +30,74 @@ fn live(id: &str, chunk: &str, offset: usize) -> SessionNotification {
 }
 
 #[test]
+fn agent_wait_replaces_its_live_row_and_replays_without_clock_sleep() {
+    let tool = |name, status, key, order| {
+        notification(
+            SessionUpdate::ToolCall(ToolCall::new(name, name).status(status)),
+            key,
+            json!({"requestId":"read","turnId":"active","activityOrder":order}),
+        )
+    };
+    let mut history = Transcript::default();
+    history.note(&tool(
+        "clock_sleep",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        1,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        2,
+    ));
+    assert_eq!(history.lines(), ["Waiting for agents"]);
+
+    history.begin("read".into());
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::WINDOW,
+        2,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::Completed,
+        protocol::LIVE,
+        2,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        2,
+    ));
+    assert!(!history.finish(&json!({
+        "requestId":"read","turns":[{"turnId":"active","status":null}],
+    })));
+    assert_eq!(history.lines(), ["Finished waiting"]);
+
+    let mut reopened = Transcript::default();
+    reopened.begin("read".into());
+    reopened.note(&tool(
+        "clock_sleep",
+        ToolCallStatus::Completed,
+        protocol::WINDOW,
+        1,
+    ));
+    reopened.note(&tool(
+        "wait_agent",
+        ToolCallStatus::Completed,
+        protocol::WINDOW,
+        2,
+    ));
+    assert!(!reopened.finish(&json!({
+        "requestId":"read","turns":[{"turnId":"active","status":"succeeded"}],
+    })));
+    assert_eq!(reopened.lines(), history.lines());
+}
+
+#[test]
 fn replay_keeps_compatible_live_text_and_deduplicates_compaction_in_order() {
     let mut history = Transcript::default();
     assert!(!history.note(&live("answer", "Long answ", 0)));

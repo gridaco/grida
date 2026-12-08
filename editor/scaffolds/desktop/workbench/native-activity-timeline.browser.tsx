@@ -359,3 +359,70 @@ it("discloses a live group by keyboard and opens the exact child after replay", 
   );
   expect(fixture.calls.conversations.at(-1)?.childId).toBe(second.childId);
 });
+
+it("keeps one agent wait row through live settlement and replay while hiding clock sleeps", async () => {
+  fixture = await NativeActivityFixtures.create();
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  const render = (wait: "running" | "succeeded", finished = false) =>
+    act(async () => {
+      root!.render(
+        <Transcript
+          fixture={fixture!}
+          ordered
+          finished={finished}
+          parentMessages={[
+            ...messages(true).filter(({ messageId }) => messageId !== "tools"),
+            {
+              messageId: "waits",
+              turnId: "parent-turn",
+              role: "assistant",
+              text: "",
+              activity: [
+                {
+                  callId: "sleep",
+                  title: "clock_sleep",
+                  kind: "other",
+                  outcome: wait,
+                  activityOrder: 2,
+                },
+                {
+                  callId: "wait",
+                  title: "wait_agent",
+                  kind: "delegate",
+                  outcome: wait,
+                  activityOrder: 3,
+                },
+              ],
+            },
+          ]}
+        />
+      );
+    });
+  const waiting = page.getByRole("button", {
+    name: "Waiting for agents",
+    exact: true,
+  });
+  const settled = page.getByRole("button", {
+    name: "Finished waiting",
+    exact: true,
+  });
+  await render("running");
+  await expect.element(waiting).toBeVisible();
+  const row = waiting.element();
+  expect(container.textContent).not.toContain("clock_sleep");
+  await render("succeeded");
+  await expect.element(settled).toBeVisible();
+  expect(settled.element()).toBe(row);
+  await expect.element(waiting).not.toBeInTheDocument();
+
+  act(() => root!.unmount());
+  root = createRoot(container);
+  await render("succeeded", true);
+  await act(async () =>
+    page.getByRole("button", { name: "Worked", exact: true }).click()
+  );
+  await expect.element(settled).toBeVisible();
+  expect(container.textContent).not.toContain("clock_sleep");
+});

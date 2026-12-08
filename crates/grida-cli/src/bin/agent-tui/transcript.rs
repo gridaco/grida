@@ -33,7 +33,7 @@ struct Item {
 enum ItemId {
     Message(String),
     Compaction(String),
-    Command(String),
+    Tool(String),
 }
 
 #[derive(Clone)]
@@ -43,14 +43,20 @@ enum Body {
         text: String,
     },
     Compaction(String),
-    Command {
-        text: String,
-        outcome: CommandOutcome,
+    Tool {
+        activity: ToolActivity,
+        outcome: ToolOutcome,
     },
 }
 
+#[derive(Clone)]
+enum ToolActivity {
+    Command(String),
+    WaitForAgents,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CommandOutcome {
+enum ToolOutcome {
     Pending,
     Succeeded,
     Failed,
@@ -97,12 +103,12 @@ enum Observation {
         order: Option<u64>,
         status: String,
     },
-    Command {
+    Tool {
         turn: String,
         id: String,
         order: Option<u64>,
-        text: String,
-        outcome: CommandOutcome,
+        activity: ToolActivity,
+        outcome: ToolOutcome,
     },
 }
 
@@ -265,15 +271,21 @@ impl Transcript {
                         }
                         .into(),
                     ),
-                    Body::Command { text, outcome } => {
+                    Body::Tool { activity, outcome } => {
                         let suffix = match outcome {
-                            CommandOutcome::Pending | CommandOutcome::Succeeded => "",
-                            CommandOutcome::Failed => " · Failed",
-                            CommandOutcome::Cancelled => " · Stopped",
-                            CommandOutcome::Uncertain => " · Outcome unknown",
+                            ToolOutcome::Pending | ToolOutcome::Succeeded => "",
+                            ToolOutcome::Failed => " · Failed",
+                            ToolOutcome::Cancelled => " · Stopped",
+                            ToolOutcome::Uncertain => " · Outcome unknown",
                         };
-                        lines.push(format!("Command: {text}{suffix}"));
-                        if let ItemId::Command(call) = &item.id {
+                        lines.push(match (activity, outcome) {
+                            (ToolActivity::Command(text), _) => format!("Command: {text}{suffix}"),
+                            (ToolActivity::WaitForAgents, ToolOutcome::Pending) => {
+                                "Waiting for agents".into()
+                            }
+                            (ToolActivity::WaitForAgents, _) => format!("Finished waiting{suffix}"),
+                        });
+                        if let ItemId::Tool(call) = &item.id {
                             placed.insert(call.as_str());
                             lines.extend(
                                 turn.reviews
@@ -374,27 +386,23 @@ impl Transcript {
                 }
                 false
             }
-            Observation::Command {
+            Observation::Tool {
                 turn,
                 id,
                 order,
-                text,
+                activity,
                 outcome,
             } => {
-                let item =
-                    self.turn(Some(turn))
-                        .item(ItemId::Command(id), order, || Body::Command {
-                            text: text.clone(),
-                            outcome,
-                        });
-                if let Body::Command {
-                    text: current,
-                    outcome: prior,
-                } = &mut item.body
-                    && (*prior == CommandOutcome::Pending || outcome != CommandOutcome::Pending)
+                let item = self
+                    .turn(Some(turn))
+                    .item(ItemId::Tool(id), order, || Body::Tool {
+                        activity: activity.clone(),
+                        outcome,
+                    });
+                if let Body::Tool { outcome: prior, .. } = &item.body
+                    && (*prior == ToolOutcome::Pending || outcome != ToolOutcome::Pending)
                 {
-                    *current = text;
-                    *prior = outcome;
+                    item.body = Body::Tool { activity, outcome };
                 }
                 false
             }
@@ -419,12 +427,12 @@ impl Turn {
                     current.clone_from(prior);
                 }
                 (
-                    Body::Command {
-                        outcome: CommandOutcome::Pending,
+                    Body::Tool {
+                        outcome: ToolOutcome::Pending,
                         ..
                     },
-                    Body::Command { outcome, .. },
-                ) if *outcome != CommandOutcome::Pending => current.body.clone_from(&item.body),
+                    Body::Tool { outcome, .. },
+                ) if *outcome != ToolOutcome::Pending => current.body.clone_from(&item.body),
                 _ => {}
             }
         }
@@ -450,7 +458,7 @@ impl Observation {
     fn turn_id(&self) -> Option<&str> {
         match self {
             Self::Text { turn, .. } => turn.as_deref(),
-            Self::Compaction { turn, .. } | Self::Command { turn, .. } => Some(turn),
+            Self::Compaction { turn, .. } | Self::Tool { turn, .. } => Some(turn),
         }
     }
 }
@@ -484,26 +492,28 @@ impl Review {
 
 fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Option<Observation> {
     if let SessionUpdate::ToolCall(call) = &notification.update {
-        if call.title != "exec_command" {
-            return None;
-        }
-        let text = call
-            .raw_input
-            .as_ref()
-            .and_then(|input| input["cmd"].as_str())
-            .unwrap_or("Shell command");
-        let outcome = match (meta["outcome"].as_str(), call.status) {
-            (Some("cancelled"), _) => CommandOutcome::Cancelled,
-            (Some("uncertain"), _) => CommandOutcome::Uncertain,
-            (_, ToolCallStatus::Completed) => CommandOutcome::Succeeded,
-            (_, ToolCallStatus::Failed) => CommandOutcome::Failed,
-            _ => CommandOutcome::Pending,
+        let activity = match call.title.as_str() {
+            "exec_command" => ToolActivity::Command(one_line(
+                call.raw_input
+                    .as_ref()
+                    .and_then(|input| input["cmd"].as_str())
+                    .unwrap_or("Shell command"),
+            )),
+            "wait_agent" => ToolActivity::WaitForAgents,
+            _ => return None,
         };
-        return Some(Observation::Command {
+        let outcome = match (meta["outcome"].as_str(), call.status) {
+            (Some("cancelled"), _) => ToolOutcome::Cancelled,
+            (Some("uncertain"), _) => ToolOutcome::Uncertain,
+            (_, ToolCallStatus::Completed) => ToolOutcome::Succeeded,
+            (_, ToolCallStatus::Failed) => ToolOutcome::Failed,
+            _ => ToolOutcome::Pending,
+        };
+        return Some(Observation::Tool {
             turn: meta["turnId"].as_str()?.into(),
             id: call.tool_call_id.to_string(),
             order: meta["activityOrder"].as_u64(),
-            text: one_line(text),
+            activity,
             outcome,
         });
     }

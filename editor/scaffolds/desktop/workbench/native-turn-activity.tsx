@@ -120,7 +120,7 @@ export function NativeTurnActivity({
         <TurnTimeDivider atMs={block.timeDividerAtMs} />
       )}
       {block.requests.map((message) => renderMessage(message))}
-      {(turn_activity.showsHeader(block) ||
+      {(turn_activity.showsHeader({ ...block, work: timeline.work }) ||
         (block.finished &&
           (subagentEvents.length > 0 || !!visibleReviews?.length))) && (
         <div className="border-b pb-1">

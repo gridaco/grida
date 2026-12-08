@@ -543,7 +543,11 @@ export namespace turn_activity {
         return;
       }
       const last = result.at(-1);
-      if (last?.kind === "activity")
+      if (
+        last?.kind === "activity" &&
+        last.calls[0].title !== "wait_agent" &&
+        item.call.title !== "wait_agent"
+      )
         result[result.length - 1] = {
           ...last,
           calls: [...last.calls, item.call],
@@ -570,15 +574,28 @@ export namespace turn_activity {
         }
       starts = [];
     };
-    for (let index = 0; index < atoms.length; index++) {
-      const { item, order: position } = atoms[index];
-      const next = atoms[index + 1];
+    // Known sleep positions are transparent in the transcript. Gaps in
+    // recorded activity still separate groups.
+    let hidden = 0;
+    const visible = atoms.flatMap(({ item, order }) => {
+      if (item.kind === "call" && item.call.title === "clock_sleep") {
+        if (order !== undefined) hidden++;
+        return [];
+      }
+      return [
+        { item, position: order === undefined ? undefined : order - hidden },
+      ];
+    });
+    let lastSubagentPosition: number | undefined;
+    for (let index = 0; index < visible.length; index++) {
+      const { item, position } = visible[index];
+      const next = visible[index + 1];
       let start: SubagentStart | undefined;
       if (isStart(item)) start = { item };
       else if (
         item.kind === "call" &&
         position !== undefined &&
-        next?.order === position + 1 &&
+        next?.position === position + 1 &&
         isStart(next.item) &&
         matchesSpawn(item.call, next.item.event)
       ) {
@@ -587,13 +604,17 @@ export namespace turn_activity {
       }
       if (!start) {
         flushStarts();
+        lastSubagentPosition = undefined;
         push(item);
         continue;
       }
-      const previous = starts.at(-1)?.item.event.activityOrder;
-      // A gap can contain activity omitted by bounded history.
-      if (previous !== undefined && position !== previous + 1) flushStarts();
+      if (
+        lastSubagentPosition !== undefined &&
+        position !== lastSubagentPosition + 1
+      )
+        flushStarts();
       starts.push(start);
+      lastSubagentPosition = visible[index].position;
     }
     flushStarts();
     for (const [id, item] of unplacedCompactions)
@@ -676,10 +697,8 @@ export namespace turn_activity {
    * other than success, keeps it.
    */
   export function showsHeader(
-    block: Pick<
-      Extract<Block, { kind: "turn" }>,
-      "finished" | "work" | "outcome"
-    >
+    block: Pick<Extract<Block, { kind: "turn" }>, "finished" | "outcome"> &
+      Pick<Timeline, "work">
   ): boolean {
     return (
       block.finished &&

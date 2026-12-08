@@ -70,6 +70,10 @@ workspace workbench opens
 again brings the same tab forward. Film, popped-out Chat, and standalone file
 windows show the viewer inside Chat.
 
+The parent transcript shows **Waiting for agents** while the agent waits for
+workers and **Finished waiting** when that wait ends. Ordinary timed sleeps
+stay out of the transcript.
+
 The view belongs to the selected parent chat. **Active** includes ready,
 queued, running, paused and uncertain work; **Done** keeps completed, failed
 and stopped work when no assignment is still waiting.

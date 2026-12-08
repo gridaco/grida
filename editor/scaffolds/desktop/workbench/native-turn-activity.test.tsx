@@ -6,6 +6,38 @@ import { NativeTurnActivity } from "./native-turn-activity";
 import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 
 describe("NativeTurnActivity", () => {
+  it("omits the finished work header when clock sleep was the only activity", () => {
+    const html = renderToStaticMarkup(
+      <NativeTurnActivity
+        block={{
+          kind: "turn",
+          turnId: "turn",
+          requests: [],
+          finished: true,
+          outcome: "succeeded",
+          durationMs: 1000,
+          work: [
+            {
+              kind: "activity",
+              key: "sleep",
+              calls: [
+                {
+                  callId: "sleep",
+                  title: "clock_sleep",
+                  kind: "other",
+                  outcome: "succeeded",
+                },
+              ],
+            },
+          ],
+          answers: [],
+        }}
+        renderMessage={() => null}
+      />
+    );
+    expect(html).not.toContain("Worked");
+  });
+
   it.each(["Steer with these images.", ""])(
     "renders retained previews for a steered input with caption %j",
     (text) => {
