@@ -1,11 +1,16 @@
 // GRIDA-SEC-013 / GRIDA-SEC-014 — only Grida sends the captured provider request.
+use super::super::MediaTransport;
 use super::{CAPABILITY, Image, OPENROUTER, unavailable};
 use crate::error::{Error, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use grida_ai::{Asset, ExecutionAuthority, Parsed};
+use grida_ai::{Asset, ExecutionAuthority, MediaClient, Parsed, Transport};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -20,6 +25,10 @@ pub(super) const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 pub(super) enum Sender<'a> {
     #[cfg(test)]
     Synthetic(&'static str),
+    #[cfg(test)]
+    SyntheticThenCancel(&'static str),
+    #[cfg(test)]
+    SyntheticFailure(Option<u16>),
     OpenRouter {
         parsed: &'a Parsed,
         key: &'a str,
@@ -27,27 +36,88 @@ pub(super) enum Sender<'a> {
 }
 
 impl Sender<'_> {
-    async fn send(&self, cancel: &CancellationToken) -> Result<Asset> {
+    async fn send(&self, cancel: &CancellationToken) -> std::result::Result<Asset, SendFailure> {
         match self {
             #[cfg(test)]
-            Self::Synthetic(image) => Ok(Asset {
-                media_type: "image/png".to_owned(),
-                data: STANDARD.decode(image).map_err(|_| unavailable())?,
+            Self::Synthetic(image) | Self::SyntheticThenCancel(image) => {
+                let asset = Asset {
+                    media_type: "image/png".to_owned(),
+                    data: STANDARD.decode(image).map_err(|_| unavailable())?,
+                };
+                if matches!(self, Self::SyntheticThenCancel(_)) {
+                    cancel.cancel();
+                }
+                Ok(asset)
+            }
+            #[cfg(test)]
+            Self::SyntheticFailure(refusal) => Err(SendFailure {
+                error: Error::new("generation_failed", "Media operation failed."),
+                rejection: *refusal,
             }),
             Self::OpenRouter { parsed, key } => {
                 let authority = ExecutionAuthority::Byok {
                     provider: "openrouter".to_owned(),
                     key: (*key).to_owned(),
                 };
-                let mut result = super::super::media_client(None, cancel)?
+                let transport = Arc::new(OpenRouterTransport {
+                    inner: MediaTransport {
+                        http: crate::http::Transport::new(None)
+                            .map_err(|_| super::super::unavailable())?,
+                        token: cancel.clone(),
+                    },
+                    rejection: AtomicU16::new(0),
+                });
+                let mut result = MediaClient::new(transport.clone())
                     .execute(parsed, authority, cancel.clone())
-                    .await?;
+                    .await
+                    .map_err(|failure| {
+                        let status = transport.rejection.load(Ordering::Relaxed);
+                        SendFailure {
+                            rejection: (failure.code == "generation_failed" && status != 0)
+                                .then_some(status),
+                            error: failure.into(),
+                        }
+                    })?;
                 if result.assets.len() != 1 {
-                    return Err(unavailable());
+                    return Err(unavailable().into());
                 }
-                result.assets.pop().ok_or_else(unavailable)
+                result.assets.pop().ok_or_else(|| unavailable().into())
             }
         }
+    }
+}
+
+struct SendFailure {
+    error: Error,
+    rejection: Option<u16>,
+}
+
+impl From<Error> for SendFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            rejection: None,
+        }
+    }
+}
+
+struct OpenRouterTransport {
+    inner: MediaTransport,
+    rejection: AtomicU16,
+}
+
+impl Transport for OpenRouterTransport {
+    fn request(&self, request: grida_ai::Request) -> grida_ai::HttpFuture<'_> {
+        Box::pin(async move {
+            let is_image_submission = request.lane == grida_ai::Lane::Provider
+                && request.method == "POST"
+                && request.url == "https://openrouter.ai/api/v1/images";
+            let response = self.inner.request(request).await?;
+            if is_image_submission && matches!(response.status, 401 | 402 | 403 | 429) {
+                self.rejection.store(response.status, Ordering::Relaxed);
+            }
+            Ok(response)
+        })
     }
 }
 
@@ -57,6 +127,7 @@ pub(super) struct Peer<'a> {
     image: &'a Image<'a>,
     sender: Sender<'a>,
     submitted: bool,
+    confirmed: Option<Result<Asset>>,
 }
 
 impl<'a> Peer<'a> {
@@ -69,11 +140,20 @@ impl<'a> Peer<'a> {
             image,
             sender,
             submitted: false,
+            confirmed: None,
         })
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn submitted(&self) -> bool {
+        self.submitted
+    }
+
+    pub(super) fn take_confirmed(&mut self) -> Option<Result<Asset>> {
+        self.confirmed.take()
     }
 
     pub(super) async fn exchange(
@@ -140,26 +220,34 @@ impl<'a> Peer<'a> {
                 Ok(asset) => {
                     let answer = json!({
                         "outcome":"answered", "data":null,
-                        "files":{"image":{"kind":asset.media_type,"base64":STANDARD.encode(asset.data)}}
+                        "files":{"image":{"kind":asset.media_type,"base64":STANDARD.encode(&asset.data)}}
                     });
+                    // Retain the paid result before the cancellable socket reply.
+                    self.confirmed = Some(Ok(asset));
                     reply(&mut stream, &next, answer).await?;
                     None
                 }
-                Err(error) => {
-                    let code = error.value["code"].as_str();
-                    let (outcome, message) = match code {
-                        Some("insufficient_credits") => {
-                            ("refused", "The provider refused the credit charge.")
-                        }
-                        _ => ("failed", "The provider did not confirm the result."),
-                    };
-                    let outcome = if outcome == "failed" {
-                        json!({"outcome":outcome,"reason":message,"retryable":false})
+                Err(SendFailure { error, rejection }) => {
+                    let (outcome, error) = if let Some(status) = rejection {
+                        self.confirmed = Some(Err(error));
+                        (
+                            json!({"outcome":"refused","reason":"The provider rejected the request.",
+                            "diagnostic":{"source":"provider","phase":"send","http_status":status}}),
+                            None,
+                        )
+                    } else if error.value["code"] == "insufficient_credits" {
+                        (
+                            json!({"outcome":"refused","reason":"The provider refused the credit charge."}),
+                            Some(error),
+                        )
                     } else {
-                        json!({"outcome":outcome,"reason":message})
+                        (
+                            json!({"outcome":"failed","reason":"The provider did not confirm the result.","retryable":false}),
+                            Some(error),
+                        )
                     };
                     reply(&mut stream, &next, outcome).await?;
-                    Some(error)
+                    error
                 }
             };
             next = read(&mut stream).await?;

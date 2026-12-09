@@ -28,6 +28,7 @@ Verification checks those archives' bytes as it checks the package's. Installed
 proofs install the package with `@grida/fx` and this host's engine package (if
 FX has one) offline, and check `grida fx --version` names the pinned FX, or,
 where FX has no engine (Windows, musl), that `grida fx` explains so with exit 1.
+The installed native CLI must also admit that exact engine without credentials.
 Host fixtures use a stand-in `@grida/fx` that publication refuses.
 
 FX releases first. To move `grida` to a new FX: once `@grida/fx` is on npm, pin

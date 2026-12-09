@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { fxVersion, npmProgram, platforms, verifyNative } from "./native.mjs";
+import { fxEngine } from "./native-proof.mjs";
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -142,10 +143,19 @@ export async function verifyInstalledMatrix(out, report) {
     assert.equal(proof.binary_sha256, record.binary_sha256);
     assert.equal(proof.fx?.version, report.dependencies[0].version);
     assert.equal(proof.fx?.sha256, report.dependencies[0].sha256);
+    const platform = platforms.find((item) => item.id === record.platform);
+    const engine = fxEngine(report.dependencies, platform);
+    assert.deepEqual(
+      proof.fx?.engine,
+      engine && { name: engine.name, sha256: engine.sha256 }
+    );
+    assert.equal(proof.fx?.admitted, engine !== null);
     for (const check of [
       "offline_npm_install",
       "exact_fx_dependency",
       "fx_dispatch",
+      "hosted_fx_resolution",
+      "hosted_fx_admission",
       "exact_package_version",
       "bundled_platform_matrix",
       "installed_binary_hash",

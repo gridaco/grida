@@ -14,7 +14,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { FX, npmRun, verifyNative } from "./native.mjs";
-import { selectPlatform } from "../../packages/grida-cli/native/bin.mjs";
+import {
+  selectPlatform,
+  VERIFY_INSTALLED_FX,
+} from "../../packages/grida-cli/native/bin.mjs";
 
 const exec = promisify(execFile);
 
@@ -40,21 +43,19 @@ async function proofStep(stage, operation) {
   }
 }
 
-/** The engine package npm would install with @grida/fx on this host, if Grida FX has one. */
-export function fxEngine(dependencies, host = process) {
-  const libc = host.report?.getReport().header.glibcVersionRuntime
-    ? "glibc"
-    : "musl";
+/** The engine package npm would install with @grida/fx for this platform, if one exists. */
+export function fxEngine(dependencies, platform = selectPlatform()) {
+  if (!platform) return null;
   return (
     dependencies
       .slice(1)
       .find(
         (record) =>
-          record.os?.includes(host.platform) &&
-          record.cpu?.includes(host.arch) &&
-          (host.platform !== "linux" ||
+          record.os?.includes(platform.os) &&
+          record.cpu?.includes(platform.cpu) &&
+          (platform.os !== "linux" ||
             !record.libc ||
-            record.libc.includes(libc))
+            record.libc.includes(platform.libc))
       ) ?? null
   );
 }
@@ -72,7 +73,7 @@ export async function installNative(out, runtime) {
     (item) => item.platform === platform.id
   );
   await mkdir(runtime, { recursive: true });
-  const engine = fxEngine(report.dependencies);
+  const engine = fxEngine(report.dependencies, platform);
   const fxArchives = [report.dependencies[0], ...(engine ? [engine] : [])].map(
     (record) => path.join(out, "dependencies", record.archive)
   );
@@ -224,7 +225,6 @@ export async function proveNative(out) {
         env: {
           ...options.env,
           GRIDA_FX_BIN: path.join(scratch, "unexpected-engine"),
-          GRIDA_CLI_HOSTED_FX: path.join(scratch, "unexpected-engine"),
         },
       }
     );
@@ -240,6 +240,23 @@ export async function proveNative(out) {
     } else {
       assert.equal(hostedEngine, null);
     }
+    stage = "hosted_fx_admission";
+    const nativeAdmission = await exec(
+      process.execPath,
+      [launcher, VERIFY_INSTALLED_FX],
+      {
+        ...options,
+        env: {
+          ...options.env,
+          HOME: scratch,
+          GRIDA_FX_BIN: path.join(scratch, "unexpected-engine"),
+          GRIDA_CLI_HOSTED_FX: path.join(scratch, "unexpected-engine"),
+        },
+      }
+    );
+    assert.equal(nativeAdmission.stderr, "");
+    const admitted = JSON.parse(nativeAdmission.stdout);
+    assert.equal(admitted, engine !== null);
     stage = "npm_bin_shim";
     if (process.platform !== "win32") {
       const shim = await exec(
@@ -271,12 +288,14 @@ export async function proveNative(out) {
         version: report.dependencies[0].version,
         sha256: report.dependencies[0].sha256,
         engine: engine && { name: engine.name, sha256: engine.sha256 },
+        admitted,
       },
       checks: [
         "offline_npm_install",
         "exact_fx_dependency",
         "fx_dispatch",
         "hosted_fx_resolution",
+        "hosted_fx_admission",
         "exact_package_version",
         "bundled_platform_matrix",
         "installed_binary_hash",

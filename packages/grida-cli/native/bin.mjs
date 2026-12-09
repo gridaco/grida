@@ -10,6 +10,7 @@ const platforms = JSON.parse(
   readFileSync(new URL("./platforms.json", import.meta.url), "utf8")
 );
 const HOSTED_FX = "GRIDA_CLI_HOSTED_FX";
+export const VERIFY_INSTALLED_FX = "--verify-installed-fx";
 
 export function selectPlatform(
   platform = process.platform,
@@ -104,7 +105,8 @@ export async function launch(args = process.argv.slice(2)) {
 // Hosted media uses the SDK's installed package resolver. The native CLI
 // verifies the executable independently before it uses this locator.
 export async function hostedFxPath(args) {
-  if (!args.includes("ai") || !args.includes("generate")) return;
+  const verify = args.length === 1 && args[0] === VERIFY_INSTALLED_FX;
+  if (!verify && (!args.includes("ai") || !args.includes("generate"))) return;
   try {
     const module = await import("@grida/fx");
     return module.binary({ env: { GRIDA_FX_BIN: undefined } });

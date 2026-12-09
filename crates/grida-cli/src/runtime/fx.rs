@@ -22,6 +22,13 @@ const OPENROUTER: &str = "openai/gpt-image-2.5-sunburst@openrouter";
 const CAPABILITY: &str = "image.generate";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) async fn installed_engine_admitted(env: &crate::host::Environment) -> bool {
+    installed::open(env, &CancellationToken::new())
+        .await
+        .is_ok_and(|engine| engine.is_some())
+}
 
 struct FxHost {
     executable: PathBuf,
@@ -128,17 +135,36 @@ impl FxHost {
         let (started, sent) = tokio::join!(self.request(&start, token), peer.exchange(true, token));
         // After start, malformed or lost replies can only consult the original reservation.
         let completed = match started {
-            Ok(reply) => reply,
-            Err(_) if token.is_cancelled() => {
-                let mut error = Error::cancelled();
-                error.value["request_id"] = json!(request_id);
-                return Err(error);
+            Ok(reply) if reply.status == "ok" || !token.is_cancelled() => Ok(reply),
+            _ if token.is_cancelled() && !peer.submitted() => return Err(Error::cancelled()),
+            _ => {
+                let readback = CancellationToken::new();
+                let status = self.status(request_id, &self.authority, &readback);
+                tokio::pin!(status);
+                tokio::select! {
+                    result = &mut status => result.ok(),
+                    _ = token.cancelled() => tokio::time::timeout(RECOVERY_TIMEOUT, &mut status)
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                }
+                .ok_or_else(|| uncertain(request_id))
             }
-            Err(_) => self
-                .status(request_id, &self.authority, token)
-                .await
-                .map_err(|_| uncertain(request_id))?,
         };
+        let confirmed = peer.take_confirmed().transpose()?;
+        if token.is_cancelled() && !completed.as_ref().is_ok_and(|reply| reply.status == "ok") {
+            if let Some(image) = confirmed {
+                return Ok(Some(media_result(image)));
+            }
+            return Err(if peer.submitted() {
+                uncertain(request_id)
+            } else {
+                Error::cancelled()
+            });
+        }
+        drop(confirmed);
+        drop(peer);
+        let completed = completed?;
         if completed.status == "uncertain" || completed.request_id.as_deref() != Some(request_id) {
             return Err(uncertain(request_id));
         }
@@ -165,12 +191,7 @@ impl FxHost {
                 error.value["request_id"] = json!(request_id);
                 error
             })?;
-        Ok(Some(MediaResult {
-            field: "images".into(),
-            assets: vec![image],
-            task: None,
-            findings: None,
-        }))
+        Ok(Some(media_result(image)))
     }
 
     async fn status(&self, id: &str, authority: &str, token: &CancellationToken) -> Result<Reply> {
@@ -232,6 +253,15 @@ impl FxHost {
             _ = token.cancelled() => Err(Error::cancelled()),
             result = tokio::time::timeout(timeout, exchange) => result.map_err(|_| unavailable())?,
         }
+    }
+}
+
+fn media_result(image: Asset) -> MediaResult {
+    MediaResult {
+        field: "images".into(),
+        assets: vec![image],
+        task: None,
+        findings: None,
     }
 }
 

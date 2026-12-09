@@ -20,6 +20,16 @@ use std::sync::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub fn verify_installed_fx() -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        Ok(runtime.block_on(fx::installed_engine_admitted(&host::environment())))
+    }
+    #[cfg(not(unix))]
+    Ok(false)
+}
+
 pub struct Output {
     pub value: Value,
     pub lines: Vec<String>,
