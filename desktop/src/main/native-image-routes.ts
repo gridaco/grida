@@ -11,6 +11,7 @@ import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import {
   NativeImageGeneration,
+  type GenerationAuthority,
   type ImageGenerationProvider,
 } from "./native-image-generation";
 
@@ -32,6 +33,7 @@ export class NativeImageRoutes {
   static readonly method = `_${this.capability}`;
   private readonly store: ProviderCredentialStore;
   private readonly routes = new Map<string, NativeImageGeneration>();
+  private readonly resolving = new Map<number | string, symbol>();
   private closed = false;
   private salt?: Promise<Buffer>;
 
@@ -125,7 +127,12 @@ export class NativeImageRoutes {
       if (this.closed || (!binding && this.settings.provider() !== selected))
         return null;
       if (!this.routes.has(owner.binding)) {
-        if (this.routes.size >= MAX_ROUTES) return null;
+        if (this.routes.size >= MAX_ROUTES) {
+          const unused = [...this.routes].find(([, route]) => route.unused);
+          if (!unused) return null;
+          this.routes.delete(unused[0]);
+          unused[1].close();
+        }
         this.routes.set(owner.binding, owner);
       }
       return { binding: owner.binding, references: owner.supportsReference };
@@ -133,16 +140,49 @@ export class NativeImageRoutes {
     return null;
   }
 
-  get(binding: unknown) {
-    return typeof binding === "string" ? this.routes.get(binding) : undefined;
+  async generate(
+    binding: unknown,
+    id: number | string,
+    params: Record<string, unknown>,
+    authority: GenerationAuthority
+  ) {
+    if (
+      this.closed ||
+      typeof binding !== "string" ||
+      !/^[0-9a-f]{64}$/.test(binding)
+    )
+      return { kind: "unavailable" as const };
+    const retained = this.routes.get(binding);
+    if (retained) return await retained.generate(id, params, authority);
+    if (this.resolving.has(id) || this.resolving.size >= MAX_ROUTES)
+      return { kind: "unavailable" as const };
+    const lookup = Symbol();
+    this.resolving.set(id, lookup);
+    try {
+      const resolved = await this.resolve({
+        sessionId: params.sessionId,
+        binding,
+      }).catch(() => null);
+      if (!resolved || this.resolving.get(id) !== lookup)
+        return { kind: "unavailable" as const };
+      const route = this.routes.get(binding);
+      return route
+        ? await route.generate(id, params, authority)
+        : { kind: "unavailable" as const };
+    } finally {
+      if (this.resolving.get(id) === lookup) this.resolving.delete(id);
+    }
   }
 
   cancel(id: unknown) {
+    if (typeof id === "number" || typeof id === "string")
+      this.resolving.delete(id);
     for (const route of this.routes.values()) route.cancel(id);
   }
 
   close() {
     this.closed = true;
+    this.resolving.clear();
     for (const route of this.routes.values()) route.close();
     this.routes.clear();
   }

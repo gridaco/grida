@@ -121,15 +121,26 @@ export class MediaStore implements MediaPersistence {
       if (existing) return existing;
     }
     const committed = await this.scanValidItems(realItemsRoot);
-    if (committed.length >= MediaStore.MAX_ITEMS) {
-      throw new RangeError("media-item-limit-reached");
-    }
     const committedBytes = committed.reduce(
       (total, item) => total + item.byte_size,
       0
     );
-    if (input.bytes.byteLength > MediaStore.MAX_TOTAL_BYTES - committedBytes) {
-      throw new RangeError("media-total-bytes-limit-reached");
+    const limit =
+      committed.length >= MediaStore.MAX_ITEMS
+        ? "media-item-limit-reached"
+        : input.bytes.byteLength > MediaStore.MAX_TOTAL_BYTES - committedBytes
+          ? "media-total-bytes-limit-reached"
+          : undefined;
+    if (limit) {
+      if (operationItemId) {
+        const existing = await this.publishedOperation(
+          realItemsRoot,
+          operationItemId,
+          content
+        );
+        if (existing) return existing;
+      }
+      throw new RangeError(limit);
     }
 
     const id =

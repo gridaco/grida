@@ -31,7 +31,7 @@ export type ImageReferenceReview = (input: {
   signal: AbortSignal;
   source: LocalReference;
 }) => Promise<WorkspaceReviewReceipt>;
-type GenerationAuthority = {
+export type GenerationAuthority = {
   chatOutputs?: NativeChatOutputs;
   libraryReference?: boolean;
   placement?: boolean;
@@ -66,6 +66,8 @@ const MAX_REFERENCE_BYTES = 256 * 1024;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const MAX_CALLS = 1024;
 const DEADLINE_MS = 120_000;
+// This model is part of the v1 binding retained by accepted Desktop input.
+const LEGACY_INFERENCE_IMAGE_MODEL = "openai/gpt-image-2.5-flare";
 
 const mediaNames = {
   "image/png": "image-1.png",
@@ -122,8 +124,9 @@ export class NativeImageGeneration {
     snapshot: ModelCatalogueSnapshot = bundledModelCatalogue(),
     authority?: CapturedAuthority
   ) {
-    const model = catalog.image.desktop_chat_default_id;
-    if (!model) return undefined;
+    const model = authority
+      ? catalog.image.desktop_chat_default_id
+      : LEGACY_INFERENCE_IMAGE_MODEL;
     const route = VisualModels.image(snapshot, model, provider);
     if (!route) return undefined;
     const reference = VisualModels.image(snapshot, model, provider, true);
@@ -142,6 +145,10 @@ export class NativeImageGeneration {
 
   close(): void {
     this.lifetime.abort();
+  }
+
+  get unused(): boolean {
+    return this.calls.size === 0;
   }
 
   cancel(id: unknown): void {

@@ -713,6 +713,8 @@ export type NativeChatToolImage = Readonly<{
   size: number;
 }>;
 
+export const NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
+
 export type NativeChatGeneratedImageReadResult = Readonly<{
   bytes: ArrayBuffer;
   mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";

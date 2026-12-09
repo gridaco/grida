@@ -81,51 +81,51 @@ export class FxImageCall implements RetainedImageExecution {
       request.signal.aborted
     )
       return { kind: "refused", code: "invalid_input" };
-    const binding = await this.bind(request, (call) =>
-      this.quote(call, request.signal)
-    );
-    if (!binding) {
-      // A changed or unavailable binding cannot send an existing operation
-      // through the original provider path again.
-      return (await this.allowsFallback(request.operationId, request.signal))
-        ? UNSUPPORTED
-        : UNCERTAIN;
-    }
-    if ("kind" in binding) return binding;
-
-    const { fundingId, adapter } = binding;
-    const maxUsd = adapter.forecast.highUsd;
-    const route = `${request.modelId}@${request.provider}` as const;
-    // Status checks only the request ID and authority. Include the requested
-    // image options so a lost reply cannot recover a different submission.
-    const authority = createHash("sha256")
-      .update(
-        JSON.stringify([
-          "desktop-image-v1",
-          fundingId,
-          route,
-          request.bindingId,
-          request.prompt,
-          request.size ?? "auto",
-          request.background ?? "auto",
-          request.quality,
-        ])
-      )
-      .digest("hex");
-    const client = new this.sdk({
-      directory: this.directory,
-      authority,
-      env: { GRIDA_FX_BIN: this.executable },
-      adapter,
-    });
-    const call: HostedImageCall = {
-      route,
-      prompt: request.prompt,
-      ...(request.size && { size: request.size }),
-      ...(request.background && { background: request.background }),
-    };
     const { signal, operationId: requestId } = request;
     try {
+      const binding = await this.bind(request, (call) =>
+        this.quote(call, signal)
+      );
+      if (!binding) {
+        // A changed or unavailable binding cannot send an existing operation
+        // through the original provider path again.
+        return (await this.allowsFallback(requestId, signal))
+          ? UNSUPPORTED
+          : UNCERTAIN;
+      }
+      if ("kind" in binding) return binding;
+
+      const { fundingId, adapter } = binding;
+      const maxUsd = adapter.forecast.highUsd;
+      const route = `${request.modelId}@${request.provider}` as const;
+      // Status checks only the request ID and authority. Include the requested
+      // image options so a lost reply cannot recover a different submission.
+      const authority = createHash("sha256")
+        .update(
+          JSON.stringify([
+            "desktop-image-v1",
+            fundingId,
+            route,
+            request.bindingId,
+            request.prompt,
+            request.size ?? "auto",
+            request.background ?? "auto",
+            request.quality,
+          ])
+        )
+        .digest("hex");
+      const client = new this.sdk({
+        directory: this.directory,
+        authority,
+        env: { GRIDA_FX_BIN: this.executable },
+        adapter,
+      });
+      const call: HostedImageCall = {
+        route,
+        prompt: request.prompt,
+        ...(request.size && { size: request.size }),
+        ...(request.background && { background: request.background }),
+      };
       const plan = await client.prepare(call, { signal });
       if (plan.status === "refused") return refuse(plan.error.code);
       if (plan.route !== route || plan.forecast.highUsd > maxUsd)

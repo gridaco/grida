@@ -109,9 +109,9 @@ automatically become generator references. Desktop asks before sending the
 attachment to OpenRouter for generation. If you cancel, nothing is sent to the
 image provider. Attach the PNG again to use it in a later turn.
 
-You can also ask the agent to use a PNG in the workspace, for example
-“Generate an image using `assets/reference.png`.” Use a regular PNG of at most
-256 KiB. Desktop shows the source path before sending the PNG. If the file
+With OpenRouter as the image provider, ask the agent to use a workspace PNG,
+for example “Generate an image using `assets/reference.png`.” Use a regular PNG
+of at most 256 KiB. Desktop shows the source path before sending it. If the file
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 

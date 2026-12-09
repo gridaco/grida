@@ -989,7 +989,10 @@ Generated-image previews use a separate token for a successful generation
 receipt. Main pins the destination to the chat and publishes the verified
 image returned through the private sidecar request. The command sandbox
 grants a read-only view of the owning chat's output directory and masks the
-shared parent. Preview reads check the receipt against the attached chat.
+shared parent. Command approval captures the directory before its first image
+can change the scope. Permanent deletion pins the original output location
+and its directory identity in private state until cleanup is confirmed.
+Preview reads check the receipt against the attached chat.
 The Tools window owns the media library's general listing, reads, and Finder
 actions.
 

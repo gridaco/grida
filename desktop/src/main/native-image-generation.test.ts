@@ -13,11 +13,22 @@ import {
 } from "./native-image-generation";
 
 const endpoint = "https://ai-gateway.vercel.sh/v1";
-const model = "openai/gpt-image-2.6-sunburst";
+const model = "openai/gpt-image-2.5-flare";
+const chatModel = "openai/gpt-image-2.6-sunburst";
 const id = "7ccb8e68-a201-40d9-a793-44de9e6c6fc6";
 const credential = { nonce: id.replaceAll("-", ""), proof: "a".repeat(64) };
 const call = { sessionId: "chat", callId: id, prompt: "An image", credential };
-const chatCall = { ...call, chatOutput: true };
+const chatCall = {
+  sessionId: call.sessionId,
+  callId: call.callId,
+  prompt: call.prompt,
+  chatOutput: true,
+};
+const chatFunding = {
+  sessionId: call.sessionId,
+  fundingId: "fixture-funding",
+  prove: async () => credential,
+};
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 const item = {
@@ -40,7 +51,13 @@ it.skipIf(process.platform === "win32")(
       async (init) => fromChatOutput(init, bytes)
     );
     try {
-      const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
+      const owner = NativeImageGeneration.forByok(
+        "vercel",
+        undefined,
+        request,
+        undefined,
+        chatFunding
+      )!;
       const result = await owner.generate(1, chatCall, {
         chatOutputs,
         placement: true,
@@ -88,8 +105,10 @@ it.skipIf(process.platform === "win32")(
 
       const reopened = NativeImageGeneration.forByok(
         "vercel",
-        endpoint,
-        request
+        undefined,
+        request,
+        undefined,
+        chatFunding
       )!;
       expect(await reopened.generate(1, chatCall, { chatOutputs })).toEqual(
         result
@@ -126,7 +145,13 @@ it.skipIf(process.platform === "win32")(
       }
     );
     try {
-      const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
+      const owner = NativeImageGeneration.forByok(
+        "vercel",
+        undefined,
+        request,
+        undefined,
+        chatFunding
+      )!;
       expect(await owner.generate(1, chatCall, { chatOutputs })).toEqual({
         kind: "generated_unretained",
       });
@@ -146,7 +171,7 @@ function fromChatOutput(init: RequestInit, bytes: Uint8Array): Response {
     headers: {
       "content-type": "image/png",
       "content-length": String(bytes.byteLength),
-      [ChatImageOutput.modelHeader]: model,
+      [ChatImageOutput.modelHeader]: chatModel,
       [ChatImageOutput.providerHeader]: "vercel",
       [RetainedImageOperation.header]: new Headers(init.headers).get(
         RetainedImageOperation.header
@@ -155,7 +180,7 @@ function fromChatOutput(init: RequestInit, bytes: Uint8Array): Response {
   });
 }
 
-it("keeps the captured provider and background, returning only a validated receipt", async () => {
+it("keeps the released v1 Vercel binding and returns only a validated receipt", async () => {
   const request = vi.fn<(init: RequestInit) => Promise<Response>>(async () =>
     Response.json({
       model_id: model,
@@ -164,7 +189,12 @@ it("keeps the captured provider and background, returning only a validated recei
     })
   );
   const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
-  expect(await owner.generate(1, chatCall)).toEqual({ kind: "unavailable" });
+  expect(owner.binding).toBe(
+    "5c6ed0663990d4b77db33cd07efe303c370cb83db0ed66fb7369b6a9d6bbd7f2"
+  );
+  expect(await owner.generate(1, { ...call, chatOutput: true })).toEqual({
+    kind: "unavailable",
+  });
   expect(await owner.generate(1, { ...call, provider: "gg" })).toEqual({
     kind: "unavailable",
   });

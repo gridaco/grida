@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MediaStore } from "./media";
+import type { MediaItem } from "./protocol/resources";
 
 describe("MediaStore", () => {
   let baseDir: string;
@@ -197,6 +198,33 @@ describe("MediaStore", () => {
       reason: expect.objectContaining({ message: "media-item-limit-reached" }),
     });
     await expect(store.list()).resolves.toHaveLength(MediaStore.MAX_ITEMS);
+  }, 20_000);
+
+  it("recovers the same publication when another owner fills the last slot", async () => {
+    await seedValidItems(
+      mediaRoot,
+      Array.from({ length: MediaStore.MAX_ITEMS - 1 }, () => 1)
+    );
+    const first = new MediaStore(mediaRoot);
+    const repeated = new MediaStore(mediaRoot);
+    const store = repeated as unknown as {
+      scanValidItems(root: string): Promise<MediaItem[]>;
+    };
+    const scan = store.scanValidItems.bind(store);
+    const operation = "0123456789abcdef0123456789abcdef";
+    const input = {
+      file_name: "same.png",
+      media_type: "image/png",
+      bytes: new Uint8Array([1]),
+    };
+    let published: MediaItem | undefined;
+    vi.spyOn(store, "scanValidItems").mockImplementationOnce(async (root) => {
+      published = await first.save(input, operation);
+      return await scan(root);
+    });
+    const recovered = await repeated.save(input, operation);
+    expect(recovered).toEqual(published);
+    expect(await repeated.list()).toHaveLength(MediaStore.MAX_ITEMS);
   }, 20_000);
 
   it("rejects traversal-shaped filenames, invalid ids, and unbounded bytes", async () => {

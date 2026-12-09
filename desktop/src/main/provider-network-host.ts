@@ -75,6 +75,7 @@ export class ProviderNetworkHost {
   private readonly incoming = new Map<string, IncomingRequest>();
   private readonly active = new Map<string, ActiveResponse>();
   private readonly requestControllers = new Map<string, AbortController>();
+  private readonly imageExecutions = new Set<string>();
   private readonly terminalResponses = new Set<string>();
   private bufferedRequestBodyBytes = 0;
   // Together with `incoming.size`, this gives O(1) accepted/discarded
@@ -487,6 +488,7 @@ export class ProviderNetworkHost {
     }
     const controller = new AbortController();
     this.requestControllers.set(requestId, controller);
+    this.imageExecutions.add(requestId);
     void (async () => {
       if (frame.type === "image.check-fallback") {
         const allowed = await execute
@@ -521,7 +523,15 @@ export class ProviderNetworkHost {
                     : RETAINED_IMAGE_REFUSALS[result.code],
             });
       await this.publishResponse(requestId, response, controller);
-    })().catch((error) => this.fail(asError(error)));
+    })()
+      .finally(() => {
+        this.imageExecutions.delete(requestId);
+        if (!this.closed && controller.signal.aborted) {
+          this.requestControllers.delete(requestId);
+          this.rememberTerminalResponse(requestId);
+        }
+      })
+      .catch((error) => this.fail(asError(error)));
   }
 
   private onRequestStart(
@@ -699,7 +709,9 @@ export class ProviderNetworkHost {
       this.rememberTerminalResponse(requestId);
       void response.reader.cancel().catch(() => undefined);
     }
-    this.requestControllers.delete(requestId);
+    // FX may still be reconciling a paid operation after its reply is dropped.
+    if (!this.imageExecutions.has(requestId))
+      this.requestControllers.delete(requestId);
   }
 
   private onResponseCredit(
@@ -1075,6 +1087,7 @@ export class ProviderNetworkHost {
     this.incoming.clear();
     this.active.clear();
     this.requestControllers.clear();
+    this.imageExecutions.clear();
     this.terminalResponses.clear();
     for (const pending of this.grantAcks.values()) {
       clearTimeout(pending.timeout);

@@ -1372,6 +1372,60 @@ mod tests {
                     offer(&host, &current).unwrap_err().code,
                     "generated_output_unavailable"
                 );
+
+                let mut editing = upgraded.clone();
+                editing.desktop_image_generation = None;
+                for (input, expected) in [(legacy, false), (current, true)] {
+                    upgraded
+                        .store
+                        .submit(session.clone(), input.clone())
+                        .await
+                        .unwrap();
+                    let view = editing.store.inspect(session.clone()).await.unwrap();
+                    let old =
+                        super::super::decode_input::<super::super::StoredPrompt>(&input).unwrap();
+                    let replacement = ChangeId::new(format!("edited-{}", input.id)).unwrap();
+                    editing
+                        .edit_queue(
+                            session.clone(),
+                            ChangeId::new(format!("replace-{}", input.id)).unwrap(),
+                            view.revision,
+                            super::super::QueueEdit::Replace {
+                                input: input.id,
+                                replacement: replacement.clone(),
+                                parts: vec![PromptPart::Text {
+                                    text: "Generate another image.".into(),
+                                }],
+                                questions: false,
+                                question_batches: false,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let edited = upgraded
+                        .store
+                        .input(session.clone(), replacement)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let captured =
+                        super::super::decode_input::<super::super::StoredPrompt>(&edited.input)
+                            .unwrap();
+                    assert_eq!(
+                        captured.desktop_image_generation,
+                        old.desktop_image_generation
+                    );
+                    assert_eq!(captured.chat_image_output, expected);
+                    assert_eq!(
+                        offer(&upgraded, &edited.input).unwrap().version,
+                        TEXT_VERSION
+                            + if expected {
+                                CHAT_OUTPUT_VERSION_OFFSET
+                            } else {
+                                0
+                            }
+                    );
+                }
                 Ok(())
             })
             .await

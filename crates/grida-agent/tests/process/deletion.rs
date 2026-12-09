@@ -125,20 +125,18 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     let state = root.join("state");
     let workspace = root.join("workspace");
     let outputs = root.join("chat-outputs");
+    let next_outputs = root.join("new-chat-outputs");
     let create_private = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     create_private(&workspace);
     create_private(&outputs);
+    create_private(&next_outputs);
     let profile = root.join("permissions.json");
-    std::fs::write(
-        &profile,
-        serde_json::to_vec(&json!({
-            "version":1,"workspace":"workspace","revision":"initial","primary":"primary",
-            "directories":[{"id":"primary","name":"Workspace","path":workspace,"generation":"initial"}],
-            "generatedOutputRoot":outputs,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut selection = json!({
+        "version":1,"workspace":"workspace","revision":"initial","primary":"primary",
+        "directories":[{"id":"primary","name":"Workspace","path":workspace,"generation":"initial"}],
+        "generatedOutputRoot":outputs,
+    });
+    std::fs::write(&profile, serde_json::to_vec(&selection).unwrap()).unwrap();
     std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600)).unwrap();
     let endpoint = Endpoint::start(vec![]).await;
     let mut client = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
@@ -189,6 +187,23 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     client.close().await;
     std::fs::remove_file(interrupted).unwrap();
 
+    // A changed launch root must never be mistaken for the admitted cleanup
+    // location, even if it has a child with the same name.
+    selection["generatedOutputRoot"] = json!(next_outputs);
+    std::fs::write(&profile, serde_json::to_vec(&selection).unwrap()).unwrap();
+    let unchanged = next_outputs.join(retired_output.file_name().unwrap());
+    create_private(&unchanged);
+    std::fs::write(unchanged.join(image), b"new root bytes").unwrap();
+    let detached = root.join("detached-outputs");
+    std::fs::rename(&outputs, &detached).unwrap();
+    let mut unavailable = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
+    refused(
+        &unavailable.request(DELETE, request.clone()).await,
+        "session_deletion_unverified",
+    );
+    unavailable.close().await;
+    std::fs::rename(&detached, &outputs).unwrap();
+
     let mut reopened = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
     timeout(WAIT, async {
         while retired_output.exists() {
@@ -200,6 +215,10 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     assert_eq!(
         std::fs::read(live_output.join(image)).unwrap(),
         b"retained bytes"
+    );
+    assert_eq!(
+        std::fs::read(unchanged.join(image)).unwrap(),
+        b"new root bytes"
     );
     let receipt = reopened.request(DELETE, request).await;
     assert_eq!(receipt["result"]["sessionId"], retired, "{receipt}");

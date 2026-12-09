@@ -1580,8 +1580,10 @@ impl Host {
                         .as_ref()
                         .map(|input| input.request_options)
                         .unwrap_or_default();
+                    let retained_chat_image_output =
+                        stored.as_ref().map(|input| input.chat_image_output);
                     let effort = stored.and_then(|input| input.effort);
-                    host.capture_input(
+                    host.capture_input_with_predecessor(
                         &view,
                         replacement,
                         parts,
@@ -1608,6 +1610,8 @@ impl Host {
                             reasoning,
                             spending,
                         },
+                        settled_predecessor(&view)?,
+                        retained_chat_image_output,
                     )
                     .await?
                 };

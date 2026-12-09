@@ -82,6 +82,17 @@ it.skipIf(process.platform === "win32")(
       await expect(fs.readdir(path.dirname(image.path))).resolves.toEqual([
         path.basename(image.path),
       ]);
+
+      const abandoned = await fs.open(stage, "wx", 0o600);
+      try {
+        await abandoned.truncate(NativeChatOutputs.maxTotalBytes - PNG.length);
+      } finally {
+        await abandoned.close();
+      }
+      await expect(reopened.checkCapacity(scope)).rejects.toThrow(unavailable);
+      expect((await fs.stat(stage)).size).toBe(
+        NativeChatOutputs.maxTotalBytes - PNG.length
+      );
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

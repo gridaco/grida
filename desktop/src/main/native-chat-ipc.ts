@@ -6,6 +6,7 @@ import type { WorkspaceDirectoryIdentity } from "@grida/daemon/server";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeNestedDeckGrant } from "./native-workspace-catalog";
 import {
+  NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
   NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   NativeEditorSelection,
   NativeEditorSurfaces,
@@ -438,6 +439,7 @@ const DOCUMENT_SURFACE = "/canvas.svg";
 
 export class NativeChatIpc {
   private readingChatOutputs = 0;
+  private readingChatOutputBytes = 0;
   private readonly owners = new Map<WebContents, Owner>();
   private readonly deckFrames = new Map<WebContents, DeckFrame>();
   private readonly nestedDeckFrames = new Map<WebContents, NestedDeckFrame>();
@@ -3921,9 +3923,15 @@ export class NativeChatIpc {
     );
     let result;
     if (image.sha256) {
-      if (!chatOutputs || this.readingChatOutputs >= 2)
+      if (
+        !chatOutputs ||
+        this.readingChatOutputs >= 2 ||
+        this.readingChatOutputBytes + image.bytes >
+          NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES
+      )
         throw new Error("native_chat_generated_image_unavailable");
       this.readingChatOutputs++;
+      this.readingChatOutputBytes += image.bytes;
       try {
         const { bytes } = await chatOutputs.read(attachment.session.id, {
           id: image.id,
@@ -3937,6 +3945,7 @@ export class NativeChatIpc {
         };
       } finally {
         this.readingChatOutputs--;
+        this.readingChatOutputBytes -= image.bytes;
       }
     } else {
       result = await media.readGeneratedImage(image);

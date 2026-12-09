@@ -432,7 +432,14 @@ async function fixture(root) {
   accountV6.listen(3000, "::1");
   provider.listen(0, "127.0.0.1");
   const servers = [account, accountV6, provider];
-  await Promise.all(servers.map((server) => once(server, "listening")));
+  const ready = await Promise.allSettled(
+    servers.map((server) => once(server, "listening"))
+  );
+  const failure = ready.find((result) => result.status === "rejected");
+  if (failure) {
+    await closeServers(servers);
+    throw failure.reason;
+  }
   return {
     servers,
     provider,
@@ -450,6 +457,13 @@ async function fixture(root) {
     errors,
     requests,
   };
+}
+
+async function closeServers(servers) {
+  for (const server of servers) {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 async function verifyImageRun(fxRoot, operation, route, expectedBytes) {
@@ -477,77 +491,83 @@ async function verifyImageRun(fxRoot, operation, route, expectedBytes) {
 const root = await mkdtemp(
   path.join(await realpath(tmpdir()), "grida-packaged-image-")
 );
-const userData = path.join(root, "browser");
-const userHome = path.join(root, "home");
-const gridaHome = path.join(userHome, ".grida");
-await mkdir(userData, { mode: 0o700 });
-await mkdir(path.join(userHome, "Documents"), { recursive: true, mode: 0o700 });
-await writeFile(
-  path.join(userData, "preferences.json"),
-  JSON.stringify({
-    schema_version: 1,
-    onboarding: { completed_version: 1 },
-    migrations: { renderer_onboarding_v1: true },
-  }),
-  { mode: 0o600 }
-);
-
-if (chatProvider === "chatgpt") {
-  const { AuthStore } = await import("@grida/daemon/server");
-  const agentData = path.join(gridaHome, "agent");
-  await mkdir(agentData, { recursive: true, mode: 0o700 });
-  await new AuthStore(agentData).set("chatgpt", {
-    type: "oauth",
-    access: providers.chatgpt.key,
-    refresh: "synthetic-packaged-chatgpt-refresh",
-    account_id: subscriptionAccount,
-    expires: Math.floor(Date.now() / 1000) + 3600,
-    metadata: { credential_id: "synthetic-packaged-chatgpt-lineage" },
-  });
-}
-
-const backend = await fixture(root);
-const providerMappings = Object.values(providers).map(
-  ({ host }) => `MAP ${host} 127.0.0.1:${backend.provider.address().port}`
-);
-const app = spawn(
-  executable,
-  [
-    `--user-data-dir=${userData}`,
-    "--use-mock-keychain",
-    "--remote-debugging-port=0",
-    "--no-proxy-server",
-    `--host-resolver-rules=MAP localhost 127.0.0.1, ${providerMappings.join(", ")}, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND`,
-    `--ignore-certificate-errors-spki-list=${backend.pin}`,
-    "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-background-timer-throttling",
-  ],
-  {
-    env: {
-      PATH: process.env.PATH,
-      TMPDIR: process.env.TMPDIR,
-      HOME: userHome,
-      CFFIXED_USER_HOME: userHome,
-      GRIDA_HOME: gridaHome,
-      GRIDA_AGENT_DISABLE_MODELS_FETCH: "1",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  }
-);
+let backend;
+let app;
+let stopped;
 let output = "";
-for (const stream of [app.stdout, app.stderr]) {
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk) => {
-    output = (output + chunk).slice(-20_000);
-  });
-}
-const stopped = once(app, "exit");
-void stopped.catch(() => {});
 let browser;
 const pages = [];
 
 try {
+  const userData = path.join(root, "browser");
+  const userHome = path.join(root, "home");
+  const gridaHome = path.join(userHome, ".grida");
+  await mkdir(userData, { mode: 0o700 });
+  await mkdir(path.join(userHome, "Documents"), {
+    recursive: true,
+    mode: 0o700,
+  });
+  await writeFile(
+    path.join(userData, "preferences.json"),
+    JSON.stringify({
+      schema_version: 1,
+      onboarding: { completed_version: 1 },
+      migrations: { renderer_onboarding_v1: true },
+    }),
+    { mode: 0o600 }
+  );
+
+  if (chatProvider === "chatgpt") {
+    const { AuthStore } = await import("@grida/daemon/server");
+    const agentData = path.join(gridaHome, "agent");
+    await mkdir(agentData, { recursive: true, mode: 0o700 });
+    await new AuthStore(agentData).set("chatgpt", {
+      type: "oauth",
+      access: providers.chatgpt.key,
+      refresh: "synthetic-packaged-chatgpt-refresh",
+      account_id: subscriptionAccount,
+      expires: Math.floor(Date.now() / 1000) + 3600,
+      metadata: { credential_id: "synthetic-packaged-chatgpt-lineage" },
+    });
+  }
+
+  backend = await fixture(root);
+  const providerMappings = Object.values(providers).map(
+    ({ host }) => `MAP ${host} 127.0.0.1:${backend.provider.address().port}`
+  );
+  app = spawn(
+    executable,
+    [
+      `--user-data-dir=${userData}`,
+      "--use-mock-keychain",
+      "--remote-debugging-port=0",
+      "--no-proxy-server",
+      `--host-resolver-rules=MAP localhost 127.0.0.1, ${providerMappings.join(", ")}, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND`,
+      `--ignore-certificate-errors-spki-list=${backend.pin}`,
+      "--disable-renderer-backgrounding",
+      "--disable-backgrounding-occluded-windows",
+      "--disable-background-timer-throttling",
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        HOME: userHome,
+        CFFIXED_USER_HOME: userHome,
+        GRIDA_HOME: gridaHome,
+        GRIDA_AGENT_DISABLE_MODELS_FETCH: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+  );
+  for (const stream of [app.stdout, app.stderr]) {
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk) => {
+      output = (output + chunk).slice(-20_000);
+    });
+  }
+  stopped = once(app, "exit");
+  void stopped.catch(() => {});
   const endpoint = await until("the packaged DevTools endpoint", () => {
     if (app.exitCode !== null)
       throw new Error(`Grida exited with ${app.exitCode}`);
@@ -849,6 +869,7 @@ try {
   await until("another chat’s ordinary command to be denied", () =>
     backend.verifiedReads.includes("foreign")
   );
+  assert.deepEqual(await readFile(backend.chatImagePath()), chatPng);
   assert.deepEqual(backend.verifiedReads, ["first", "reopened", "foreign"]);
   const completed = await readdir(fxRoot).catch((error) => {
     if (error.code === "ENOENT" && background && !includesPanel) return [];
@@ -934,10 +955,10 @@ try {
   console.error(
     "Fixture evidence",
     JSON.stringify({
-      images: backend.images,
-      chatRequests: backend.chatRequests,
-      errors: backend.errors,
-      requests: backend.requests,
+      images: backend?.images,
+      chatRequests: backend?.chatRequests,
+      errors: backend?.errors,
+      requests: backend?.requests,
     })
   );
   if (browser) {
@@ -959,21 +980,20 @@ try {
 } finally {
   for (const page of pages) page.close();
   if (browser) void browser.send("Browser.close").catch(() => {});
-  const closed = await Promise.race([
-    stopped.then(
-      () => true,
-      () => true
-    ),
-    delay(4000, false),
-  ]);
-  if (!closed) {
-    app.kill("SIGKILL");
-    await stopped;
+  if (stopped) {
+    const closed = await Promise.race([
+      stopped.then(
+        () => true,
+        () => true
+      ),
+      delay(4000, false),
+    ]);
+    if (!closed) {
+      app.kill("SIGKILL");
+      await stopped;
+    }
   }
   browser?.close();
-  for (const server of backend.servers) {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  }
+  if (backend) await closeServers(backend.servers);
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
 }

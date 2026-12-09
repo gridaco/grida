@@ -1,6 +1,9 @@
 // GRIDA-SEC-004 — preview identities bind retained generation results to their chats.
 import { randomUUID } from "node:crypto";
-import type { NativeChatGeneratedImageReadResult } from "@grida/desktop-bridge";
+import {
+  NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+  type NativeChatGeneratedImageReadResult,
+} from "@grida/desktop-bridge";
 
 type MimeType = NativeChatGeneratedImageReadResult["mimeType"];
 
@@ -59,7 +62,9 @@ export class NativeGeneratedImages {
       bytes,
       path,
       sha256,
+      source,
     } = value as Record<string, unknown>;
+    const chatOutput = typeof path === "string" || source === "chat";
     if (
       status !== "retained" ||
       typeof id !== "string" ||
@@ -68,14 +73,16 @@ export class NativeGeneratedImages {
       typeof bytes !== "number" ||
       !Number.isSafeInteger(bytes) ||
       bytes < 12 ||
-      bytes > NativeGeneratedImages.maxBytes ||
-      (path !== undefined &&
-        (typeof path !== "string" ||
-          typeof sha256 !== "string" ||
-          !/^[a-f0-9]{64}$/.test(sha256)))
+      bytes >
+        (chatOutput
+          ? NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES
+          : NativeGeneratedImages.maxBytes) ||
+      (path !== undefined && typeof path !== "string") ||
+      (chatOutput &&
+        (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)))
     )
       return;
-    const digest = path === undefined ? undefined : (sha256 as string);
+    const digest = chatOutput ? (sha256 as string) : undefined;
 
     const key = JSON.stringify([sessionId, turnId, callId]);
     const priorId = this.identities.get(key);

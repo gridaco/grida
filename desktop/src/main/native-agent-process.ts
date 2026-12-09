@@ -1832,30 +1832,36 @@ export class NativeAgentProcess {
             ? this.providerRoutes?.get(routeId)
             : undefined;
           const generation =
-            imageBinding !== undefined
-              ? this.imageRouteSupport && routeId === undefined
-                ? this.imageRoutes?.get(imageBinding)
-                : undefined
-              : routeId === undefined
-                ? this.imageGeneration
-                : route?.launch.imageGeneration;
-          if (!generation) {
+            routeId === undefined
+              ? this.imageGeneration
+              : route?.launch.imageGeneration;
+          const authority = {
+            chatOutputs: this.chatOutputs ?? undefined,
+            libraryReference: this.imageReference,
+            placement: this.imagePlacementEnabled,
+            reviewAttachment: this.imageAttachmentEnabled
+              ? this.reviewImageReference
+              : undefined,
+            reviewWorkspace: this.imageWorkspaceReferenceEnabled
+              ? this.reviewImageReference
+              : undefined,
+          };
+          const operation =
+            imageBinding === undefined
+              ? generation?.generate(id, params, authority)
+              : this.imageRouteSupport && routeId === undefined
+                ? this.imageRoutes?.generate(
+                    imageBinding,
+                    id,
+                    params,
+                    authority
+                  )
+                : undefined;
+          if (!operation) {
             this.write({ jsonrpc: "2.0", id, result: { kind: "unavailable" } });
             return;
           }
-          void generation
-            .generate(id, params, {
-              chatOutputs: this.chatOutputs ?? undefined,
-              libraryReference:
-                this.imageReference && generation.supportsReference,
-              placement: this.imagePlacementEnabled,
-              reviewAttachment: this.imageAttachmentEnabled
-                ? this.reviewImageReference
-                : undefined,
-              reviewWorkspace: this.imageWorkspaceReferenceEnabled
-                ? this.reviewImageReference
-                : undefined,
-            })
+          void operation
             .then((result) => {
               if (this.connected) this.write({ jsonrpc: "2.0", id, result });
             })

@@ -15,6 +15,7 @@
  */
 
 import { useEffect, useState, type ReactNode } from "react";
+import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
 import { getToolName } from "ai";
 import { chat_vocabulary } from "@/lib/agent-chat/chat-vocabulary";
 import { FullscreenImagePreview } from "@/kits/image-preview";
@@ -213,6 +214,7 @@ function GenerateImageBody({
           previewId={previewId}
           loader={loadGeneratedImage}
           name="Generated image"
+          maxBytes={NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES}
         />
         {prompt && <GeneratedImagePrompt prompt={prompt} />}
         <ReferenceStrip references={references} />

@@ -961,6 +961,7 @@ impl Host {
                     replacement.parts,
                     policy,
                     None,
+                    None,
                 )
                 .await?
             };

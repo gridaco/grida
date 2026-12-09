@@ -3084,6 +3084,7 @@ impl Host {
             parts,
             policy,
             settled_predecessor(session)?,
+            None,
         )
         .await
     }
@@ -3095,6 +3096,7 @@ impl Host {
         parts: Vec<PromptPart>,
         policy: SubmissionPolicy,
         preceding_turn: Option<Fingerprint>,
+        retained_chat_image_output: Option<bool>,
     ) -> Result<Submission> {
         let SubmissionPolicy {
             request_options,
@@ -3234,11 +3236,17 @@ impl Host {
         let image_owner = desktop_image_generation
             .as_ref()
             .and_then(|binding| self.image_owner(binding));
-        let chat_image_output = image_owner.is_some()
-            && permission_capture.is_some()
-            && self
-                .command_readable_generated_output_directory(&session.session)
-                .is_some();
+        let chat_image_output = retained_chat_image_output.unwrap_or_else(|| {
+            image_owner.is_some()
+                && permission_capture.is_some()
+                && self
+                    .command_readable_generated_output_directory(&session.session)
+                    .is_some()
+        });
+        if chat_image_output && (desktop_image_generation.is_none() || permission_capture.is_none())
+        {
+            return Err(image_generation::output_unavailable());
+        }
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
         let allow_image_reference = (allow_library_selection || has_composer_references)
             && desktop_image_generation.is_some()

@@ -114,18 +114,29 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           binding: expect.stringMatching(/^[0-9a-f]{64}$/),
           references: true,
         });
-        const owner = first.get(selected.binding)!;
         expect(
-          await owner.generate(1, { ...call, sessionId: "another" })
+          await first.generate(
+            selected.binding,
+            1,
+            { ...call, sessionId: "another" },
+            {}
+          )
         ).toEqual({ kind: "unavailable" });
         expect(
-          await owner.generate(1, {
-            ...call,
-            credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
-          })
+          await first.generate(
+            selected.binding,
+            1,
+            {
+              ...call,
+              credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+            },
+            {}
+          )
         ).toEqual({ kind: "unavailable" });
         select("vercel");
-        expect(await owner.generate(1, call)).toMatchObject({
+        expect(
+          await first.generate(selected.binding, 1, call, {})
+        ).toMatchObject({
           kind: "retained",
           id: receipt.id,
         });
@@ -154,8 +165,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
             binding: selected.binding,
           })
         ).toBeNull();
-        const restored = reopened.get(selected.binding)!;
-        await restored.generate(2, call);
+        await reopened.generate(selected.binding, 2, call, {});
         expect(request.mock.calls[1][0].headers).toEqual(headers);
 
         await store.set("openrouter", "synthetic-rotated");
@@ -163,7 +173,12 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           await reopened.resolve({ sessionId, binding: selected.binding })
         ).toBeNull();
         expect(
-          await restored.generate(3, { ...call, callId: "image-2" })
+          await reopened.generate(
+            selected.binding,
+            3,
+            { ...call, callId: "image-2" },
+            {}
+          )
         ).toEqual({ kind: "unavailable" });
         select("openrouter");
         const rotated = (await reopened.resolve({ sessionId }))!;
@@ -175,6 +190,32 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       }
     });
 
+    it("reclaims unused bindings and restores one by exact identity before generation", async () => {
+      const { root, settings, request } = await setup();
+      const routes = new NativeImageRoutes(settings);
+      try {
+        const captured = (await routes.resolve({ sessionId: call.sessionId }))!;
+        for (let index = 0; index < 256; index++) {
+          expect(
+            await routes.resolve({ sessionId: `idle-${index}` })
+          ).not.toBeNull();
+        }
+        expect(
+          await routes.generate(captured.binding, 1, call, {})
+        ).toMatchObject({
+          kind: "retained",
+          id: receipt.id,
+        });
+        expect(await routes.generate(captured.binding, 2, call, {})).toEqual({
+          kind: "uncertain",
+        });
+        expect(request).toHaveBeenCalledOnce();
+      } finally {
+        routes.close();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }, 15_000);
+
     it("rechecks the captured key after attachment approval", async () => {
       const { root, store, settings, request, select } = await setup();
       const routes = new NativeImageRoutes(settings);
@@ -183,7 +224,6 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         const { binding } = (await routes.resolve({
           sessionId: call.sessionId,
         }))!;
-        const owner = routes.get(binding)!;
         const reviewAttachment = vi.fn<ImageReferenceReview>(async () => {
           await store.remove("openrouter");
           return {
@@ -193,7 +233,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
             close: () => {},
           };
         });
-        const result = await owner.generate(
+        const result = await routes.generate(
+          binding,
           1,
           { ...call, referenceOrigin: "attachment", referencePng: png },
           { reviewAttachment }

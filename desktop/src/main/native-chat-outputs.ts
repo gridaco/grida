@@ -4,6 +4,7 @@ import { constants, lstatSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { RetainedImageOperation } from "@grida/ai-host/media-transport";
+import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import { RetainedFileExport } from "./retained-file-export";
 
@@ -30,7 +31,7 @@ type Scope = Readonly<{ root: Directory; directory: Directory }>;
 
 /** Atomic publication and exact reads of generated images for native chats. */
 export class NativeChatOutputs {
-  static readonly maxBytes = RetainedImageOperation.maxImageBytes;
+  static readonly maxBytes = NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES;
   static readonly maxItems = 512;
   static readonly maxTotalBytes = 4 * 1024 * 1024 * 1024;
   private readonly publishing = new Map<string, Promise<void>>();
@@ -82,17 +83,22 @@ export class NativeChatOutputs {
     let bytes = 0;
     for await (const entry of entries) {
       const extension = path.extname(entry.name);
+      const staged = RetainedFileExport.isStagedName(entry.name);
       if (
-        !isOutputExtension(extension) ||
-        !ARTIFACT_ID.test(path.basename(entry.name, extension))
+        !staged &&
+        (!isOutputExtension(extension) ||
+          !ARTIFACT_ID.test(path.basename(entry.name, extension)))
       )
         continue;
       const file = path.join(scope.directory.path, entry.name);
-      const stat = await this.outputStat(
-        scope,
-        file,
-        await fs.lstat(file, { bigint: true })
-      );
+      const found = await fs.lstat(file, { bigint: true }).catch((error) => {
+        if (!staged || !hasCode(error, "ENOENT")) throw error;
+      });
+      // A linked stage is the same inode as its published result. Count an
+      // unlinked stage without assuming the writer is safe to retire.
+      if (!found || (staged && !found.isFile())) continue;
+      if (staged && found.nlink > 1n) continue;
+      const stat = staged ? found : await this.outputStat(scope, file, found);
       count += 1;
       bytes += Number(stat.size);
       if (

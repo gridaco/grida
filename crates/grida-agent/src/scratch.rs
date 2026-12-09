@@ -1,7 +1,7 @@
 //! GRIDA-SEC-004 / GRIDA-SEC-014 — private retained inputs and separate working copies.
 
 use crate::workspace::ProtectedRoots;
-use agent_kit_core::{ArtifactId, ChangeId, Error, ErrorKind, Result, SessionId};
+use agent_kit_core::{ArtifactId, ChangeId, Error, ErrorKind, Fingerprint, Result, SessionId};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -296,10 +296,67 @@ pub(crate) fn check_private_directory(path: &Path) -> Result<()> {
     native::check_base(path)
 }
 
-/// Remove a retired chat's direct output child without following filesystem links.
-pub(crate) fn retire_generated_output(directory: &Path) -> Result<()> {
+/// Exact host-owned storage location for a pending chat deletion.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GeneratedOutputRetirement {
+    directory: PathBuf,
+    parent: Fingerprint,
+    child: Option<Fingerprint>,
+    pub(crate) input_identity: Option<[u8; 32]>,
+}
+
+impl GeneratedOutputRetirement {
+    const TOKEN_PREFIX: &'static [u8] = b"GRAOUT01";
+
+    pub(crate) fn identifies(identity: &[u8; 32]) -> bool {
+        identity.starts_with(Self::TOKEN_PREFIX)
+    }
+
+    pub(crate) fn capture(
+        state_dir: &Path,
+        session: &SessionId,
+        directory: &Path,
+        input_identity: Option<[u8; 32]>,
+    ) -> Result<[u8; 32]> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return native::capture_output_retirement(state_dir, session, directory, input_identity);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (state_dir, session, directory, input_identity);
+            Err(unsupported())
+        }
+    }
+
+    pub(crate) fn load_and_retire(
+        state_dir: &Path,
+        session: &SessionId,
+        identity: [u8; 32],
+    ) -> Result<Self> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return native::load_and_retire_generated_output(state_dir, session, identity);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (state_dir, session, identity);
+            Err(unsupported())
+        }
+    }
+
+    pub(crate) fn forget(state_dir: &Path, identity: [u8; 32]) -> Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return native::forget_generated_output_retirement(state_dir, identity);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (state_dir, identity);
+            Err(unsupported())
+        }
+    }
+}
+
+/// Establish a command's chat output directory before recording its scope.
+pub(crate) fn prepare_generated_output_directory(directory: &Path) -> Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    return native::retire_generated_output(directory);
+    return native::prepare_generated_output_directory(directory);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = directory;
@@ -375,7 +432,20 @@ mod native {
         file: File,
     }
 
-    pub(super) fn retire_generated_output(directory: &Path) -> Result<()> {
+    const OUTPUT_RETIREMENTS: &str = "generated-output-retirements";
+    const MAX_OUTPUT_RETIREMENT_BYTES: u64 = 16 * 1024;
+
+    fn output_retirement_token(
+        session: &SessionId,
+        retirement: &GeneratedOutputRetirement,
+    ) -> Result<[u8; 32]> {
+        let mut token = *Fingerprint::of(&(session, retirement))?.bytes();
+        token[..GeneratedOutputRetirement::TOKEN_PREFIX.len()]
+            .copy_from_slice(GeneratedOutputRetirement::TOKEN_PREFIX);
+        Ok(token)
+    }
+
+    fn generated_output_location(directory: &Path) -> Result<(&Path, &str)> {
         validate_absolute(directory)?;
         let parent = directory.parent().ok_or_else(invalid_storage)?;
         let name = directory
@@ -385,16 +455,103 @@ mod native {
         if !is_key(name) {
             return Err(invalid_storage());
         }
-        match fs::symlink_metadata(parent) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(io_failure(error)),
-            Ok(_) => check_base(parent)?,
-        }
+        Ok((parent, name))
+    }
+
+    pub(super) fn prepare_generated_output_directory(directory: &Path) -> Result<()> {
+        let (parent, name) = generated_output_location(directory)?;
+        check_base(parent)?;
         let parent = Directory::open(parent)?;
+        parent.child(name, false)?;
+        parent.validate()
+    }
+
+    pub(super) fn capture_output_retirement(
+        state_dir: &Path,
+        session: &SessionId,
+        directory: &Path,
+        input_identity: Option<[u8; 32]>,
+    ) -> Result<[u8; 32]> {
+        let (parent, name) = generated_output_location(directory)?;
+        check_base(parent)?;
+        let parent = Directory::open(parent)?;
+        let retirement = GeneratedOutputRetirement {
+            directory: directory.to_owned(),
+            parent: parent.identity()?,
+            child: parent
+                .existing_child(name)?
+                .as_ref()
+                .map(Directory::identity)
+                .transpose()?,
+            input_identity,
+        };
+        let bytes = serde_json::to_vec(&retirement).map_err(|_| invalid_storage())?;
+        if bytes.len() as u64 > MAX_OUTPUT_RETIREMENT_BYTES {
+            return Err(invalid_storage());
+        }
+        let state = Directory::open(state_dir)?;
+        let records = state.child(OUTPUT_RETIREMENTS, false)?;
+        let token = output_retirement_token(session, &retirement)?;
+        let marker = Fingerprint::from_bytes(token).to_hex();
+        records.stage(
+            |file| file.write_all(&bytes).map_err(io_failure),
+            |stage| {
+                unix::renameat(&records.file, stage, &records.file, marker.as_str())
+                    .map_err(io_failure)
+            },
+        )?;
+        Ok(token)
+    }
+
+    pub(super) fn load_and_retire_generated_output(
+        state_dir: &Path,
+        session: &SessionId,
+        identity: [u8; 32],
+    ) -> Result<GeneratedOutputRetirement> {
+        let records = Directory::open(state_dir)?.child(OUTPUT_RETIREMENTS, true)?;
+        let marker = Fingerprint::from_bytes(identity).to_hex();
+        let file = records.read(&marker)?.ok_or_else(invalid_storage)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_OUTPUT_RETIREMENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io_failure)?;
+        if bytes.len() as u64 > MAX_OUTPUT_RETIREMENT_BYTES {
+            return Err(invalid_storage());
+        }
+        let retirement = serde_json::from_slice(&bytes).map_err(|_| invalid_storage())?;
+        if output_retirement_token(session, &retirement)? != identity {
+            return Err(invalid_storage());
+        }
+        retire_generated_output(&retirement)?;
+        Ok(retirement)
+    }
+
+    pub(super) fn forget_generated_output_retirement(
+        state_dir: &Path,
+        identity: [u8; 32],
+    ) -> Result<()> {
+        let records = Directory::open(state_dir)?.child(OUTPUT_RETIREMENTS, true)?;
+        let marker = Fingerprint::from_bytes(identity).to_hex();
+        match unix::unlinkat(&records.file, marker.as_str(), AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => records.sync(),
+            Err(error) => Err(io_failure(error)),
+        }
+    }
+
+    fn retire_generated_output(retirement: &GeneratedOutputRetirement) -> Result<()> {
+        let (parent, name) = generated_output_location(&retirement.directory)?;
+        check_base(parent)?;
+        let parent = Directory::open(parent)?;
+        if parent.identity()? != retirement.parent {
+            return Err(invalid_storage());
+        }
         let Some(child) = parent.existing_child(name)? else {
             // A prior attempt may have unlinked the directory before syncing it.
             return parent.sync();
         };
+        if Some(child.identity()?) != retirement.child {
+            return Err(invalid_storage());
+        }
         // Do not use the retained-input iterator's smaller item budget. Chat
         // output retention has its own limits and removal needs no file buffer.
         for entry in Dir::read_from(&child.file).map_err(io_failure)? {
@@ -991,6 +1148,12 @@ mod native {
     }
 
     impl Directory {
+        fn identity(&self) -> Result<Fingerprint> {
+            let metadata = self.file.metadata().map_err(io_failure)?;
+            let created = metadata.created().map_err(io_failure)?;
+            Fingerprint::of(&(metadata.dev(), metadata.ino(), created))
+        }
+
         fn open(path: &Path) -> Result<Self> {
             let file = unix::open(path, directory_flags(), Mode::empty())
                 .map_err(io_failure)?

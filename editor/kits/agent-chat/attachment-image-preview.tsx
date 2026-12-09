@@ -56,7 +56,8 @@ export namespace AttachmentImagePreview {
           observer.observe(target);
           return () => observer.disconnect();
         },
-      }
+      },
+      private readonly maxBytes = MAX_BYTES
     ) {}
 
     readonly read = () => this.state;
@@ -109,7 +110,7 @@ export namespace AttachmentImagePreview {
               image.type
             ) ||
             image.size < 12 ||
-            image.size > MAX_BYTES
+            image.size > this.maxBytes
           )
             throw new Error("attachment_preview_unavailable");
           const header = new Uint8Array(await image.slice(0, 24).arrayBuffer());
@@ -184,14 +185,17 @@ export namespace AttachmentImagePreview {
     previewId,
     loader,
     name,
+    maxBytes,
   }: {
     previewId: string;
     loader: Loader;
     name: string;
+    maxBytes?: number;
   }) {
     const { preview, state, target } = usePreview<HTMLDivElement>(
       previewId,
-      loader
+      loader,
+      maxBytes
     );
     return (
       <div ref={target}>
@@ -268,11 +272,12 @@ export namespace AttachmentImagePreview {
 
   function usePreview<T extends HTMLElement>(
     previewId: string,
-    loader: Loader
+    loader: Loader,
+    maxBytes?: number
   ) {
     const preview = useMemo(
-      () => new Controller(previewId, loader),
-      [previewId, loader]
+      () => new Controller(previewId, loader, undefined, maxBytes),
+      [previewId, loader, maxBytes]
     );
     const state = useSyncExternalStore(
       preview.subscribe,

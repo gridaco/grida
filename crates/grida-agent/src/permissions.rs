@@ -1755,21 +1755,11 @@ impl TurnPermissions {
             && let Some(root) = &self.profile.generated_output_root
             && let Some(directory) = self.profile.generated_output_directory(&self.selection.0)
         {
-            match std::fs::symlink_metadata(&directory) {
-                Ok(_) => {
-                    scope.scoped_read = Some(ScopedReadDirectory {
-                        parent: root.clone(),
-                        directory,
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    return Err(problem(
-                        ErrorKind::Unavailable,
-                        "generated_output_unavailable",
-                    ));
-                }
-            }
+            crate::scratch::prepare_generated_output_directory(&directory)?;
+            scope.scoped_read = Some(ScopedReadDirectory {
+                parent: root.clone(),
+                directory,
+            });
         }
         Ok(scope)
     }

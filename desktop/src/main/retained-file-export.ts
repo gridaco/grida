@@ -8,6 +8,10 @@ const STAGED_EXPORT =
   /^\.grida-export-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
 
 export class RetainedFileExport {
+  static isStagedName(name: string): boolean {
+    return STAGED_EXPORT.test(name);
+  }
+
   static extension(fileName: string): string | null {
     const extension = path.extname(fileName).toLowerCase();
     return /^\.[a-z0-9]{1,8}$/.test(extension) ? extension : null;
@@ -23,7 +27,7 @@ export class RetainedFileExport {
     const directory = path.dirname(destination);
     const entries = await opendir(directory);
     for await (const entry of entries) {
-      if (!entry.isFile() || !STAGED_EXPORT.test(entry.name)) continue;
+      if (!entry.isFile() || !this.isStagedName(entry.name)) continue;
       const staged = path.join(directory, entry.name);
       const stage = lstatSync(staged, { bigint: true, throwIfNoEntry: false });
       if (!stage?.isFile() || !sameFile(published, stage)) continue;

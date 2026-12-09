@@ -74,4 +74,15 @@ it("requires the digest on a chat-owned receipt and keeps it in the preview capa
     bytes: receipt.bytes,
     sha256,
   });
+  const bytes = NativeGeneratedImages.maxBytes + 1;
+  const large = images.project(...location, {
+    ...receipt,
+    source: "chat",
+    bytes,
+    sha256,
+  })!;
+  expect(images.require("chat", large.previewId)).toMatchObject({
+    bytes,
+    sha256,
+  });
 });
