@@ -83,14 +83,19 @@ function sdkFiles(root) {
     const relative = path.join("dist", name);
     const info = fs.lstatSync(path.join(root, relative));
     if (info.isFile()) files.push(relative);
-    else assert(info.isDirectory() && (info.mode & 0o022) === 0);
+    else assert(info.isDirectory() && hasSafeSdkMode(info));
   }
   return files.sort();
 }
 
 function assertSdkDirectory(directory) {
   const info = fs.lstatSync(directory);
-  assert(info.isDirectory() && (info.mode & 0o022) === 0);
+  assert(info.isDirectory() && hasSafeSdkMode(info));
+}
+
+function hasSafeSdkMode(info) {
+  // Windows can stage a foreign package, but its stat modes do not encode POSIX permissions.
+  return process.platform === "win32" || (info.mode & 0o022) === 0;
 }
 
 /** Stage the exact SDK modules, target executable and license. */
@@ -176,7 +181,7 @@ export function verifyBundledPrograms(resources, platform, arch) {
   for (const name of modules) {
     const file = path.join(sdk, name);
     const info = fs.lstatSync(file);
-    assert(info.isFile() && (info.mode & 0o022) === 0);
+    assert(info.isFile() && hasSafeSdkMode(info));
     assert.deepEqual(
       fs.readFileSync(file),
       fs.readFileSync(path.join(source, name))
