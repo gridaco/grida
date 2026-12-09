@@ -894,6 +894,10 @@ The progress record has the same shape as in the session snapshot. A null
 record clears the live progress for that turn. Apply facts only to the
 addressed current turn and use the journal position to order them against
 snapshots. Reattachment reads current progress from the snapshot.
+After the connection misses live events, an empty-chunk `resyncRequired`
+notice asks it to read a fresh session snapshot. The notice uses
+`co.grida/session/updates` when negotiated and `co.grida/session/lifecycle`
+otherwise.
 
 A `settled` fact carries `turnId` and `status` for an ordinary turn or a
 manual compaction that ran as a standalone task. An

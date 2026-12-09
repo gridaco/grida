@@ -8,7 +8,7 @@ use agent_kit_core::inference::usage::{
 };
 use agent_kit_core::inference::{
     FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
-    InferenceStatus, InferenceUpdate, ProviderEvent,
+    InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, Message, Provenance, ProvenanceKind, Role, ToolArguments, ToolCall,
@@ -210,9 +210,12 @@ impl Response {
         let frame: Frame =
             serde_json::from_slice(bytes).map_err(|_| "invalid_generate_content_event")?;
         if let Some(error) = frame.error {
+            let code = error.status.as_deref();
+            let sampling = (code == Some("UNAVAILABLE") && self.stop.is_none())
+                .then_some(RetryEligibility::Backoff);
             self.finish(
                 InferenceStatus::Interrupted,
-                Some(classify_stream_error(error.status.as_deref(), None, None)),
+                Some(classify_stream_error(code, None, sampling)),
                 false,
             );
             return Ok(());

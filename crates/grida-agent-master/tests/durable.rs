@@ -137,6 +137,7 @@ enum Script {
     RequestThenAnswer {
         advice_ms: u64,
         failed_requests: usize,
+        retry: InferenceRetry,
     },
     DiscoverThenCall,
     ToolAndDeferred,
@@ -158,6 +159,11 @@ enum Script {
         call: &'static str,
     },
 }
+
+const REQUEST_AND_SAMPLING: InferenceRetry = InferenceRetry {
+    request: Some(RetryEligibility::Backoff),
+    sampling: Some(RetryEligibility::Backoff),
+};
 
 struct ScriptProvider {
     script: Script,
@@ -258,6 +264,7 @@ impl Provider for ScriptProvider {
         if let Script::RequestThenAnswer {
             advice_ms,
             failed_requests,
+            retry,
         } = self.script
             && index < failed_requests
         {
@@ -271,10 +278,7 @@ impl Provider for ScriptProvider {
                     retry_after_ms: Some(advice_ms),
                     dispatch: None,
                     source: Some(InferenceFailureSource::Http { status: 503 }),
-                    retry: Some(InferenceRetry {
-                        request: Some(RetryEligibility::Backoff),
-                        sampling: Some(RetryEligibility::Backoff),
-                    }),
+                    retry: Some(retry),
                 }),
                 receipt: None,
                 terminal_receipt: None,
@@ -1138,12 +1142,18 @@ enum PublicationInterruption {
     BeforeSettlement,
     BeforeOutcome,
     BeforeDispatch,
+    BeforeRetryDispatch,
+    BeforeRetryPublication,
     AfterRequestCheckpoint,
     ControlAfterCommit(ControlDirective),
     PauseAfterProviderFailure,
     ControlAfterRetryReservation {
         directive: ControlDirective,
         due: Option<Arc<OnceLock<u64>>>,
+    },
+    HoldAfterRetryReservation {
+        waiting: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
     },
     ControlBeforeBoundary(ControlDirective),
     InputAfterCommit,
@@ -1245,10 +1255,16 @@ impl TurnJournal for InterruptPublication {
                 .actions()
                 .iter()
                 .any(|action| matches!(action, JournalAction::StartAttempt { .. })),
-            PublicationInterruption::InputBeforeRetryStart => {
+            PublicationInterruption::InputBeforeRetryStart
+            | PublicationInterruption::BeforeRetryDispatch => {
                 change.actions().iter().any(|action| {
                     matches!(action, JournalAction::StartAttempt { .. })
                 }) && self.loads_before_control.fetch_add(1, Ordering::SeqCst) == 1
+            }
+            PublicationInterruption::BeforeRetryPublication => {
+                publishes_continuation && change.actions().iter().any(|action| {
+                    matches!(action, JournalAction::AppendHistory(records) if !records.is_empty())
+                })
             }
             PublicationInterruption::BeforeOutcome => change
                 .actions()
@@ -1264,6 +1280,13 @@ impl TurnJournal for InterruptPublication {
             PublicationInterruption::ControlAfterRetryReservation { .. } => {
                 change.actions().iter().any(|action| {
                     matches!(action, JournalAction::SetCheckpoint(checkpoint) if retry_due_time(checkpoint).is_some())
+                })
+            }
+            PublicationInterruption::HoldAfterRetryReservation { .. } => {
+                change.actions().iter().any(|action| {
+                    let JournalAction::SetCheckpoint(checkpoint) = action else { return false };
+                    let value: serde_json::Value = serde_json::from_slice(checkpoint.bytes()).unwrap();
+                    value["provider_recovery"]["pending"]["reservation"].is_object()
                 })
             }
             PublicationInterruption::InputBeforeCompactionFailure => change.actions().iter().any(|action| {
@@ -1290,7 +1313,9 @@ impl TurnJournal for InterruptPublication {
                 PublicationInterruption::BeforeCommit
                 | PublicationInterruption::BeforeSettlement
                 | PublicationInterruption::BeforeOutcome
-                | PublicationInterruption::BeforeDispatch => Err(Error::new(
+                | PublicationInterruption::BeforeDispatch
+                | PublicationInterruption::BeforeRetryDispatch
+                | PublicationInterruption::BeforeRetryPublication => Err(Error::new(
                     ErrorKind::Unavailable,
                     "publication_interrupted",
                 )),
@@ -1336,6 +1361,15 @@ impl TurnJournal for InterruptPublication {
                 PublicationInterruption::InputAfterCommit => {
                     let receipt = self.lease.journal().commit(change).await?;
                     self.append_steering().await?;
+                    Ok(receipt)
+                }
+                PublicationInterruption::HoldAfterRetryReservation {
+                    ref waiting,
+                    ref release,
+                } => {
+                    let receipt = self.lease.journal().commit(change).await?;
+                    waiting.notify_one();
+                    release.notified().await;
                     Ok(receipt)
                 }
                 PublicationInterruption::InputBeforeRetryStart => {
@@ -1661,6 +1695,83 @@ async fn committed_inference_is_reused_after_interrupted_publication() {
         "Finished"
     );
     assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_expired_retry_publishes_its_recorded_answer_or_retires_the_unstarted_attempt() {
+    for (interruption, expected_calls) in [
+        (PublicationInterruption::BeforeRetryPublication, 2),
+        (PublicationInterruption::BeforeRetryDispatch, 1),
+    ] {
+        let fixture = Fixture::new(Script::RequestThenAnswer {
+            advice_ms: 0,
+            failed_requests: 1,
+            retry: REQUEST_AND_SAMPLING,
+        });
+        let store = fixture.store();
+        let claim = fixture.claim(&store).await;
+        let opened = fixture
+            .runtime()
+            .open(intercept_publication(claim.lease, interruption))
+            .await
+            .unwrap();
+        let master = fixture.master(4, "Be concise");
+        assert!(master.run(opened.turn, input()).await.is_err());
+        assert_eq!(
+            fixture.provider.calls.load(Ordering::SeqCst),
+            expected_calls
+        );
+        drop(store);
+
+        let reopened = fixture.reopen().await;
+        let claim = fixture.recover(&reopened).await;
+        let state = claim.lease.journal().load().await.unwrap();
+        assert_eq!(state.operations().len(), 2);
+        let opened = fixture
+            .runtime()
+            .open_with_wait_deadline(claim.lease, Some(std::time::Instant::now()))
+            .await
+            .unwrap();
+        let MasterOutcome::Settled(receipt) = master.run(opened.turn, input()).await.unwrap()
+        else {
+            panic!("expected the expired retry to settle");
+        };
+        let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+        if expected_calls == 2 {
+            assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+            assert_eq!(account.text, "Finished");
+            assert!(account.unresolved.is_empty());
+        } else {
+            assert_eq!(receipt.outcome.status, OutcomeStatus::Uncertain);
+            assert!(account.text.contains("HTTP 503"));
+        }
+        assert_eq!(
+            fixture.provider.calls.load(Ordering::SeqCst),
+            expected_calls
+        );
+        reopened
+            .verify(CommitReceipt::Settled(receipt))
+            .await
+            .unwrap();
+        reopened
+            .inspect_turn_with(session_id(), turn_id(), move |state| {
+                assert!(state.operations().values().all(|op| op.outcome().is_some()));
+                assert_eq!(
+                    state
+                        .history()
+                        .records()
+                        .iter()
+                        .filter(|record| matches!(record,
+                            HistoryRecord::Message(message) if message.id.as_str() == "answer-1"
+                        ))
+                        .count(),
+                    expected_calls - 1
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -5283,6 +5394,7 @@ async fn a_request_retry_uses_the_same_preparation_and_respects_the_turn_limit()
         let fixture = Fixture::new(Script::RequestThenAnswer {
             advice_ms: 0,
             failed_requests: 1,
+            retry: REQUEST_AND_SAMPLING,
         });
         let store = fixture.store();
         let claimed = fixture.claim(&store).await;
@@ -5308,6 +5420,7 @@ async fn exhausted_request_retries_rebuild_sampling_and_keep_distinct_physical_a
     let fixture = Fixture::new(Script::RequestThenAnswer {
         advice_ms: 0,
         failed_requests: 8,
+        retry: REQUEST_AND_SAMPLING,
     });
     let store = fixture.store();
     let claimed = fixture.claim(&store).await;
@@ -5346,6 +5459,7 @@ async fn the_request_retry_wait_preserves_the_http_cause_when_advice_exceeds_the
     let fixture = Fixture::new(Script::RequestThenAnswer {
         advice_ms: 8_000,
         failed_requests: 1,
+        retry: REQUEST_AND_SAMPLING,
     });
     let store = fixture.store();
     let claimed = fixture.claim(&store).await;
@@ -5376,28 +5490,34 @@ async fn steering_during_backoff_replaces_the_prepared_request_and_retains_the_d
     let fixture = Fixture::new(Script::RequestThenAnswer {
         advice_ms: 1_000,
         failed_requests: 1,
+        retry: REQUEST_AND_SAMPLING,
     });
     let store = fixture.store();
     let claimed = fixture.claim(&store).await;
-    let mut opened = fixture.runtime().open(claimed.lease).await.unwrap();
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let lease = intercept_publication(
+        claimed.lease,
+        PublicationInterruption::HoldAfterRetryReservation {
+            waiting: Arc::clone(&waiting),
+            release: Arc::clone(&release),
+        },
+    );
+    let opened = fixture.runtime().open(lease).await.unwrap();
     let master = fixture.master(3, "Finish the task");
     let task = tokio::spawn(async move { master.run(opened.turn, input()).await });
-    let due = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let view = opened.observer.snapshot();
-            if let Some(retry) = pending_provider_retry(&view.state).unwrap() {
-                break retry.not_before_ms;
-            }
-            opened
-                .observer
-                .next()
-                .await
-                .expect("the retry remains observable");
-        }
-    })
-    .await
-    .unwrap();
-    let state = opened.observer.snapshot().state;
+    tokio::time::timeout(Duration::from_secs(3), waiting.notified())
+        .await
+        .unwrap();
+    let (due, state) = store
+        .inspect_turn_with(session_id(), turn_id(), |state| {
+            Ok((
+                pending_provider_retry(state)?.unwrap().not_before_ms,
+                state.clone(),
+            ))
+        })
+        .await
+        .unwrap();
     steer_retrying_turn(&store, &state).await;
     assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -5407,6 +5527,7 @@ async fn steering_during_backoff_replaces_the_prepared_request_and_retains_the_d
             .unwrap(),
         Some(due)
     );
+    release.notify_one();
     let MasterOutcome::Settled(receipt) = task.await.unwrap().unwrap() else {
         panic!("expected the turn to settle after processing the correction");
     };
@@ -5432,6 +5553,7 @@ async fn steering_while_checking_retained_inputs_replaces_the_prepared_retry() {
     let fixture = Fixture::new(Script::RequestThenAnswer {
         advice_ms: 0,
         failed_requests: 1,
+        retry: REQUEST_AND_SAMPLING,
     });
     let store = fixture.store();
     let claimed = fixture.claim(&store).await;
@@ -5475,29 +5597,54 @@ async fn steering_while_checking_retained_inputs_replaces_the_prepared_retry() {
 
 #[tokio::test]
 async fn steering_committed_before_retry_admission_prevents_stale_provider_io() {
-    let fixture = Fixture::new(Script::RequestThenAnswer {
-        advice_ms: 0,
-        failed_requests: 1,
-    });
-    let store = fixture.store();
-    let claimed = fixture.claim(&store).await;
-    let lease = intercept_publication(
-        claimed.lease,
-        PublicationInterruption::InputBeforeRetryStart,
-    );
-    let opened = fixture.runtime().open(lease).await.unwrap();
-    let MasterOutcome::Settled(receipt) = fixture
-        .master(3, "Finish the task")
-        .run(opened.turn, input())
-        .await
-        .unwrap()
-    else {
-        panic!("expected the replacement to complete");
-    };
-    assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
-    let requests = fixture.provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].messages.last().unwrap().id.as_str(), "steering");
+    let backoff = Some(RetryEligibility::Backoff);
+    for retry in [
+        REQUEST_AND_SAMPLING,
+        InferenceRetry {
+            request: None,
+            sampling: backoff,
+        },
+        InferenceRetry {
+            request: backoff,
+            sampling: None,
+        },
+    ] {
+        let fixture = Fixture::new(Script::RequestThenAnswer {
+            advice_ms: 0,
+            failed_requests: 1,
+            retry,
+        });
+        let store = fixture.store();
+        let claimed = fixture.claim(&store).await;
+        let lease = intercept_publication(
+            claimed.lease,
+            PublicationInterruption::InputBeforeRetryStart,
+        );
+        let opened = fixture.runtime().open(lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(3, "Finish the task")
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected settlement after steering raced the retry");
+        };
+        store
+            .verify(CommitReceipt::Settled(receipt.clone()))
+            .await
+            .unwrap();
+        let requests = fixture.provider.requests.lock().unwrap();
+        if retry.sampling.is_some() {
+            assert_eq!(receipt.outcome.status, OutcomeStatus::Succeeded);
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].messages.last().unwrap().id.as_str(), "steering");
+        } else {
+            assert_eq!(receipt.outcome.status, OutcomeStatus::Uncertain);
+            let account = read_account(receipt.outcome.account.as_ref().unwrap()).unwrap();
+            assert!(account.text.contains("HTTP 503"));
+            assert_eq!(requests.len(), 1);
+        }
+    }
 }
 
 async fn steer_retrying_turn(store: &SqliteStore, state: &TurnState) {

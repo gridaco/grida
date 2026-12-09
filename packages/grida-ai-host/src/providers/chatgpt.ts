@@ -356,7 +356,9 @@ export namespace ChatGptProvider {
           return nativeErrorResponse(response);
         } catch (error) {
           if (!(error instanceof ChatGptCredentialError)) throw error;
-          return new Response(null, { status: 401 });
+          return new Response(null, {
+            status: error.code === "chatgpt_token_refresh_failed" ? 503 : 401,
+          });
         }
       },
     });

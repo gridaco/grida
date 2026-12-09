@@ -300,11 +300,17 @@ impl Snapshot {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledTurn {
     pub turn_id: String,
     status: Option<String>,
+}
+
+impl SettledTurn {
+    pub fn is_settled(&self) -> bool {
+        self.status.is_some()
+    }
 }
 
 #[derive(Debug, Deserialize)]

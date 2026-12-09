@@ -804,6 +804,17 @@ impl Master {
                 RequestRefresh::Rejected(error) => Some(error),
             };
             let step_key = continuation.step_key();
+            let operation = OperationKey::new(step_key.clone())?;
+            // Recorded inference without tool calls can be published even when
+            // the host no longer admits another attempt.
+            let replay_retry = continuation.pending_retry().is_some()
+                && continuation.request.is_some()
+                && turn.operation(&operation)?.as_ref().is_some_and(|state| {
+                    !state.attempts.is_empty()
+                        && matches!(state.outcome(), Some(OperationOutcome::Inference(inference))
+                            if !inference.messages.iter().flat_map(|message| &message.content)
+                                .any(|part| matches!(part, Content::ToolCall(_))))
+                });
             let wait_limit = if continuation.pending_admission_retry().is_some() {
                 turn.admitted_wait_limit().min(retry::ADMISSION_WAIT_LIMIT)
             } else {
@@ -811,6 +822,7 @@ impl Master {
             };
             let mut delay = match rebind_failure {
                 Some(error) => Err(error),
+                None if replay_retry => Ok(None),
                 None => continuation
                     .pending_retry()
                     .map(|retry| retry.delay(&self.authority.inference, wait_limit))
@@ -831,6 +843,7 @@ impl Master {
             }
             let checked = if let Some(check) = &self.retained_file_check
                 && delay.is_ok()
+                && !replay_retry
             {
                 let result = check().await;
                 if !turn.view().state.controls().admits_work() {
@@ -846,36 +859,40 @@ impl Master {
                 // and close unstarted work before settling the missing input.
                 Self::retire_outstanding_work(&turn).await?;
             }
-            let input_view =
-                if delay.is_ok() && checked.is_ok() && continuation.pending_retry().is_some() {
-                    // Steering can change the prepared basis without changing
-                    // controls, including while a retained input is checked.
-                    let latest = turn.refresh_view().await?;
-                    if !latest.state.controls().admits_work() {
-                        continue;
-                    }
-                    if turn.admitted_wait_limit().is_zero() {
-                        delay = Err(Error::new(
-                            ErrorKind::LimitExceeded,
-                            "admitted_wait_deadline",
-                        ));
-                    } else if continuation
-                        .provider_recovery
-                        .reuses_request(continuation.step)
+            let input_view = if !replay_retry
+                && delay.is_ok()
+                && checked.is_ok()
+                && continuation.pending_retry().is_some()
+            {
+                // Steering can change the prepared basis without changing
+                // controls, including while a retained input is checked.
+                let latest = turn.refresh_view().await?;
+                if !latest.state.controls().admits_work() {
+                    continue;
+                }
+                if turn.admitted_wait_limit().is_zero() {
+                    delay = Err(Error::new(
+                        ErrorKind::LimitExceeded,
+                        "admitted_wait_deadline",
+                    ));
+                } else if continuation
+                    .provider_recovery
+                    .pending(continuation.step)
+                    .is_some()
+                {
+                    match self
+                        .retire_unstarted_request(&mut turn, &mut continuation)
+                        .await?
                     {
-                        match self
-                            .retire_unstarted_request(&mut turn, &mut continuation)
-                            .await?
-                        {
-                            RequestRefresh::Unchanged => {}
-                            RequestRefresh::Retired => continue,
-                            RequestRefresh::Rejected(error) => delay = Err(error),
-                        }
+                        RequestRefresh::Unchanged => {}
+                        RequestRefresh::Retired => continue,
+                        RequestRefresh::Rejected(error) => delay = Err(error),
                     }
-                    latest
-                } else {
-                    turn.view()
-                };
+                }
+                latest
+            } else {
+                turn.view()
+            };
             let retry = continuation.pending_retry();
             let prepared = delay.and(checked).and_then(|_| {
                 let request = match &continuation.request {
@@ -890,7 +907,34 @@ impl Master {
             let request = match prepared {
                 Ok(request) => request,
                 Err(error) => {
-                    let failed = if error.code == "admitted_wait_deadline" {
+                    let retry_stopped = matches!(
+                        error.code.as_str(),
+                        "admitted_wait_deadline" | "retry_input_changed"
+                    );
+                    let recorded = if retry_stopped && retry.is_some() {
+                        let recorded = turn.operation(&operation)?;
+                        if let Some(recorded) = &recorded
+                            && recorded.outcome().is_none()
+                            && recorded.attempts.is_empty()
+                        {
+                            turn.operations()
+                                .cancel_prepared(recorded.record.id.clone())
+                                .await?;
+                        }
+                        recorded.filter(|recorded| !recorded.attempts.is_empty())
+                    } else {
+                        None
+                    };
+                    let failed = if let Some(recorded) = &recorded {
+                        match recorded.outcome() {
+                            Some(OperationOutcome::Inference(inference))
+                                if inference.status != InferenceStatus::Completed =>
+                            {
+                                Some(inference)
+                            }
+                            _ => None,
+                        }
+                    } else if retry_stopped {
                         continuation
                             .provider_recovery
                             .pending_outcome(continuation.step, &input_view.state)
@@ -899,6 +943,8 @@ impl Master {
                     };
                     let text = if let Some(failed) = failed {
                         inference_failure_text(failed)
+                    } else if recorded.is_some() {
+                        "The request could not finish within its time limit. Review any partial work, then try again.".into()
                     } else if error.code == "retained_file_original_unavailable" {
                         "The original attachment is unavailable. Attach the file again in a new message."
                             .into()
@@ -918,6 +964,15 @@ impl Master {
                     } else {
                         OutcomeStatus::Failed
                     };
+                    let history = if recorded.is_some() {
+                        Self::retire_outstanding_work(&turn).await?;
+                        continuation.step += 1;
+                        turn.recorded_step_history(&operation)
+                            .await?
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     let mut outcome = self.account(
                         &turn,
                         status,
@@ -931,8 +986,9 @@ impl Master {
                     }
                     continuation.request = None;
                     continuation.outcome = Some(outcome);
-                    turn.checkpoint(
+                    turn.publish_continuation(
                         OperationKey::new(format!("{step_key}/input-rejected"))?,
+                        history,
                         continuation.to_envelope()?,
                     )
                     .await?;
@@ -1007,7 +1063,7 @@ impl Master {
             };
             let plan = StepPlan {
                 input_after: continuation.request_position,
-                key: OperationKey::new(step_key.clone())?,
+                key: operation,
                 request,
                 inference_grants: self.authority.inference.clone(),
                 tool_grants: self.authority.tools.clone(),
@@ -1015,7 +1071,8 @@ impl Master {
             };
             let step = if continuation
                 .provider_recovery
-                .reuses_request(continuation.step)
+                .pending(continuation.step)
+                .is_some()
             {
                 let input_after = continuation.request_position.ok_or_else(|| {
                     Error::new(ErrorKind::InvalidState, "master_request_position_missing")
@@ -1524,9 +1581,13 @@ impl Master {
         turn: &mut Turn,
         continuation: &mut Continuation,
     ) -> Result<RequestRefresh> {
-        let Some(request) = &continuation.request else {
+        let replay = continuation
+            .provider_recovery
+            .reuses_request(continuation.step);
+        let request = continuation.request.as_ref();
+        if request.is_none() && !replay {
             return Ok(RequestRefresh::Unchanged);
-        };
+        }
         // A prepared request always records the history it was built from.
         let request_history = continuation
             .request_history
@@ -1540,35 +1601,43 @@ impl Master {
             return Ok(RequestRefresh::Unchanged);
         }
         let view = turn.view();
-        let replay = continuation
+        let provider_retry = continuation
             .provider_recovery
-            .reuses_request(continuation.step);
+            .pending(continuation.step)
+            .is_some();
         let new_input = view.state.history().has_user_input_after(request_history)
-            || (replay
+            || (provider_retry
                 && continuation
                     .request_position
                     .is_some_and(|after| view.state.input_activity() > after));
         if !new_input
             && !operation.as_ref().is_some_and(paused_before_generation)
-            && request.binding().authority == self.authority.inference.authority
+            && request.is_none_or(|request| {
+                request.binding().authority == self.authority.inference.authority
+            })
         {
             return Ok(RequestRefresh::Unchanged);
         }
-        let previous = &request.binding().authority;
         let current = &self.authority.inference.authority;
-        if previous.principal != current.principal || previous.scope != current.scope {
+        if request.is_some_and(|request| {
+            let previous = &request.binding().authority;
+            previous.principal != current.principal || previous.scope != current.scope
+        }) {
             return Err(Error::new(
                 ErrorKind::Conflict,
                 "continuation_authority_changed",
             ));
         }
-        let refreshed = (!(replay && new_input))
-            .then(|| self.provider.prepare(request.request().clone()))
+        let refreshed = request
+            .filter(|_| !(provider_retry && new_input))
+            .map(|request| self.provider.prepare(request.request().clone()))
             .transpose();
         if refreshed.as_ref().is_ok_and(|refreshed| {
-            refreshed
-                .as_ref()
-                .is_some_and(|refreshed| refreshed.binding().provider != request.binding().provider)
+            request
+                .zip(refreshed.as_ref())
+                .is_some_and(|(request, refreshed)| {
+                    refreshed.binding().provider != request.binding().provider
+                })
         }) {
             return Err(Error::new(
                 ErrorKind::Conflict,
@@ -1586,6 +1655,17 @@ impl Master {
             Ok(request) => request,
             Err(error) => return Ok(RequestRefresh::Rejected(error)),
         };
+        if replay
+            && new_input
+            && let Err(error) = continuation.provider_recovery.resample_changed_input(
+                continuation.step,
+                &view.state,
+                &self.authority.inference,
+                turn.admitted_wait_limit(),
+            )
+        {
+            return Ok(RequestRefresh::Rejected(error));
+        }
         continuation.request = if replay { refreshed } else { None };
         continuation.request_generation = continuation
             .request_generation

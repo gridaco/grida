@@ -820,11 +820,19 @@ impl Response {
     fn finish(
         &mut self,
         status: InferenceStatus,
-        failure: Option<InferenceFailure>,
+        mut failure: Option<InferenceFailure>,
         messages: Option<Vec<Message>>,
     ) {
         self.finished = true;
         self.wire.close();
+        if let Some(failure) = &mut failure
+            && self
+                .partial
+                .values()
+                .any(|item| !item.visible.refusal.is_empty())
+        {
+            failure.retry = None;
+        }
         let messages = messages.unwrap_or_else(|| {
             let mut partial: Vec<_> = std::mem::take(&mut self.partial).into_values().collect();
             partial.sort_by_key(|item| item.ordinal);

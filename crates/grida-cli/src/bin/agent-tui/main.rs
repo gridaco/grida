@@ -14,7 +14,7 @@ use file_picker::{FilePicker, inserted_path};
 use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use grida_agent::workspace_search::WorkspaceSearch;
-use protocol::{LIFECYCLE, Mutation, MutationOutcome, Session, failure, request_id};
+use protocol::{LIFECYCLE, Mutation, MutationOutcome, Session, TurnSummary, failure, request_id};
 use ratatui::layout::Rect;
 use screen::Screen;
 use serde_json::Value;
@@ -197,6 +197,10 @@ enum Completed {
         after_compaction: bool,
         result: Result<Box<Observed>>,
     },
+    TerminalSummary {
+        turn_id: String,
+        result: Result<Option<TurnSummary>>,
+    },
     Replay(Result<Value>),
     Mutation(Result<MutationOutcome>),
 }
@@ -204,6 +208,7 @@ enum Completed {
 #[derive(Default)]
 struct App {
     state: State,
+    terminal_summary_read: Option<TerminalSummaryRead>,
     transcript: Transcript,
     file_picker: FilePicker,
     scanning_workspace: bool,
@@ -215,6 +220,11 @@ struct App {
     awaiting_compaction_snapshot: bool,
     refresh: bool,
     replay: bool,
+}
+
+struct TerminalSummaryRead {
+    turn_id: String,
+    failed: bool,
 }
 
 type Jobs = FuturesUnordered<LocalBoxFuture<'static, Completed>>;
@@ -243,11 +253,6 @@ impl App {
             let after_compaction = self.awaiting_compaction_snapshot;
             let session = session.clone();
             let known = self.state.edit.as_ref().map(|edit| edit.checkout.clone());
-            let known_summary = self
-                .state
-                .terminal_summary
-                .as_ref()
-                .map(|summary| summary.turn_id.clone());
             jobs.push(
                 async move {
                     let result = async {
@@ -266,23 +271,43 @@ impl App {
                         } else {
                             None
                         };
-                        let terminal_summary = if let Some(turn) = snapshot.latest_failure()
-                            && known_summary.as_ref() != Some(&turn.turn_id)
-                        {
-                            session.turn_summary(turn).await.ok().flatten()
-                        } else {
-                            None
-                        };
                         Ok(Box::new(Observed {
                             snapshot,
                             prompt,
                             questions,
-                            terminal_summary,
                         }))
                     }
                     .await;
                     Completed::Observe {
                         after_compaction,
+                        result,
+                    }
+                }
+                .boxed_local(),
+            );
+        }
+        if let Some(turn) = self
+            .state
+            .snapshot
+            .as_ref()
+            .and_then(protocol::Snapshot::latest_failure)
+            && self
+                .terminal_summary_read
+                .as_ref()
+                .is_none_or(|read| read.turn_id != turn.turn_id)
+        {
+            self.terminal_summary_read = Some(TerminalSummaryRead {
+                turn_id: turn.turn_id.clone(),
+                failed: false,
+            });
+            let session = session.clone();
+            let turn = turn.clone();
+            jobs.push(
+                async move {
+                    let result =
+                        read_terminal_summary(async || session.turn_summary(&turn).await).await;
+                    Completed::TerminalSummary {
+                        turn_id: turn.turn_id,
                         result,
                     }
                 }
@@ -321,6 +346,18 @@ impl App {
                         self.replay |= self.state.observe(*observed);
                     }
                     Err(error) => self.status = explain(&error),
+                }
+            }
+            Completed::TerminalSummary { turn_id, result } => {
+                if let Some(read) = self
+                    .terminal_summary_read
+                    .as_mut()
+                    .filter(|read| read.turn_id == turn_id)
+                {
+                    read.failed = result.is_err();
+                    if let Ok(Some(summary)) = result {
+                        self.state.note_terminal_summary(summary);
+                    }
                 }
             }
             Completed::Replay(result) => {
@@ -419,6 +456,13 @@ impl App {
             KeyCode::F(8) => {
                 self.replay = true;
                 self.refresh = true;
+                if self
+                    .terminal_summary_read
+                    .as_ref()
+                    .is_some_and(|read| read.failed)
+                {
+                    self.terminal_summary_read = None;
+                }
             }
             _ if self.acting || self.awaiting_compaction_snapshot => {}
             KeyCode::F(7) => {
@@ -466,6 +510,18 @@ impl App {
         jobs.push(
             async move { Completed::Mutation(session.act(&request, retry).await) }.boxed_local(),
         );
+    }
+}
+
+async fn read_terminal_summary(
+    mut lookup: impl AsyncFnMut() -> Result<Option<TurnSummary>>,
+) -> Result<Option<TurnSummary>> {
+    match lookup().await {
+        Err(_) => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            lookup().await
+        }
+        result => result,
     }
 }
 

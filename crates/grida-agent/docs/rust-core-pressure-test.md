@@ -1287,7 +1287,9 @@ receives the request. It checks bounded attempts without execution in the first
 case, one received request and an uncertain result in the second, and a
 successful follow-up in the same session. The
 [master tests](../../grida-agent-master/tests/durable.rs) exercise Stop and a
-retained retry deadline across restart. The
+retained retry deadline across restart. They verify that reopening publishes a
+recorded answer, retires an unstarted retry after the deadline, and incorporates
+steering before dispatch only when the provider permits rebuilding the request. The
 [Responses process cases](../tests/process/responses.rs) cover verified
 rate-limit advice, a counted file effect before HTTP failures and stream
 closes, overload advice, exhaustion, and Pause, reattach, Resume and Stop.

@@ -4269,7 +4269,11 @@ it("keeps the latest provider retry progress through older observations and stre
     const result = await observe(id);
     return {
       ...result,
-      snapshot: { ...result.snapshot, providerRetry: retry },
+      snapshot: {
+        ...result.snapshot,
+        latest: result.snapshot.current,
+        providerRetry: retry,
+      },
     };
   };
   controller.connect(null);

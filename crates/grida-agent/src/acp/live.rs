@@ -323,9 +323,13 @@ pub(super) async fn forward(
                             .await?;
                         }
                     }
-                    if !text_enabled {
+                    let resync_capability = if text_enabled {
+                        CAPABILITY
+                    } else if lifecycle_enabled {
+                        LIFECYCLE
+                    } else {
                         continue;
-                    }
+                    };
                     for session in attached {
                         send(
                             &connection,
@@ -333,7 +337,7 @@ pub(super) async fn forward(
                             &sessions,
                             &session,
                             ContentChunk::new("".to_owned().into()),
-                            CAPABILITY,
+                            resync_capability,
                             json!({"resyncRequired": true}),
                         )
                         .await?;
@@ -399,4 +403,89 @@ async fn send_update(
             Ok(true)
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::live::{Lifecycle, LiveProcesses};
+    use crate::host::{DATABASE_FILE, Host, open_store};
+    use agent_client_protocol::{Agent, Channel, RawJsonRpcMessage, TransportFrame};
+    use agent_kit_core::turn::JournalPosition;
+    use agent_kit_core::{SessionId, TurnId};
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn lifecycle_only_connection_reloads_after_lag_drops_a_retry_clear() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        open_store(&root.path().join(DATABASE_FILE)).unwrap();
+        let ordering = Host::open(root.path(), None).unwrap().activity_order;
+        let session = SessionId::new("observed-chat").unwrap();
+        let sessions = Arc::new(Mutex::new(ConnectionSessions {
+            attached: [session.clone()].into(),
+            ..Default::default()
+        }));
+        let (publisher, updates) = broadcast::channel(1);
+        assert!(
+            publisher
+                .send(LiveUpdate::Lifecycle(Lifecycle {
+                    session: session.clone(),
+                    turn: TurnId::new("active-turn").unwrap(),
+                    fact: LifecycleFact::ProviderRetry {
+                        position: JournalPosition(2),
+                        progress: None
+                    },
+                }))
+                .is_ok()
+        );
+        assert!(
+            publisher
+                .send(LiveUpdate::Processes(LiveProcesses {
+                    session: session.clone(),
+                    processes: Vec::new(),
+                }))
+                .is_ok()
+        );
+        drop(publisher);
+
+        let (transport, mut peer) = Channel::duplex();
+        let run = Agent.v1().connect_with(transport, async |connection| {
+            forward(
+                connection,
+                Arc::new(Delivery::new()),
+                sessions,
+                updates,
+                false,
+                true,
+                None,
+                ordering,
+            )
+            .await
+        });
+        let read = async {
+            let frame = tokio::time::timeout(Duration::from_secs(2), peer.rx.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let TransportFrame::Single(RawJsonRpcMessage::Notification(notification)) = frame
+            else {
+                panic!("expected session/update after the missed lifecycle fact");
+            };
+            assert_eq!(notification.method.as_ref(), "session/update");
+            let params = serde_json::to_value(notification).unwrap()["params"].clone();
+            assert_eq!(params["sessionId"], session.as_str());
+            assert_eq!(params["update"]["content"]["text"], "");
+            assert_eq!(params["_meta"][LIFECYCLE], json!({"resyncRequired": true}));
+            assert!(params["_meta"].get(CAPABILITY).is_none());
+        };
+        let (result, ()) = tokio::join!(run, read);
+        result.unwrap();
+    }
 }

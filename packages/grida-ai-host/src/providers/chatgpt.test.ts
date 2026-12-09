@@ -854,35 +854,45 @@ describe("ChatGptProvider", () => {
     }
   );
 
-  it("projects a failed native token refresh as a terminal authentication response", async () => {
-    await connection("same-lineage");
-    const request = vi.fn<typeof fetch>();
-    request
-      .mockResolvedValueOnce(
-        new Response("private authorization error", { status: 401 })
-      )
-      .mockResolvedValueOnce(
-        new Response("private refresh error", {
-          status: 503,
-          headers: {
-            "retry-after": "17",
-            "x-request-id": "private-auth-request",
-          },
-        })
+  it.each([
+    { refreshStatus: 503, status: 503, retainsCredentials: true },
+    { refreshStatus: 401, status: 401, retainsCredentials: false },
+  ])(
+    "preserves the native retry classification for refresh HTTP $refreshStatus",
+    async ({ refreshStatus, status, retainsCredentials }) => {
+      await connection("same-lineage");
+      const original = await auth.get(CHATGPT_PROVIDER_ID);
+      const request = vi.fn<typeof fetch>();
+      request
+        .mockResolvedValueOnce(
+          new Response("private authorization error", { status: 401 })
+        )
+        .mockResolvedValueOnce(
+          new Response("private refresh error", {
+            status: refreshStatus,
+            headers: {
+              "retry-after": "17",
+              "x-request-id": "private-auth-request",
+            },
+          })
+        );
+      const bound = await runtime(request).captureNative();
+      const result = await bound.request(
+        nativeBody(),
+        new AbortController().signal
       );
-    const bound = await runtime(request).captureNative();
-    const result = await bound.request(
-      nativeBody(),
-      new AbortController().signal
-    );
-    expect(result?.status).toBe(401);
-    expect(await result?.text()).toBe("");
-    expect(Object.fromEntries(result!.headers)).toEqual({});
-    expect(request.mock.calls.map(([url]) => url)).toEqual([
-      RESPONSES_URL,
-      TOKEN_URL,
-    ]);
-  });
+      expect(result?.status).toBe(status);
+      expect(await result?.text()).toBe("");
+      expect(Object.fromEntries(result!.headers)).toEqual({});
+      expect(request.mock.calls.map(([url]) => url)).toEqual([
+        RESPONSES_URL,
+        TOKEN_URL,
+      ]);
+      expect(await auth.get(CHATGPT_PROVIDER_ID)).toEqual(
+        retainsCredentials ? original : undefined
+      );
+    }
+  );
 
   it("does not retry a native request with a reconnected account's credential", async () => {
     await connection("first-lineage");

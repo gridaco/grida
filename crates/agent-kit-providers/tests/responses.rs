@@ -1188,6 +1188,29 @@ async fn premature_responses_body_end_preserves_only_the_published_prefix() {
 }
 
 #[tokio::test]
+async fn a_responses_refusal_before_body_end_is_retained_without_retry() {
+    for disconnected in [false, true] {
+        let refusal = frame(json!({
+            "type": "response.refusal.delta", "item_id": "refusal", "delta": "I declined the request."
+        }));
+        let mut reply = response([], false);
+        reply.body = Box::pin(futures_util::stream::iter(
+            std::iter::once(Ok(refusal))
+                .chain(disconnected.then_some(Err(TransportFailure::ResponseBodyDisconnected))),
+        ));
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(transport, ResponsesEndpoint::Api, "lineage", "live");
+        let outcome = run(&provider, request(), "refusal").await;
+        assert_eq!(outcome.status, InferenceStatus::Interrupted);
+        assert_eq!(
+            outcome.messages[0].content,
+            [Content::Text("I declined the request.".into())]
+        );
+        assert!(outcome.failure.unwrap().retry.is_none());
+    }
+}
+
+#[tokio::test]
 async fn only_a_complete_typed_api_rate_rejection_proves_no_generation() {
     for (endpoint, body_failed, code_key, expected) in [
         (

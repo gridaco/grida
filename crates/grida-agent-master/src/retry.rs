@@ -3,7 +3,7 @@ use agent_kit_core::inference::{
     DispatchEvidence, FailureKind, InferenceFailure, InferenceOutcome, InferenceRetry,
     InferenceStatus, PreparedRequest, ProviderBinding, RetryEligibility,
 };
-use agent_kit_core::turn::{OperationOutcome, TurnState};
+use agent_kit_core::turn::{OperationInput, OperationOutcome, TurnState};
 use agent_kit_core::{Error, ErrorKind, OperationId, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -201,6 +201,52 @@ impl ProviderRecovery {
         }
     }
 
+    /// A different input needs its own sampling authorization and budget.
+    pub(super) fn resample_changed_input(
+        &mut self,
+        step: u32,
+        state: &TurnState,
+        grants: &GrantSelection,
+        wait_limit: Duration,
+    ) -> Result<()> {
+        let invalid = || Error::new(ErrorKind::InvalidState, "retry_origin_missing");
+        let retry = self.retry(step).ok_or_else(invalid)?;
+        retry.reservation.delay(grants, wait_limit)?;
+        let origin = retry.origin.clone().ok_or_else(invalid)?;
+        let failure = self
+            .pending_outcome(step, state)
+            .and_then(|outcome| outcome.failure.as_ref())
+            .ok_or_else(invalid)?;
+        let rejected = || Error::new(ErrorKind::Conflict, "retry_input_changed");
+        let choice = self
+            .choose(
+                failure.retry.ok_or_else(rejected)?,
+                false,
+                RetryLimits::DEFAULT,
+            )
+            .ok_or_else(rejected)?;
+        let mut reservation = retry.reservation.clone();
+        // Server advice is the same for both scopes. Keep its original due
+        // time. Without advice the sampling retry uses its own backoff.
+        if failure.retry_after_ms.is_none() {
+            let delay = choice
+                .delay(None, jitter(&origin), wait_limit)
+                .ok_or_else(rejected)?;
+            let due = now_ms()
+                .and_then(|now| now.checked_add(delay))
+                .ok_or_else(clock_unavailable)?;
+            reservation.not_before_ms = reservation.not_before_ms.max(due);
+        }
+        self.accept_choice(choice);
+        self.pending = Some(ProviderRetry {
+            reservation,
+            path: choice.path,
+            attempt: choice.attempt,
+            origin: Some(origin),
+        });
+        Ok(())
+    }
+
     pub(super) fn progress(&self, step: u32) -> Option<ProviderRetryProgress> {
         let retry = self.retry(step)?;
         Some(ProviderRetryProgress {
@@ -241,10 +287,7 @@ impl ProviderRecovery {
         }
         let failure = inference.failure.as_ref()?;
         let choice = self.choose(failure.retry?, reuses_request, RetryLimits::DEFAULT)?;
-        // Use a fresh randomly seeded hash to spread retries in the same delay
-        // band, without adding a dependency to the product policy.
-        let jitter = 9_000 + RandomState::new().hash_one(&basis.origin) % 2_001;
-        let delay = choice.delay(failure.retry_after_ms, jitter, wait_limit)?;
+        let delay = choice.delay(failure.retry_after_ms, jitter(&basis.origin), wait_limit)?;
         let reservation = Reservation::new(basis.step, basis.request, basis.grants, delay)?;
         self.accept_choice(choice);
         self.pending = Some(ProviderRetry {
@@ -295,12 +338,15 @@ impl ProviderRecovery {
 }
 
 pub(super) fn unresolved_tool_effects(state: &TurnState) -> bool {
-    use agent_kit_core::turn::OperationInput;
-
     state.operations().values().any(|operation| {
         matches!(operation.record.input, OperationInput::Tool(_))
             && (operation.outcome().is_none() || operation.is_uncertain())
     })
+}
+
+fn jitter(origin: &OperationId) -> u64 {
+    // Spread retries in the same delay band without another dependency.
+    9_000 + RandomState::new().hash_one(origin) % 2_001
 }
 
 fn same_scope(current: &AuthorityBinding, captured: &AuthorityBinding) -> bool {

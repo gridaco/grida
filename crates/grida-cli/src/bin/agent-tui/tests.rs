@@ -137,6 +137,10 @@ fn provider_retry_progress_and_failure_are_scoped_to_the_current_observation() {
     let observing = || {
         let mut observed = seen(1, json!([]), Value::Null, Value::Null);
         observed.snapshot.provider_retry = serde_json::from_value(progress.clone()).unwrap();
+        observed.snapshot.latest = serde_json::from_value(json!({
+            "turnId":"active","status":null
+        }))
+        .unwrap();
         observed
     };
     let retry_update = |journal_position, retry| {
@@ -181,19 +185,52 @@ fn provider_retry_progress_and_failure_are_scoped_to_the_current_observation() {
         "turnId":"active","status":"uncertain"
     }))
     .unwrap();
-    settled.terminal_summary = serde_json::from_value(json!({
+    let summary = serde_json::from_value(json!({
         "turnId":"active","status":"uncertain","text":format!("{note}\n\n{reason}")
     }))
     .unwrap();
     let receipt_status = "Recovered submit for fixture-input";
     app.status = receipt_status.into();
     app.state.observe(settled);
+    app.state.note_terminal_summary(summary);
     let rows = terminal_rows(&app);
     let cause_row = matching_row(&rows, reason);
     assert!(matching_row(&rows, note) < cause_row);
     assert!(cause_row < matching_row(&rows, "Message"));
     assert!(cause_row < matching_row(&rows, receipt_status));
     assert!(!rows.join("\n").contains("Reconnecting"));
+}
+
+#[tokio::test]
+async fn retries_a_failed_terminal_summary_once() {
+    let reason = "The provider refused the request.";
+    let mut calls = 0;
+    let summary = read_terminal_summary(async || {
+        calls += 1;
+        if calls == 1 {
+            return Err(failure("Temporary read failure"));
+        }
+        Ok(Some(
+            serde_json::from_value(json!({
+                "turnId":"active","status":"failed","text":reason
+            }))
+            .unwrap(),
+        ))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(summary.text, reason);
+
+    let mut calls = 0;
+    let result = read_terminal_summary(async || {
+        calls += 1;
+        Err(failure("Read unavailable"))
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(calls, 2);
 }
 
 #[test]
@@ -383,7 +420,6 @@ fn seen(revision: u64, queue: Value, checkout: Value, questions: Value) -> Obser
         })).unwrap(),
         prompt: (!checkout.is_null()).then(|| vec![ContentBlock::from("Original caption".to_owned())]),
         questions: (!questions.is_null()).then(|| serde_json::from_value(questions).unwrap()),
-        terminal_summary: None,
     }
 }
 

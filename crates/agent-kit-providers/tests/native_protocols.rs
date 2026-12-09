@@ -861,6 +861,31 @@ async fn gemini_distinguishes_prompt_refusal_and_non_retriable_payment_failure()
 }
 
 #[tokio::test]
+async fn gemini_stream_unavailable_allows_a_sampling_retry() {
+    let transport = FixtureTransport::new([Ok(response(
+        [frame(json!({"error":{"status":"UNAVAILABLE"}}))],
+        false,
+    ))]);
+    let adapter = gemini(transport, binding("gemini"));
+    let outcome = adapter
+        .start(adapter.prepare(request()).unwrap(), control("unavailable"))
+        .unwrap()
+        .finish()
+        .await;
+    assert_eq!(outcome.status, InferenceStatus::Interrupted);
+    let failure = outcome.failure.unwrap();
+    assert_eq!(failure.kind, FailureKind::Transient);
+    assert_eq!(failure.source, Some(InferenceFailureSource::StreamError));
+    assert_eq!(
+        failure.retry,
+        Some(InferenceRetry {
+            request: None,
+            sampling: Some(RetryEligibility::Backoff),
+        })
+    );
+}
+
+#[tokio::test]
 async fn anthropic_distinguishes_context_exhaustion_from_output_limit() {
     let reply = |reason: &str| {
         response([

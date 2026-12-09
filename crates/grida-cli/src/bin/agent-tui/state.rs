@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct State {
     pub snapshot: Option<Snapshot>,
-    pub terminal_summary: Option<TurnSummary>,
+    terminal_summary: Option<TurnSummary>,
     provider_retry_update: Option<ProviderRetryUpdate>,
     pub ordinary: String,
     ordinary_revision: u64,
@@ -31,7 +31,6 @@ pub struct Observed {
     pub snapshot: Snapshot,
     pub prompt: Option<Vec<ContentBlock>>,
     pub questions: Option<Questions>,
-    pub terminal_summary: Option<TurnSummary>,
 }
 
 impl State {
@@ -103,13 +102,10 @@ impl State {
             }
             _ => {}
         }
-        if let Some(summary) = observed.terminal_summary {
-            self.terminal_summary = Some(summary);
-        } else if self.terminal_summary.as_ref().is_some_and(|summary| {
+        if self.terminal_summary.as_ref().is_some_and(|summary| {
             observed
                 .snapshot
-                .latest
-                .as_ref()
+                .latest_failure()
                 .is_none_or(|latest| latest.turn_id != summary.turn_id)
         }) {
             self.terminal_summary = None;
@@ -126,7 +122,7 @@ impl State {
             || self.snapshot.as_ref().is_some_and(|view| {
                 view.latest
                     .as_ref()
-                    .is_some_and(|turn| turn.turn_id == update.turn_id)
+                    .is_some_and(|turn| turn.is_settled() && turn.turn_id == update.turn_id)
                     || view.current.as_ref().is_some_and(|turn| {
                         turn.turn_id != update.turn_id
                             || turn.journal_position >= update.journal_position
@@ -158,6 +154,17 @@ impl State {
             _ => snapshot.provider_retry.as_ref(),
         };
         retry.filter(|retry| retry.valid())
+    }
+
+    pub fn note_terminal_summary(&mut self, summary: TurnSummary) {
+        if self
+            .snapshot
+            .as_ref()
+            .and_then(Snapshot::latest_failure)
+            .is_some_and(|turn| turn.turn_id == summary.turn_id)
+        {
+            self.terminal_summary = Some(summary);
+        }
     }
 
     pub fn terminal_failure_text(&self) -> Option<&str> {

@@ -11771,7 +11771,8 @@ export class NativeChatController {
       const current = snapshot?.current;
       const previous = scope.providerRetryUpdate;
       if (
-        snapshot?.latest?.turnId === update.turnId ||
+        (current?.turnId !== update.turnId &&
+          snapshot?.latest?.turnId === update.turnId) ||
         (current?.turnId === update.turnId &&
           current.journalPosition >= update.journalPosition) ||
         (previous?.turnId === update.turnId &&
