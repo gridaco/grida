@@ -103,7 +103,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Run custody on the Intel runner pool so this job can start while
+        # Apple Silicon runners are occupied by build verification.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
