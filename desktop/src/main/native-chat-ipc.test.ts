@@ -32,6 +32,7 @@ import { NativeWorkspaceAgents } from "./native-workspace-agents";
 import type { NativeSavedChatDeletionPreview } from "./native-agent-deletion";
 import { NativeEditorSurfaceEndpoints } from "./native-editor-surfaces";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
+import type { DesktopMediaHost } from "./media-host";
 import {
   DesktopAccountSession,
   DesktopGatewayGrantUnavailable,
@@ -1827,6 +1828,72 @@ describe("native chat IPC", () => {
     await expect(
       ipc.readToolImage(first.event, opened.attachmentId, previewId)
     ).rejects.toThrow("attachment_unavailable");
+  });
+
+  it("reads a retained generated image only through the current owning frame and token", async () => {
+    const { ipc, first, second, chat } = setup();
+    const opened = await ipc.create(first.event);
+    const previewId = randomUUID();
+    const receipt = {
+      id: randomUUID(),
+      mimeType: "image/png",
+      bytes: 67,
+    } as const;
+    const result = {
+      bytes: new ArrayBuffer(receipt.bytes),
+      mimeType: receipt.mimeType,
+    };
+    const media = {
+      readGeneratedImage: vi.fn<DesktopMediaHost["readGeneratedImage"]>(
+        async () => result
+      ),
+    };
+    const require = vi.fn<NonNullable<typeof chat.requireGeneratedImage>>(
+      (session, token) => {
+        if (session.id !== opened.sessionId || token !== previewId)
+          throw new Error("native_chat_generated_image_unavailable");
+        return receipt;
+      }
+    );
+    chat.requireGeneratedImage = require;
+    await expect(
+      ipc.readGeneratedImage(
+        second.event,
+        opened.attachmentId,
+        previewId,
+        media
+      )
+    ).rejects.toThrow("attachment_unavailable");
+    await expect(
+      ipc.readGeneratedImage(
+        first.event,
+        opened.attachmentId,
+        receipt.id,
+        media
+      )
+    ).rejects.toThrow("generated_image_unavailable");
+    expect(media.readGeneratedImage).not.toHaveBeenCalled();
+
+    await expect(
+      ipc.readGeneratedImage(first.event, opened.attachmentId, previewId, media)
+    ).resolves.toBe(result);
+    expect(require).toHaveBeenLastCalledWith(
+      { id: opened.sessionId },
+      previewId
+    );
+    expect(media.readGeneratedImage).toHaveBeenCalledExactlyOnceWith(receipt);
+
+    const reply = Promise.withResolvers<typeof result>();
+    media.readGeneratedImage.mockReturnValueOnce(reply.promise);
+    const pending = ipc.readGeneratedImage(
+      first.event,
+      opened.attachmentId,
+      previewId,
+      media
+    );
+    first.contents.emit("did-start-navigation", { isMainFrame: true });
+    reply.resolve(result);
+    await expect(pending).rejects.toThrow("attachment_unavailable");
   });
 
   it("reads an input preview only through its attached frame and rechecks navigation", async () => {

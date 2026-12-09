@@ -985,6 +985,11 @@ validates the echoed chunk identity and raster framing. Tool-image tokens are
 not user-attachment or crop capabilities. The renderer receives only captured
 pixels through this reader, with no additional filesystem or model grant.
 
+Generated-image previews use a separate token for a successful generation
+receipt. Main resolves it against the attached chat and checks the retained
+media identity, type, and byte count. The Tools window retains sole access to
+the media library's general listing, reads, and Finder actions.
+
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
 - The packaged renderer binds the [local renderer authority](desktop/src/main/bundled-renderer-origin.ts)

@@ -11,7 +11,12 @@ import { MediaStore } from "@grida/daemon/server";
 import type {
   DesktopMediaReadResult,
   DesktopMediaSaveCopyResult,
+  NativeChatGeneratedImageReadResult,
 } from "@grida/desktop-bridge";
+import {
+  NativeGeneratedImages,
+  type NativeGeneratedImageReceipt,
+} from "./native-generated-images";
 import { RetainedFileExport } from "./retained-file-export";
 
 const RECENT_MEDIA_LIMIT = 20;
@@ -49,6 +54,23 @@ export class DesktopMediaHost {
   async read(id: string): Promise<DesktopMediaReadResult> {
     const { item, bytes } = await this.readRetained(id);
     return { item, bytes: Uint8Array.from(bytes).buffer };
+  }
+
+  /** A native chat may read only the image described by its validated receipt. */
+  async readGeneratedImage(
+    receipt: NativeGeneratedImageReceipt
+  ): Promise<NativeChatGeneratedImageReadResult> {
+    if (receipt.bytes > NativeGeneratedImages.maxBytes)
+      throw new Error("native_chat_generated_image_unavailable");
+    const { item, bytes } = await this.readRetained(receipt.id);
+    if (
+      item.id !== receipt.id ||
+      item.media_type !== receipt.mimeType ||
+      item.byte_size !== receipt.bytes ||
+      bytes.byteLength !== receipt.bytes
+    )
+      throw new Error("native_chat_generated_image_unavailable");
+    return { bytes: Uint8Array.from(bytes).buffer, mimeType: receipt.mimeType };
   }
 
   async saveCopy(

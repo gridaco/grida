@@ -861,6 +861,7 @@ export class NativeChatController {
   >();
   private generation = 0;
   private attachments = Promise.resolve();
+  private generatedImageReads = Promise.resolve();
   private catalogConnection?: object;
   private catalogRequest?: object;
   private catalog: NativeChatPage | null = null;
@@ -5272,6 +5273,42 @@ export class NativeChatController {
     )
       throw new Error("native_chat_tool_image_unavailable");
     return new Blob([bytes], { type: image.mimeType });
+  };
+
+  readonly readGeneratedImage = (previewId: string): Promise<Blob> => {
+    const scope = this.scope;
+    const attachment = scope?.attachment;
+    const read = this.bridge.readGeneratedImage;
+    if (!scope || !attachment || !read)
+      return Promise.reject(
+        new Error("native_chat_generated_image_unavailable")
+      );
+    const requireCurrent = () => {
+      if (
+        !this.owns(scope) ||
+        !this.view.messages.some((message) =>
+          message.activity?.some(
+            (call) => call.output?.generatedImage?.previewId === previewId
+          )
+        )
+      )
+        throw new Error("native_chat_generated_image_unavailable");
+    };
+    const result = this.generatedImageReads.then(async () => {
+      requireCurrent();
+      const { bytes, mimeType } = await read.call(
+        this.bridge,
+        attachment.attachmentId,
+        previewId
+      );
+      requireCurrent();
+      return new Blob([bytes], { type: mimeType });
+    });
+    this.generatedImageReads = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
   };
 
   async readTurnArtifact(turnId: string, artifactId: string): Promise<Blob> {

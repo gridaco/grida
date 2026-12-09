@@ -1,4 +1,5 @@
 import { isSameDay } from "date-fns";
+import { native_tool_parts } from "./native-tool-parts";
 import type {
   NativeChatActivity,
   NativeChatCompaction,
@@ -11,10 +12,10 @@ import type {
 /**
  * Groups a native transcript into per-turn presentation blocks.
  *
- * A finished turn collapses its commentary and tool activity beneath one
- * header and keeps its final answer visible. The host decides which message is
- * the final answer and how each tool is classified; this module only groups
- * recorded facts and words them. It performs no requests.
+ * A finished turn collapses its commentary and ordinary tool activity beneath
+ * one header and keeps generated images and the final answer visible. The
+ * host identifies the final answer and classifies each tool. This module only
+ * groups recorded facts and words them. It performs no requests.
  *
  * See docs/wg/ai/agent/experience.md#read-each-finished-turn.
  */
@@ -558,7 +559,9 @@ export namespace turn_activity {
       if (
         last?.kind === "activity" &&
         last.calls[0].title !== "wait_agent" &&
-        item.call.title !== "wait_agent"
+        item.call.title !== "wait_agent" &&
+        !native_tool_parts.isImageGeneration(last.calls[0].title) &&
+        !native_tool_parts.isImageGeneration(item.call.title)
       )
         result[result.length - 1] = {
           ...last,

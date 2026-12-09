@@ -26,7 +26,8 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
 /**
  * One turn of the native transcript. While the turn runs, its commentary and
  * activity stay in view. Once it finishes, they collapse beneath a header and
- * the final answer stays visible. Disclosure only reveals recorded work.
+ * generated images and the final answer stay visible. Disclosure only reveals
+ * recorded work.
  */
 export function NativeTurnActivity({
   block,
@@ -39,6 +40,7 @@ export function NativeTurnActivity({
   onOpenSubagent,
   loadAttachmentPreview,
   loadToolImage,
+  loadGeneratedImage,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
   showModelChanges?: boolean;
@@ -53,6 +55,7 @@ export function NativeTurnActivity({
   onOpenSubagent?: (childId: string, inputId: string) => void;
   loadAttachmentPreview?: (previewId: string) => Promise<Blob>;
   loadToolImage?: (previewId: string) => Promise<Blob>;
+  loadGeneratedImage?: (previewId: string) => Promise<Blob>;
 }) {
   const [expanded, setExpanded] = useState(false);
   // A stopped turn shows its partial work as is; there is no answer to keep
@@ -64,6 +67,13 @@ export function NativeTurnActivity({
     subagentEvents,
     block.turnId
   );
+  const isGeneratedResult = (item: turn_activity.TimelineItem) =>
+    !!loadGeneratedImage &&
+    item.kind === "activity" &&
+    item.calls.some((call) => call.output?.generatedImage !== undefined);
+  const visibleWork = open
+    ? timeline.work
+    : timeline.work.filter(isGeneratedResult);
   const visibleReviews = approvalReviews?.filter(
     (review) =>
       review.decision !== "approved" && review.failure !== "interrupted"
@@ -96,7 +106,7 @@ export function NativeTurnActivity({
     (review) => review.decision !== "reviewing"
   );
   const hasWork =
-    (timeline.work.length > 0 ||
+    (timeline.work.some((item) => !isGeneratedResult(item)) ||
       timeline.unplaced.length > 0 ||
       !!visibleReviews?.length) &&
     !stopped;
@@ -173,48 +183,48 @@ export function NativeTurnActivity({
             ))}
         </p>
       ))}
-      {open &&
-        timeline.work.map((item) =>
-          item.kind === "compaction" ? (
-            <CompactionNotice
-              key={item.compaction.id}
-              summary={item.compaction.summary}
-              elapsedMs={compactionDurations?.get(item.compaction.id)}
-            />
-          ) : item.kind === "commentary" ? (
-            <ChatMessageView
-              key={item.message.messageId}
-              // A turn's actions sit under its final answer only.
-              actions={{ hidden: true }}
-              loadAttachmentPreview={loadAttachmentPreview}
-              message={{
-                id: item.message.messageId,
-                role: item.message.role,
-                parts: native_message_parts.of(item.message),
-              }}
-            />
-          ) : item.kind === "subagent" ? (
-            <SubagentEventRow
-              key={item.key}
-              events={[item.event]}
-              onOpen={onOpenSubagent}
-            />
-          ) : item.kind === "subagent-group" ? (
-            <SubagentGroup
-              key={item.key}
-              group={item}
-              onOpen={onOpenSubagent}
-              reviewCounts={reviewCounts}
-            />
-          ) : (
-            <ToolCallGroupView
-              key={item.key}
-              entries={item.calls.map(native_tool_parts.entry)}
-              loadToolImage={loadToolImage}
-              reviewCounts={reviewCounts}
-            />
-          )
-        )}
+      {visibleWork.map((item) =>
+        item.kind === "compaction" ? (
+          <CompactionNotice
+            key={item.compaction.id}
+            summary={item.compaction.summary}
+            elapsedMs={compactionDurations?.get(item.compaction.id)}
+          />
+        ) : item.kind === "commentary" ? (
+          <ChatMessageView
+            key={item.message.messageId}
+            // A turn's actions sit under its final answer only.
+            actions={{ hidden: true }}
+            loadAttachmentPreview={loadAttachmentPreview}
+            message={{
+              id: item.message.messageId,
+              role: item.message.role,
+              parts: native_message_parts.of(item.message),
+            }}
+          />
+        ) : item.kind === "subagent" ? (
+          <SubagentEventRow
+            key={item.key}
+            events={[item.event]}
+            onOpen={onOpenSubagent}
+          />
+        ) : item.kind === "subagent-group" ? (
+          <SubagentGroup
+            key={item.key}
+            group={item}
+            onOpen={onOpenSubagent}
+            reviewCounts={reviewCounts}
+          />
+        ) : (
+          <ToolCallGroupView
+            key={item.key}
+            entries={item.calls.map(native_tool_parts.entry)}
+            loadToolImage={loadToolImage}
+            loadGeneratedImage={loadGeneratedImage}
+            reviewCounts={reviewCounts}
+          />
+        )
+      )}
       {open && timeline.unplaced.length > 0 && (
         <section
           className="space-y-2"

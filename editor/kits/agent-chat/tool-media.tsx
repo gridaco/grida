@@ -182,17 +182,39 @@ function ViewImageBody({
  *  - done    → the image as the default view, then the muted prompt below;
  *  - failed / no bytes → prompt + path + the refusal message.
  */
-function GenerateImageBody({ entry }: { entry: ToolCallEntry }): ReactNode {
+function GenerateImageBody({
+  entry,
+  loadGeneratedImage,
+}: {
+  entry: ToolCallEntry;
+  loadGeneratedImage?: AttachmentImagePreview.Loader;
+}): ReactNode {
   const prompt = mediaPrompt(entry);
   const path = mediaPath(entry);
   const src = mediaImageSrc(entry);
   const error = mediaError(entry);
   const references = mediaReferences(entry);
+  const output = asRecord("output" in entry ? entry.output : undefined);
+  const previewId = str(asRecord(output.generatedImage).previewId);
 
   if (isMediaPending(entry)) {
     return (
       <div className="max-w-full space-y-2 py-1 text-left">
         <PendingPrompt prompt={prompt} />
+        <ReferenceStrip references={references} />
+      </div>
+    );
+  }
+
+  if (entry.state === "output-available" && previewId && loadGeneratedImage) {
+    return (
+      <div className="space-y-2">
+        <AttachmentImagePreview.View
+          previewId={previewId}
+          loader={loadGeneratedImage}
+          name="Generated image"
+        />
+        {prompt && <GeneratedImagePrompt prompt={prompt} />}
         <ReferenceStrip references={references} />
       </div>
     );
@@ -224,6 +246,11 @@ function GenerateImageBody({ entry }: { entry: ToolCallEntry }): ReactNode {
 
   return (
     <div className="space-y-2 p-4">
+      {entry.state === "output-available" && output.status === "retained" && (
+        <div className="text-xs text-muted-foreground">
+          Image saved in Tools → Recents.
+        </div>
+      )}
       {prompt && <div className="text-foreground text-xs">{prompt}</div>}
       <ReferenceStrip references={references} />
       {path && (
@@ -350,12 +377,14 @@ export function formatElapsed(totalSeconds: number): string {
 export function MediaToolContent({
   entry,
   loadToolImage,
+  loadGeneratedImage,
 }: {
   entry: ToolCallEntry;
   loadToolImage?: AttachmentImagePreview.Loader;
+  loadGeneratedImage?: AttachmentImagePreview.Loader;
 }): ReactNode {
   return isGenerateImageEntry(entry) ? (
-    <GenerateImageBody entry={entry} />
+    <GenerateImageBody entry={entry} loadGeneratedImage={loadGeneratedImage} />
   ) : (
     <ViewImageBody entry={entry} loadToolImage={loadToolImage} />
   );

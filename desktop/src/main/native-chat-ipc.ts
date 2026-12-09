@@ -15,6 +15,7 @@ import {
 import { NativeEditorSvgReplies } from "./native-editor-svg-replies";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
 import { NativeToolImages } from "./native-tool-images";
+import type { DesktopMediaHost } from "./media-host";
 import { NativeAttachmentBatch } from "./native-attachment-batch";
 import type {
   DesktopComposerPredictionSettings,
@@ -225,6 +226,7 @@ export type ActiveNativeChat = Readonly<{
         | "readArtifact"
         | "readAttachmentPreview"
         | "readToolImage"
+        | "requireGeneratedImage"
         | "queuedMessage"
         | "acceptsQueuedTextReplacement"
         | "readQueuedAttachmentPreview"
@@ -3897,6 +3899,30 @@ export class NativeChatIpc {
         (this.readingToolImages.get(owner) ?? 1) - 1
       );
     }
+  }
+
+  async readGeneratedImage(
+    event: IpcMainInvokeEvent,
+    attachmentId: string,
+    previewId: unknown,
+    media: Pick<DesktopMediaHost, "readGeneratedImage">
+  ) {
+    const { owner, attachment } = this.requireAttachment(event, attachmentId);
+    const require = owner.active.chat.requireGeneratedImage;
+    if (typeof previewId !== "string" || !TOKEN.test(previewId) || !require)
+      throw new Error("native_chat_generated_image_unavailable");
+    const image = require.call(
+      owner.active.chat,
+      attachment.session,
+      previewId
+    );
+    const result = await media.readGeneratedImage(image);
+    this.revalidate(owner, attachment);
+    if (
+      require.call(owner.active.chat, attachment.session, previewId) !== image
+    )
+      throw new Error("native_chat_generated_image_unavailable");
+    return result;
   }
 
   async readArtifact(

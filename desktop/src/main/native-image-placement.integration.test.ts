@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { DesktopMediaHost } from "./media-host";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeImagePlacement } from "./native-image-placement";
 import { NativeProviderSelection } from "./native-provider-selection";
@@ -160,6 +161,23 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const restored = await reopened.load(session.id);
       await finished(reopened, restored, sourceTurnId);
       expect(requests).toHaveLength(3);
+      const transcript = await reopened.transcriptPage(restored);
+      const previews = transcript.messages.flatMap((message) =>
+        (message.activity ?? []).flatMap((call) =>
+          call.output?.generatedImage ? [call.output.generatedImage] : []
+        )
+      );
+      expect(previews).toEqual([{ previewId: expect.any(String) }]);
+      const mediaHost = new DesktopMediaHost({
+        root: mediaRoot,
+        reveal: () => {},
+        openFolder: () => {},
+      });
+      const preview = await mediaHost.readGeneratedImage(
+        reopened.requireGeneratedImage(restored, previews[0].previewId)
+      );
+      expect(preview.mimeType).toBe("image/png");
+      expect(Buffer.from(preview.bytes)).toEqual(PNG);
       await fs.unlink(destination);
       const retry = await reopened.submit(
         restored,

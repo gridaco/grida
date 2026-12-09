@@ -1296,6 +1296,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       nativeChat.readToolImage(event, id, preview)
   );
   guarded(
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+    (event, id: string, preview: unknown) =>
+      nativeChat.readGeneratedImage(event, id, preview, mediaHost)
+  );
+  guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,
     (event, id: string, observation: string, artifact: unknown) =>
       nativeChat.readArtifact(event, id, observation, artifact)

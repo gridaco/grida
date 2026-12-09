@@ -266,6 +266,7 @@ export function ChatMessageView({
   edit,
   loadAttachmentPreview,
   loadToolImage,
+  loadGeneratedImage,
   responseFooter,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -279,6 +280,7 @@ export function ChatMessageView({
   loadAttachmentPreview?: AttachmentImagePreview.Loader;
   /** Captured tool-result images, with authority kept separate from user attachments. */
   loadToolImage?: AttachmentImagePreview.Loader;
+  loadGeneratedImage?: AttachmentImagePreview.Loader;
   /** Client-supplied display after a final assistant response. */
   responseFooter?: ReactNode;
 }) {
@@ -468,6 +470,7 @@ export function ChatMessageView({
               key={group.key}
               entries={group.entries}
               loadToolImage={loadToolImage}
+              loadGeneratedImage={loadGeneratedImage}
             />
           );
         })}
@@ -982,10 +985,12 @@ export function CompactionNotice({
 export function ToolCallGroupView({
   entries,
   loadToolImage,
+  loadGeneratedImage,
   reviewCounts,
 }: {
   entries: ToolCallEntry[];
   loadToolImage?: AttachmentImagePreview.Loader;
+  loadGeneratedImage?: AttachmentImagePreview.Loader;
   reviewCounts?: ReadonlyMap<string, number>;
 }) {
   const reviewCount = (entry: ToolCallEntry) =>
@@ -995,6 +1000,7 @@ export function ToolCallGroupView({
       <ToolCallView
         entry={entries[0]}
         loadToolImage={loadToolImage}
+        loadGeneratedImage={loadGeneratedImage}
         reviewCount={reviewCount(entries[0])}
       />
     );
@@ -1020,6 +1026,7 @@ export function ToolCallGroupView({
           key={`${entry.toolCallId ?? "tool"}-${index}`}
           entry={entry}
           loadToolImage={loadToolImage}
+          loadGeneratedImage={loadGeneratedImage}
           reviewCount={reviewCount(entry)}
         />
       ))}
@@ -1075,10 +1082,12 @@ function isToolRunning(entry: ToolCallEntry): boolean {
 function ToolCallView({
   entry,
   loadToolImage,
+  loadGeneratedImage,
   reviewCount = 0,
 }: {
   entry: ToolCallEntry;
   loadToolImage?: AttachmentImagePreview.Loader;
+  loadGeneratedImage?: AttachmentImagePreview.Loader;
   reviewCount?: number;
 }) {
   // A tool records what was asked. The owning chat presents the answer form.
@@ -1132,7 +1141,11 @@ function ToolCallView({
       </TaskTrigger>
       {mediaTool ? (
         <TaskContent>
-          <MediaToolContent entry={entry} loadToolImage={loadToolImage} />
+          <MediaToolContent
+            entry={entry}
+            loadToolImage={loadToolImage}
+            loadGeneratedImage={loadGeneratedImage}
+          />
         </TaskContent>
       ) : surfaceTool ? (
         <TaskContent>

@@ -718,6 +718,37 @@ try {
       ),
     60_000
   );
+  const readChatImage = (description, previousSource = "") =>
+    until(description, () =>
+      chat.evaluate(`(async () => {
+      const turn = document.querySelector('[data-testid="native-turn-activity"][data-state="collapsed"]');
+      const image = turn?.querySelector('img[alt="Generated image"][src^="blob:"]');
+      if (!image?.naturalWidth || image.src === ${JSON.stringify(previousSource)}) return;
+      const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
+      return { src: image.src, bytes: [...bytes] };
+    })()`)
+    );
+  const inlineImage = await readChatImage(
+    "the decoded image in the finished chat"
+  );
+  assert.deepEqual(Buffer.from(inlineImage.bytes), chatPng);
+  const retainedChat = await until("the saved chat identity", () =>
+    chat.evaluate(`(async () => {
+      const url = new URL(location.href);
+      const workspaceId = url.searchParams.get('id');
+      const page = await window.grida.chatCatalog.list({ workspaceId, limit: 1 });
+      const session = page.entries[0]?.sessionId;
+      if (!session) return;
+      url.searchParams.set('session', session);
+      return url.href;
+    })()`)
+  );
+  await chat.send("Page.navigate", { url: retainedChat });
+  const replayedImage = await readChatImage(
+    "the decoded image in the reopened chat",
+    inlineImage.src
+  );
+  assert.deepEqual(Buffer.from(replayedImage.bytes), chatPng);
   const completed = await readdir(fxRoot);
   assert.equal(completed.length, includesPanel ? 2 : 1);
   if (panelOperation) assert(completed.includes(panelOperation));
@@ -787,7 +818,7 @@ try {
   }
   assert.deepEqual(dimensions.sort(), includesPanel ? ["1x1", "2x2"] : ["1x1"]);
   console.log(
-    `The packaged chat used ${providerLabel} for reasoning and automatically routed GPT Image 2.6 Sunburst through ${providers[imageProvider].label} with FX. Tools Recents reopened the fixture image.`
+    `The packaged chat used ${providerLabel} for reasoning and automatically routed GPT Image 2.6 Sunburst through ${providers[imageProvider].label} with FX. The exact image rendered in the finished and reopened chat and in Tools Recents.`
   );
 } catch (error) {
   console.error(output);

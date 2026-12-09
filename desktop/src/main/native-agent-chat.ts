@@ -86,6 +86,7 @@ import {
 import { readCommandActions } from "./native-command-actions";
 import { NativeInputImages } from "./native-input-images";
 import { NativeToolImages } from "./native-tool-images";
+import { NativeGeneratedImages } from "./native-generated-images";
 import { NativeQueuedMessages } from "./native-queued-messages";
 import { NativeSelectedImages } from "./native-selected-images";
 import { NativeLibraryReferences } from "./native-library-references";
@@ -352,6 +353,11 @@ type TranscriptCapture = {
   requestId?: string;
   result?: Promise<readonly NativeChatMessage[]>;
 };
+type PreviewProjection = {
+  sessionId: string;
+  tool?: NativeToolImages;
+  generated: NativeGeneratedImages;
+};
 
 export class NativeAgentChat {
   private readonly attachmentBatch = new NativeAttachmentBatch();
@@ -387,6 +393,7 @@ export class NativeAgentChat {
   private readonly transcripts = new Map<string, TranscriptCapture>();
   private readonly inputImages = new NativeInputImages();
   private readonly toolImages = new NativeToolImages();
+  private readonly generatedImages = new NativeGeneratedImages();
   private readonly queuedMessages = new NativeQueuedMessages();
   private readonly unverifiedTranscripts = new Set<string>();
   private readonly questionReviews = new WeakSet<NativeQuestionReview>();
@@ -1009,6 +1016,7 @@ export class NativeAgentChat {
     this.transcripts.delete(sessionId);
     this.unverifiedTranscripts.delete(sessionId);
     this.listeners.delete(sessionId);
+    this.generatedImages.forget(sessionId);
   }
 
   async previewSavedChatDeletion(session: NativeChatSession) {
@@ -3256,6 +3264,21 @@ export class NativeAgentChat {
     });
   }
 
+  requireGeneratedImage(session: NativeChatSession, previewId: string) {
+    return this.generatedImages.require(
+      this.requireAttached(session),
+      previewId
+    );
+  }
+
+  private previewProjection(sessionId: string): PreviewProjection {
+    return {
+      sessionId,
+      tool: this.process.acceptsToolImages ? this.toolImages : undefined,
+      generated: this.generatedImages,
+    };
+  }
+
   close(): Promise<void> {
     this.closed = true;
     this.sideChats.clear();
@@ -3264,6 +3287,7 @@ export class NativeAgentChat {
     this.lifecycleSeen.clear();
     this.inputImages.clear();
     this.toolImages.clear();
+    this.generatedImages.clear();
     this.queuedMessages.clear();
     return this.process.close();
   }
@@ -3387,9 +3411,7 @@ export class NativeAgentChat {
           captureTranscriptUpdate(capture, update, metadata, attribution, {
             order: this.process.acceptsActivityOrder,
             displayParts: this.process.acceptsMessageContext,
-            toolImages: this.process.acceptsToolImages
-              ? { images: this.toolImages, sessionId }
-              : undefined,
+            previews: this.previewProjection(sessionId),
             inputPreview: (messageId, content, entry) => {
               if (
                 (this.process.acceptsInputImageChunks &&
@@ -3429,9 +3451,7 @@ export class NativeAgentChat {
             attribution,
             metadata,
             this.process.acceptsActivityOrder,
-            this.process.acceptsToolImages
-              ? { images: this.toolImages, sessionId }
-              : undefined
+            this.previewProjection(sessionId)
           ),
         });
         for (const listener of listeners) {
@@ -3867,7 +3887,7 @@ function captureTranscriptUpdate(
   options: {
     order: boolean;
     displayParts: boolean;
-    toolImages?: { images: NativeToolImages; sessionId: string };
+    previews?: PreviewProjection;
     inputPreview?: (
       messageId: string,
       content: Record<string, unknown>,
@@ -3880,7 +3900,7 @@ function captureTranscriptUpdate(
       capture,
       identity(attribution.messageId),
       optionalIdentity(attribution.turnId),
-      activity(update, attribution, metadata, options.order, options.toolImages)
+      activity(update, attribution, metadata, options.order, options.previews)
     );
     return;
   }
@@ -4178,7 +4198,7 @@ function activity(
   attribution: Record<string, unknown>,
   metadata: Record<string, unknown> | undefined,
   orderAvailable: boolean,
-  toolImages?: { images: NativeToolImages; sessionId: string }
+  previews?: PreviewProjection
 ): NativeChatActivity {
   const kind = attribution.activity;
   const outcome = attribution.outcome;
@@ -4206,13 +4226,25 @@ function activity(
   const commandActions = readCommandActions(title, attribution.commandActions);
   const callId = identity(update.toolCallId);
   const turnId = optionalIdentity(attribution.turnId);
+  const imageContext = outcome === "succeeded" && turnId ? previews : undefined;
+  const toolImages = imageContext?.tool;
   const output = toolOutput(
     update.rawOutput,
-    toolImages && turnId && outcome === "succeeded"
+    imageContext && toolImages && turnId
       ? (value) =>
-          toolImages.images.project(toolImages.sessionId, turnId, callId, value)
+          toolImages.project(imageContext.sessionId, turnId, callId, value)
       : undefined
   );
+  const generatedImage =
+    imageContext && turnId && kind === "generate" && source === undefined
+      ? imageContext.generated.project(
+          imageContext.sessionId,
+          turnId,
+          callId,
+          title,
+          output?.structured
+        )
+      : undefined;
   return Object.freeze({
     callId,
     title,
@@ -4231,7 +4263,11 @@ function activity(
       true
     ),
     ...(input !== undefined && { input }),
-    ...(output !== undefined && { output }),
+    ...(output !== undefined && {
+      output: generatedImage
+        ? Object.freeze({ ...output, generatedImage })
+        : output,
+    }),
   });
 }
 

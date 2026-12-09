@@ -51,7 +51,8 @@ function activity(
 async function setup(
   call = activity(),
   loader?: (previewId: string) => Promise<Blob>,
-  finished = false
+  finished = false,
+  loadGeneratedImage?: (previewId: string) => Promise<Blob>
 ) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -78,6 +79,7 @@ async function setup(
         block={block}
         renderMessage={() => null}
         loadToolImage={loader}
+        loadGeneratedImage={loadGeneratedImage}
       />
     )
   );
@@ -191,5 +193,31 @@ describe("Retained viewed-image preview", () => {
       .toBeVisible();
     expect(f.container.querySelector("img")).toBeNull();
     expect(loader).not.toHaveBeenCalled();
+  });
+});
+
+describe("Retained generated-image preview", () => {
+  it("shows the original image in a reopened, collapsed turn", async () => {
+    const call: NativeChatActivity = {
+      callId: "generated-image-call",
+      title: "generate_image_from_workspace_reference",
+      kind: "generate",
+      outcome: "succeeded",
+      input: { prompt: "A blue compass" },
+      output: {
+        text: "Generated one image",
+        truncated: false,
+        generatedImage: { previewId: "retained-image" },
+      },
+    };
+    const load = vi.fn<(previewId: string) => Promise<Blob>>(
+      async () => new Blob([PNG], { type: "image/png" })
+    );
+    const { container } = await setup(call, undefined, true, load);
+    const image = await imageIn(container);
+    expect(await (await fetch(image.src)).arrayBuffer()).toEqual(PNG.buffer);
+    expect(image.alt).toBe("Generated image");
+    expect(container.querySelector('[data-state="collapsed"]')).not.toBeNull();
+    expect(load).toHaveBeenCalledExactlyOnceWith("retained-image");
   });
 });

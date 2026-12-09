@@ -1297,6 +1297,12 @@ const bridge: DesktopBridge = {
         attachmentId,
         previewId
       ),
+    readGeneratedImage: (attachmentId, previewId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+        attachmentId,
+        previewId
+      ),
     readArtifact: (attachmentId, observationId, artifactId) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,
