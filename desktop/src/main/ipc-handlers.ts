@@ -37,7 +37,9 @@ import {
   type LocalOpenOutcome,
 } from "../bridge/local-open";
 import {
+  isDesktopImageGenerationProvider,
   isDesktopVoiceReady,
+  type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
   type NativeChatSkill,
@@ -81,6 +83,7 @@ import type { NativeAgentHooks } from "./native-agent-hooks";
 import { ipc_admission, type DesktopIpcRole } from "./ipc-admission";
 import { ipc_sender } from "./ipc-sender";
 import { DesktopMediaHost } from "./media-host";
+import type { DesktopPreferences } from "./desktop-preferences";
 import type { DesktopProfile } from "./desktop-profile";
 import {
   NativeChatIpc,
@@ -146,6 +149,15 @@ type RegisterIpcHandlersOptions = {
     current: () => boolean
   ) => Promise<boolean>;
   global_hooks?: NativeAgentHooks;
+  chat_image_generation?: {
+    preferences: Pick<
+      DesktopPreferences,
+      "getImageGenerationProvider" | "setImageGenerationProvider"
+    >;
+    availableProviders: () => Promise<
+      readonly DesktopImageGenerationProvider[]
+    >;
+  };
   personalization?: DesktopPersonalization;
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
   document_files?: NativeDocumentFiles;
@@ -1943,6 +1955,56 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       voiceUploads.delete(sender);
     }
   });
+  const chatImageGeneration = options.chat_image_generation;
+  guarded(
+    IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET,
+    async (_event, ...args: unknown[]) => {
+      if (args.length)
+        throw new Error("chat_image_generation_provider_invalid");
+      if (!chatImageGeneration) return null;
+      const availableProviders = await chatImageGeneration
+        .availableProviders()
+        .catch(() => []);
+      return {
+        provider:
+          chatImageGeneration.preferences.getImageGenerationProvider() ?? null,
+        availableProviders,
+      };
+    }
+  );
+  guarded(
+    IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET,
+    (event, provider: unknown, ...args: unknown[]) => {
+      if (
+        args.length ||
+        (provider !== null && !isDesktopImageGenerationProvider(provider))
+      )
+        throw new Error("chat_image_generation_provider_invalid");
+      if (!chatImageGeneration)
+        throw new Error("chat_image_generation_unavailable");
+      return windowRequest(
+        event,
+        "chat_image_generation_settings_denied",
+        async (_signal, check) => {
+          const availableProviders: Promise<
+            readonly DesktopImageGenerationProvider[]
+          > = chatImageGeneration.availableProviders().catch(() => []);
+          if (
+            provider !== null &&
+            !(await availableProviders).includes(provider)
+          )
+            throw new Error("chat_image_generation_provider_unavailable");
+          await chatImageGeneration.preferences.setImageGenerationProvider(
+            provider ?? undefined,
+            check
+          );
+          return { provider, availableProviders: await availableProviders };
+        },
+        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      );
+    }
+  );
+
   guarded(IPC_CHANNELS.PERSONALIZATION_GET, (_event, ...args: unknown[]) => {
     if (args.length) throw new Error("personalization_preference_invalid");
     if (!personalization) throw new Error("personalization_unavailable");

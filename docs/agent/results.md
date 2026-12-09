@@ -87,24 +87,27 @@ save each version you want to keep.
 
 ## Generate an image from chat
 
-With a saved OpenRouter or Vercel AI Gateway key, describe the image you want
-in a Desktop project chat, without the **Plan** badge. The agent generates one
-image from text and can honor an explicit background where the provider
-supports it. The request uses your saved provider key.
+Save an OpenRouter or Vercel AI Gateway key and select its provider under
+**Settings → Media Providers → Chat image generation**. In a Desktop project
+chat, describe the image you want without the **Plan** badge. The agent generates
+one image using the selected image provider’s key while you continue chatting
+with your chosen model. It can honor an explicit background where the image
+provider supports it.
 
 Ask the agent to find Library references. When it pauses to ask you to choose,
 open the picker, refine the suggested search, and select the items you want to
-use. The tool card records your choices. On a supported image-generation
-connection the agent can use a selected raster image for the generation. Choose
-**Skip** to continue without references. Closing the picker leaves the request
-open, and **Retry answer** resends the same selection after an unconfirmed reply.
+use. The tool card records your choices. In a supported chat with OpenRouter
+selected for image generation, the agent can use a selected raster image as a
+reference. Choose **Skip** to continue without references. Closing the picker
+leaves the request open, and **Retry answer** resends the same selection after
+an unconfirmed reply.
 
-On such a model, you can also attach one unchanged PNG of at most 256 KiB and
-ask the agent to generate an image using it. Raster perception does not broaden
-this generation-transfer contract: resized, converted or animated inputs do
-not automatically become generator references. Desktop asks before sending the attachment to OpenRouter for
-generation. If you cancel, nothing is sent to the image provider; attach the
-PNG again to use it in a later turn.
+With OpenRouter selected for images and a chat model that accepts images, you
+can also attach one unchanged PNG of at most 256 KiB and ask the agent to
+generate an image using it. Resized, converted or animated inputs do not
+automatically become generator references. Desktop asks before sending the
+attachment to OpenRouter for generation. If you cancel, nothing is sent to the
+image provider. Attach the PNG again to use it in a later turn.
 
 You can also ask the agent to use a PNG in the workspace, for example
 “Generate an image using `assets/reference.png`.” Use a regular PNG of at most
@@ -112,11 +115,10 @@ You can also ask the agent to use a PNG in the workspace, for example
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
-The result appears below the turn's answer while that is the latest finished
-turn; once another turn starts, it leaves the chat. Desktop keeps a retained
-image in **Tools → Recents**, where you can find it later. If the provider
-generated the image and Desktop could not keep it, the turn's answer explains
-what happened and no second image is generated.
+Chat shows the image generation in a tool card. Open **Tools → Recents** to
+view the retained image. If the provider generated the image and Desktop could
+not keep it, the turn's answer explains what happened and no second image is
+generated.
 
 The agent cannot turn an SVG or HTML file it made into an image. Open the file
 in its editor to see it.

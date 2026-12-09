@@ -2004,11 +2004,16 @@ message retains its associated observations, including when the authored input
 contains only display parts.
 
 The private Desktop supervisor can negotiate `co.grida/media/generate-image`
-version 1 for a captured saved BYOK image route. Ordinary Act work can offer
-`generate_image` with a bounded text prompt and optional background intent.
-The reverse request carries the session and call identities and an ephemeral
-credential proof. Main uses the captured provider, model, and catalog binding.
-The retained media service verifies the exact key it will use for the request.
+and `co.grida/media/image-route` version 1. For ordinary Act work, admission
+resolves the selected image route with `{sessionId}`. The supervisor returns
+`{binding, references}` or `null`. An available route enables `generate_image`
+with a bounded text prompt and optional background intent. The accepted input
+retains the image binding. Queued or resumed work asks for that exact binding
+with `{sessionId, binding}`. The generation request carries `imageBinding` with the
+session and call identities. Main uses the captured provider, model, and
+catalog binding. The retained media service verifies the exact key it will use.
+Existing input captured through the inference route can still use its original
+generation request and ephemeral credential proof.
 It returns a bounded Recents receipt without bytes or a workspace path.
 Cancellation aborts the matching request and preserves uncertainty about any
 completed provider work. Confirmed generation without retention ends the turn

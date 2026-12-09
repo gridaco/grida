@@ -310,14 +310,15 @@ mod tests {
         assert!(Arguments::parse(&json!({"prompt":"Create a variant", "workspace_reference_id":"capture", "attached_image":true})).is_err());
         let request = Request {
             route_id: None,
+            image_binding: None,
             session_id: SessionId::new("session").unwrap(),
             call_id: BindingId::new("generate").unwrap(),
             prompt: "Create a variant".into(),
             background: None,
-            credential: CredentialWitness {
+            credential: Some(CredentialWitness {
                 nonce: "fixture".into(),
                 proof: "fixture".into(),
-            },
+            }),
             reference_png: Some("encoded".into()),
             reference_origin: Some(ReferenceOrigin::Workspace),
             reference_path: Some("assets/ref.png".into()),

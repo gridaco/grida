@@ -157,6 +157,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       await finished(reopened, restored, accepted.turnId);
       expect(review).toHaveBeenCalledExactlyOnceWith({
         model: expect.any(String),
+        provider: "openrouter",
         signal: expect.any(AbortSignal),
         source: { kind: "workspace", path: source },
       });

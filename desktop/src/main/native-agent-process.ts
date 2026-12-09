@@ -35,6 +35,10 @@ import {
   type ImageReferenceReview,
 } from "./native-image-generation";
 import { NativeImagePlacement } from "./native-image-placement";
+import {
+  NativeImageRoutes,
+  type ImageRouteSettings,
+} from "./native-image-routes";
 import { NativeFileReference } from "./native-file-reference";
 import { NativeAttachmentBatch } from "./native-attachment-batch";
 import { NativeInputImages } from "./native-input-images";
@@ -151,6 +155,7 @@ export type NativeAgentLaunch = {
   mcp?: NativeMcpLaunch;
   workspace?: NativeWorkspaceSelection;
   imageGeneration?: NativeImageGeneration;
+  imageRouteSettings?: ImageRouteSettings;
   imagePlacement?: NativeImagePlacement;
   library?: NativeLibraryReferences.Service;
   reviewImageReference?: ImageReferenceReview;
@@ -225,6 +230,8 @@ export class NativeAgentProcess {
   private ready = false;
   private imageInput = false;
   private imageGenerationEnabled = false;
+  private imageRouteSupport = false;
+  private imageRoutes?: NativeImageRoutes;
   private imageReference = false;
   private imagePlacementEnabled = false;
   private imageAttachmentEnabled = false;
@@ -765,15 +772,21 @@ export class NativeAgentProcess {
     const imageGeneration = options.workspace
       ? options.imageGeneration
       : undefined;
+    const imageRoutes =
+      options.workspace && options.imageRouteSettings
+        ? new NativeImageRoutes(options.imageRouteSettings)
+        : undefined;
     const routeImages = !!(
       options.workspace &&
       options.providerNetwork &&
       options.lookupProviderRoute
     );
     const imagePlacement =
-      imageGeneration || routeImages ? options.imagePlacement : undefined;
+      imageGeneration || routeImages || imageRoutes
+        ? options.imagePlacement
+        : undefined;
     const reviewImageReference =
-      imageGeneration?.supportsReference || routeImages
+      imageGeneration?.supportsReference || routeImages || imageRoutes
         ? options.reviewImageReference
         : undefined;
     const providerEgress = NativeProviderRoutes.egress({
@@ -955,6 +968,7 @@ export class NativeAgentProcess {
       options.workspace?.primary.path,
       library
     );
+    processOwner.imageRoutes = imageRoutes;
     try {
       const response = object(
         await processOwner.request(
@@ -967,8 +981,13 @@ export class NativeAgentProcess {
                 ...(permissionProfile && {
                   [NativeAgentPermissions.reconsideration]: 1,
                 }),
-                ...(routeImages && { [NativeImageGeneration.capability]: 1 }),
-                ...((imageGeneration?.supportsReference || routeImages) && {
+                ...((routeImages || imageRoutes) && {
+                  [NativeImageGeneration.capability]: 1,
+                }),
+                ...(imageRoutes && { [NativeImageRoutes.capability]: 1 }),
+                ...((imageGeneration?.supportsReference ||
+                  routeImages ||
+                  imageRoutes) && {
                   [NativeImageGeneration.referenceCapability]: 1,
                 }),
                 ...(imagePlacement && { [NativeImagePlacement.capability]: 1 }),
@@ -1108,24 +1127,30 @@ export class NativeAgentProcess {
       processOwner.imageInput =
         object(agentCapabilities?.promptCapabilities)?.image === true;
       const routedImages = routeImages && processOwner.inputRoutes;
+      processOwner.imageRouteSupport =
+        !!imageRoutes && advertised?.[NativeImageRoutes.capability] === 1;
+      const independentImage = processOwner.imageRouteSupport;
       processOwner.imageGenerationEnabled =
-        (!!imageGeneration || routedImages) &&
+        (!!imageGeneration || routedImages || independentImage) &&
         advertised?.[NativeImageGeneration.capability] === 1;
       processOwner.imageReference =
         ((imageGeneration?.supportsReference === true &&
           processOwner.imageInput) ||
-          routedImages) &&
+          routedImages ||
+          independentImage) &&
         advertised?.[NativeImageGeneration.referenceCapability] === 1;
       processOwner.imagePlacementEnabled =
-        (imageGeneration !== undefined || routedImages) &&
+        (imageGeneration !== undefined || routedImages || independentImage) &&
         imagePlacement !== undefined &&
         advertised?.[NativeImagePlacement.capability] === 1;
       processOwner.imageAttachmentEnabled =
         reviewImageReference !== undefined &&
-        (processOwner.imageInput || routedImages) &&
+        (processOwner.imageInput || routedImages || independentImage) &&
         advertised?.[NativeImageGeneration.attachmentCapability] === 1;
       processOwner.imageWorkspaceReferenceEnabled =
-        (imageGeneration?.supportsReference === true || routedImages) &&
+        (imageGeneration?.supportsReference === true ||
+          routedImages ||
+          independentImage) &&
         reviewImageReference !== undefined &&
         advertised?.[NativeImageGeneration.workspaceReferenceCapability] === 1;
       processOwner.librarySelection =
@@ -1480,6 +1505,7 @@ export class NativeAgentProcess {
     this.providerRoutes?.close();
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
+    this.imageRoutes?.close();
     this.imagePlacement?.close();
     this.library?.close();
     this.closeEditorEndpoints();
@@ -1767,18 +1793,38 @@ export class NativeAgentProcess {
         }
         if (
           this.connected &&
+          this.imageRouteSupport &&
+          this.imageRoutes &&
+          message.method === NativeImageRoutes.method
+        ) {
+          const id = message.id;
+          void this.imageRoutes
+            .resolve(message.params)
+            .catch(() => null)
+            .then((result) => {
+              if (this.connected) this.write({ jsonrpc: "2.0", id, result });
+            });
+          return;
+        }
+        if (
+          this.connected &&
           this.imageGenerationEnabled &&
           message.method === NativeImageGeneration.method
         ) {
           const id = message.id;
-          const { routeId, ...params } = object(message.params) ?? {};
+          const { routeId, imageBinding, ...params } =
+            object(message.params) ?? {};
           const route = this.acceptsInputRoutes
             ? this.providerRoutes?.get(routeId)
             : undefined;
           const generation =
-            routeId === undefined
-              ? this.imageGeneration
-              : route?.launch.imageGeneration;
+            imageBinding !== undefined
+              ? this.imageRouteSupport && routeId === undefined
+                ? this.imageRoutes?.get(imageBinding)
+                : undefined
+              : routeId === undefined
+                ? this.imageGeneration
+                : route?.launch.imageGeneration;
           if (!generation) {
             this.write({ jsonrpc: "2.0", id, result: { kind: "unavailable" } });
             return;
@@ -1933,6 +1979,7 @@ export class NativeAgentProcess {
           this.removeEditorBusyReply(id);
         }
         this.imageGeneration?.cancel(id);
+        this.imageRoutes?.cancel(id);
         if (typeof id === "string" || typeof id === "number")
           this.providerRoutes?.cancelImage(id);
         this.imagePlacement?.cancel(id);
@@ -1980,6 +2027,7 @@ export class NativeAgentProcess {
     this.providerRoutes?.close();
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
+    this.imageRoutes?.close();
     this.imagePlacement?.close();
     this.library?.close();
     this.closeEditorEndpoints();

@@ -315,6 +315,11 @@ no provider key. Main protects the run directory from the sidecar and
 restricted agent commands. The sidecar keeps Recents custody and falls back
 only when Main declines before dispatch.
 
+Main resolves chat image funding through the [private image capability](desktop/src/main/native-image-routes.ts).
+The native worker receives a chat-scoped opaque binding. Main verifies the
+captured image key after reference approval and produces the sidecar witness.
+Restoring a call requires its original binding and operation identity.
+
 **Vulnerable scenario (prevented).** A stored XSS lands on a marketing
 page or blog post served from `grida.co`. The user has the desktop app
 open. Without the boundary, the XSS calls

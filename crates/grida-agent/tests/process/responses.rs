@@ -299,6 +299,10 @@ mod subscription_history {
         requests: Vec<Value>,
         cancelled: usize,
         updates: Vec<Value>,
+        image_offer: Option<&'static str>,
+        retained_image_binding: Option<&'static str>,
+        image_resolutions: Vec<Value>,
+        image_requests: Vec<Value>,
     }
 
     impl Worker {
@@ -377,6 +381,10 @@ mod subscription_history {
                 requests: Vec::new(),
                 cancelled: 0,
                 updates: Vec::new(),
+                image_offer: None,
+                retained_image_binding: None,
+                image_resolutions: Vec::new(),
+                image_requests: Vec::new(),
             };
             let mut initialize = extension_initialize();
             for capability in [
@@ -405,6 +413,12 @@ mod subscription_history {
                 ready["result"]["agentCapabilities"]["_meta"]["co.grida/session/effort"], 1,
                 "{ready}"
             );
+            if capabilities.contains(&"media/image-route") {
+                assert_eq!(
+                    ready["result"]["agentCapabilities"]["_meta"]["co.grida/media/image-route"], 1,
+                    "{ready}"
+                );
+            }
             if worker.alternate_route.is_none() {
                 assert!(
                     ready["result"]["agentCapabilities"]["_meta"]["co.grida/goal/spending"]
@@ -432,6 +446,34 @@ mod subscription_history {
 
         async fn on_frame(&mut self, frame: Value) {
             match frame["method"].as_str() {
+                Some("_co.grida/media/image-route") => {
+                    let params = &frame["params"];
+                    self.image_resolutions.push(params.clone());
+                    let binding = match params["binding"].as_str() {
+                        Some(binding) => self
+                            .retained_image_binding
+                            .filter(|saved| *saved == binding),
+                        None => self.image_offer,
+                    };
+                    self.client
+                        .respond(
+                            &frame["id"],
+                            binding.map_or(
+                                Value::Null,
+                                |binding| json!({"binding":binding,"references":false}),
+                            ),
+                        )
+                        .await;
+                }
+                Some("_co.grida/media/generate-image") => {
+                    self.image_requests.push(frame["params"].clone());
+                    self.client
+                        .respond(
+                            &frame["id"],
+                            json!({"kind":"retained","id":"d365c5fb-5833-48e9-a081-ae6d52c9b49c","mediaType":"image/png","bytes":128}),
+                        )
+                        .await;
+                }
                 Some("_co.grida/provider/resolve") if !frame["params"]["purpose"].is_null() => {
                     let (expected, route) = self
                         .prediction_route
@@ -747,6 +789,132 @@ mod subscription_history {
             .await
             .unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn subscription_chat_runs_a_queued_image_tool_with_its_accepted_media_binding() {
+        use super::super::lifecycle::prompt_request;
+
+        const ORIGINAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const REPLACEMENT: &str =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let fixture = Fixture::new(false);
+        let has_image_tool = |request: &Value| {
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "generate_image")
+        };
+        let mut worker = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![
+                Reply::Choose(Box::new(move |request| {
+                    assert!(!has_image_tool(request), "{request}");
+                    Reply::Finished("No image provider configured.")
+                })),
+                Reply::Choose(Box::new(move |request| {
+                    assert!(has_image_tool(request), "{request}");
+                    Reply::Tool("generate_image", r#"{"prompt":"A blue square"}"#)
+                })),
+                Reply::Choose(Box::new(|request| {
+                    assert!(
+                        request["input"]
+                            .to_string()
+                            .contains("d365c5fb-5833-48e9-a081-ae6d52c9b49c"),
+                        "{request}"
+                    );
+                    Reply::Finished("Image retained.")
+                })),
+            ],
+            &["media/generate-image", "media/image-route"],
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let input = |id, text| {
+            let mut input = prompt_request(&session, id, text);
+            input["operatingRegime"] = json!("act");
+            input
+        };
+        let running = worker
+            .client
+            .send("_co.grida/session/submit", input("first", "Say hello."))
+            .await;
+        let mut running_turn = None;
+        let mut held_read = None;
+        while running_turn.is_none() || held_read.is_none() {
+            let frame = worker.client.read_frame().await;
+            if frame["method"].is_null() && frame["id"] == running {
+                assert_eq!(frame["result"]["disposition"], "claimed", "{frame}");
+                running_turn = Some(frame["result"]["turnId"].clone());
+            } else if frame["method"] == "_co.grida/provider/exchange"
+                && frame["params"]["action"] == "read"
+            {
+                held_read = Some(frame);
+            } else {
+                worker.on_frame(frame).await;
+            }
+        }
+        worker.image_offer = Some(ORIGINAL);
+        worker.retained_image_binding = Some(ORIGINAL);
+        let queued = worker
+            .request(
+                "_co.grida/session/enqueue",
+                input("image", "Generate a blue square."),
+            )
+            .await;
+        assert_eq!(queued["result"]["disposition"], "queued", "{queued}");
+        assert_eq!(
+            worker.image_resolutions,
+            vec![json!({"sessionId":session}); 2]
+        );
+        worker.image_offer = Some(REPLACEMENT);
+        worker.on_frame(held_read.unwrap()).await;
+        let retained = loop {
+            let frame = worker.client.read_frame().await;
+            if frame["method"] == "_co.grida/media/image-route" {
+                break frame;
+            }
+            worker.on_frame(frame).await;
+        };
+        assert_eq!(
+            retained["params"],
+            json!({"sessionId":session,"binding":ORIGINAL})
+        );
+        // Observation must settle while the worker is waiting for media authority.
+        let view = worker
+            .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+            .await;
+        assert_eq!(view["result"]["queuedInputs"], 1, "{view}");
+        worker.on_frame(retained).await;
+        let running_turn = running_turn.unwrap();
+        let settled = worker
+            .wait_for_snapshot(&session, |view| {
+                view["current"].is_null()
+                    && view["queuedInputs"] == 0
+                    && view["latest"]["turnId"].is_string()
+                    && view["latest"]["turnId"] != running_turn
+            })
+            .await;
+        assert_eq!(settled["latest"]["status"], "succeeded");
+        assert_eq!(
+            worker.image_resolutions,
+            [
+                json!({"sessionId":session}),
+                json!({"sessionId":session}),
+                json!({"sessionId":session,"binding":ORIGINAL}),
+            ]
+        );
+        let [request] = worker.image_requests.as_slice() else {
+            panic!("expected exactly one image request");
+        };
+        assert_eq!(request["sessionId"], session);
+        assert_eq!(request["imageBinding"], ORIGINAL);
+        assert_eq!(request["prompt"], "A blue square");
+        assert!(request.get("routeId").is_none() && request.get("credential").is_none());
+        worker.close().await;
     }
 
     #[tokio::test]

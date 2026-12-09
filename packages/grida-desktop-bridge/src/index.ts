@@ -336,6 +336,26 @@ export type DesktopComposerPredictionSettings = Readonly<{
   revision: number;
 }>;
 
+export type DesktopImageGenerationProvider = "openrouter" | "vercel";
+
+export function isDesktopImageGenerationProvider(
+  value: unknown
+): value is DesktopImageGenerationProvider {
+  return value === "openrouter" || value === "vercel";
+}
+
+export type DesktopChatImageGenerationSettings = Readonly<{
+  provider: DesktopImageGenerationProvider | null;
+  availableProviders: readonly DesktopImageGenerationProvider[];
+}>;
+
+export type DesktopChatImageGeneration = {
+  get(): Promise<DesktopChatImageGenerationSettings | null>;
+  set(
+    provider: DesktopImageGenerationProvider | null
+  ): Promise<DesktopChatImageGenerationSettings>;
+};
+
 export type DesktopRecentProject = Readonly<{
   id: string;
   name: string;
@@ -356,6 +376,8 @@ export type DesktopBridge = {
   browser?: DesktopBrowser.Bridge;
   handshake: () => Promise<HandshakeResponse>;
   nativeChat?: DesktopNativeChat;
+  /** User-wide chat image provider. Only the Settings window can change it. */
+  chatImageGeneration?: DesktopChatImageGeneration;
   /** User-wide preferences shared by Settings and regular workspace chats. */
   personalization?: {
     get(): Promise<DesktopPersonalizationSettings>;

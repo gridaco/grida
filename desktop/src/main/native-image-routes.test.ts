@@ -1,0 +1,178 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { ProviderCredentialStore } from "@grida/auth/providers";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  ImageGenerationProvider,
+  ImageReferenceReview,
+} from "./native-image-generation";
+import { NativeImageRoutes } from "./native-image-routes";
+
+const model = "openai/gpt-image-2.6-sunburst";
+const receipt = {
+  id: "7ccb8e68-a201-40d9-a793-44de9e6c6fc6",
+  file_name: "image-1.png",
+  media_type: "image/png",
+  byte_size: 123,
+  created_at: 1,
+};
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+const call = {
+  sessionId: "chat",
+  callId: "image-1",
+  prompt: "Draw a blue compass",
+};
+const originalKey = "synthetic-openrouter";
+
+describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
+  "independent Desktop image funding",
+  () => {
+    async function setup() {
+      const root = await fs.mkdtemp(
+        path.join(await fs.realpath(os.tmpdir()), "grida-image-route-")
+      );
+      const request = vi.fn<(init: RequestInit) => Promise<Response>>(
+        async () =>
+          Response.json({
+            model_id: model,
+            provider_id: "openrouter",
+            stored_media: receipt,
+          })
+      );
+      let selection: ImageGenerationProvider | undefined;
+      const settings = {
+        provider: () => selection,
+        catalogue: bundledModelCatalogue,
+        providerHome: root,
+        directory: path.join(root, "fx-images"),
+        request,
+      };
+      const store = new ProviderCredentialStore({ home: root });
+      await store.set("openrouter", originalKey);
+      await store.set("vercel", "synthetic-vercel");
+      return {
+        root,
+        store,
+        settings,
+        request,
+        select: (value: ImageGenerationProvider | undefined) => {
+          selection = value;
+        },
+      };
+    }
+
+    it("captures the explicitly selected image route and can resolve its original authority after reopening", async () => {
+      const { root, store, settings, request, select } = await setup();
+      try {
+        const first = new NativeImageRoutes(settings);
+        const sessionId = call.sessionId;
+        expect(await NativeImageRoutes.availableProviders(settings)).toEqual([
+          "openrouter",
+          "vercel",
+        ]);
+        expect(await first.resolve({ sessionId })).toBeNull();
+        select("openrouter");
+        const selected = (await first.resolve({ sessionId }))!;
+        expect(selected).toEqual({
+          binding: expect.stringMatching(/^[0-9a-f]{64}$/),
+          references: true,
+        });
+        const owner = first.get(selected.binding)!;
+        expect(
+          await owner.generate(1, { ...call, sessionId: "another" })
+        ).toEqual({ kind: "unavailable" });
+        expect(
+          await owner.generate(1, {
+            ...call,
+            credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+          })
+        ).toEqual({ kind: "unavailable" });
+        select("vercel");
+        expect(await owner.generate(1, call)).toMatchObject({
+          kind: "retained",
+          id: receipt.id,
+        });
+        const [{ body, headers }] = request.mock.calls[0];
+        const sent = JSON.parse(String(body));
+        expect(sent).toMatchObject({
+          model_id: model,
+          provider: "openrouter",
+          prompt: call.prompt,
+        });
+        const { nonce, proof } = sent.credential;
+        expect(proof).toEqual(
+          createHash("sha256")
+            .update(`grida-desktop-image-key-v1\0${nonce}\0${originalKey}`)
+            .digest("hex")
+        );
+        expect(String(body)).not.toContain(originalKey);
+        first.close();
+        const reopened = new NativeImageRoutes(settings);
+        expect(
+          await reopened.resolve({ sessionId, binding: selected.binding })
+        ).toEqual(selected);
+        expect(
+          await reopened.resolve({
+            sessionId: "another",
+            binding: selected.binding,
+          })
+        ).toBeNull();
+        const restored = reopened.get(selected.binding)!;
+        await restored.generate(2, call);
+        expect(request.mock.calls[1][0].headers).toEqual(headers);
+
+        await store.set("openrouter", "synthetic-rotated");
+        expect(
+          await reopened.resolve({ sessionId, binding: selected.binding })
+        ).toBeNull();
+        expect(
+          await restored.generate(3, { ...call, callId: "image-2" })
+        ).toEqual({ kind: "unavailable" });
+        select("openrouter");
+        const rotated = (await reopened.resolve({ sessionId }))!;
+        expect(rotated.binding === selected.binding).toBe(false);
+        expect(request).toHaveBeenCalledTimes(2);
+        reopened.close();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("rechecks the captured key after attachment approval", async () => {
+      const { root, store, settings, request, select } = await setup();
+      const routes = new NativeImageRoutes(settings);
+      try {
+        select("openrouter");
+        const { binding } = (await routes.resolve({
+          sessionId: call.sessionId,
+        }))!;
+        const owner = routes.get(binding)!;
+        const reviewAttachment = vi.fn<ImageReferenceReview>(async () => {
+          await store.remove("openrouter");
+          return {
+            kind: "approved",
+            signal: new AbortController().signal,
+            check: () => {},
+            close: () => {},
+          };
+        });
+        const result = await owner.generate(
+          1,
+          { ...call, referenceOrigin: "attachment", referencePng: png },
+          { reviewAttachment }
+        );
+        expect(reviewAttachment).toHaveBeenCalledOnce();
+        expect(result).toEqual({ kind: "unavailable" });
+        expect(await routes.resolve({ sessionId: call.sessionId })).toBeNull();
+        expect(request).not.toHaveBeenCalled();
+      } finally {
+        routes.close();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+  }
+);

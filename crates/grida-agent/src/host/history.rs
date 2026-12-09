@@ -859,16 +859,21 @@ impl Host {
             // Wait out a settled turn's worker before admission, which that
             // worker's next queued input may need. Idleness is checked below.
             drop(host.settled_work(&session).await);
-            let (host, selected_revision) = if host.has_routes()
+            let new_input = (host.has_routes() || host.has_image_routes())
                 && host
                     .store
                     .input(session.clone(), replacement.id.clone())
                     .await?
-                    .is_none()
-            {
+                    .is_none();
+            let (host, selected_revision) = if host.has_routes() && new_input {
                 host.for_derived_session(&session).await?
             } else {
                 (host, None)
+            };
+            let host = if new_input {
+                host.for_fresh_image(&replacement, false).await
+            } else {
+                host
             };
             let _admission = host.configuration_admission.lock().await;
             let cut = ConversationCut::BeforeEditableUser(derivation.anchor.clone());

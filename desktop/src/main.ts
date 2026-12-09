@@ -78,6 +78,10 @@ import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
 import { DesktopEntryWindow } from "./main/desktop-entry-window";
 import { DesktopPreferences } from "./main/desktop-preferences";
+import {
+  NativeImageRoutes,
+  type ImageRouteSettings,
+} from "./main/native-image-routes";
 import { VoiceService } from "./main/voice";
 import { installVoiceMicrophonePolicy } from "./main/voice-microphone";
 import { NativeChatSelections } from "./main/native-chat-selections";
@@ -1034,6 +1038,14 @@ app.on("ready", async () => {
     );
   let workspaceCatalog: NativeWorkspaceCatalog | undefined;
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
+  let desktopPreferences: DesktopPreferences;
+  const imageRouteSettings = (): ImageRouteSettings => ({
+    provider: () => desktopPreferences?.getImageGenerationProvider(),
+    catalogue: () => modelCatalogue.view(),
+    providerHome: profile.providerHome,
+    directory: DesktopProfile.fxImageDirectory(profile.userData),
+    request: servicesSidecarClient.generateRetainedImage,
+  });
   if (nativeProfile) {
     try {
       const provider = await NativeDesktopProfile.configure(app, profile);
@@ -1080,19 +1092,22 @@ app.on("ready", async () => {
               : undefined,
           reviewImageReference:
             (workspace: { id: string; root: string }): ImageReferenceReview =>
-            ({ signal, model, source }) => {
+            ({ signal, model, provider, source }) => {
+              const destination =
+                provider === "openrouter" ? "OpenRouter" : "Vercel AI Gateway";
               const input =
                 source.kind === "workspace"
                   ? `the captured PNG from ${path.join(workspace.root, source.path)}`
                   : "the PNG attached to this turn";
               return workspaceReview.confirm(workspace.id, signal, {
-                message: "Send the reference PNG to OpenRouter?",
-                detail: `OpenRouter will receive ${input} to generate an image with ${model}.`,
+                message: `Send the reference PNG to ${destination}?`,
+                detail: `${destination} will receive ${input} to generate an image with ${model}.`,
                 accept: "Send PNG",
               });
             },
           chatTitles: true,
           modelCatalogue,
+          imageRouteSettings: imageRouteSettings(),
         };
         nativeDesktopAgent = await NativeDesktopAgent.prepareFresh(
           accountSession,
@@ -1184,6 +1199,7 @@ app.on("ready", async () => {
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             modelCatalogue,
+            imageRouteSettings: imageRouteSettings(),
           }
         );
         nativeDocuments = ordinarySelectedSvgFiles(
@@ -1202,7 +1218,6 @@ app.on("ready", async () => {
     }
   }
   await modelCatalogue.start();
-  let desktopPreferences: DesktopPreferences;
   let chatSelections: NativeChatSelections | undefined;
   try {
     desktopPreferences = await DesktopPreferences.open({
@@ -1418,6 +1433,11 @@ app.on("ready", async () => {
       openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
+    chat_image_generation: native && {
+      preferences: desktopPreferences,
+      availableProviders: () =>
+        NativeImageRoutes.availableProviders(imageRouteSettings()),
+    },
     recent_files: recentFiles,
     native_chat_disabled: !native,
     native_chat_selections: chatSelections,

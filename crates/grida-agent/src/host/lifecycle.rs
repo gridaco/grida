@@ -1377,6 +1377,7 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
+        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
         let admission = self.configuration_admission.lock().await;
         if let Some(accepted) = self.existing_submission(&request, &context).await? {
             return Ok(accepted);
@@ -1482,7 +1483,7 @@ impl Host {
         let host = if let QueueEdit::Replace {
             input, replacement, ..
         } = &edit
-            && self.has_routes()
+            && (self.has_routes() || self.has_image_routes())
             && self
                 .store
                 .input(session.clone(), replacement.clone())
@@ -1490,8 +1491,11 @@ impl Host {
                 .is_none()
             && let Some(previous) = self.store.input(session.clone(), input.clone()).await?
         {
-            self.for_retained_input(&previous.input, "session_queued_route_changed")
-                .await?
+            let mut host = self
+                .for_retained_input(&previous.input, "session_queued_route_changed")
+                .await?;
+            host.load_retained_image(&session, &previous.input).await?;
+            host
         } else {
             self.clone()
         };

@@ -92,6 +92,7 @@ describe("ipc_admission", () => {
           !channel.startsWith("grida:browser:") &&
           !channel.startsWith("grida:provider:endpoint:") &&
           !channel.startsWith("grida:hooks:") &&
+          !channel.startsWith("grida:chat-image-generation:") &&
           !channel.startsWith("grida:composer-predictions:") &&
           !channel.startsWith("grida:personalization:") &&
           !channel.startsWith("grida:voice:") &&

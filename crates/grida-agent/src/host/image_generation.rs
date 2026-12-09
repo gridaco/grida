@@ -25,7 +25,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod placement;
@@ -38,6 +38,7 @@ pub(super) use workspace_reference::{
 };
 
 pub(crate) const CAPABILITY: &str = "co.grida/media/generate-image";
+pub(crate) const ROUTE_CAPABILITY: &str = "co.grida/media/image-route";
 pub(crate) const REFERENCE_CAPABILITY: &str = "co.grida/media/image-reference";
 pub(crate) const ATTACHMENT_CAPABILITY: &str = "co.grida/media/attachment-reference";
 pub(super) const TOOL: &str = "generate_image";
@@ -164,10 +165,20 @@ pub(super) fn summary_note(state: &TurnState) -> Option<&'static str> {
 
 #[derive(Clone)]
 pub(crate) struct DesktopImageGeneration {
-    route_id: Option<Uuid>,
     binding: BindingId,
     pub(super) connection: ImageConnection,
-    transport: Arc<HttpTransport>,
+    source: ImageSource,
+}
+
+#[derive(Clone)]
+enum ImageSource {
+    Legacy {
+        route_id: Option<Uuid>,
+        transport: Arc<HttpTransport>,
+    },
+    Independent {
+        references: bool,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -268,19 +279,72 @@ impl Prepared {
 
 impl Host {
     pub(crate) fn supports_attachment_reference(&self) -> bool {
-        self.execution()
-            .ok()
-            .zip(self.desktop_image_generation.as_ref())
-            .is_some_and(|(execution, owner)| {
-                owner
-                    .transport
-                    .accepts_compatible_png(&execution.config.model)
-            })
+        self.desktop_image_generation
+            .as_ref()
+            .is_some_and(|owner| owner.supports_attachment(self))
     }
 
     pub(crate) fn supports_workspace_image_reference(&self) -> bool {
-        self.supports_attachment_reference()
-            && self.accepts_files()
+        self.desktop_image_generation
+            .as_ref()
+            .is_some_and(|owner| owner.supports_workspace(self))
+    }
+
+    pub(super) fn image_owner(&self, binding: &BindingId) -> Option<&DesktopImageGeneration> {
+        [
+            self.desktop_image_generation.as_ref(),
+            self.active_image_generation.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|owner| owner.capture().as_ref() == Some(binding))
+    }
+
+    pub(super) async fn for_fresh_image(
+        mut self,
+        request: &super::PromptRequest,
+        allow_wakeups: bool,
+    ) -> Self {
+        self.active_image_generation = None;
+        if self.has_image_routes()
+            && !self.inference_only
+            && !allow_wakeups
+            && request
+                .operating_regime
+                .unwrap_or(self.operating_regime)
+                .is_act()
+            && let Some(connection) = self.image_connection()
+        {
+            self.active_image_generation = connection.resolve(&request.session, None).await;
+        }
+        self
+    }
+
+    pub(super) async fn load_retained_image(
+        &mut self,
+        session: &SessionId,
+        input: &agent_kit_sessions::Submission,
+    ) -> Result<()> {
+        self.active_image_generation = None;
+        if self.has_image_routes()
+            && super::is_stored_input(&input.payload)
+            && let Some(connection) = self.image_connection()
+        {
+            #[derive(Deserialize)]
+            struct Capture {
+                desktop_image_generation: Option<BindingId>,
+            }
+            if let Some(binding) = super::decode_input::<Capture>(input)?.desktop_image_generation
+                && self.image_owner(&binding).is_none()
+            {
+                self.active_image_generation = connection.resolve(session, Some(&binding)).await;
+            }
+        }
+        Ok(())
+    }
+
+    fn permits_workspace_image_reference(&self) -> bool {
+        self.accepts_files()
             && self
                 .permissions
                 .as_ref()
@@ -332,6 +396,46 @@ impl ImageConnection {
     pub(crate) fn detach(&self) {
         self.0.lock().unwrap().take();
     }
+
+    async fn resolve(
+        &self,
+        session: &SessionId,
+        binding: Option<&BindingId>,
+    ) -> Option<DesktopImageGeneration> {
+        let client = self.0.lock().unwrap().as_ref()?.client.clone();
+        let reply = tokio::time::timeout(
+            Duration::from_secs(15),
+            client
+                .send_request(ResolveImageRoute {
+                    session_id: session.clone(),
+                    binding: binding.cloned(),
+                })
+                .block_task(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .0?;
+        if !valid_binding(reply.binding.as_str())
+            || binding.is_some_and(|binding| *binding != reply.binding)
+        {
+            return None;
+        }
+        Some(DesktopImageGeneration {
+            binding: reply.binding,
+            connection: self.clone(),
+            source: ImageSource::Independent {
+                references: reply.references,
+            },
+        })
+    }
+}
+
+fn valid_binding(binding: &str) -> bool {
+    binding.len() == 64
+        && binding
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl DesktopImageGeneration {
@@ -341,22 +445,37 @@ impl DesktopImageGeneration {
         transport: Arc<HttpTransport>,
         connection: ImageConnection,
     ) -> Result<Self> {
-        if binding.len() != 64
-            || !binding
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !valid_binding(binding) {
             return Err(problem(
                 ErrorKind::InvalidInput,
                 "desktop_image_generation_binding_invalid",
             ));
         }
         Ok(Self {
-            route_id,
             binding: BindingId::new(binding)?,
             connection,
-            transport,
+            source: ImageSource::Legacy {
+                route_id,
+                transport,
+            },
         })
+    }
+
+    pub(super) fn supports_attachment(&self, host: &Host) -> bool {
+        match &self.source {
+            ImageSource::Legacy { transport, .. } => host
+                .execution()
+                .is_ok_and(|execution| transport.accepts_compatible_png(&execution.config.model)),
+            ImageSource::Independent { references } => *references && host.accepts_images(),
+        }
+    }
+
+    pub(super) fn supports_workspace(&self, host: &Host) -> bool {
+        self.supports_attachment(host) && host.permits_workspace_image_reference()
+    }
+
+    fn reference_route(&self) -> bool {
+        !matches!(self.source, ImageSource::Independent { references: false })
     }
 
     pub(super) fn capture(&self) -> Option<BindingId> {
@@ -365,12 +484,14 @@ impl DesktopImageGeneration {
     }
 
     pub(super) fn references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.references)
     }
 
     pub(super) fn placement(&self) -> bool {
@@ -383,21 +504,25 @@ impl DesktopImageGeneration {
     }
 
     pub(super) fn attachment_references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.attachment_references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.attachment_references)
     }
 
     pub(super) fn workspace_references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.workspace_references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.workspace_references)
     }
 
     pub(super) fn prepare(
@@ -579,18 +704,41 @@ impl Arguments {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_co.grida/media/image-route", response = ResolvedImageRoute)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResolveImageRoute {
+    session_id: SessionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<BindingId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(transparent)]
+struct ResolvedImageRoute(Option<ImageRoute>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageRoute {
+    binding: BindingId,
+    references: bool,
+}
+
 #[derive(Clone, Deserialize, Serialize, JsonRpcRequest)]
 #[request(method = "_co.grida/media/generate-image", response = Reply)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     route_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_binding: Option<BindingId>,
     session_id: SessionId,
     call_id: BindingId,
     prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<Background>,
-    credential: CredentialWitness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<CredentialWitness>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_png: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -870,15 +1018,25 @@ impl DispatchImage {
         background: Option<Background>,
         reference: Option<ImageReference>,
     ) -> ToolOutcome {
-        let nonce = Uuid::new_v4().simple().to_string();
-        let proof = tokio::select! {
-            biased;
-            () = call.cancellation.cancelled() => None,
-            result = self.owner.transport.desktop_image_credential_proof(&nonce) => result.ok(),
+        let (route_id, image_binding, credential) = match &self.owner.source {
+            ImageSource::Independent { .. } => (None, Some(self.owner.binding.clone()), None),
+            ImageSource::Legacy {
+                route_id,
+                transport,
+            } => {
+                let nonce = Uuid::new_v4().simple().to_string();
+                let proof = tokio::select! {
+                    biased;
+                    () = call.cancellation.cancelled() => None,
+                    result = transport.desktop_image_credential_proof(&nonce) => result.ok(),
+                };
+                let Some(proof) = proof else {
+                    return ToolOutcome::failed("desktop_image_generation_unavailable");
+                };
+                (*route_id, None, Some(CredentialWitness { nonce, proof }))
+            }
         };
-        let Some(proof) =
-            proof.filter(|_| !call.cancellation.is_cancelled() && call.deadline > Instant::now())
-        else {
+        if call.cancellation.is_cancelled() || call.deadline <= Instant::now() {
             return ToolOutcome::failed("desktop_image_generation_unavailable");
         };
         let client = self
@@ -912,12 +1070,13 @@ impl DispatchImage {
             None => (None, None, None),
         };
         let request = Request {
-            route_id: self.owner.route_id,
+            route_id,
+            image_binding,
             session_id: self.session.clone(),
             call_id: call.binding.id.clone(),
             prompt,
             background,
-            credential: CredentialWitness { nonce, proof },
+            credential,
             reference_png,
             reference_origin,
             reference_path,
@@ -946,14 +1105,15 @@ mod tests {
         .unwrap();
         let request = Request {
             route_id: None,
+            image_binding: None,
             session_id: SessionId::new("fixture-session").unwrap(),
             call_id: BindingId::new("fixture-call").unwrap(),
             prompt: accepted.prompt,
             background: accepted.background,
-            credential: CredentialWitness {
+            credential: Some(CredentialWitness {
                 nonce: "a".repeat(32),
                 proof: "b".repeat(64),
-            },
+            }),
             reference_png: None,
             reference_origin: None,
             reference_path: None,

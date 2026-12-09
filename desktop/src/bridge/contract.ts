@@ -110,6 +110,8 @@ export const IPC_CHANNELS = {
   ARCHIVES_LIST: "grida:archives:list",
   ARCHIVES_UNARCHIVE: "grida:archives:unarchive",
   ARCHIVES_OPEN_RESTORED: "grida:archives:open-restored",
+  CHAT_IMAGE_GENERATION_GET: "grida:chat-image-generation:get",
+  CHAT_IMAGE_GENERATION_SET: "grida:chat-image-generation:set",
   PERSONALIZATION_GET: "grida:personalization:get",
   PERSONALIZATION_SET: "grida:personalization:set",
   PERSONALIZATION_CHANGED: "grida:personalization:changed",

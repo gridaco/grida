@@ -231,6 +231,7 @@ pub struct Host {
     host_tools: Option<Arc<host_tools::HostTools>>,
     pub(crate) editor_surfaces: crate::editor_surfaces::EditorSurfaces,
     pub(crate) desktop_image_generation: Option<image_generation::DesktopImageGeneration>,
+    active_image_generation: Option<image_generation::DesktopImageGeneration>,
     pub(crate) library_reader: library::Reader,
     subagents_enabled: bool,
     /// Title an untitled chat from its first request (see `titles`).
@@ -1066,6 +1067,7 @@ impl Host {
             editor_surfaces: Default::default(),
             library_reader: Default::default(),
             desktop_image_generation: None,
+            active_image_generation: None,
             subagents_enabled: false,
             chat_titles: false,
             sponsorship_enabled: true,
@@ -1513,8 +1515,9 @@ impl Host {
         initial_title: Option<String>,
         mode: PromptAdmission,
     ) -> Result<AcceptedRun> {
-        let policy = self.submission_policy(&request, false)?;
-        let mut ticket = self
+        let host = self.clone().for_fresh_image(&request, false).await;
+        let policy = host.submission_policy(&request, false)?;
+        let mut ticket = host
             .register_prompt(request, mode, policy, initial_title)
             .await?;
         let mut acceptance = prompt_acceptance(ticket.admission).await?;
@@ -3033,10 +3036,12 @@ impl Host {
                 "act_unavailable_on_plan_host",
             ));
         }
-        let image_owner = self
-            .desktop_image_generation
-            .as_ref()
-            .filter(|_| operating_regime.is_act() && !allow_wakeups);
+        let image_owner = if self.has_image_routes() {
+            self.active_image_generation.as_ref()
+        } else {
+            self.desktop_image_generation.as_ref()
+        }
+        .filter(|_| operating_regime.is_act() && !allow_wakeups);
         Ok(SubmissionPolicy {
             request_options: RequestOptions::default(),
             selection_revision: None,
@@ -3224,13 +3229,13 @@ impl Host {
         {
             optional_skills.push(crate::skills::BROWSER_EXTENSION.to_owned());
         }
+        let image_owner = desktop_image_generation
+            .as_ref()
+            .and_then(|binding| self.image_owner(binding));
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
         let allow_image_reference = (allow_library_selection || has_composer_references)
             && desktop_image_generation.is_some()
-            && self
-                .desktop_image_generation
-                .as_ref()
-                .is_some_and(image_generation::DesktopImageGeneration::references);
+            && image_owner.is_some_and(image_generation::DesktopImageGeneration::references);
         let guidance = if child_work || self.inference_only {
             None
         } else {
@@ -3263,19 +3268,15 @@ impl Host {
             .retain_prompt_attachments(&session.session, &cwd, &id, parts)
             .await?;
         let allow_attachment_reference = desktop_image_generation.is_some()
-            && self.supports_attachment_reference()
-            && self
-                .desktop_image_generation
-                .as_ref()
-                .is_some_and(image_generation::DesktopImageGeneration::attachment_references)
+            && image_owner.is_some_and(|owner| {
+                owner.supports_attachment(self) && owner.attachment_references()
+            })
             && image_generation::attached_image(&parts, &session.session).is_some();
         let allow_workspace_reference = desktop_image_generation.is_some()
             && permission_capture.is_some()
-            && self.supports_workspace_image_reference()
-            && self
-                .desktop_image_generation
-                .as_ref()
-                .is_some_and(image_generation::DesktopImageGeneration::workspace_references);
+            && image_owner.is_some_and(|owner| {
+                owner.supports_workspace(self) && owner.workspace_references()
+            });
         let lifecycle_hooks = if permission_capture.is_some() {
             self.capture_lifecycle_hooks()?
         } else {
@@ -3733,6 +3734,10 @@ impl Host {
                         )?));
                     }
                 }
+                authority.validate(
+                    stored.authority.as_ref(),
+                    &execution.authority.inference.authority,
+                )?;
                 if !cancellation_only && let Some(binding) = &stored.desktop_image_generation {
                     if !stored.operating_regime.is_act()
                         || stored.allow_wakeups
@@ -3747,16 +3752,12 @@ impl Host {
                             "invalid_image_generation_scope",
                         ));
                     }
-                    let owner = self
-                        .desktop_image_generation
-                        .as_ref()
-                        .filter(|owner| owner.capture().as_ref() == Some(binding))
-                        .ok_or_else(|| {
-                            problem(
-                                ErrorKind::Unavailable,
-                                "retained_image_generation_binding_unavailable",
-                            )
-                        })?;
+                    let owner = self.image_owner(binding).ok_or_else(|| {
+                        problem(
+                            ErrorKind::Unavailable,
+                            "retained_image_generation_binding_unavailable",
+                        )
+                    })?;
                     let attachment = stored
                         .allow_attachment_reference
                         .then(|| {
@@ -3777,8 +3778,7 @@ impl Host {
                         stored.allow_workspace_reference,
                     )?);
                     if stored.allow_workspace_reference
-                        && (stored.permission_capture.is_none()
-                            || !self.supports_workspace_image_reference())
+                        && (stored.permission_capture.is_none() || !owner.supports_workspace(self))
                     {
                         return Err(image_generation::workspace_reference_unavailable());
                     }
@@ -3793,10 +3793,6 @@ impl Host {
                         "invalid_image_generation_scope",
                     ));
                 }
-                authority.validate(
-                    stored.authority.as_ref(),
-                    &execution.authority.inference.authority,
-                )?;
                 if !cancellation_only
                     && stored
                         .model
@@ -4191,6 +4187,7 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
+        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
         let mut policy = host.submission_policy(&request, context.allow_wakeups)?;
         policy.selection_revision = context.selection_revision;
         policy.request_options = options;

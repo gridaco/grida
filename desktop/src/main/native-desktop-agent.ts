@@ -49,6 +49,7 @@ import { NativeChatProfiles } from "./native-chat-profiles";
 import type { NativeDesktopProfile } from "./native-desktop-profile";
 import type { NativeImagePlacement } from "./native-image-placement";
 import type { ImageReferenceReview } from "./native-image-generation";
+import type { ImageRouteSettings } from "./native-image-routes";
 import type { NativeMcpLaunch } from "./native-mcp-launch";
 import { NativeProviderSelection } from "./native-provider-selection";
 import { DesktopPersonalization } from "./desktop-personalization";
@@ -110,6 +111,7 @@ type LaunchOptions = Readonly<{
   imagePlacement?: (
     workspace: Pick<WorkspaceMediaGrant, "workspaceId" | "root" | "identity">
   ) => NativeImagePlacement;
+  imageRouteSettings?: ImageRouteSettings;
   reviewImageReference?: (
     workspace: Pick<Workspace, "id" | "root">
   ) => ImageReferenceReview;
@@ -175,7 +177,8 @@ export class NativeDesktopAgent {
     private readonly chatTitles = false,
     private readonly modelCatalogue?: LaunchOptions["modelCatalogue"],
     private readonly bundledCommands?: LaunchOptions["bundledCommands"],
-    private readonly library?: LaunchOptions["library"]
+    private readonly library?: LaunchOptions["library"],
+    private readonly imageRouteSettings?: ImageRouteSettings
   ) {
     if (subscription) {
       const { oauth } = subscription;
@@ -245,6 +248,7 @@ export class NativeDesktopAgent {
       | "modelCatalogue"
       | "bundledCommands"
       | "library"
+      | "imageRouteSettings"
     >
   ) {
     return this.compose(
@@ -307,7 +311,8 @@ export class NativeDesktopAgent {
       options?.chatTitles,
       options?.modelCatalogue,
       options?.bundledCommands,
-      options?.library
+      options?.library,
+      options?.imageRouteSettings
     );
   }
 
@@ -1691,16 +1696,21 @@ export class NativeDesktopAgent {
           ) => withLibraryAccount(() => library.openLibraryReference(...args)),
         },
       }),
+      ...(!nestedProtection && { imageRouteSettings: this.imageRouteSettings }),
       imagePlacement:
         identity &&
         !nestedProtection &&
-        (provider.imageGeneration || useWorkspaceServices)
+        (provider.imageGeneration ||
+          useWorkspaceServices ||
+          this.imageRouteSettings)
           ? this.imagePlacement?.({ workspaceId: id, root, identity })
           : undefined,
       reviewImageReference:
         identity &&
         !nestedProtection &&
-        (provider.imageGeneration || useWorkspaceServices)
+        (provider.imageGeneration ||
+          useWorkspaceServices ||
+          this.imageRouteSettings)
           ? this.reviewImageReference?.({ id, root })
           : undefined,
       subagents: true as const,

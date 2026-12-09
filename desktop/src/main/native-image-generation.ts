@@ -10,14 +10,20 @@ import {
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import type { WorkspaceReviewReceipt } from "./native-workspace-review";
 
-type Provider = "openrouter" | "vercel";
+export type ImageGenerationProvider = "openrouter" | "vercel";
 type Request = (init: RequestInit) => Promise<Response>;
 type CredentialProof = { nonce: string; proof: string };
+type CapturedAuthority = Readonly<{
+  sessionId: string;
+  fundingId: string;
+  prove: () => Promise<CredentialProof | undefined>;
+}>;
 type LocalReference =
   | { kind: "attachment" }
   | { kind: "workspace"; path: string };
 export type ImageReferenceReview = (input: {
   model: string;
+  provider: ImageGenerationProvider;
   signal: AbortSignal;
   source: LocalReference;
 }) => Promise<WorkspaceReviewReceipt>;
@@ -76,32 +82,39 @@ export class NativeImageGeneration {
   private active?: { id: number | string; abort: AbortController };
 
   private constructor(
-    readonly endpoint: string,
-    private readonly provider: Provider,
+    readonly endpoint: string | undefined,
+    private readonly provider: ImageGenerationProvider,
     private readonly model: string,
     private readonly mediaBinding: string,
     private readonly supportsBackground: boolean,
     readonly supportsReference: boolean,
-    private readonly request: Request
+    private readonly request: Request,
+    private readonly authority?: CapturedAuthority
   ) {
     this.binding = createHash("sha256")
       .update(
         JSON.stringify([
-          "desktop-image-generation-v1",
+          authority
+            ? "desktop-image-generation-v2"
+            : "desktop-image-generation-v1",
           provider,
           model,
           mediaBinding,
           supportsBackground,
+          ...(authority
+            ? [supportsReference, authority.sessionId, authority.fundingId]
+            : []),
         ])
       )
       .digest("hex");
   }
 
   static forByok(
-    provider: Provider,
-    endpoint: string,
+    provider: ImageGenerationProvider,
+    endpoint: string | undefined,
     request: Request,
-    snapshot: ModelCatalogueSnapshot = bundledModelCatalogue()
+    snapshot: ModelCatalogueSnapshot = bundledModelCatalogue(),
+    authority?: CapturedAuthority
   ) {
     const model = catalog.image.desktop_chat_default_id;
     if (!model) return undefined;
@@ -116,7 +129,8 @@ export class NativeImageGeneration {
       route.native_background === true,
       // A reference may only reuse the exact paid route captured at admission.
       reference?.binding_id === route.binding_id,
-      request
+      request,
+      authority
     );
   }
 
@@ -158,14 +172,18 @@ export class NativeImageGeneration {
         ? authority.reviewAttachment
         : authority.reviewWorkspace;
     const placement = authority.placement === true;
-    const credential = credentialProof(params.credential);
+    const legacyProof = this.authority
+      ? undefined
+      : credentialProof(params.credential);
     if (
       this.lifetime.signal.aborted ||
       this.active ||
       this.calls.size >= MAX_CALLS ||
-      !credential ||
+      (this.authority
+        ? sessionId !== this.authority.sessionId
+        : !legacyProof) ||
       Object.keys(params).length !==
-        4 +
+        (this.authority ? 3 : 4) +
           Number(background !== undefined) +
           Number(referencePng !== undefined) +
           Number(referenceOrigin !== undefined) +
@@ -202,22 +220,6 @@ export class NativeImageGeneration {
       abort.signal,
       AbortSignal.timeout(DEADLINE_MS),
     ]);
-    const body: ImageGenerateRequest & {
-      binding_id: string;
-      credential: CredentialProof;
-      reference_png?: string;
-      receipt_sha256?: true;
-    } = {
-      model_id: this.model,
-      binding_id: this.mediaBinding,
-      provider: this.provider,
-      prompt,
-      n: 1,
-      credential,
-      ...(background && { background }),
-      ...(typeof referencePng === "string" && { reference_png: referencePng }),
-      ...(placement && { receipt_sha256: true }),
-    };
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
       | undefined;
@@ -227,6 +229,7 @@ export class NativeImageGeneration {
       if (source && review) {
         const reviewed = await review({
           model: this.model,
+          provider: this.provider,
           signal: requestSignal,
           source,
         });
@@ -239,6 +242,29 @@ export class NativeImageGeneration {
       const signal = approval
         ? AbortSignal.any([requestSignal, approval.signal])
         : requestSignal;
+      const credential = this.authority
+        ? await this.authority.prove()
+        : legacyProof;
+      if (!credential) return { kind: "unavailable" };
+      const body: ImageGenerateRequest & {
+        binding_id: string;
+        credential: CredentialProof;
+        reference_png?: string;
+        receipt_sha256?: true;
+      } = {
+        model_id: this.model,
+        binding_id: this.mediaBinding,
+        provider: this.provider,
+        prompt,
+        n: 1,
+        credential,
+        ...(background && { background }),
+        ...(typeof referencePng === "string" && {
+          reference_png: referencePng,
+        }),
+        ...(placement && { receipt_sha256: true }),
+      };
+      approval?.check();
       signal.throwIfAborted();
       dispatched = true;
       const response = await this.request({

@@ -699,6 +699,12 @@ const bridge: DesktopBridge = {
     },
   },
 
+  chatImageGeneration: {
+    get: () => ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET),
+    set: (provider) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET, provider),
+  },
+
   personalization: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PERSONALIZATION_GET),
     set: (change) =>

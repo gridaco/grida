@@ -28,6 +28,22 @@ describe("DesktopPreferences", () => {
     });
   });
 
+  it("persists only the selected chat image provider and clears it when turned off", async () => {
+    const preferences = await createPreferences();
+    expect(preferences.getImageGenerationProvider()).toBeUndefined();
+    await preferences.setImageGenerationProvider("openrouter");
+    const reopened = await createPreferences();
+    expect(reopened.getImageGenerationProvider()).toBe("openrouter");
+    await expect(readPersisted()).resolves.toMatchObject({
+      imageGenerationProvider: "openrouter",
+    });
+    await reopened.setImageGenerationProvider(undefined);
+    expect(await readPersisted()).not.toHaveProperty("imageGenerationProvider");
+    expect(
+      (await createPreferences()).getImageGenerationProvider()
+    ).toBeUndefined();
+  });
+
   it("migrates renderer onboarding completion exactly once", async () => {
     const preferences = await createPreferences();
 

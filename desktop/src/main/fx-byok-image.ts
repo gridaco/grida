@@ -1,18 +1,10 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — FX uses the selected key through Main's admitted egress.
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  timingSafeEqual,
-} from "node:crypto";
-import { constants } from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ImageClient, ProviderHttp } from "@grida/ai";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { FxImageCall } from "./fx-image-call";
-import { requirePrivateDirectory } from "./native-agent-hooks";
+import { imageFundingSalt } from "./native-image-routes";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 
 const CHAT_MODEL = "openai/gpt-image-2.6-sunburst";
@@ -36,13 +28,7 @@ export namespace FxByokImage {
     readonly network: () => Promise<NativeProviderNetwork>;
   }) {
     const { resourcesPath, directory, providerHome } = options;
-    await fs
-      .mkdir(directory, { mode: 0o700 })
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-      });
-    await requirePrivateDirectory(directory);
-    const salt = await fundingSalt(directory);
+    const salt = await imageFundingSalt(directory);
     const store = new ProviderCredentialStore({ home: providerHome });
     return FxImageCall.open({
       resourcesPath,
@@ -204,35 +190,6 @@ export namespace FxByokImage {
       credential.proof.length === expected.length &&
       timingSafeEqual(Buffer.from(credential.proof), Buffer.from(expected))
     );
-  }
-
-  async function fundingSalt(directory: string): Promise<Buffer> {
-    const filename = path.join(directory, "funding-salt");
-    await fs
-      .writeFile(filename, randomBytes(32), { flag: "wx", mode: 0o600 })
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-      });
-    const file = await fs.open(
-      filename,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const stat = await file.stat();
-      if (
-        !stat.isFile() ||
-        stat.uid !== process.geteuid?.() ||
-        (stat.mode & 0o7777) !== 0o600 ||
-        stat.size !== 32
-      )
-        throw new Error("native_image_funding_scope_invalid");
-      const salt = await file.readFile();
-      if (salt.length !== 32)
-        throw new Error("native_image_funding_scope_invalid");
-      return salt;
-    } finally {
-      await file.close();
-    }
   }
 
   function boundedResponse(response: Response): Response {

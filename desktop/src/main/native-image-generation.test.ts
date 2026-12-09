@@ -216,6 +216,7 @@ it.each(["attachment", "workspace"] as const)(
     ).toMatchObject({ kind: "retained", id });
     expect(review).toHaveBeenCalledWith({
       model,
+      provider: "openrouter",
       signal: expect.any(AbortSignal),
       source: kind === "workspace" ? { kind, path: referencePath } : { kind },
     });
