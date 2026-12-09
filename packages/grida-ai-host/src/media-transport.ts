@@ -17,6 +17,8 @@ import type {
   ImageGenerateRequest,
   ImageGenerateResult,
 } from "./protocol/images";
+import { RetainedImageOperation } from "./providers/retained-image-execution";
+export { RetainedImageOperation };
 // Type-only (erased): the wire shapes of /auth/gg/* — the store class
 // itself never crosses to clients.
 import type {
@@ -137,9 +139,16 @@ export namespace MediaTransport {
      *  capability. Returns base64 bytes — never the user's key. */
     readonly images = {
       generate: async (
-        req: ImageGenerateRequest
+        req: ImageGenerateRequest,
+        operationId?: string
       ): Promise<ImageGenerateResult> =>
-        await this.postJson<ImageGenerateResult>("/images/generate", req),
+        await this.postJson<ImageGenerateResult>(
+          "/images/generate",
+          req,
+          operationId === undefined
+            ? undefined
+            : { [RetainedImageOperation.header]: operationId }
+        ),
     } as const;
 
     /** BYOK video generation. Desktop-only; gated by the `video`

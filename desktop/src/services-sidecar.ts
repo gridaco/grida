@@ -165,7 +165,8 @@ async function main() {
     console.error("[services-sidecar] capability channel disconnected");
     process.exit(1);
   });
-  const { password, daemonPort } = await network.waitForBootstrap();
+  const { password, daemonPort, retainedImages } =
+    await network.waitForBootstrap();
   if (!password || password.length < 16) {
     console.error(
       "[services-sidecar] fatal: missing or short bootstrap password"
@@ -191,6 +192,9 @@ async function main() {
     agent: agentMode === "native-chat" ? "native-chat" : false,
     // Provider and asset traffic uses the private channel to Electron Main.
     provider_http: network.providerHttp,
+    retained_image_execution: retainedImages
+      ? network.retainedImageExecution
+      : undefined,
   });
 
   try {

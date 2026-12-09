@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// GRIDA-SEC-013 — package selection does not grant provider authority.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants } from "node:os";
@@ -8,6 +9,7 @@ import { checkForUpdate } from "./update.mjs";
 const platforms = JSON.parse(
   readFileSync(new URL("./platforms.json", import.meta.url), "utf8")
 );
+const HOSTED_FX = "GRIDA_CLI_HOSTED_FX";
 
 export function selectPlatform(
   platform = process.platform,
@@ -42,7 +44,7 @@ export function binaryPath() {
   return executable;
 }
 
-export function launch(args = process.argv.slice(2)) {
+export async function launch(args = process.argv.slice(2)) {
   let executable;
   try {
     executable = binaryPath();
@@ -51,7 +53,12 @@ export function launch(args = process.argv.slice(2)) {
     process.exitCode = 1;
     return;
   }
+  const env = { ...process.env };
+  delete env[HOSTED_FX];
+  const hostedFx = await hostedFxPath(args);
+  if (hostedFx) env[HOSTED_FX] = hostedFx;
   const child = spawn(executable, args, {
+    env,
     stdio: "inherit",
     windowsHide: false,
   });
@@ -94,6 +101,18 @@ export function launch(args = process.argv.slice(2)) {
   });
 }
 
+// Hosted media uses the SDK's installed package resolver. The native CLI
+// verifies the executable independently before it uses this locator.
+export async function hostedFxPath(args) {
+  if (!args.includes("ai") || !args.includes("generate")) return;
+  try {
+    const module = await import("@grida/fx");
+    return module.binary({ env: { GRIDA_FX_BIN: undefined } });
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * `grida fx …`: Grida FX, from the `@grida/fx` version this package pins. FX owns the launch
  * (process group, signals, exit status) and its command line; see the host contract in
@@ -133,5 +152,5 @@ if (
   } catch {}
   if (version) checkForUpdate(args, { version });
   if (args[0] === "fx") await launchFx(args.slice(1));
-  else launch(args);
+  else await launch(args);
 }

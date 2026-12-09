@@ -6,6 +6,7 @@ import type { DaemonServer } from "@grida/daemon/server";
 import type {
   MediaDaemonOptions,
   ProviderHttpTransport,
+  RetainedImageExecution,
 } from "@grida/ai-host/media-server";
 
 /** Node host glue only: HTTP adapters and model operations remain package-owned. */
@@ -22,6 +23,7 @@ export namespace DesktopDaemon {
     projects_root?: string;
     editor_base_url: string;
     provider_http: ProviderHttpTransport;
+    retained_image_execution?: RetainedImageExecution;
     agent: false | "native-chat";
   };
 
@@ -60,6 +62,7 @@ export namespace DesktopDaemon {
       },
       gg_base_url: opts.editor_base_url,
       provider_http: opts.provider_http,
+      retained_image_execution: opts.retained_image_execution,
     };
     const { createMediaDaemon } = await import("@grida/ai-host/media-server");
     return createMediaDaemon(

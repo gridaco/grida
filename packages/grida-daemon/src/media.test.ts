@@ -26,6 +26,30 @@ describe("MediaStore", () => {
     expect(MediaStore.MAX_TOTAL_BYTES).toBe(4 * 1024 * 1024 * 1024);
   });
 
+  it("publishes a recoverable operation once across store instances", async () => {
+    const first = new MediaStore(mediaRoot);
+    const reopened = new MediaStore(mediaRoot);
+    const operationId = "ca22db2f6b6f4167a1c4465893de271a";
+    const image = {
+      file_name: "image-1.png",
+      media_type: "image/png",
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    const [one, two] = await Promise.all([
+      first.save(image, operationId),
+      reopened.save(image, operationId),
+    ]);
+    expect(two).toEqual(one);
+    await expect(
+      reopened.save({ ...image, bytes: new Uint8Array([0, 0, 0]) }, operationId)
+    ).rejects.toThrow("media-operation-conflict");
+    await expect(reopened.list()).resolves.toEqual([one]);
+    await expect(reopened.read(one.id)).resolves.toEqual({
+      item: one,
+      bytes: image.bytes,
+    });
+  });
+
   it("persists exact bytes and path-free metadata across store instances", async () => {
     const bytes = new Uint8Array([0, 1, 2, 127, 128, 255]);
     const first = new MediaStore(mediaRoot);

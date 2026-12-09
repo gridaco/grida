@@ -12,10 +12,12 @@ executable itself needs no Node runtime.
 `grida fx …` runs [Grida FX](https://github.com/gridaco/fx). The package's one
 dependency is `@grida/fx` at exactly one version; npm installs it with the
 engine package FX publishes for the machine, as FX's own optional dependency.
-The launcher hands `fx` and everything after it to `@grida/fx/cli` under FX's
-[host contract](https://github.com/gridaco/fx/blob/main/spec/distribution.md);
-no other command loads it. The native executable answers `fx` with
-`launcher_required` (exit 1), since only the launcher can find FX.
+The launcher hands `fx` and everything after it to `@grida/fx/cli` under
+FX's [host contract](https://github.com/gridaco/fx/blob/main/spec/distribution.md).
+For `grida ai generate`, the launcher resolves the installed engine through
+the SDK. The native CLI verifies the released engine's digest before using
+it for an eligible request. The native executable answers `fx` with
+`launcher_required` (exit 1).
 
 `packageManifest` refuses anything else: another dependency, a version range,
 optional, peer or bundled dependencies. Preparation packs `@grida/fx` at the
@@ -30,7 +32,8 @@ Host fixtures use a stand-in `@grida/fx` that publication refuses.
 
 FX releases first. To move `grida` to a new FX: once `@grida/fx` is on npm, pin
 it in `packages/grida-cli/package.json`, bump `grida`'s version, refresh
-`pnpm-lock.yaml`, and merge; the usual release follows. A pin naming an
+`pnpm-lock.yaml`, and update the released engine digests in
+`crates/grida-cli/src/runtime/fx/installed.rs`. A pin naming an
 unpublished FX cannot prepare a candidate. Coordinate the Desktop pin with the
 CLI update using the [maintainer guidance for externals](../../.agents/skills/externals/SKILL.md).
 

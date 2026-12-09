@@ -1,6 +1,8 @@
 // GRIDA-SEC-006 / GRIDA-SEC-010 / GRIDA-SEC-013 / GRIDA-SEC-014 / GRIDA-SEC-015
 // GRIDA-GG: provider — explicit scoped invocation authority; no account token or credential persistence.
 // Parse/input admission precedes custody; host lends one invocation's authority.
+#[cfg(unix)]
+mod fx;
 mod gateway;
 
 use crate::{
@@ -671,9 +673,18 @@ async fn generate(
         let (authority, origin) =
             authority(parsed.provider(), key_stdin, selector.as_ref(), env, token).await?;
         check(token)?;
-        let result = media_client(origin.as_deref(), token)?
-            .execute(&parsed, authority, token.clone())
-            .await?;
+        #[cfg(unix)]
+        let fx_result = fx::generate(&parsed, &authority, origin.as_deref(), env, token).await?;
+        #[cfg(not(unix))]
+        let fx_result = None;
+        let result = match fx_result {
+            Some(result) => result,
+            None => {
+                media_client(origin.as_deref(), token)?
+                    .execute(&parsed, authority, token.clone())
+                    .await?
+            }
+        };
         if let Some(findings) = result.findings {
             return rigging_check_output(findings, result.task);
         }

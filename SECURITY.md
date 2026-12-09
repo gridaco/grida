@@ -306,6 +306,15 @@ workspace reads, media persistence, and optional chat lifecycle. The SDK does no
 a route or create a daemon. Extracting an operation grants no additional network
 or filesystem authority.
 
+The retained image route can delegate an eligible operation over private
+stdio. [Desktop Main](desktop/src/main/fx-byok-image.ts) checks the
+exact model, options and selected key before admission. Main uses the staged
+FX engine for planning and recovery and sends the approved provider request
+through its existing authorized Chromium transport. The FX process receives
+no provider key. Main protects the run directory from the sidecar and
+restricted agent commands. The sidecar keeps Recents custody and falls back
+only when Main declines before dispatch.
+
 **Vulnerable scenario (prevented).** A stored XSS lands on a marketing
 page or blog post served from `grida.co`. The user has the desktop app
 open. Without the boundary, the XSS calls
@@ -4230,8 +4239,14 @@ generation receipts without a fixed projection.
    checks. Future custom endpoints require their own credential/destination policy.
 7. **Launcher scope.** The npm launcher holds no credential. It hands `fx` and
    the arguments after it unchanged to the exactly pinned `@grida/fx`, a separate
-   product with its own key loader; FX receives no CLI credential, custody path or
-   GG grant. Its update check is one credential-free GET of npm's public `grida`
+   product with its own key loader. For native hosted image calls the launcher
+   supplies an installed executable locator. The CLI stages a copy and verifies
+   the exact released bytes before executing it. FX receives no CLI
+   credential, custody path or GG grant. Its private hosted adapter validates
+   the captured image operation before the existing native HTTP transport sends
+   it once. Planning has no provider dispatch. Once execution is requested,
+   reconciliation only reads the original FX request ID. The launcher's update
+   check is one credential-free GET of npm's public `grida`
    dist-tags, at most daily, from a detached process with an empty environment. It
    sends no identifier, writes only its own record under the Grida home, and never
    changes a command's input, output or exit status.
@@ -4255,6 +4270,12 @@ those services or replace GRIDA-SEC-011's real local OAuth proof.
 - npm [launcher](packages/grida-cli/native/bin.mjs), [update notice](packages/grida-cli/native/update.mjs)
   and [launcher tests](scripts/cli-release/native.test.mjs) — executable selection, the `fx`
   handoff to the pinned `@grida/fx`, and the credential-free update check.
+- [Hosted FX executable admission](crates/grida-cli/src/runtime/fx/installed.rs),
+  [one-shot runner](crates/grida-cli/src/runtime/fx.rs),
+  [private provider adapter](crates/grida-cli/src/runtime/fx/adapter.rs),
+  [native proof](crates/grida-cli/src/runtime/fx/tests.rs) and
+  [installed launcher proof](scripts/cli-release/native-proof.mjs) — pinned engine,
+  exact operation, retained native egress, and lookup of the same accepted request.
 - Native CLI [grammar](crates/grida-cli/src/grammar.rs),
   [safe failure types](crates/grida-cli/src/lib.rs),
   [entry](crates/grida-cli/src/main.rs) and
@@ -4593,6 +4614,10 @@ TypeScript custody owner, protocol fixtures and cross-language tests remain.
 - [Documentation checker](scripts/cli-docs/check.mjs) and
   [feature-only validation driver](crates/grida-cli/src/bin/conformance.rs) —
   parse configuration examples without opening or mutating provider custody.
+
+- [Hosted FX CLI handoff](crates/grida-cli/src/runtime/fx.rs) and its
+  [provider adapter](crates/grida-cli/src/runtime/fx/adapter.rs) keep the selected
+  provider key in Grida's native HTTP exchange.
 
 - Native implementation and synthetic cross-language verification: [crates/grida-auth/README.md](crates/grida-auth/README.md),
   [crates/grida-auth/src/conformance.rs](crates/grida-auth/src/conformance.rs),

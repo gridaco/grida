@@ -11,12 +11,17 @@ import type { MediaItem } from "@grida/daemon";
 import type { MediaPersistence, SecretsStore } from "@grida/daemon/server";
 import { registerImagesRoutes, type ImagesRoutesDeps } from "./images";
 import { OPENAI_PROJECT_PROVIDER_ID } from "../../protocol/provider-ids";
+import {
+  RetainedImageOperation,
+  type RetainedImageExecution,
+} from "../../providers/retained-image-execution";
 import { TRANSPARENT_PNG_BASE64 } from "../../testing/transparent-png";
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 const LISTED = "openai/gpt-image-2";
 const RETAINED_IMAGE_TYPE = "application/vnd.grida.retained-image+json";
+const OPERATION_ID = "ca22db2f6b6f4167a1c4465893de271a";
 
 function imageCredential(key: string) {
   const nonce = "7ccb8e68a20140d9a79344de9e6c6fc6";
@@ -36,6 +41,8 @@ function appWith(
     gg?: GridaGatewaySessionStore;
     request?: typeof globalThis.fetch;
     runtime_catalogue?: ImagesRoutesDeps["runtime_catalogue"];
+    retained_image_execution?: RetainedImageExecution["generate"];
+    allowsFallback?: RetainedImageExecution["allowsFallback"];
   } = {}
 ) {
   const request = vi.fn<typeof globalThis.fetch>(
@@ -58,6 +65,10 @@ function appWith(
     gg: options.gg,
     gg_base_url: options.gg ? "https://grida.test" : undefined,
     runtime_catalogue: options.runtime_catalogue,
+    retained_image_execution: options.retained_image_execution && {
+      generate: options.retained_image_execution,
+      allowsFallback: options.allowsFallback ?? (async () => true),
+    },
     provider_http: new ProviderHttp({
       request: async (url, init) =>
         metadata.response(url) ?? request(url, init),
@@ -67,15 +78,234 @@ function appWith(
   return { app, request, download };
 }
 
-function post(app: Hono, payload: unknown, accept?: string) {
+function post(
+  app: Hono,
+  payload: unknown,
+  accept?: string,
+  operationId?: string
+) {
   return app.request("/images/generate", {
     method: "POST",
-    headers: { "content-type": "application/json", ...(accept && { accept }) },
+    headers: {
+      "content-type": "application/json",
+      ...(accept && { accept }),
+      ...(operationId && { [RetainedImageOperation.header]: operationId }),
+    },
     body: JSON.stringify(payload),
   });
 }
 
 describe("POST /images/generate", () => {
+  it("projects the same host-executed image through panel and retained chat receipts", async () => {
+    const image = {
+      data: Uint8Array.from(Buffer.from(PNG, "base64")),
+      media_type: "image/png",
+    };
+    const stored = {
+      id: "7ccb8e68-a201-40d9-a793-44de9e6c6fc6",
+      file_name: "image-1.png",
+      media_type: "image/png",
+      byte_size: image.data.byteLength,
+      created_at: 1,
+    };
+    const save = vi.fn<MediaPersistence["save"]>().mockResolvedValue(stored);
+    const execute = vi
+      .fn<RetainedImageExecution["generate"]>()
+      .mockResolvedValue({ kind: "complete", image });
+    const { app, request } = appWith({
+      keys: { openrouter: "key" },
+      media: { save },
+      retained_image_execution: execute,
+    });
+    const payload = {
+      model_id: LISTED,
+      provider: "openrouter",
+      prompt: "a test image",
+    };
+    const panel = await post(app, payload, undefined, OPERATION_ID);
+    expect(await panel.json()).toEqual({
+      model_id: LISTED,
+      provider_id: "openrouter",
+      images: [{ media_type: "image/png", base64: PNG, stored_media: stored }],
+    });
+    const chat = await post(
+      app,
+      {
+        ...payload,
+        credential: imageCredential("key"),
+        binding_id: LISTED,
+        receipt_sha256: true,
+      },
+      RETAINED_IMAGE_TYPE,
+      OPERATION_ID
+    );
+    expect(await chat.json()).toEqual({
+      model_id: LISTED,
+      provider_id: "openrouter",
+      stored_media: stored,
+      sha256: createHash("sha256").update(image.data).digest("hex"),
+    });
+    expect(execute.mock.calls).toEqual([
+      [
+        {
+          operationId: OPERATION_ID,
+          modelId: LISTED,
+          bindingId: LISTED,
+          provider: "openrouter",
+          prompt: payload.prompt,
+          credential: {
+            nonce: expect.stringMatching(/^[0-9a-f]{32}$/),
+            proof: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
+          signal: expect.any(AbortSignal),
+        },
+      ],
+      [
+        {
+          operationId: OPERATION_ID,
+          modelId: LISTED,
+          bindingId: LISTED,
+          provider: "openrouter",
+          chat: true,
+          prompt: payload.prompt,
+          credential: imageCredential("key"),
+          signal: expect.any(AbortSignal),
+        },
+      ],
+    ]);
+    expect(save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ file_name: "image-1.png" }),
+      OPERATION_ID
+    );
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      { file_name: "image-1.png", media_type: "image/png", bytes: image.data },
+      OPERATION_ID
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["openrouter", "vercel"] as const)(
+    "delegates retained chat through the exact %s binding and witness",
+    async (provider) => {
+      const model = "openai/gpt-image-2.6-sunburst";
+      const credential = imageCredential("key");
+      const execute = vi
+        .fn<RetainedImageExecution["generate"]>()
+        .mockResolvedValue({
+          kind: "complete",
+          image: {
+            data: Buffer.from(PNG, "base64"),
+            media_type: "image/png",
+          },
+        });
+      const { app, request } = appWith({
+        keys: { [provider]: "key" },
+        runtime_catalogue: async () => bundledModelCatalogue(),
+        retained_image_execution: execute,
+      });
+      const payload = {
+        model_id: model,
+        binding_id: model,
+        provider,
+        prompt: "A blue compass",
+        background: "auto",
+        credential,
+      };
+      const denied = await post(
+        app,
+        { ...payload, credential: imageCredential("changed") },
+        RETAINED_IMAGE_TYPE,
+        OPERATION_ID
+      );
+      expect(denied.status).toBe(400);
+      expect(execute).not.toHaveBeenCalled();
+      const response = await post(
+        app,
+        payload,
+        RETAINED_IMAGE_TYPE,
+        OPERATION_ID
+      );
+      expect(response.status).toBe(200);
+      expect(execute).toHaveBeenCalledExactlyOnceWith({
+        operationId: OPERATION_ID,
+        modelId: model,
+        bindingId: model,
+        provider,
+        chat: true,
+        prompt: payload.prompt,
+        background: "auto",
+        credential,
+        signal: expect.any(AbortSignal),
+      });
+      expect(request).not.toHaveBeenCalled();
+    }
+  );
+
+  it("leaves retained references with the existing executor and checks the original operation", async () => {
+    const generate = vi.fn<RetainedImageExecution["generate"]>();
+    const allowsFallback = vi.fn<RetainedImageExecution["allowsFallback"]>();
+    allowsFallback.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const { app, request } = appWith({
+      keys: { openrouter: "key" },
+      runtime_catalogue: async () => bundledModelCatalogue(),
+      retained_image_execution: generate,
+      allowsFallback,
+    });
+    const model = "openai/gpt-image-2.6-sunburst";
+    const payload = {
+      model_id: model,
+      binding_id: model,
+      provider: "openrouter",
+      prompt: "A blue compass",
+      credential: imageCredential("key"),
+      reference_png: TRANSPARENT_PNG_BASE64,
+    };
+    expect(
+      (await post(app, payload, RETAINED_IMAGE_TYPE, OPERATION_ID)).status
+    ).toBe(200);
+    expect(
+      (await post(app, payload, RETAINED_IMAGE_TYPE, OPERATION_ID)).status
+    ).toBe(502);
+    expect(allowsFallback).toHaveBeenCalledTimes(2);
+    expect(generate).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps unsupported requests on the original path and an uncertain result off it", async () => {
+    const execute = vi
+      .fn<RetainedImageExecution["generate"]>()
+      .mockResolvedValue({ kind: "uncertain" });
+    const { app, request } = appWith({
+      keys: { openrouter: "key" },
+      retained_image_execution: execute,
+    });
+    const payload = { model_id: LISTED, provider: "openrouter", prompt: "x" };
+    expect((await post(app, payload)).status).toBe(200);
+    expect(
+      (
+        await post(
+          app,
+          { ...payload, quality: "high", n: 2 },
+          undefined,
+          OPERATION_ID
+        )
+      ).status
+    ).toBe(200);
+    expect(execute).not.toHaveBeenCalled();
+    const legacyCalls = request.mock.calls.length;
+    expect((await post(app, payload, undefined, OPERATION_ID)).status).toBe(
+      502
+    );
+    expect(request).toHaveBeenCalledTimes(legacyCalls);
+    execute.mockResolvedValueOnce({ kind: "unsupported" });
+    expect((await post(app, payload, undefined, OPERATION_ID)).status).toBe(
+      200
+    );
+    expect(request).toHaveBeenCalledTimes(legacyCalls + 1);
+  });
+
   it("uses the selected project key for direct OpenAI generation without falling back", async () => {
     const projectKey = "sk-proj-synthetic-image";
     const keys: Record<string, string> = {
@@ -471,15 +701,23 @@ describe("POST /images/generate", () => {
   ] as const)("preserves actionable GG HTTP %s", async (status, code) => {
     const gg = new GridaGatewaySessionStore();
     gg.set({ access_token: "synthetic-gg", expires_at: Date.now() + 900_000 });
+    const generate = vi.fn<RetainedImageExecution["generate"]>();
     const { app, request } = appWith({
       gg,
+      retained_image_execution: generate,
       request: async () => new Response("private-upstream", { status }),
     });
-    const res = await post(app, {
-      model_id: LISTED,
-      prompt: "x",
-      provider: "gg",
-    });
+    const res = await post(
+      app,
+      {
+        model_id: LISTED,
+        prompt: "x",
+        provider: "gg",
+      },
+      undefined,
+      OPERATION_ID
+    );
+    expect(generate).not.toHaveBeenCalled();
     expect(res.status).toBe(status);
     expect(await res.json()).toMatchObject({ code, provider_id: "gg" });
     expect(request).toHaveBeenCalledOnce();

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import definition from "../../extensions/desktop-fx/extension.json" with { type: "json" };
 import { readExecutable } from "./native-agent-package.mjs";
 
@@ -31,9 +31,7 @@ function fxVersion() {
   return version;
 }
 
-export function resolveBundledProgramSource(platform, arch) {
-  const name = fxPackage(platform, arch);
-  if (!name) return;
+function resolveBundledSdk(name) {
   const version = fxVersion();
   const carrierPath = require.resolve(`${definition.package}/package.json`);
   const carrier = require(carrierPath);
@@ -43,6 +41,21 @@ export function resolveBundledProgramSource(platform, arch) {
     "Installed FX SDK differs from Desktop pin"
   );
   assert.equal(carrier.optionalDependencies?.[name], version);
+  const sdk = path.dirname(carrierPath);
+  return {
+    carrierPath,
+    sdk,
+    modules: sdkFiles(sdk).filter(
+      (name) => name === "package.json" || name.endsWith(".js")
+    ),
+    version,
+  };
+}
+
+export function resolveBundledProgramSource(platform, arch) {
+  const name = fxPackage(platform, arch);
+  if (!name) return;
+  const { carrierPath, sdk, modules, version } = resolveBundledSdk(name);
   let platformPath;
   try {
     platformPath = createRequire(carrierPath).resolve(`${name}/package.json`);
@@ -59,14 +72,32 @@ export function resolveBundledProgramSource(platform, arch) {
     version,
     "Installed FX binary differs from Desktop pin"
   );
-  return { source: path.dirname(platformPath), version };
+  return { source: path.dirname(platformPath), sdk, modules, version };
 }
 
-/** Copy only the target package's reviewed native executable and license. */
+function sdkFiles(root) {
+  const dist = path.join(root, "dist");
+  for (const directory of [root, dist]) assertSdkDirectory(directory);
+  const files = ["package.json"];
+  for (const name of fs.readdirSync(dist, { recursive: true })) {
+    const relative = path.join("dist", name);
+    const info = fs.lstatSync(path.join(root, relative));
+    if (info.isFile()) files.push(relative);
+    else assert(info.isDirectory() && (info.mode & 0o022) === 0);
+  }
+  return files.sort();
+}
+
+function assertSdkDirectory(directory) {
+  const info = fs.lstatSync(directory);
+  assert(info.isDirectory() && (info.mode & 0o022) === 0);
+}
+
+/** Stage the exact SDK modules, target executable and license. */
 export function stageBundledPrograms(resources, platform, arch) {
   const target = resolveBundledProgramSource(platform, arch);
   if (!target) return;
-  const { source, version } = target;
+  const { source, sdk, modules, version } = target;
   const bytes = readExecutable(
     path.join(source, "bin", definition.command),
     platform,
@@ -91,6 +122,16 @@ export function stageBundledPrograms(resources, platform, arch) {
       path.join(source, "LICENSE"),
       path.join(staging, definition.licenseFile)
     );
+    for (const name of modules) {
+      const destination = path.join(staging, definition.sdkDirectory, name);
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
+      fs.copyFileSync(
+        path.join(sdk, name),
+        destination,
+        fs.constants.COPYFILE_EXCL
+      );
+      fs.chmodSync(destination, 0o644);
+    }
     fs.writeFileSync(
       path.join(staging, definition.versionFile),
       version + "\n",
@@ -108,21 +149,50 @@ export function stageBundledPrograms(resources, platform, arch) {
 /** Check the staged payload on disk, and execute it on the matching target. */
 export function verifyBundledPrograms(resources, platform, arch) {
   const carrier = path.join(resources, definition.resourceDirectory);
-  if (!fxPackage(platform, arch)) {
+  const target = fxPackage(platform, arch);
+  if (!target) {
     assert(!fs.existsSync(carrier), "Unexpected bundled programs for Windows");
     return false;
   }
   assert(fs.lstatSync(carrier).isDirectory());
   assert.deepEqual(
     fs.readdirSync(carrier).sort(),
-    [definition.licenseFile, "bin", definition.versionFile].sort()
+    [
+      definition.licenseFile,
+      "bin",
+      definition.versionFile,
+      definition.sdkDirectory,
+    ].sort()
   );
   const bin = path.join(carrier, "bin");
   assert(fs.lstatSync(bin).isDirectory());
   assert.deepEqual(fs.readdirSync(bin), [definition.command]);
   const file = path.join(bin, definition.command);
   readExecutable(file, platform, arch, true);
-  const version = fxVersion();
+  const { sdk: source, modules, version } = resolveBundledSdk(target);
+  const sdk = path.join(carrier, definition.sdkDirectory);
+  assert.deepEqual(fs.readdirSync(sdk).sort(), ["dist", "package.json"]);
+  assert.deepEqual(sdkFiles(sdk), modules);
+  for (const name of modules) {
+    const file = path.join(sdk, name);
+    const info = fs.lstatSync(file);
+    assert(info.isFile() && (info.mode & 0o022) === 0);
+    assert.deepEqual(
+      fs.readFileSync(file),
+      fs.readFileSync(path.join(source, name))
+    );
+  }
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "const sdk = await import(process.argv[1]); if (sdk.version !== process.argv[2] || typeof sdk.HostedCalls !== 'function') process.exit(1)",
+      pathToFileURL(path.join(sdk, "dist", "index.js")).href,
+      version,
+    ],
+    { env: {}, timeout: 5000, maxBuffer: 4096 }
+  );
   assert.equal(
     fs.readFileSync(path.join(carrier, definition.versionFile), "utf8"),
     version + "\n"

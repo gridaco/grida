@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — bounded media requests from a supervised agent.
 import { createHash } from "node:crypto";
 import type { ImageGenerateRequest } from "@grida/ai-host";
+import { RetainedImageOperation } from "@grida/ai-host/media-transport";
 import {
   bundledModelCatalogue,
   catalog,
@@ -102,7 +103,7 @@ export class NativeImageGeneration {
     request: Request,
     snapshot: ModelCatalogueSnapshot = bundledModelCatalogue()
   ) {
-    const model = catalog.image.default_id;
+    const model = catalog.image.desktop_chat_default_id;
     if (!model) return undefined;
     const route = VisualModels.image(snapshot, model, provider);
     if (!route) return undefined;
@@ -245,6 +246,10 @@ export class NativeImageGeneration {
         headers: {
           accept: RECEIPT_TYPE,
           "content-type": "application/json",
+          [RetainedImageOperation.header]: createHash("sha256")
+            .update(JSON.stringify([this.binding, sessionId, callId]))
+            .digest("hex")
+            .slice(0, 32),
         },
         body: JSON.stringify(body),
         redirect: "error",

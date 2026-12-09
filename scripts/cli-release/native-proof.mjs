@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { FX, npmRun, verifyNative } from "./native.mjs";
 import { selectPlatform } from "../../packages/grida-cli/native/bin.mjs";
@@ -203,6 +210,36 @@ export async function proveNative(out) {
           error.stderr.startsWith("grida fx: ")
       );
     }
+    stage = "hosted_fx_resolution";
+    const hosted = await exec(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        'const [launcher] = process.argv.splice(1); const { hostedFxPath } = await import(launcher); process.stdout.write(JSON.stringify((await hostedFxPath(["--json", "ai", "generate"])) ?? null));',
+        pathToFileURL(launcher).href,
+      ],
+      {
+        ...options,
+        env: {
+          ...options.env,
+          GRIDA_FX_BIN: path.join(scratch, "unexpected-engine"),
+          GRIDA_CLI_HOSTED_FX: path.join(scratch, "unexpected-engine"),
+        },
+      }
+    );
+    assert.equal(hosted.stderr, "");
+    const hostedEngine = JSON.parse(hosted.stdout);
+    if (engine) {
+      assert.equal(
+        await realpath(hostedEngine),
+        await realpath(
+          path.join(scratch, "node_modules", engine.name, "bin/grida-fx")
+        )
+      );
+    } else {
+      assert.equal(hostedEngine, null);
+    }
     stage = "npm_bin_shim";
     if (process.platform !== "win32") {
       const shim = await exec(
@@ -239,6 +276,7 @@ export async function proveNative(out) {
         "offline_npm_install",
         "exact_fx_dependency",
         "fx_dispatch",
+        "hosted_fx_resolution",
         "exact_package_version",
         "bundled_platform_matrix",
         "installed_binary_hash",

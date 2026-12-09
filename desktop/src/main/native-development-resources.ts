@@ -71,6 +71,23 @@ export namespace NativeDevelopmentResources {
     );
     for (const name of [fx.versionFile, fx.licenseFile])
       await copy(path.join(carrier, name), path.join(destination, name));
+    await copySdkDirectory(
+      path.join(carrier, fx.sdkDirectory),
+      path.join(destination, fx.sdkDirectory)
+    );
+  }
+
+  async function copySdkDirectory(source: string, destination: string) {
+    await checkSourceDirectory(source);
+    await fs.mkdir(destination, { mode: 0o700 });
+    for (const entry of await fs.readdir(source, { withFileTypes: true })) {
+      const from = path.join(source, entry.name);
+      const to = path.join(destination, entry.name);
+      if (entry.isDirectory()) await copySdkDirectory(from, to);
+      else if (entry.name === "package.json" || entry.name.endsWith(".js"))
+        await copy(from, to);
+      else throw invalid();
+    }
   }
 
   async function exists(location: string): Promise<boolean> {

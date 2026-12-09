@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-016 — pin app resources and bind FX to the admitted workspace.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { App } from "electron";
 import { ProtectedRoots } from "@grida/daemon/server";
 import definition from "../../../extensions/desktop-fx/extension.json";
@@ -107,5 +108,29 @@ export class FxExtension {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
+  }
+
+  /** Load the published ESM next to its staged engine, outside app.asar. */
+  static async hostedSdk(program: { path: string; version: string }) {
+    const sdk = path.join(
+      path.dirname(path.dirname(program.path)),
+      definition.sdkDirectory
+    );
+    for (const directory of [sdk, path.join(sdk, "dist")]) {
+      const stat = await fs.lstat(directory);
+      if (!stat.isDirectory() || (stat.mode & 0o022) !== 0)
+        throw new Error("bundled_fx_sdk_directory_invalid");
+    }
+    const entry = path.join(sdk, "dist", "index.js");
+    for (const file of [path.join(sdk, "package.json"), entry]) {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || (stat.mode & 0o022) !== 0)
+        throw new Error("bundled_fx_sdk_file_invalid");
+    }
+    const url = pathToFileURL(entry).href;
+    const fx: typeof import("@grida/fx") = await import(/* @vite-ignore */ url);
+    if (fx.version !== program.version || typeof fx.HostedCalls !== "function")
+      throw new Error("bundled_fx_sdk_version_invalid");
+    return fx.HostedCalls;
   }
 }

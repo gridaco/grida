@@ -1,6 +1,8 @@
 /** GRIDA-SEC-004 — private host/sidecar capability transport framing. */
 import type { Writable } from "node:stream";
 import { TextDecoder } from "node:util";
+import type { RetainedImageRequest } from "@grida/ai-host/media-server";
+import { RetainedImageOperation } from "@grida/ai-host/media-transport";
 
 /**
  * The private, versioned stdio protocol between Electron main and the agent
@@ -8,8 +10,8 @@ import { TextDecoder } from "node:util";
  * frames, and stderr remains the sidecar's human-readable log stream.
  *
  * Framing is deliberately independent of Node IPC because the channels carry
- * different authority. This stdio protocol carries provider and control
- * frames; the per-spawn Node IPC descriptor carries only
+ * different authority. This stdio protocol carries provider, retained-image,
+ * and control frames. The per-spawn Node IPC descriptor carries only
  * already-connected daemon sockets. Neither channel is a fallback for the
  * other.
  */
@@ -40,6 +42,7 @@ export namespace ServicesSidecarChannel {
     daemonPort: number;
     revision: number;
     grants: readonly NetworkGrant[];
+    retainedImages?: true;
   }>;
 
   export type ReadyFrame = Readonly<{
@@ -71,6 +74,20 @@ export namespace ServicesSidecarChannel {
     url: string;
     headers: readonly Header[];
     hasBody: boolean;
+  }>;
+
+  export type ImageGenerateFrame = Readonly<{
+    v: typeof VERSION;
+    type: "image.generate";
+    requestId: string;
+    image: Omit<RetainedImageRequest, "signal">;
+  }>;
+
+  export type ImageFallbackFrame = Readonly<{
+    v: typeof VERSION;
+    type: "image.check-fallback";
+    requestId: string;
+    operationId: string;
   }>;
 
   export type RequestChunkFrame = Readonly<{
@@ -161,6 +178,8 @@ export namespace ServicesSidecarChannel {
   export type SidecarToHostFrame =
     | ReadyFrame
     | GrantAppliedFrame
+    | ImageGenerateFrame
+    | ImageFallbackFrame
     | RequestStartFrame
     | RequestChunkFrame
     | RequestEndFrame
@@ -181,18 +200,20 @@ export namespace ServicesSidecarChannel {
 
     switch (frame.type) {
       case "bootstrap":
-        expectExactKeys(frame, [
-          "v",
-          "type",
-          "password",
-          "daemonPort",
-          "revision",
-          "grants",
-        ]);
+        expectExactKeys(
+          frame,
+          ["v", "type", "password", "daemonPort", "revision", "grants"],
+          ["retainedImages"]
+        );
         expectBoundedString(frame.password, "password", 1, 1024);
         expectInteger(frame.daemonPort, "daemonPort", 1, 65_535);
         expectRevision(frame.revision);
         expectGrants(frame.grants);
+        if (
+          Object.hasOwn(frame, "retainedImages") &&
+          frame.retainedImages !== true
+        )
+          throw protocolError("invalid retained image capability");
         break;
       case "ready":
         expectExactKeys(frame, ["v", "type", "port"]);
@@ -224,6 +245,20 @@ export namespace ServicesSidecarChannel {
         expectBoundedString(frame.url, "url", 1, 32 * 1024);
         expectHeaders(frame.headers);
         expectBoolean(frame.hasBody, "hasBody");
+        break;
+      case "image.generate":
+        expectExactKeys(frame, ["v", "type", "requestId", "image"]);
+        expectIdentifier(frame.requestId, "requestId");
+        expectImageGenerate(frame.image);
+        break;
+      case "image.check-fallback":
+        expectExactKeys(frame, ["v", "type", "requestId", "operationId"]);
+        expectIdentifier(frame.requestId, "requestId");
+        if (
+          typeof frame.operationId !== "string" ||
+          !/^[0-9a-f]{32}$/.test(frame.operationId)
+        )
+          throw protocolError("invalid retained image operation ID");
         break;
       case "request.chunk":
       case "response.chunk":
@@ -546,6 +581,57 @@ function expectRecord(value: unknown, field: string): Record<string, unknown> {
     throw protocolError(`${field} must be a plain object`);
   }
   return value as Record<string, unknown>;
+}
+
+function expectImageGenerate(value: unknown): void {
+  const image = expectRecord(value, "image");
+  expectExactKeys(
+    image,
+    ["operationId", "modelId", "bindingId", "provider", "prompt", "credential"],
+    ["size", "quality", "background", "chat"]
+  );
+  if (!RetainedImageOperation.isId(image.operationId))
+    throw protocolError("invalid retained image operation ID");
+  expectBoundedString(image.modelId, "image.modelId", 1, 256);
+  expectBoundedString(image.bindingId, "image.bindingId", 1, 256);
+  const maxPrompt = RetainedImageOperation.maxPromptBytes;
+  expectBoundedString(image.prompt, "image.prompt", 1, maxPrompt);
+  if (!image.prompt.trim() || Buffer.byteLength(image.prompt) > maxPrompt)
+    throw protocolError("invalid retained image prompt");
+  if (
+    (Object.hasOwn(image, "chat") && image.chat !== true) ||
+    (image.provider !== "openrouter" &&
+      !(image.provider === "vercel" && image.chat === true))
+  )
+    throw protocolError("invalid retained image provider");
+  const credential = expectRecord(image.credential, "image.credential");
+  expectExactKeys(credential, ["nonce", "proof"]);
+  if (
+    typeof credential.nonce !== "string" ||
+    !/^[0-9a-f]{32}$/.test(credential.nonce) ||
+    typeof credential.proof !== "string" ||
+    !/^[0-9a-f]{64}$/.test(credential.proof)
+  )
+    throw protocolError("invalid retained image credential binding");
+  if (
+    image.size !== undefined &&
+    (typeof image.size !== "string" ||
+      !/^[1-9][0-9]{0,7}x[1-9][0-9]{0,7}$/.test(image.size))
+  )
+    throw protocolError("invalid retained image size");
+  if (
+    image.quality !== undefined &&
+    (typeof image.quality !== "string" ||
+      !/^[a-z0-9_-]{1,32}$/.test(image.quality))
+  )
+    throw protocolError("invalid retained image quality");
+  if (
+    image.background !== undefined &&
+    image.background !== "auto" &&
+    image.background !== "opaque" &&
+    image.background !== "transparent"
+  )
+    throw protocolError("invalid retained image background");
 }
 
 function expectExactKeys(

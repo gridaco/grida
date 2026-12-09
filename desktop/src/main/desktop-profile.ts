@@ -26,6 +26,10 @@ export type DesktopProfile = Readonly<
 >;
 
 export namespace DesktopProfile {
+  export function fxImageDirectory(browserData: string): string {
+    return path.join(browserData, "fx-image-calls");
+  }
+
   export type Launch = Readonly<{
     isPackaged: boolean;
     isInsiders: boolean;

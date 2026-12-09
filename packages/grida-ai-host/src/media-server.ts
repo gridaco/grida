@@ -16,7 +16,14 @@ import type { ProviderHttpTransport } from "@grida/ai";
 import { registerProvidersRoutes } from "./http/routes/providers";
 import { MediaHost } from "./media-host";
 import { EndpointProvidersStore } from "./providers/endpoints";
+import type { RetainedImageExecution } from "./providers/retained-image-execution";
 export type { ProviderHttpTransport };
+export { RetainedImageOperation } from "./providers/retained-image-execution";
+export type {
+  RetainedImageExecution,
+  RetainedImageRequest,
+  RetainedImageResult,
+} from "./providers/retained-image-execution";
 
 export type MediaCapabilities = Pick<
   DaemonCapabilities,
@@ -38,6 +45,8 @@ export type MediaTenantOptions = {
    * preserves standalone ambient fetch, while remote downloads fail closed.
    */
   provider_http?: ProviderHttpTransport;
+  /** Optional trusted host executor for one already-resolved image request. */
+  retained_image_execution?: RetainedImageExecution;
   /** Enables the existing GG session routes and hosted media; omitted means dormant. */
   gg_base_url?: string;
   /** Allow an authorized host to manage saved custom provider endpoints. */
@@ -115,6 +124,7 @@ export function createMediaDaemon(opts: MediaDaemonOptions): DaemonServer {
       createMediaTenant({
         capabilities: opts.capabilities,
         provider_http: opts.provider_http,
+        retained_image_execution: opts.retained_image_execution,
         gg_base_url: opts.gg_base_url,
         endpoint_settings: opts.endpoint_settings,
         model_catalogue: opts.model_catalogue,

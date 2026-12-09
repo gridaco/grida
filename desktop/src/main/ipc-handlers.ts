@@ -9,6 +9,7 @@ import {
   type WebContents,
 } from "electron";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { DesktopBrowserHost } from "./browser-host";
 import { DesktopBrowserTools } from "./desktop-browser-tools";
 import { FxExtension } from "./fx-extension";
@@ -605,7 +606,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   bundledService(
     IPC_CHANNELS.SERVICE_GENERATE_IMAGE,
     (media, request: Parameters<BundledMedia["images"]["generate"]>[0]) =>
-      media.images.generate(request)
+      media.images.generate(request, randomBytes(16).toString("hex"))
   );
   bundledService(
     IPC_CHANNELS.SERVICE_GENERATE_VIDEO,

@@ -210,10 +210,16 @@ export namespace DaemonTransport {
       });
     }
 
-    async postJson<T>(path: string, body?: unknown): Promise<T> {
+    async postJson<T>(
+      path: string,
+      body?: unknown,
+      headers?: HeadersInit
+    ): Promise<T> {
+      const requestHeaders = headers && new Headers(headers);
+      requestHeaders?.set("content-type", "application/json");
       const res = await this.fetch(path, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: requestHeaders ?? { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       return await parseJson<T>(res, path);

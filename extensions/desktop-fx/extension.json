@@ -5,6 +5,7 @@
   "package": "@grida/fx",
   "command": "grida-fx",
   "resourceDirectory": "bundled-programs",
+  "sdkDirectory": "fx-sdk",
   "licenseFile": "FX-LICENSE",
   "versionFile": "fx-version",
   "platformPackages": {

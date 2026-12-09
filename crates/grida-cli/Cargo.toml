@@ -1,6 +1,6 @@
 [package]
 name = "grida-cli"
-version = "0.12.0"
+version = "0.15.0"
 description = "The native Grida command-line executable."
 default-run = "grida"
 edition.workspace = true
@@ -31,7 +31,6 @@ agent-tui = [
   "dep:pulldown-cmark",
   "dep:ratatui",
   "crossterm/event-stream",
-  "tokio/process",
   "tokio-util/compat",
 ]
 
@@ -66,6 +65,7 @@ tokio = { version = "1", features = [
   "time",
   "rt-multi-thread",
   "macros",
+  "process",
   "sync",
   "signal",
   "fs",
@@ -83,6 +83,9 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 crossterm = "0.29"
 rustix = { version = "1", features = ["fs", "process", "termios"] }
+
+[target.'cfg(unix)'.dependencies]
+tempfile = "3"
 
 [dev-dependencies]
 rcgen = "0.14"

@@ -5,7 +5,7 @@ import {
 } from "./native-image-generation";
 
 const endpoint = "https://ai-gateway.vercel.sh/v1";
-const model = "openai/gpt-image-2.5-flare";
+const model = "openai/gpt-image-2.6-sunburst";
 const id = "7ccb8e68-a201-40d9-a793-44de9e6c6fc6";
 const credential = { nonce: id.replaceAll("-", ""), proof: "a".repeat(64) };
 const call = { sessionId: "chat", callId: id, prompt: "An image", credential };

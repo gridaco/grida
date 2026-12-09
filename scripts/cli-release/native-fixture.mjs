@@ -133,7 +133,7 @@ export async function fixtureFx(directory, scratch) {
   return path.join(directory, JSON.parse(stdout)[0].filename);
 }
 
-export async function prepareHostFixture(binary, out) {
+export async function prepareHostFixture(binary, out, { fxArchives } = {}) {
   assert(path.isAbsolute(binary) && path.isAbsolute(out));
   const host = selectPlatform();
   assert(host);
@@ -149,11 +149,10 @@ export async function prepareHostFixture(binary, out) {
       if (platform.id === host.id) await copyFile(binary, file);
       else await writeFile(file, fixtureBinary(platform));
     }
-    const fx = await fixtureFx(scratch, scratch);
     const report = await prepareNative({
       artifacts: scratch,
       out,
-      fxArchives: [fx],
+      fxArchives: fxArchives ?? [await fixtureFx(scratch, scratch)],
     });
     report.fixture_targets = platforms
       .filter((p) => p.id !== host.id)

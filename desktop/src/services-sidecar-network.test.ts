@@ -4,6 +4,55 @@ import { ServicesSidecarChannel } from "./services-sidecar-channel";
 import { ServicesSidecarNetwork } from "./services-sidecar-network";
 
 describe("ServicesSidecarNetwork", () => {
+  it("streams an enabled retained image through the private response channel", async () => {
+    const harness = createHarness();
+    await harness.bootstrap(true);
+    const image = {
+      operationId: "ca22db2f6b6f4167a1c4465893de271a",
+      modelId: "openai/gpt-image-2.5-sunburst",
+      bindingId: "openai/gpt-image-2.5-sunburst",
+      provider: "openrouter" as const,
+      credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+      prompt: "A blue compass",
+    };
+    const result = harness.network.retainedImageExecution.generate({
+      ...image,
+      signal: new AbortController().signal,
+    });
+    const start = await harness.untilFrame("image.generate");
+    expect(start.image).toEqual(image);
+    await harness.host.write({
+      v: 1,
+      type: "response.start",
+      requestId: start.requestId,
+      status: 200,
+      statusText: "OK",
+      headers: [["content-type", "image/png"]],
+      hasBody: true,
+    });
+    const credit = await harness.untilFrame("response.credit");
+    expect(credit.requestId).toBe(start.requestId);
+    const bytes = Buffer.from("synthetic PNG bytes");
+    await harness.host.write({
+      v: 1,
+      type: "response.chunk",
+      requestId: start.requestId,
+      sequence: 0,
+      data: bytes.toString("base64"),
+    });
+    await harness.host.write({
+      v: 1,
+      type: "response.end",
+      requestId: start.requestId,
+      sequence: 1,
+    });
+    await expect(result).resolves.toEqual({
+      kind: "complete",
+      image: { data: bytes, media_type: "image/png" },
+    });
+    harness.network.close();
+  });
+
   it("admits a bounded multipart mesh upload above the ordinary provider limit", async () => {
     const harness = createHarness();
     await harness.bootstrap();
@@ -415,7 +464,7 @@ function createHarness(sidecarOutput: Transform = new PassThrough()) {
     network,
     host,
     frames,
-    async bootstrap() {
+    async bootstrap(retainedImages = false) {
       const pending = network.waitForBootstrap();
       await host.write({
         v: 1,
@@ -423,6 +472,7 @@ function createHarness(sidecarOutput: Transform = new PassThrough()) {
         password: "a-secure-spawn-password",
         daemonPort: 43123,
         revision: 1,
+        ...(retainedImages && { retainedImages: true as const }),
         grants: [
           {
             id: "provider:built-in",
@@ -440,6 +490,7 @@ function createHarness(sidecarOutput: Transform = new PassThrough()) {
         password: "a-secure-spawn-password",
         daemonPort: 43123,
         revision: 1,
+        ...(retainedImages && { retainedImages: true }),
       });
     },
     async untilFrame<
