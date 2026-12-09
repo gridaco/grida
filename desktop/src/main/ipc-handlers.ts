@@ -83,6 +83,7 @@ import type { NativeAgentHooks } from "./native-agent-hooks";
 import { ipc_admission, type DesktopIpcRole } from "./ipc-admission";
 import { ipc_sender } from "./ipc-sender";
 import { DesktopMediaHost } from "./media-host";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { DesktopPreferences } from "./desktop-preferences";
 import type { DesktopProfile } from "./desktop-profile";
 import {
@@ -118,6 +119,7 @@ import { VideoChatHost } from "./video-chat-host";
 import { DesktopProjects } from "./desktop-projects";
 
 type RegisterIpcHandlersOptions = {
+  chat_outputs?: NativeChatOutputs;
   start_account_sign_in?: () => Promise<void>;
   open_account?: () => Promise<void>;
   open_organization_setup?: () => Promise<void>;
@@ -1298,7 +1300,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
     (event, id: string, preview: unknown) =>
-      nativeChat.readGeneratedImage(event, id, preview, mediaHost)
+      nativeChat.readGeneratedImage(
+        event,
+        id,
+        preview,
+        mediaHost,
+        options.chat_outputs
+      )
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,

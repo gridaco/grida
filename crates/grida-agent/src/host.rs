@@ -589,6 +589,8 @@ struct StoredPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop_image_generation: Option<BindingId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chat_image_output: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_image_reference: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_attachment_reference: bool,
@@ -3232,6 +3234,11 @@ impl Host {
         let image_owner = desktop_image_generation
             .as_ref()
             .and_then(|binding| self.image_owner(binding));
+        let chat_image_output = image_owner.is_some()
+            && permission_capture.is_some()
+            && self
+                .command_readable_generated_output_directory(&session.session)
+                .is_some();
         let allow_image_placement = allow_image_placement && desktop_image_generation.is_some();
         let allow_image_reference = (allow_library_selection || has_composer_references)
             && desktop_image_generation.is_some()
@@ -3345,6 +3352,7 @@ impl Host {
                 allow_reviewer_primary_read,
                 host_tools_capture,
                 desktop_image_generation,
+                chat_image_output,
                 allow_image_reference,
                 allow_attachment_reference,
                 allow_workspace_reference,
@@ -3758,6 +3766,14 @@ impl Host {
                             "retained_image_generation_binding_unavailable",
                         )
                     })?;
+                    let output_directory = stored
+                        .chat_image_output
+                        .then(|| {
+                            self.command_readable_generated_output_directory(session)
+                                .filter(|_| stored.permission_capture.is_some())
+                                .ok_or_else(image_generation::output_unavailable)
+                        })
+                        .transpose()?;
                     let attachment = stored
                         .allow_attachment_reference
                         .then(|| {
@@ -3776,6 +3792,7 @@ impl Host {
                         stored.allow_image_placement,
                         attachment,
                         stored.allow_workspace_reference,
+                        output_directory,
                     )?);
                     if stored.allow_workspace_reference
                         && (stored.permission_capture.is_none() || !owner.supports_workspace(self))
@@ -3783,7 +3800,8 @@ impl Host {
                         return Err(image_generation::workspace_reference_unavailable());
                     }
                 } else if !cancellation_only
-                    && (stored.allow_image_reference
+                    && (stored.chat_image_output
+                        || stored.allow_image_reference
                         || stored.allow_image_placement
                         || stored.allow_attachment_reference
                         || stored.allow_workspace_reference)

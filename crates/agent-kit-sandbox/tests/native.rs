@@ -94,6 +94,7 @@ impl Fixture {
                 path: self.outside.clone(),
                 access: DeniedAccess::ReadWrite,
             }],
+            scoped_read: None,
             temporary_parent: self.temporary.clone(),
             termination: Termination::ProcessGroup,
             disk_read: false,
@@ -739,6 +740,88 @@ fn a_launch_outlives_the_thread_that_started_it() {
         #[cfg(target_os = "linux")]
         assert_eq!(evidence.descendants, Descendants::NamespaceEnded);
     });
+}
+
+#[tokio::test]
+#[ignore = "requires native Seatbelt or bubblewrap and working namespaces"]
+async fn scoped_read_hides_siblings_created_before_and_after_launch() {
+    for disk_read in [false, true] {
+        let fixture = Fixture::new();
+        let sandbox = fixture.sandbox();
+        let owner = fixture.outside.join("owner");
+        let other = fixture.outside.join("other");
+        let later = fixture.outside.join("later");
+        for path in [&owner, &other] {
+            fs::create_dir(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(path.join("result.txt"), b"original").unwrap();
+        }
+        let ready = fixture.workspace.join("ready");
+        let release = fixture.workspace.join("release");
+        let mut scope = fixture.scope();
+        scope.disk_read = disk_read;
+        scope.scoped_read = Some(ScopedReadDirectory {
+            parent: fixture.outside.clone(),
+            directory: owner.clone(),
+        });
+        let spec = fixture.command(&format!(
+            r#"set -eu
+            /bin/cat '{owner}/result.txt'
+            test ! -r '{other}/result.txt'
+            if (printf changed > '{owner}/result.txt') 2>/dev/null; then exit 71; fi
+            printf ready > '{ready}'
+            while [ ! -f '{release}' ]; do /bin/sleep .02; done
+            test ! -r '{later}/result.txt'"#,
+            owner = owner.display(),
+            other = other.display(),
+            later = later.display(),
+            ready = ready.display(),
+            release = release.display(),
+        ));
+        let running = sandbox
+            .prepare(spec, scope)
+            .unwrap()
+            .spawn(CancellationToken::new())
+            .unwrap();
+        if !wait_for_file(&ready, Duration::from_secs(4)).await {
+            let evidence = running.finish().await.unwrap();
+            panic!(
+                "disk_read={disk_read} process did not reach its ready marker: {evidence:?} stderr={}",
+                String::from_utf8_lossy(&evidence.stderr)
+            );
+        }
+        fs::create_dir(&later).unwrap();
+        fs::write(later.join("result.txt"), b"private").unwrap();
+        fs::write(release, b"release").unwrap();
+        let evidence = running.finish().await.unwrap();
+        assert_eq!(evidence.completion, Completion::Exited(0), "{evidence:?}");
+        assert_eq!(evidence.stdout, b"original");
+        assert_eq!(fs::read(owner.join("result.txt")).unwrap(), b"original");
+    }
+}
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires bubblewrap")]
+fn scoped_read_cannot_unhide_other_protected_paths() {
+    let fixture = Fixture::new();
+    let owner = fixture.outside.join("owner");
+    fs::create_dir(&owner).unwrap();
+    fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut scope = fixture.scope();
+    scope.scoped_read = Some(ScopedReadDirectory {
+        parent: fixture.outside.clone(),
+        directory: owner.clone(),
+    });
+    scope.protected.push(ProtectedPath {
+        path: owner.join("reserved"),
+        access: DeniedAccess::ReadWrite,
+    });
+    let error = fixture
+        .sandbox()
+        .prepare(fixture.command("exit 0"), scope)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "sandbox_scoped_read_invalid");
 }
 
 #[tokio::test]

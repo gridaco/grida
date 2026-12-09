@@ -8,6 +8,8 @@ export type NativeGeneratedImageReceipt = Readonly<{
   id: string;
   mimeType: MimeType;
   bytes: number;
+  /** Present for a chat-owned output. Older receipts resolve through Recents. */
+  sha256?: string;
 }>;
 
 type Preview = Readonly<{
@@ -55,6 +57,8 @@ export class NativeGeneratedImages {
       id,
       media_type: mimeType,
       bytes,
+      path,
+      sha256,
     } = value as Record<string, unknown>;
     if (
       status !== "retained" ||
@@ -64,9 +68,14 @@ export class NativeGeneratedImages {
       typeof bytes !== "number" ||
       !Number.isSafeInteger(bytes) ||
       bytes < 12 ||
-      bytes > NativeGeneratedImages.maxBytes
+      bytes > NativeGeneratedImages.maxBytes ||
+      (path !== undefined &&
+        (typeof path !== "string" ||
+          typeof sha256 !== "string" ||
+          !/^[a-f0-9]{64}$/.test(sha256)))
     )
       return;
+    const digest = path === undefined ? undefined : (sha256 as string);
 
     const key = JSON.stringify([sessionId, turnId, callId]);
     const priorId = this.identities.get(key);
@@ -75,7 +84,8 @@ export class NativeGeneratedImages {
       if (
         prior.id === id &&
         prior.mimeType === mimeType &&
-        prior.bytes === bytes
+        prior.bytes === bytes &&
+        prior.sha256 === digest
       )
         return { previewId: priorId };
       this.remove(priorId);
@@ -86,7 +96,12 @@ export class NativeGeneratedImages {
     this.previews.set(previewId, {
       sessionId,
       key,
-      receipt: Object.freeze({ id, mimeType, bytes }),
+      receipt: Object.freeze({
+        id,
+        mimeType,
+        bytes,
+        ...(digest && { sha256: digest }),
+      }),
     });
     this.identities.set(key, previewId);
     return { previewId };

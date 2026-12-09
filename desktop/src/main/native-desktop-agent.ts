@@ -1669,6 +1669,7 @@ export class NativeDesktopAgent {
   ) {
     const { id, root, identity } = workspace;
     const useWorkspaceServices = this.selectableProfiles && !nestedProtection;
+    const generatedOutputRoot = this.imageRouteSettings?.chatOutputs?.root;
     const library = nestedProtection ? undefined : this.library;
     const accountGeneration = this.accountGeneration;
     const assertLibraryAccount = () => {
@@ -1736,6 +1737,7 @@ export class NativeDesktopAgent {
           ...(identity && { identity }),
         },
         additionalReadRoots: [],
+        ...(generatedOutputRoot && { generatedOutputRoot }),
         ...(!nestedProtection && { allowScopedAccess: true as const }),
         protectedPaths: [
           ...this.store.protectedPaths,

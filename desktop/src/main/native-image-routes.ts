@@ -8,6 +8,7 @@ import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import { requirePrivateDirectory } from "./native-agent-hooks";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import {
   NativeImageGeneration,
   type ImageGenerationProvider,
@@ -22,6 +23,7 @@ export type ImageRouteSettings = Readonly<{
   providerHome: string;
   directory: string;
   request: (init: RequestInit) => Promise<Response>;
+  chatOutputs?: NativeChatOutputs | null;
 }>;
 
 /** A native worker's image bindings are scoped to its chats, independent of inference. */
@@ -38,6 +40,7 @@ export class NativeImageRoutes {
   }
 
   static async availableProviders(settings: ImageRouteSettings) {
+    if (settings.chatOutputs === null) return [];
     const snapshot = settings.catalogue();
     const store = new ProviderCredentialStore({ home: settings.providerHome });
     const ready: ImageGenerationProvider[] = [];

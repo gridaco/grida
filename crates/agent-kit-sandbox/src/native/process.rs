@@ -422,6 +422,15 @@ fn confined_command(prepared: &Prepared, status: i32) -> Command {
             .arg("-D")
             .arg(format!("{name}={}", bound.path().display()));
     }
+    if let Some(scoped) = &prepared.scoped_read {
+        command
+            .arg("-D")
+            .arg(format!("SCOPED_READ={}", scoped.directory.path().display()));
+        profile.push_str(
+            "(allow file-read* file-test-existence (subpath (param \"SCOPED_READ\")))\n\
+             (allow file-read-metadata file-test-existence (path-ancestors (param \"SCOPED_READ\")))\n",
+        );
+    }
     // Apply prefixes to platform-default reads too and keep a writable
     // ancestor from being moved out of a pathname-based denial.
     profile.push_str(&prefix_denials);
@@ -497,11 +506,18 @@ fn confined_command(prepared: &Prepared, status: i32) -> Command {
         };
         match (access, metadata.is_dir()) {
             (crate::DeniedAccess::ReadWrite, true) => {
-                command
-                    .arg("--tmpfs")
-                    .arg(path)
-                    .arg("--remount-ro")
-                    .arg(path);
+                command.arg("--tmpfs").arg(path);
+                if let Some(scoped) = prepared
+                    .scoped_read
+                    .as_ref()
+                    .filter(|scope| scope.parent.path() == path)
+                {
+                    // Sources come from the host mount tree. Reintroduce just
+                    // the pinned directory inside the masked parent.
+                    let directory = scoped.directory.path();
+                    command.arg("--ro-bind").arg(directory).arg(directory);
+                }
+                command.arg("--remount-ro").arg(path);
             }
             (crate::DeniedAccess::ReadWrite, false) => {
                 command.arg("--ro-bind").arg("/dev/null").arg(path);

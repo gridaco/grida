@@ -35,6 +35,7 @@ import {
   type ImageReferenceReview,
 } from "./native-image-generation";
 import { NativeImagePlacement } from "./native-image-placement";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import {
   NativeImageRoutes,
   type ImageRouteSettings,
@@ -232,6 +233,7 @@ export class NativeAgentProcess {
   private imageGenerationEnabled = false;
   private imageRouteSupport = false;
   private imageRoutes?: NativeImageRoutes;
+  private chatOutputs?: NativeChatOutputs | null;
   private imageReference = false;
   private imagePlacementEnabled = false;
   private imageAttachmentEnabled = false;
@@ -969,6 +971,11 @@ export class NativeAgentProcess {
       library
     );
     processOwner.imageRoutes = imageRoutes;
+    const chatOutputs = options.imageRouteSettings?.chatOutputs;
+    if (options.workspace?.generatedOutputRoot || chatOutputs !== undefined) {
+      processOwner.chatOutputs =
+        permissionProfile && commandProfile ? (chatOutputs ?? null) : null;
+    }
     try {
       const response = object(
         await processOwner.request(
@@ -1798,6 +1805,13 @@ export class NativeAgentProcess {
           message.method === NativeImageRoutes.method
         ) {
           const id = message.id;
+          if (
+            this.chatOutputs === null &&
+            object(message.params)?.binding === undefined
+          ) {
+            this.write({ jsonrpc: "2.0", id, result: null });
+            return;
+          }
           void this.imageRoutes
             .resolve(message.params)
             .catch(() => null)
@@ -1831,6 +1845,7 @@ export class NativeAgentProcess {
           }
           void generation
             .generate(id, params, {
+              chatOutputs: this.chatOutputs ?? undefined,
               libraryReference:
                 this.imageReference && generation.supportsReference,
               placement: this.imagePlacementEnabled,

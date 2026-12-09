@@ -41,3 +41,10 @@ export namespace RetainedImageOperation {
     return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
   }
 }
+
+/** Private result handoff for a chat output already authorized by Desktop Main. */
+export namespace ChatImageOutput {
+  export const accept = "application/vnd.grida.chat-image";
+  export const modelHeader = "x-grida-image-model-id";
+  export const providerHeader = "x-grida-image-provider-id";
+}

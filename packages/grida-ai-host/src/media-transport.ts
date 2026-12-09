@@ -18,7 +18,10 @@ import type {
   ImageGenerateResult,
 } from "./protocol/images";
 import { RetainedImageOperation } from "./providers/retained-image-execution";
-export { RetainedImageOperation };
+export {
+  ChatImageOutput,
+  RetainedImageOperation,
+} from "./providers/retained-image-execution";
 // Type-only (erased): the wire shapes of /auth/gg/* — the store class
 // itself never crosses to clients.
 import type {

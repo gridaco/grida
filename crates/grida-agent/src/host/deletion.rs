@@ -197,6 +197,7 @@ impl Host {
         .await
         .map_err(|_| problem(ErrorKind::Unavailable, "attachment_storage_unavailable"))?
         .map_err(|_| problem(ErrorKind::Conflict, "session_deletion_has_retained_inputs"))?;
+        let cleanup = self.retirement_cleanup_token(&request.session, cleanup)?;
         let receipt = self
             .store
             .delete_idle_with_dependents(
@@ -261,19 +262,45 @@ impl Host {
         session: SessionId,
         identity: [u8; 32],
     ) -> Result<()> {
-        let state_dir = self
-            .state_dir
-            .clone()
-            .ok_or_else(|| problem(ErrorKind::Unavailable, "attachment_storage_unavailable"))?;
+        let output_directory = self.generated_output_directory(&session);
+        let outputs_only = identity == generated_output_cleanup_token(&session)?;
+        let state_dir = self.state_dir.clone();
         let owner = session.clone();
         tokio::task::spawn_blocking(move || {
-            retained_inputs::RetainedInputs::retire(&state_dir, &owner, identity)
+            if let Some(directory) = output_directory {
+                crate::scratch::retire_generated_output(&directory)?;
+            } else if outputs_only {
+                return Err(problem(
+                    ErrorKind::Unavailable,
+                    "generated_output_cleanup_unavailable",
+                ));
+            }
+            if !outputs_only {
+                let state_dir = state_dir.ok_or_else(|| {
+                    problem(ErrorKind::Unavailable, "attachment_storage_unavailable")
+                })?;
+                retained_inputs::RetainedInputs::retire(&state_dir, &owner, identity)?;
+            }
+            Ok(())
         })
         .await
         .map_err(|_| problem(ErrorKind::Uncertain, "session_deletion_unverified"))??;
         self.store
             .finish_retirement_cleanup(session, identity)
             .await
+    }
+
+    pub(super) fn retirement_cleanup_token(
+        &self,
+        session: &SessionId,
+        input_storage_identity: Option<[u8; 32]>,
+    ) -> Result<Option<[u8; 32]>> {
+        // Keep any existing pinned input identity. The cleanup also derives
+        // the output directory from the durably retired session identity.
+        if input_storage_identity.is_some() || self.generated_output_directory(session).is_none() {
+            return Ok(input_storage_identity);
+        }
+        generated_output_cleanup_token(session).map(Some)
     }
 
     pub(crate) async fn recover_retired_chat_data(&self) {
@@ -312,6 +339,10 @@ impl Host {
             })
             .await;
     }
+}
+
+fn generated_output_cleanup_token(session: &SessionId) -> Result<[u8; 32]> {
+    Ok(*Fingerprint::of(&("grida.generated-output-retirement-v1", session))?.bytes())
 }
 
 fn require_saved_workspace(configuration: &Envelope, cwd: &Path) -> Result<()> {

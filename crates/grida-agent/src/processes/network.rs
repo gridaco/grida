@@ -373,6 +373,7 @@ mod native {
                     path: state.clone(),
                     access: DeniedAccess::ReadWrite,
                 }],
+                scoped_read: None,
                 temporary_parent: temporary,
                 termination: Termination::ProcessGroup,
                 disk_read: true,

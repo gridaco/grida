@@ -1,7 +1,10 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — bounded media requests from a supervised agent.
 import { createHash } from "node:crypto";
 import type { ImageGenerateRequest } from "@grida/ai-host";
-import { RetainedImageOperation } from "@grida/ai-host/media-transport";
+import {
+  ChatImageOutput,
+  RetainedImageOperation,
+} from "@grida/ai-host/media-transport";
 import {
   bundledModelCatalogue,
   catalog,
@@ -9,6 +12,7 @@ import {
 } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import type { WorkspaceReviewReceipt } from "./native-workspace-review";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 
 export type ImageGenerationProvider = "openrouter" | "vercel";
 type Request = (init: RequestInit) => Promise<Response>;
@@ -28,6 +32,7 @@ export type ImageReferenceReview = (input: {
   source: LocalReference;
 }) => Promise<WorkspaceReviewReceipt>;
 type GenerationAuthority = {
+  chatOutputs?: NativeChatOutputs;
   libraryReference?: boolean;
   placement?: boolean;
   reviewAttachment?: ImageReferenceReview;
@@ -40,6 +45,7 @@ type Reply =
       mediaType: string;
       bytes: number;
       sha256?: string;
+      path?: string;
     }
   | {
       kind:
@@ -54,7 +60,7 @@ const MEDIA_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const RECEIPT_TYPE = "application/vnd.grida.retained-image+json";
 const MAX_RESPONSE_BYTES = 16 * 1024;
-const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+const MAX_IMAGE_BYTES = RetainedImageOperation.maxImageBytes;
 const MAX_PROMPT_BYTES = 8 * 1024;
 const MAX_REFERENCE_BYTES = 256 * 1024;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
@@ -154,6 +160,7 @@ export class NativeImageGeneration {
       sessionId,
       callId,
       prompt,
+      chatOutput,
       background,
       referencePng,
       referenceOrigin,
@@ -171,7 +178,8 @@ export class NativeImageGeneration {
       source?.kind === "attachment"
         ? authority.reviewAttachment
         : authority.reviewWorkspace;
-    const placement = authority.placement === true;
+    const chatOutputs = chatOutput === true ? authority.chatOutputs : undefined;
+    const placement = !chatOutputs && authority.placement === true;
     const legacyProof = this.authority
       ? undefined
       : credentialProof(params.credential);
@@ -179,11 +187,13 @@ export class NativeImageGeneration {
       this.lifetime.signal.aborted ||
       this.active ||
       this.calls.size >= MAX_CALLS ||
+      (chatOutput !== undefined && (chatOutput !== true || !chatOutputs)) ||
       (this.authority
         ? sessionId !== this.authority.sessionId
         : !legacyProof) ||
       Object.keys(params).length !==
         (this.authority ? 3 : 4) +
+          Number(chatOutput !== undefined) +
           Number(background !== undefined) +
           Number(referencePng !== undefined) +
           Number(referenceOrigin !== undefined) +
@@ -226,6 +236,20 @@ export class NativeImageGeneration {
     let dispatched = false;
     try {
       requestSignal.throwIfAborted();
+      const operationId = createHash("sha256")
+        .update(JSON.stringify([this.binding, sessionId, callId]))
+        .digest("hex")
+        .slice(0, 32);
+      const preparedOutput = chatOutputs
+        ? await chatOutputs.prepare(sessionId)
+        : undefined;
+      if (preparedOutput && chatOutputs) {
+        const existing = await chatOutputs.find(preparedOutput, operationId);
+        requestSignal.throwIfAborted();
+        if (existing) return { kind: "retained", ...existing };
+        await chatOutputs.checkCapacity(preparedOutput);
+        requestSignal.throwIfAborted();
+      }
       if (source && review) {
         const reviewed = await review({
           model: this.model,
@@ -270,12 +294,9 @@ export class NativeImageGeneration {
       const response = await this.request({
         method: "POST",
         headers: {
-          accept: RECEIPT_TYPE,
+          accept: chatOutputs ? ChatImageOutput.accept : RECEIPT_TYPE,
           "content-type": "application/json",
-          [RetainedImageOperation.header]: createHash("sha256")
-            .update(JSON.stringify([this.binding, sessionId, callId]))
-            .digest("hex")
-            .slice(0, 32),
+          [RetainedImageOperation.header]: operationId,
         },
         body: JSON.stringify(body),
         redirect: "error",
@@ -285,6 +306,40 @@ export class NativeImageGeneration {
       if (response.status !== 200) {
         await response.body?.cancel();
         return { kind: response.status === 400 ? "unavailable" : "uncertain" };
+      }
+      if (preparedOutput && chatOutputs) {
+        const contentType = response.headers.get("content-type");
+        const length = response.headers.get("content-length");
+        if (
+          response.headers.get(ChatImageOutput.modelHeader) !== this.model ||
+          response.headers.get(ChatImageOutput.providerHeader) !==
+            this.provider ||
+          response.headers.get(RetainedImageOperation.header) !== operationId ||
+          !contentType ||
+          !Object.hasOwn(mediaNames, contentType) ||
+          !length ||
+          !/^[1-9][0-9]{0,7}$/.test(length) ||
+          Number(length) > MAX_IMAGE_BYTES
+        ) {
+          await response.body?.cancel();
+          return { kind: "uncertain" };
+        }
+        const bytes = await readImageBytes(response, Number(length), signal);
+        if (!bytes) return { kind: "uncertain" };
+        try {
+          return {
+            kind: "retained",
+            ...(await chatOutputs.publish(
+              preparedOutput,
+              operationId,
+              contentType,
+              bytes,
+              signal
+            )),
+          };
+        } catch {
+          return { kind: "generated_unretained" };
+        }
       }
       const result = await readReceipt(response);
       signal.throwIfAborted();
@@ -386,6 +441,38 @@ async function readReceipt(response: Response) {
     Buffer.concat(chunks, bytes)
   );
   return record(JSON.parse(json));
+}
+
+async function readImageBytes(
+  response: Response,
+  length: number,
+  signal: AbortSignal
+): Promise<Uint8Array | undefined> {
+  signal.throwIfAborted();
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const bytes = new Uint8Array(length);
+  const cancel = () => void reader.cancel(signal.reason).catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    let offset = 0;
+    for (;;) {
+      signal.throwIfAborted();
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (offset + chunk.value.byteLength > length) {
+        await reader.cancel();
+        return;
+      }
+      bytes.set(chunk.value, offset);
+      offset += chunk.value.byteLength;
+    }
+    signal.throwIfAborted();
+    if (offset === length) return bytes;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 function retained(

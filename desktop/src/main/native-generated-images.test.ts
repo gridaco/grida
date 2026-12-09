@@ -58,3 +58,20 @@ it("ignores failed generations, other tools, non-raster data and oversized recei
     })
   ).toBeUndefined();
 });
+
+it("requires the digest on a chat-owned receipt and keeps it in the preview capability", () => {
+  const images = new NativeGeneratedImages();
+  const location = ["chat", "turn", "call", "generate_image"] as const;
+  const legacy = images.project(...location, receipt)!;
+  const path = `/chat-outputs/${id}.png`;
+  expect(images.project(...location, { ...receipt, path })).toBeUndefined();
+  const sha256 = "b".repeat(64);
+  const owned = images.project(...location, { ...receipt, path, sha256 })!;
+  expect(owned).not.toEqual(legacy);
+  expect(images.require("chat", owned.previewId)).toEqual({
+    id,
+    mimeType: receipt.media_type,
+    bytes: receipt.bytes,
+    sha256,
+  });
+});

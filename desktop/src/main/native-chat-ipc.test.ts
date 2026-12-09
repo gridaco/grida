@@ -1883,6 +1883,36 @@ describe("native chat IPC", () => {
     );
     expect(media.readGeneratedImage).toHaveBeenCalledExactlyOnceWith(receipt);
 
+    const sha256 = "a".repeat(64);
+    const owned = { ...receipt, sha256 };
+    const chatOutputs = {
+      read: vi.fn<
+        NonNullable<Parameters<typeof ipc.readGeneratedImage>[4]>["read"]
+      >(async () => ({
+        bytes: Buffer.alloc(receipt.bytes),
+        path: "/private/image.png",
+        fileName: "image.png",
+      })),
+    };
+    require.mockReturnValue(owned);
+    await expect(
+      ipc.readGeneratedImage(
+        first.event,
+        opened.attachmentId,
+        previewId,
+        media,
+        chatOutputs
+      )
+    ).resolves.toEqual(result);
+    expect(chatOutputs.read).toHaveBeenCalledExactlyOnceWith(opened.sessionId, {
+      id: receipt.id,
+      mediaType: receipt.mimeType,
+      bytes: receipt.bytes,
+      sha256,
+    });
+    expect(media.readGeneratedImage).toHaveBeenCalledTimes(1);
+    require.mockReturnValue(receipt);
+
     const reply = Promise.withResolvers<typeof result>();
     media.readGeneratedImage.mockReturnValueOnce(reply.promise);
     const pending = ipc.readGeneratedImage(

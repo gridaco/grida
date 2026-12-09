@@ -78,6 +78,7 @@ pub(super) fn validate_worker_shape(stored: &StoredPrompt) -> Result<()> {
         || stored.allow_reviewer_primary_read
         || stored.host_tools_capture.is_some()
         || stored.desktop_image_generation.is_some()
+        || stored.chat_image_output
         || stored.allow_image_reference
         || stored.allow_attachment_reference
         || stored.allow_workspace_reference
@@ -1125,11 +1126,7 @@ impl Host {
         captured.library_references = false;
         captured.allow_reviewer_primary_read = false;
         captured.host_tools_capture = None;
-        captured.desktop_image_generation = None;
-        captured.allow_image_reference = false;
-        captured.allow_attachment_reference = false;
-        captured.allow_workspace_reference = false;
-        captured.allow_image_placement = false;
+        captured.clear_image_generation();
         captured.editor_endpoint = None;
         captured.editor_tool_catalog = None;
         captured.workbench_tools = false;

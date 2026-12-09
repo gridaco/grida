@@ -10,6 +10,7 @@ import {
   session,
 } from "electron";
 import path from "node:path";
+import fs from "node:fs/promises";
 import started from "electron-squirrel-startup";
 import { MediaStore, ProtectedRoots, RecentStore } from "@grida/daemon/server";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
@@ -78,6 +79,7 @@ import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
 import { DesktopEntryWindow } from "./main/desktop-entry-window";
 import { DesktopPreferences } from "./main/desktop-preferences";
+import { NativeChatOutputs } from "./main/native-chat-outputs";
 import {
   NativeImageRoutes,
   type ImageRouteSettings,
@@ -1039,6 +1041,19 @@ app.on("ready", async () => {
   let workspaceCatalog: NativeWorkspaceCatalog | undefined;
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
   let desktopPreferences: DesktopPreferences;
+  let chatOutputs: NativeChatOutputs | null = null;
+  const prepareChatOutputs = async () => {
+    try {
+      const home = await fs.realpath(profile.userHome);
+      const outputs = new NativeChatOutputs(
+        DesktopProfile.generatedOutputsDirectory(home)
+      );
+      await outputs.prepareRoot();
+      chatOutputs = outputs;
+    } catch {
+      console.warn("[grida] Chat image storage is unavailable");
+    }
+  };
   const imageRouteSettings = (): ImageRouteSettings => ({
     provider: () =>
       desktopPreferences
@@ -1048,11 +1063,13 @@ app.on("ready", async () => {
     providerHome: profile.providerHome,
     directory: DesktopProfile.fxImageDirectory(profile.userData),
     request: servicesSidecarClient.generateRetainedImage,
+    chatOutputs,
   });
   if (nativeProfile) {
     try {
       const provider = await NativeDesktopProfile.configure(app, profile);
       profile = await NativeDevelopmentResources.prepare(profile);
+      await prepareChatOutputs();
       configureServicesSidecar(profile);
       const mcp = await NativeMcpLaunch.configure(
         process.argv,
@@ -1085,6 +1102,7 @@ app.on("ready", async () => {
                     catalog,
                     workers,
                     media,
+                    chatOutputs: chatOutputs ?? undefined,
                     review: ({ workspace, relative, signal }) =>
                       workspaceReview.confirm(workspace.workspaceId, signal, {
                         message: "Place this generated image in the workspace?",
@@ -1190,6 +1208,7 @@ app.on("ready", async () => {
     nativeDocuments = ordinarySelectedSvgFiles(profile);
     if (ordinaryNativeChat) {
       try {
+        await prepareChatOutputs();
         const protection = NativeDesktopProfile.ordinaryChatProtection(app);
         nativeDesktopAgent = await NativeDesktopAgent.prepareOrdinary(
           accountSession,
@@ -1377,6 +1396,7 @@ app.on("ready", async () => {
   });
   browserHost = registerIpcHandlers({
     profile,
+    chat_outputs: chatOutputs ?? undefined,
     workbench_services: workbenchServices,
     start_account_sign_in: async () => {
       const url = await accountSession.signInUrl();

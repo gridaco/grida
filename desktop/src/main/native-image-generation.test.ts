@@ -1,4 +1,12 @@
 import { expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  ChatImageOutput,
+  RetainedImageOperation,
+} from "@grida/ai-host/media-transport";
+import { NativeChatOutputs } from "./native-chat-outputs";
 import {
   NativeImageGeneration,
   type ImageReferenceReview,
@@ -9,6 +17,7 @@ const model = "openai/gpt-image-2.6-sunburst";
 const id = "7ccb8e68-a201-40d9-a793-44de9e6c6fc6";
 const credential = { nonce: id.replaceAll("-", ""), proof: "a".repeat(64) };
 const call = { sessionId: "chat", callId: id, prompt: "An image", credential };
+const chatCall = { ...call, chatOutput: true };
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 const item = {
@@ -19,6 +28,133 @@ const item = {
   created_at: 1,
 };
 
+it.skipIf(process.platform === "win32")(
+  "returns one verified chat output and recovers the committed path without another provider call",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-chat-output-")
+    );
+    const chatOutputs = new NativeChatOutputs(path.join(root, "outputs"));
+    const bytes = Buffer.from(png, "base64");
+    const request = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async (init) => fromChatOutput(init, bytes)
+    );
+    try {
+      const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
+      const result = await owner.generate(1, chatCall, {
+        chatOutputs,
+        placement: true,
+      });
+      expect(result.kind).toBe("retained");
+      if (result.kind !== "retained" || !result.path || !result.sha256)
+        throw new Error("missing chat image path");
+      expect(path.dirname(result.path)).toBe(
+        chatOutputs.directory(call.sessionId)
+      );
+      expect(path.basename(result.path)).toBe(`${result.id}.png`);
+      expect(await fs.readFile(result.path)).toEqual(bytes);
+      expect(
+        await chatOutputs.read(call.sessionId, {
+          ...result,
+          sha256: result.sha256,
+        })
+      ).toMatchObject({ bytes, path: result.path });
+      await expect(
+        chatOutputs.read("another-chat", { ...result, sha256: result.sha256 })
+      ).rejects.toThrow("native_chat_generated_image_unavailable");
+      expect(new Headers(request.mock.calls[0][0].headers).get("accept")).toBe(
+        ChatImageOutput.accept
+      );
+      expect(
+        JSON.parse(String(request.mock.calls[0][0].body))
+      ).not.toHaveProperty("receipt_sha256");
+
+      // Sparse files leave less room than one maximum-size provider result.
+      const filler =
+        NativeChatOutputs.maxTotalBytes / NativeChatOutputs.maxBytes - 1;
+      for (let i = 0; i < filler; i++) {
+        const name = `95047f00-0115-472a-a5da-${String(i).padStart(12, "0")}.png`;
+        const file = await fs.open(
+          path.join(path.dirname(result.path), name),
+          "wx",
+          0o600
+        );
+        try {
+          await file.truncate(NativeChatOutputs.maxBytes);
+        } finally {
+          await file.close();
+        }
+      }
+
+      const reopened = NativeImageGeneration.forByok(
+        "vercel",
+        endpoint,
+        request
+      )!;
+      expect(await reopened.generate(1, chatCall, { chatOutputs })).toEqual(
+        result
+      );
+      expect(
+        await reopened.generate(
+          2,
+          { ...chatCall, callId: "at-capacity" },
+          { chatOutputs }
+        )
+      ).toEqual({ kind: "unavailable" });
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not publish paid bytes into a session directory replaced after dispatch",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-chat-output-")
+    );
+    const chatOutputs = new NativeChatOutputs(path.join(root, "outputs"));
+    const request = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async (init) => {
+        await fs.rename(
+          chatOutputs.directory(call.sessionId),
+          path.join(root, "retired")
+        );
+        await chatOutputs.prepare(call.sessionId);
+        return fromChatOutput(init, Buffer.from(png, "base64"));
+      }
+    );
+    try {
+      const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
+      expect(await owner.generate(1, chatCall, { chatOutputs })).toEqual({
+        kind: "generated_unretained",
+      });
+      expect(await fs.readdir(chatOutputs.directory(call.sessionId))).toEqual(
+        []
+      );
+      expect(await fs.readdir(path.join(root, "retired"))).toEqual([]);
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+function fromChatOutput(init: RequestInit, bytes: Uint8Array): Response {
+  return new Response(Uint8Array.from(bytes), {
+    headers: {
+      "content-type": "image/png",
+      "content-length": String(bytes.byteLength),
+      [ChatImageOutput.modelHeader]: model,
+      [ChatImageOutput.providerHeader]: "vercel",
+      [RetainedImageOperation.header]: new Headers(init.headers).get(
+        RetainedImageOperation.header
+      )!,
+    },
+  });
+}
+
 it("keeps the captured provider and background, returning only a validated receipt", async () => {
   const request = vi.fn<(init: RequestInit) => Promise<Response>>(async () =>
     Response.json({
@@ -28,6 +164,7 @@ it("keeps the captured provider and background, returning only a validated recei
     })
   );
   const owner = NativeImageGeneration.forByok("vercel", endpoint, request)!;
+  expect(await owner.generate(1, chatCall)).toEqual({ kind: "unavailable" });
   expect(await owner.generate(1, { ...call, provider: "gg" })).toEqual({
     kind: "unavailable",
   });

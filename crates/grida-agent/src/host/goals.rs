@@ -630,11 +630,7 @@ impl Host {
         captured.allow_wakeups = false;
         captured.allow_library_selection = false;
         captured.library_references = false;
-        captured.desktop_image_generation = None;
-        captured.allow_image_reference = false;
-        captured.allow_attachment_reference = false;
-        captured.allow_workspace_reference = false;
-        captured.allow_image_placement = false;
+        captured.clear_image_generation();
         if let Some(permission) = &captured.permission_capture {
             let profile = self
                 .permissions

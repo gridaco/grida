@@ -312,8 +312,8 @@ exact model, options and selected key before admission. Main uses the staged
 FX engine for planning and recovery and sends the approved provider request
 through its existing authorized Chromium transport. The FX process receives
 no provider key. Main protects the run directory from the sidecar and
-restricted agent commands. The sidecar keeps Recents custody and falls back
-only when Main declines before dispatch.
+restricted agent commands. The sidecar keeps custody of Tools Recents and
+falls back only when Main declines before dispatch.
 
 Main resolves chat image funding through the [private image capability](desktop/src/main/native-image-routes.ts).
 The native worker receives a chat-scoped opaque binding. Main verifies the
@@ -986,9 +986,12 @@ not user-attachment or crop capabilities. The renderer receives only captured
 pixels through this reader, with no additional filesystem or model grant.
 
 Generated-image previews use a separate token for a successful generation
-receipt. Main resolves it against the attached chat and checks the retained
-media identity, type, and byte count. The Tools window retains sole access to
-the media library's general listing, reads, and Finder actions.
+receipt. Main pins the destination to the chat and publishes the verified
+image returned through the private sidecar request. The command sandbox
+grants a read-only view of the owning chat's output directory and masks the
+shared parent. Preview reads check the receipt against the attached chat.
+The Tools window owns the media library's general listing, reads, and Finder
+actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 

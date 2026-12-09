@@ -27,8 +27,8 @@ use agent_kit_core::{
 };
 use agent_kit_runtime::{AdmissionContext, ToolAdmission, ToolDecision, ToolGate};
 use agent_kit_sandbox::{
-    DeniedAccess, ExecutionScope, ProcessSpec, ProtectedPath, Sandbox, Termination,
-    TrustedExecutable, UnconfinedScope,
+    DeniedAccess, ExecutionScope, ProcessSpec, ProtectedPath, Sandbox, ScopedReadDirectory,
+    Termination, TrustedExecutable, UnconfinedScope,
 };
 use agent_kit_store_sqlite::SqliteStore;
 use grida_agent_master::OperatingRegime;
@@ -36,6 +36,7 @@ use grida_agent_master::approval_review::ReadProfile;
 use grida_agent_master::hooks::CheckMode;
 use grida_agent_master::lifecycle_hooks::{HookEvent, LifecycleHook, LifecycleHooks};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -143,6 +144,7 @@ pub struct PermissionProfile {
     directories: BTreeMap<BindingId, DirectoryAccess>,
     protected: Arc<ProtectedRoots>,
     command_denials: Vec<ProtectedPath>,
+    generated_output_root: Option<PathBuf>,
     #[cfg(target_os = "linux")]
     _configuration_locks: Arc<[std::fs::File]>,
     command: Option<CommandProfile>,
@@ -385,6 +387,7 @@ impl PermissionProfile {
             directories,
             protected,
             command_denials,
+            generated_output_root: None,
             #[cfg(target_os = "linux")]
             _configuration_locks: Arc::new([]),
             command,
@@ -406,6 +409,57 @@ impl PermissionProfile {
             initial_mode: PermissionMode::Restricted,
             unconfined: false,
         })
+    }
+
+    pub(crate) fn with_generated_output_root(mut self, root: PathBuf) -> Result<Self> {
+        self.protected.check(&root)?;
+        crate::scratch::check_private_directory(&root)?;
+        if root.canonicalize().ok().as_ref() != Some(&root)
+            || self.command.as_ref().is_some_and(|command| {
+                let temporary = &command.temporary_parent;
+                root.starts_with(temporary) || temporary.starts_with(&root)
+            })
+        {
+            return Err(problem(
+                ErrorKind::InvalidInput,
+                "generated_output_root_invalid",
+            ));
+        }
+        let mut protected = self.protected.scope_paths();
+        protected.push(root.clone());
+        let protected = ProtectedRoots::new(protected)?;
+        for id in self.directories.keys() {
+            self.workspace.permission_directory(Some(id), &protected)?;
+        }
+        // This parent was outside old accepted workspace grants. Keep their
+        // persistent identity and add the new deny to live enforcement. Each
+        // scoped command separately captures the pinned output directory.
+        self.protected = Arc::new(protected);
+        self.command_denials.push(ProtectedPath {
+            path: root.clone(),
+            access: DeniedAccess::ReadWrite,
+        });
+        self.generated_output_root = Some(root);
+        Ok(self)
+    }
+
+    pub(crate) fn generated_output_directory(&self, session: &SessionId) -> Option<PathBuf> {
+        let root = self.generated_output_root.as_ref()?;
+        let digest = Sha256::digest(session.as_str().as_bytes());
+        Some(root.join(Fingerprint::from_bytes(digest.into()).to_hex()))
+    }
+
+    pub(crate) fn supports_generated_output_paths(&self) -> bool {
+        self.generated_output_root.is_some()
+            && self.command.is_some()
+            && !self.hooks_only
+            && self
+                .workspace
+                .primary()
+                .and_then(|primary| self.directories.get(primary))
+                .is_some_and(|rule| {
+                    !rule.command_read.is_deny() || !rule.command_read_write.is_deny()
+                })
     }
 
     #[cfg(target_os = "linux")]
@@ -1310,6 +1364,7 @@ impl PermissionProfile {
             write,
             runtime: command.runtime_paths.clone(),
             protected,
+            scoped_read: None,
             temporary_parent: command.temporary_parent.clone(),
             termination: command.termination,
             disk_read: command.disk_read,
@@ -1694,6 +1749,31 @@ impl Ready {
 }
 
 impl TurnPermissions {
+    fn with_generated_output_read(&self, mut scope: ProcessScope) -> Result<ProcessScope> {
+        if let ProcessScope::Confined(scope) = &mut scope
+            && !self.primary_review
+            && let Some(root) = &self.profile.generated_output_root
+            && let Some(directory) = self.profile.generated_output_directory(&self.selection.0)
+        {
+            match std::fs::symlink_metadata(&directory) {
+                Ok(_) => {
+                    scope.scoped_read = Some(ScopedReadDirectory {
+                        parent: root.clone(),
+                        directory,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(problem(
+                        ErrorKind::Unavailable,
+                        "generated_output_unavailable",
+                    ));
+                }
+            }
+        }
+        Ok(scope)
+    }
+
     /// Activate an owner prepared for this selection with the store's actual lease.
     pub(crate) fn bind_claim(&self, binding: TurnBinding) -> Result<()> {
         if binding.session != self.selection.0 || binding.turn != self.selection.1 {
@@ -2178,12 +2258,13 @@ impl TurnPermissions {
                 };
                 let root = directory.root().to_owned();
                 let scope = if escalation.is_some() && !input.network_access {
-                    self.profile.escalated_command_scope(
+                    let scope = self.profile.escalated_command_scope(
                         self.commands.clone(),
                         root,
                         access,
                         input.listen_port,
-                    )?
+                    )?;
+                    self.with_generated_output_read(scope)?
                 } else if input.input_file.is_some() {
                     self.command_input_scope(root)?
                 } else {
@@ -2497,7 +2578,7 @@ impl TurnPermissions {
     }
 
     fn model_command_scope(&self, root: PathBuf, access: CommandAccess) -> Result<ProcessScope> {
-        if self.plan {
+        let scope = if self.plan {
             if access != CommandAccess::Read || self.profile.unconfined {
                 return Err(denied());
             }
@@ -2505,11 +2586,12 @@ impl TurnPermissions {
                 .profile
                 .command_scope(self.commands.clone(), root, access)?;
             scope.disk_read &= self.broad_command_reads;
-            Ok(ProcessScope::Confined(scope))
+            ProcessScope::Confined(scope)
         } else {
             self.profile
-                .process_scope(self.commands.clone(), root, access)
-        }
+                .process_scope(self.commands.clone(), root, access)?
+        };
+        self.with_generated_output_read(scope)
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2637,12 +2719,13 @@ impl TurnPermissions {
                 let scope = if *network == CommandRetryNetwork::Managed {
                     self.model_command_scope(root, *access)?
                 } else {
-                    self.profile.escalated_command_scope(
+                    let scope = self.profile.escalated_command_scope(
                         self.commands.clone(),
                         root,
                         *access,
                         *listen_port,
-                    )?
+                    )?;
+                    self.with_generated_output_read(scope)?
                 };
                 (scope, false)
             }

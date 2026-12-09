@@ -12,6 +12,7 @@ import type { MediaPersistence, SecretsStore } from "@grida/daemon/server";
 import { registerImagesRoutes, type ImagesRoutesDeps } from "./images";
 import { OPENAI_PROJECT_PROVIDER_ID } from "../../protocol/provider-ids";
 import {
+  ChatImageOutput,
   RetainedImageOperation,
   type RetainedImageExecution,
 } from "../../providers/retained-image-execution";
@@ -96,6 +97,70 @@ function post(
 }
 
 describe("POST /images/generate", () => {
+  it.each(["delegated", "reference", "background"] as const)(
+    "hands %s chat bytes to Main without saving to Recents",
+    async (kind) => {
+      const model = "openai/gpt-image-2.6-sunburst";
+      const png = kind === "background" ? TRANSPARENT_PNG_BASE64 : PNG;
+      const bytes = Buffer.from(png, "base64");
+      const save = vi.fn<MediaPersistence["save"]>();
+      const generate = vi.fn<RetainedImageExecution["generate"]>();
+      generate.mockResolvedValue(
+        kind === "background"
+          ? { kind: "unsupported" }
+          : {
+              kind: "complete",
+              image: { data: bytes, media_type: "image/png" },
+            }
+      );
+      const { app, request } = appWith({
+        keys: { openrouter: "key" },
+        runtime_catalogue: async () => bundledModelCatalogue(),
+        media: { save },
+        retained_image_execution: generate,
+        request: async () => Response.json({ data: [{ b64_json: png }] }),
+      });
+      const payload = {
+        model_id: model,
+        binding_id: model,
+        provider: "openrouter",
+        prompt: "A blue compass",
+        credential: imageCredential("key"),
+        ...(kind === "reference" && { reference_png: TRANSPARENT_PNG_BASE64 }),
+        ...(kind === "background" && { background: "transparent" }),
+      };
+      const refused = await post(app, payload, ChatImageOutput.accept);
+      expect(refused.status).toBe(400);
+      const staleKey = await post(
+        app,
+        { ...payload, credential: imageCredential("stale") },
+        ChatImageOutput.accept,
+        OPERATION_ID
+      );
+      expect(staleKey.status).toBe(400);
+      const response = await post(
+        app,
+        payload,
+        ChatImageOutput.accept,
+        OPERATION_ID
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("content-length")).toBe(String(bytes.length));
+      expect(response.headers.get(ChatImageOutput.modelHeader)).toBe(model);
+      expect(response.headers.get(ChatImageOutput.providerHeader)).toBe(
+        "openrouter"
+      );
+      expect(response.headers.get(RetainedImageOperation.header)).toBe(
+        OPERATION_ID
+      );
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      expect(generate).toHaveBeenCalledTimes(kind === "reference" ? 0 : 1);
+      expect(request).toHaveBeenCalledTimes(kind === "delegated" ? 0 : 1);
+      expect(save).not.toHaveBeenCalled();
+    }
+  );
+
   it("projects the same host-executed image through panel and retained chat receipts", async () => {
     const image = {
       data: Uint8Array.from(Buffer.from(PNG, "base64")),

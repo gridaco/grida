@@ -21,11 +21,14 @@ const executable = process.argv[2] && path.resolve(process.argv[2]);
 const chatProvider = process.argv[3] ?? "openrouter";
 const imageProvider = chatProvider === "chatgpt" ? "openrouter" : chatProvider;
 const includesPanel = chatProvider !== "chatgpt";
+const background = process.argv[4] === "background" ? "opaque" : undefined;
 assert(
   process.platform === "darwin" &&
     executable &&
-    ["openrouter", "vercel", "chatgpt"].includes(chatProvider),
-  "Usage on macOS: node scripts/smoke-packaged-image.mjs <packaged Insiders executable> [openrouter|vercel|chatgpt]"
+    ["openrouter", "vercel", "chatgpt"].includes(chatProvider) &&
+    (process.argv[4] === undefined ||
+      (background && imageProvider === "openrouter")),
+  "Usage on macOS: node scripts/smoke-packaged-image.mjs <packaged Insiders executable> [openrouter|vercel|chatgpt] [background]"
 );
 assert.equal(
   execFileSync(
@@ -71,7 +74,10 @@ const panelModel = "openai/gpt-image-2.5-sunburst";
 const chatImageModel = "openai/gpt-image-2.6-sunburst";
 const panelPrompt = "A blue compass from the packaged panel";
 const chatPrompt = "A blue compass from packaged chat";
-const chatAnswer = "The fixture image is ready in Recents.";
+const chatAnswer = "The fixture image is ready in chat.";
+const probeInput = "Check the saved image file in this chat.";
+const foreignInput = "Check that the other chat’s saved image is private.";
+const commandName = "exec_command";
 const panelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQiFoARAwQCgAd5gSJoVLBMgAAAABJRU5ErkJggg==",
   "base64"
@@ -135,16 +141,16 @@ async function connect(url) {
   };
 }
 
-function replyToSubscription(res, openTool, reply) {
-  const id = openTool ? chatToolCall : "packaged-image-message";
-  const item = openTool
+function replyToSubscription(res, tool, reply) {
+  const id = tool?.id ?? "packaged-image-message";
+  const item = tool
     ? {
         type: "function_call",
         id,
         call_id: id,
         status: "completed",
-        name: "generate_image",
-        arguments: JSON.stringify({ prompt: chatPrompt }),
+        name: tool.name,
+        arguments: JSON.stringify(tool.arguments),
       }
     : {
         type: "message",
@@ -154,7 +160,7 @@ function replyToSubscription(res, openTool, reply) {
         content: [{ type: "output_text", text: reply, annotations: [] }],
       };
   const events = [
-    ...(!openTool
+    ...(!tool
       ? [{ type: "response.output_text.delta", item_id: id, delta: reply }]
       : []),
     { type: "response.output_item.done", output_index: 0, item },
@@ -208,10 +214,20 @@ async function fixture(root) {
     .digest("base64");
   const images = [];
   const chatRequests = [];
-  let chatMediaId;
+  let chatImagePath;
   const errors = [];
   const requests = [];
-  let requestedTool = false;
+  let phase = "generate";
+  const verifiedReads = [];
+  const tool = (id, name, args) => ({ id, name, arguments: args });
+  function command(id, verifyDenial = false) {
+    assert(chatImagePath?.startsWith(`${root}${path.sep}`));
+    const quoted = `'${chatImagePath.replaceAll("'", "'\\''")}'`;
+    const cmd = verifyDenial
+      ? `if /bin/cat ${quoted} >/dev/null 2>&1; then printf 'fixture access granted'; else printf 'fixture access denied'; fi`
+      : `/usr/bin/base64 -i ${quoted}`;
+    return tool(id, commandName, { cmd, access: "read" });
+  }
   const handler = async (req, res) => {
     const json = (status, body) => {
       res.writeHead(status, { "content-type": "application/json" });
@@ -268,7 +284,9 @@ async function fixture(root) {
         } else {
           assert.equal(body.prompt, chatPrompt);
           assert.equal(providerOptions?.quality, undefined);
-          assert([undefined, "auto"].includes(providerOptions?.background));
+          if (background) assert.equal(providerOptions?.background, background);
+          else
+            assert([undefined, "auto"].includes(providerOptions?.background));
         }
         const base64 = (panel ? panelPng : chatPng).toString("base64");
         return json(
@@ -288,50 +306,99 @@ async function fixture(root) {
       } else {
         assert.match(body.model, /^openai\//);
       }
-      const resultCall = subscription
-        ? chatToolCall
-        : body.messages
-            ?.flatMap((item) => item.tool_calls ?? [])
-            .find(({ function: tool }) => tool?.name === "generate_image")?.id;
-      const result = subscription
-        ? body.input?.find(
+      const offers = (name) =>
+        body.tools?.some(
+          (entry) => (subscription ? entry.name : entry.function?.name) === name
+        );
+      const result = (id, name) => {
+        if (subscription)
+          return body.input?.find(
             (item) =>
-              item.type === "function_call_output" &&
-              item.call_id === chatToolCall
-          )
-        : body.messages?.find(
-            (item) => item.role === "tool" && item.tool_call_id === resultCall
+              item.type === "function_call_output" && item.call_id === id
           );
-      const offersImage = body.tools?.some(
-        (tool) =>
-          (subscription ? tool.name : tool.function?.name) === "generate_image"
-      );
-      const imageTurn = offersImage || result;
-      if (imageTurn) {
+        const calls =
+          body.messages?.flatMap((item) => item.tool_calls ?? []) ?? [];
+        const call =
+          calls.find((entry) => entry.id === id) ??
+          calls.findLast((entry) => entry.function?.name === name);
+        return (
+          call &&
+          body.messages?.find(
+            (item) => item.role === "tool" && item.tool_call_id === call.id
+          )
+        );
+      };
+      let next;
+      let answer = "Fixture image";
+      if (phase === "generate" && offers("generate_image")) {
+        next = tool(chatToolCall, "generate_image", {
+          prompt: chatPrompt,
+          ...(background && { background }),
+        });
+        phase = "read-generated";
+      } else if (phase === "read-generated") {
+        const receipt = result(chatToolCall, "generate_image");
+        if (receipt) {
+          const match = JSON.stringify(receipt).match(
+            /(\/[^"\\\n]+?\.grida-chat-outputs\/[a-f0-9]{64}\/[a-f0-9-]{36}\.png)/
+          );
+          assert(
+            match,
+            "Expected the generated image's absolute path in the model tool result"
+          );
+          chatImagePath = match[1];
+          assert(
+            offers(commandName),
+            "Expected an ordinary command tool to be offered"
+          );
+          next = command("packaged-image-first-read");
+          phase = "settle-first";
+        }
+      } else if (phase === "reopen" && offers(commandName)) {
+        next = command("packaged-image-reopened-read");
+        phase = "settle-reopen";
+      } else if (phase === "foreign" && offers(commandName)) {
+        next = command("packaged-image-foreign-read", true);
+        phase = "settle-foreign";
+      } else if (
+        ["settle-first", "settle-reopen", "settle-foreign"].includes(phase)
+      ) {
+        const labels = {
+          "settle-first": "first",
+          "settle-reopen": "reopened",
+          "settle-foreign": "foreign",
+        };
+        const label = labels[phase];
+        const receipt = result(`packaged-image-${label}-read`, commandName);
+        if (receipt) {
+          const expected =
+            label === "foreign"
+              ? "fixture access denied"
+              : chatPng.toString("base64");
+          assert(
+            JSON.stringify(receipt).includes(expected),
+            `Expected ordinary command result ${label}: ${JSON.stringify(receipt)}`
+          );
+          verifiedReads.push(label);
+          phase = "waiting";
+          answer = chatAnswer;
+        }
+      }
+      if (next || answer === chatAnswer) {
         assert.equal(provider, chatProvider);
         chatRequests.push(provider);
       }
-      if (result) {
-        const receipt = JSON.stringify(result);
-        chatMediaId = receipt.match(
-          /Desktop Recents \(media item ([\da-f-]{36})\)/
-        )?.[1];
-        assert(chatMediaId, "Expected the image tool's retained media receipt");
-      }
-      const opensTool = offersImage && !requestedTool;
-      requestedTool ||= opensTool;
-      const answer = result ? chatAnswer : "Fixture image";
-      if (subscription) return replyToSubscription(res, opensTool, answer);
-      const delta = opensTool
+      if (subscription) return replyToSubscription(res, next, answer);
+      const delta = next
         ? {
             tool_calls: [
               {
-                id: chatToolCall,
+                id: next.id,
                 index: 0,
                 type: "function",
                 function: {
-                  name: "generate_image",
-                  arguments: JSON.stringify({ prompt: chatPrompt }),
+                  name: next.name,
+                  arguments: JSON.stringify(next.arguments),
                 },
               },
             ],
@@ -343,7 +410,7 @@ async function fixture(root) {
           {
             index: 0,
             delta,
-            finish_reason: opensTool ? "tool_calls" : "stop",
+            finish_reason: next ? "tool_calls" : "stop",
           },
         ],
       };
@@ -372,7 +439,14 @@ async function fixture(root) {
     pin,
     images,
     chatRequests,
-    chatMediaId: () => chatMediaId,
+    chatImagePath: () => chatImagePath,
+    verifiedReads,
+    reopen: () => {
+      phase = "reopen";
+    },
+    foreign: () => {
+      phase = "foreign";
+    },
     errors,
     requests,
   };
@@ -749,16 +823,48 @@ try {
     inlineImage.src
   );
   assert.deepEqual(Buffer.from(replayedImage.bytes), chatPng);
-  const completed = await readdir(fxRoot);
-  assert.equal(completed.length, includesPanel ? 2 : 1);
-  if (panelOperation) assert(completed.includes(panelOperation));
-  const chatOperation = completed.find((id) => id !== panelOperation);
-  await verifyImageRun(
-    fxRoot,
-    chatOperation,
-    `${chatImageModel}@${imageProvider}`,
-    chatPng
+  assert.deepEqual(await readFile(backend.chatImagePath()), chatPng);
+  assert.deepEqual(await readdir(path.dirname(backend.chatImagePath())), [
+    path.basename(backend.chatImagePath()),
+  ]);
+
+  backend.reopen();
+  const composer = '.ProseMirror[contenteditable="true"]';
+  await enterText(chat, composer, probeInput);
+  await click(chat, 'button[aria-label="Send"]');
+  await until("an ordinary command to read the reopened output", () =>
+    backend.verifiedReads.includes("reopened")
   );
+  backend.foreign();
+  await chat.evaluate(`(async () => {
+    const bridge = window.grida.nativeChat;
+    const sessionId = new URL(location.href).searchParams.get('session');
+    const { selection } = await bridge.selection({ sessionId });
+    const other = await bridge.create();
+    const target = { sessionId: other.sessionId };
+    const initial = await bridge.selection(target);
+    const selected = await bridge.updateSelection(target, initial.revision, crypto.randomUUID(), { profileId: selection.profileId, effort: selection.effort });
+    return bridge.submitInRegime('submit', other.attachmentId, 'image-foreign-read', ${JSON.stringify(foreignInput)}, 'act', selection.effort, undefined, selected.revision);
+  })()`);
+  await until("another chat’s ordinary command to be denied", () =>
+    backend.verifiedReads.includes("foreign")
+  );
+  assert.deepEqual(backend.verifiedReads, ["first", "reopened", "foreign"]);
+  const completed = await readdir(fxRoot).catch((error) => {
+    if (error.code === "ENOENT" && background && !includesPanel) return [];
+    throw error;
+  });
+  assert.equal(completed.length, Number(includesPanel) + Number(!background));
+  if (panelOperation) assert(completed.includes(panelOperation));
+  if (!background) {
+    const chatOperation = completed.find((id) => id !== panelOperation);
+    await verifyImageRun(
+      fxRoot,
+      chatOperation,
+      `${chatImageModel}@${imageProvider}`,
+      chatPng
+    );
+  }
   const expectedImages = [
     ...(includesPanel
       ? [{ provider: "openrouter", model: panelModel, prompt: panelPrompt }]
@@ -766,7 +872,7 @@ try {
     { provider: imageProvider, model: chatImageModel, prompt: chatPrompt },
   ];
   assert.deepEqual(backend.images, expectedImages);
-  assert.deepEqual(backend.chatRequests, [chatProvider, chatProvider]);
+  assert.deepEqual(backend.chatRequests, Array(7).fill(chatProvider));
   assert.deepEqual(
     backend.requests.filter((request) =>
       Object.values(providers).some(
@@ -781,21 +887,24 @@ try {
   assert.deepEqual(backend.errors, []);
 
   await tools.send("Page.navigate", { url: `${browserOrigin}/desktop/tools` });
+  const recents = await until("the Tools media bridge", () =>
+    tools.evaluate(
+      `document.readyState === 'complete' && window.grida?.media?.list ? window.grida.media.list() : null`
+    )
+  );
+  assert.equal(recents.length, includesPanel ? 1 : 0);
   const recent = '[aria-labelledby="tools-recents"] a[href*="item="]';
   await until("the retained images in Tools Recents", () =>
     tools.evaluate(
-      `document.querySelectorAll(${JSON.stringify(recent)}).length === ${expectedImages.length}`
+      `document.querySelectorAll(${JSON.stringify(recent)}).length === ${recents.length}`
     )
   );
   const recentLinks = await tools.evaluate(
     `[...document.querySelectorAll(${JSON.stringify(recent)})].map(link => link.href)`
   );
-  assert.equal(new Set(recentLinks).size, expectedImages.length);
-  assert(
-    recentLinks.some(
-      (href) => new URL(href).searchParams.get("item") === backend.chatMediaId()
-    ),
-    "Expected the exact image receipt from the chat in Tools Recents"
+  assert.deepEqual(
+    recentLinks.map((href) => new URL(href).searchParams.get("item")),
+    recents.map(({ id }) => id)
   );
   let previousImage = null;
   const dimensions = [];
@@ -816,9 +925,9 @@ try {
     previousImage = image.src;
     dimensions.push(`${image.width}x${image.height}`);
   }
-  assert.deepEqual(dimensions.sort(), includesPanel ? ["1x1", "2x2"] : ["1x1"]);
+  assert.deepEqual(dimensions, includesPanel ? ["2x2"] : []);
   console.log(
-    `The packaged chat used ${providerLabel} for reasoning and automatically routed GPT Image 2.6 Sunburst through ${providers[imageProvider].label} with FX. The exact image rendered in the finished and reopened chat and in Tools Recents.`
+    `The packaged chat used ${providerLabel} for reasoning and ${providers[imageProvider].label} for GPT Image 2.6 Sunburst (${background ? "explicit-background fallback" : "FX"}). Its output rendered inline and was readable from the owning chat before and after reopening. Another chat was denied, and Tools Recents received only Tools outputs.`
   );
 } catch (error) {
   console.error(output);

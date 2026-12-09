@@ -115,10 +115,10 @@ You can also ask the agent to use a PNG in the workspace, for example
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
-The image appears in chat, including after you reopen the conversation.
-Click it to view, copy, or download the original. You can also find it in
-**Tools → Recents**. If Desktop could not keep a generated image, the turn's
-answer explains what happened and no second image is generated.
+The image is saved with the chat and appears inline when you reopen it.
+Click it to view, copy, or download the original. The agent can use the saved
+path to work with the image. Tools saves its own generations in **Recents**.
+If Desktop could not save the chat image, the turn explains what happened.
 
 The agent cannot turn an SVG or HTML file it made into an image. Open the file
 in its editor to see it.

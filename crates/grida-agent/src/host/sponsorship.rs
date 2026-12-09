@@ -809,11 +809,7 @@ impl Host {
         }
         captured.allow_reviewer_primary_read = false;
         captured.host_tools_capture = None;
-        captured.desktop_image_generation = None;
-        captured.allow_image_reference = false;
-        captured.allow_attachment_reference = false;
-        captured.allow_workspace_reference = false;
-        captured.allow_image_placement = false;
+        captured.clear_image_generation();
         captured.editor_endpoint = None;
         captured.editor_tool_catalog = None;
         captured.workbench_tools = false;

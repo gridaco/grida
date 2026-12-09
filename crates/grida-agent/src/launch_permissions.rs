@@ -36,6 +36,7 @@ struct ProfileFile {
     directories: Vec<Directory>,
     #[serde(default)]
     protected_paths: Vec<PathBuf>,
+    generated_output_root: Option<PathBuf>,
     command: Option<Command>,
     before_completion: Option<CommandHook>,
     before_tool: Option<CommandHook>,
@@ -258,6 +259,7 @@ pub fn load_launch_permission_profile(
         (Some(_), Some(_)) => return Err(invalid()),
     };
 
+    let profile_generated_output_root = profile.generated_output_root;
     let mut read_write = profile.protected_paths;
     read_write.extend([profile_file.to_owned(), state_directory.to_owned()]);
     let mut write = vec![std::env::current_exe().map_err(|_| unavailable())?];
@@ -450,6 +452,10 @@ pub fn load_launch_permission_profile(
         denials,
         command,
     )?;
+    let profile = match profile_generated_output_root {
+        Some(root) => profile.with_generated_output_root(root)?,
+        None => profile,
+    };
     #[cfg(target_os = "linux")]
     let profile = profile.with_configuration_locks(configuration_locks);
     let profile = match completion {
@@ -661,6 +667,39 @@ mod tests {
         assert!(profile.matches_primary(&fixture.directory));
         assert!(!profile.matches_primary(&fixture.state));
         assert!(!profile.matches_primary(&fixture.directory.join("nested")));
+    }
+
+    #[test]
+    fn generated_output_root_keeps_existing_captures_and_protects_the_store() {
+        use agent_kit_core::{ScopeId, SessionId};
+
+        let fixture = Fixture::new();
+        fixture.write(&fixture.directory);
+        let original = fixture.load().unwrap();
+        let scope = ScopeId::new("workspace").unwrap();
+        let captured = original.capture(scope.clone());
+        let root = fixture.state.parent().unwrap().join("outputs");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut profile: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+        profile["generatedOutputRoot"] = serde_json::json!(root);
+        fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+
+        let current = fixture.load().unwrap();
+        assert_eq!(current.recapture(&captured, scope).unwrap(), captured);
+        let output = current
+            .generated_output_directory(&SessionId::new("abc").unwrap())
+            .unwrap();
+        assert_eq!(
+            output,
+            root.join("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(current.check_selected_image(&output).is_err());
+
+        profile["generatedOutputRoot"] = serde_json::json!(fixture.state);
+        fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert!(fixture.load().is_err());
     }
 
     #[test]

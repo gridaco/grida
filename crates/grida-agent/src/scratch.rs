@@ -296,6 +296,17 @@ pub(crate) fn check_private_directory(path: &Path) -> Result<()> {
     native::check_base(path)
 }
 
+/// Remove a retired chat's direct output child without following filesystem links.
+pub(crate) fn retire_generated_output(directory: &Path) -> Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return native::retire_generated_output(directory);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = directory;
+        Err(unsupported())
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn check_private_directory(_: &Path) -> Result<()> {
     Err(unsupported())
@@ -362,6 +373,59 @@ mod native {
     struct Directory {
         path: PathBuf,
         file: File,
+    }
+
+    pub(super) fn retire_generated_output(directory: &Path) -> Result<()> {
+        validate_absolute(directory)?;
+        let parent = directory.parent().ok_or_else(invalid_storage)?;
+        let name = directory
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(invalid_storage)?;
+        if !is_key(name) {
+            return Err(invalid_storage());
+        }
+        match fs::symlink_metadata(parent) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_failure(error)),
+            Ok(_) => check_base(parent)?,
+        }
+        let parent = Directory::open(parent)?;
+        let Some(child) = parent.existing_child(name)? else {
+            // A prior attempt may have unlinked the directory before syncing it.
+            return parent.sync();
+        };
+        // Do not use the retained-input iterator's smaller item budget. Chat
+        // output retention has its own limits and removal needs no file buffer.
+        for entry in Dir::read_from(&child.file).map_err(io_failure)? {
+            let entry = entry.map_err(io_failure)?;
+            let name = entry.file_name().to_str().map_err(|_| invalid_storage())?;
+            if name == "." || name == ".." {
+                continue;
+            }
+            let (id, suffix) = name.rsplit_once('.').ok_or_else(invalid_storage)?;
+            let id = match suffix {
+                "png" | "jpg" | "webp" | "gif" => id,
+                "tmp" => id
+                    .strip_prefix(".grida-export-")
+                    .ok_or_else(invalid_storage)?,
+                _ => return Err(invalid_storage()),
+            };
+            if !Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
+                return Err(invalid_storage());
+            }
+            // Unlink relative to the held directory. In-progress create-only
+            // publication may have left both its staging name and hard link.
+            match unix::unlinkat(&child.file, name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(error) => return Err(io_failure(error)),
+            }
+        }
+        child.sync()?;
+        child.validate()?;
+        parent.validate()?;
+        unix::unlinkat(&parent.file, name, AtFlags::REMOVEDIR).map_err(io_failure)?;
+        parent.sync()
     }
 
     pub(super) fn retirement(

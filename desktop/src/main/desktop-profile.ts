@@ -30,6 +30,10 @@ export namespace DesktopProfile {
     return path.join(browserData, "fx-image-calls");
   }
 
+  export function generatedOutputsDirectory(userHome: string): string {
+    return path.join(userHome, ".grida-chat-outputs");
+  }
+
   export type Launch = Readonly<{
     isPackaged: boolean;
     isInsiders: boolean;

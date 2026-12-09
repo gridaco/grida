@@ -16,6 +16,7 @@ import { NativeEditorSvgReplies } from "./native-editor-svg-replies";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
 import { NativeToolImages } from "./native-tool-images";
 import type { DesktopMediaHost } from "./media-host";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeAttachmentBatch } from "./native-attachment-batch";
 import type {
   DesktopComposerPredictionSettings,
@@ -436,6 +437,7 @@ export type NativeChatDocumentOwner = Readonly<{
 const DOCUMENT_SURFACE = "/canvas.svg";
 
 export class NativeChatIpc {
+  private readingChatOutputs = 0;
   private readonly owners = new Map<WebContents, Owner>();
   private readonly deckFrames = new Map<WebContents, DeckFrame>();
   private readonly nestedDeckFrames = new Map<WebContents, NestedDeckFrame>();
@@ -3905,7 +3907,8 @@ export class NativeChatIpc {
     event: IpcMainInvokeEvent,
     attachmentId: string,
     previewId: unknown,
-    media: Pick<DesktopMediaHost, "readGeneratedImage">
+    media: Pick<DesktopMediaHost, "readGeneratedImage">,
+    chatOutputs?: Pick<NativeChatOutputs, "read">
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const require = owner.active.chat.requireGeneratedImage;
@@ -3916,7 +3919,28 @@ export class NativeChatIpc {
       attachment.session,
       previewId
     );
-    const result = await media.readGeneratedImage(image);
+    let result;
+    if (image.sha256) {
+      if (!chatOutputs || this.readingChatOutputs >= 2)
+        throw new Error("native_chat_generated_image_unavailable");
+      this.readingChatOutputs++;
+      try {
+        const { bytes } = await chatOutputs.read(attachment.session.id, {
+          id: image.id,
+          mediaType: image.mimeType,
+          bytes: image.bytes,
+          sha256: image.sha256,
+        });
+        result = {
+          bytes: Uint8Array.from(bytes).buffer,
+          mimeType: image.mimeType,
+        };
+      } finally {
+        this.readingChatOutputs--;
+      }
+    } else {
+      result = await media.readGeneratedImage(image);
+    }
     this.revalidate(owner, attachment);
     if (
       require.call(owner.active.chat, attachment.session, previewId) !== image

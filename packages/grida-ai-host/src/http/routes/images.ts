@@ -39,6 +39,7 @@ import type { ProviderHttp } from "../../providers/http";
 import type { ImageGeneratedImage } from "../../protocol/images";
 import { OPENAI_PROJECT_PROVIDER_ID } from "../../protocol/provider-ids";
 import {
+  ChatImageOutput,
   RetainedImageOperation,
   type RetainedImageExecution,
 } from "../../providers/retained-image-execution";
@@ -127,7 +128,9 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       quality,
       background,
     } = r.data;
-    const retainedOnly = c.req.header("accept") === RETAINED_IMAGE_TYPE;
+    const accept = c.req.header("accept");
+    const chatOutput = accept === ChatImageOutput.accept;
+    const retainedOnly = chatOutput || accept === RETAINED_IMAGE_TYPE;
     let imageKeys: Pick<SecretsStore, "_getKey"> = secrets;
     let chatCredential: ReturnType<typeof retainedCredential>;
     let requiredBinding: string | undefined;
@@ -208,10 +211,12 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         : undefined;
 
     const execution = deps.retained_image_execution;
-    const operationId = execution
-      ? c.req.header(RetainedImageOperation.header)
-      : undefined;
-    if (operationId !== undefined && !RetainedImageOperation.isId(operationId))
+    const requestedOperationId = c.req.header(RetainedImageOperation.header);
+    const operationId = execution ? requestedOperationId : undefined;
+    if (
+      (chatOutput || operationId !== undefined) &&
+      !RetainedImageOperation.isId(requestedOperationId)
+    )
       return c.json({ error: "invalid image operation" }, 400);
 
     let generation;
@@ -306,6 +311,27 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         label: "image generation failed",
         model_id,
         provider_id: resolved.provider_id,
+      });
+    }
+
+    if (chatOutput) {
+      const [image] = generation.images;
+      if (
+        !image ||
+        generation.images.length !== 1 ||
+        !RETAINED_IMAGE_MIME_TYPES.has(image.media_type) ||
+        image.data.byteLength === 0 ||
+        image.data.byteLength > RetainedImageOperation.maxImageBytes
+      )
+        return c.json({ error: "image generation result unverified" }, 502);
+      return new Response(Uint8Array.from(image.data), {
+        headers: {
+          "content-type": image.media_type,
+          "content-length": String(image.data.byteLength),
+          [ChatImageOutput.modelHeader]: resolved.model_id,
+          [ChatImageOutput.providerHeader]: resolved.provider_id,
+          [RetainedImageOperation.header]: requestedOperationId!,
+        },
       });
     }
 

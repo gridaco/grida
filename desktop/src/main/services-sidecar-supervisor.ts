@@ -380,6 +380,9 @@ export class ServicesSidecarSupervisor {
       return;
     }
     const nativeStateRoot = preview ? this.profile.userData : chatState;
+    const chatOutputs = DesktopProfile.generatedOutputsDirectory(
+      this.profile.userHome
+    );
     this.protectedFileRoots = [
       ...new Set([
         ...this.protectedStateRoots,
@@ -387,6 +390,7 @@ export class ServicesSidecarSupervisor {
         nativeStateRoot,
         endpointConsent,
         fxImageState,
+        chatOutputs,
         ...(this.workspaceCatalog ? [path.dirname(this.workspaceCatalog)] : []),
       ]),
     ];
@@ -400,6 +404,7 @@ export class ServicesSidecarSupervisor {
         ...developmentRuntime,
         endpointConsent,
         fxImageState,
+        chatOutputs,
       ],
       catalogueDirectory: this.profile.catalogueDirectory,
       workspaceCatalogRoot: this.workspaceCatalog

@@ -2014,7 +2014,11 @@ session and call identities. Main uses the captured provider, model, and
 catalog binding. The retained media service verifies the exact key it will use.
 Existing input captured through the inference route can still use its original
 generation request and ephemeral credential proof.
-It returns a bounded Recents receipt without bytes or a workspace path.
+When the accepted input captures a command-readable chat output scope, the
+generation request sends `chatOutput: true`. Main returns a receipt for the
+published image, including its absolute path and digest. The native host
+checks the path against the session's read scope before reporting it to the
+model. Requests without `chatOutput` use the legacy Recents receipt.
 Cancellation aborts the matching request and preserves uncertainty about any
 completed provider work. Confirmed generation without retention ends the turn
 with a factual summary before another inference can repeat the request.
@@ -2064,8 +2068,9 @@ The private Desktop supervisor can negotiate `co.grida/media/place-image`
 version 1 alongside generation for an admitted workbench. The host captures
 the binding for ordinary Act work. A retained generation on that binding
 journals a verified owner receipt containing the media identity, MIME type,
-length, and SHA-256. Provider history receives the opaque media and source
-turn identities. It never receives the receipt digest.
+length, and SHA-256. Provider history receives the media and source turn
+identities and the readable path when available. The receipt also identifies
+the storage owner for placement.
 
 `place_generated_image` takes a retained `media_id`, a relative `path`,
 and the exact `source_turn_id` when reusing an image from an earlier turn in

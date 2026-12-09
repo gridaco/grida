@@ -248,7 +248,7 @@ function GenerateImageBody({
     <div className="space-y-2 p-4">
       {entry.state === "output-available" && output.status === "retained" && (
         <div className="text-xs text-muted-foreground">
-          Image saved in Tools → Recents.
+          {path ? "Preview unavailable" : "Image saved in Tools → Recents."}
         </div>
       )}
       {prompt && <div className="text-foreground text-xs">{prompt}</div>}

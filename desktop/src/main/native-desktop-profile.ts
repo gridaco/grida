@@ -56,7 +56,10 @@ export namespace NativeDesktopProfile {
     ];
     return {
       workspace: [
-        ...new ProtectedRoots(gridaHomes(app)).metadataPaths(),
+        ...new ProtectedRoots([
+          ...gridaHomes(app),
+          DesktopProfile.generatedOutputsDirectory(userHome),
+        ]).metadataPaths(),
         ...launch,
       ],
       launch,
@@ -175,6 +178,7 @@ export namespace NativeDesktopProfile {
         ...installedPaths,
         configHome,
         DesktopProfile.fxImageDirectory(browserData),
+        DesktopProfile.generatedOutputsDirectory(profile.userHome),
       ]),
       launch: new ProtectedRoots([
         ...installedAppPaths,
