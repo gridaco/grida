@@ -1521,18 +1521,22 @@ mod tests {
     #[test]
     fn returns_only_the_verified_chat_output_path_to_the_model() {
         let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
-        let directory = Path::new("/chat-outputs/owner");
-        let path = format!("/chat-outputs/owner/{id}.png");
+        let root = std::env::temp_dir().join("chat-outputs");
+        let directory = root.join("owner");
+        let file_name = format!("{id}.png");
+        let path = directory.join(&file_name);
+        let separator = std::path::MAIN_SEPARATOR;
+        let dotted_path = format!("{}{separator}.{separator}{file_name}", directory.display());
         let digest = "1".repeat(64);
-        let receipt = |path: Option<&str>, digest: Option<&str>| Reply::Retained {
+        let receipt = |path: Option<&Path>, digest: Option<&str>| Reply::Retained {
             id: id.to_owned(),
             media_type: "image/png".to_owned(),
             bytes: 128,
             sha256: digest.map(str::to_owned),
-            path: path.map(str::to_owned),
+            path: path.map(|path| path.to_str().unwrap().to_owned()),
         };
 
-        let outcome = receipt(Some(&path), Some(&digest)).outcome(None, None, Some(directory));
+        let outcome = receipt(Some(&path), Some(&digest)).outcome(None, None, Some(&directory));
         assert_eq!(outcome.status, OutcomeStatus::Succeeded);
         assert_eq!(
             outcome.structured,
@@ -1541,28 +1545,20 @@ mod tests {
                 "path": path, "sha256": digest,
             }))
         );
+        let quoted_path = format!("{:?}", path.to_str().unwrap());
         assert!(
-            matches!(&outcome.content[..], [ResultContent::Text(text)] if text.contains(&path))
+            matches!(&outcome.content[..], [ResultContent::Text(text)] if text.contains(&quoted_path))
         );
 
         for reply in [
             receipt(None, Some(&digest)),
             receipt(Some(&path), None),
             receipt(Some(&path), Some("bad digest")),
-            receipt(
-                Some(&format!("/chat-outputs/other/{id}.png")),
-                Some(&digest),
-            ),
-            receipt(
-                Some(&format!("/chat-outputs/owner/./{id}.png")),
-                Some(&digest),
-            ),
-            receipt(
-                Some(&format!("/chat-outputs/owner/{id}.jpg")),
-                Some(&digest),
-            ),
+            receipt(Some(&root.join("other").join(&file_name)), Some(&digest)),
+            receipt(Some(Path::new(&dotted_path)), Some(&digest)),
+            receipt(Some(&directory.join(format!("{id}.jpg"))), Some(&digest)),
         ] {
-            let rejected = reply.outcome(None, None, Some(directory));
+            let rejected = reply.outcome(None, None, Some(&directory));
             assert_eq!(rejected.status, OutcomeStatus::Uncertain);
             assert!(rejected.structured.is_none());
         }

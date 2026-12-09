@@ -431,14 +431,16 @@ mod tests {
     fn chat_output_source_is_carried_only_by_the_verified_receipt() {
         let turn = TurnId::new("generation-turn").unwrap();
         let digest = "b".repeat(64);
+        let directory = std::env::temp_dir().join("chat-outputs").join("owner");
+        let path = directory.join(format!("{ID}.png"));
         let mut result = GenerateReply::Retained {
             id: ID.into(),
             media_type: "image/png".into(),
             bytes: 128,
             sha256: Some(digest),
-            path: Some(format!("/chat-outputs/owner/{ID}.png")),
+            path: Some(path.to_str().unwrap().to_owned()),
         }
-        .outcome(Some(&turn), None, Some(Path::new("/chat-outputs/owner")));
+        .outcome(Some(&turn), None, Some(&directory));
         let owner_receipt = result.receipt.take().unwrap();
         result.receipt = Some(crate::host::encode("grida.agent.tool-host.call", 1, &json!({
             "binding":{"id":"call","endpoint":"owner"}, "reply_verified":true, "owner_receipt":owner_receipt
