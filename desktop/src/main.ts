@@ -1040,7 +1040,10 @@ app.on("ready", async () => {
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
   let desktopPreferences: DesktopPreferences;
   const imageRouteSettings = (): ImageRouteSettings => ({
-    provider: () => desktopPreferences?.getImageGenerationProvider(),
+    provider: () =>
+      desktopPreferences
+        ? desktopPreferences.getImageGenerationProvider()
+        : null,
     catalogue: () => modelCatalogue.view(),
     providerHome: profile.providerHome,
     directory: DesktopProfile.fxImageDirectory(profile.userData),

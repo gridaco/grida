@@ -4,11 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
+import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import { describe, expect, it, vi } from "vitest";
-import type {
-  ImageGenerationProvider,
-  ImageReferenceReview,
-} from "./native-image-generation";
+import type { ImageReferenceReview } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
 
 const model = "openai/gpt-image-2.6-sunburst";
@@ -43,7 +41,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
             stored_media: receipt,
           })
       );
-      let selection: ImageGenerationProvider | undefined;
+      let selection: DesktopChatImageGenerationPreference = "auto";
       const settings = {
         provider: () => selection,
         catalogue: bundledModelCatalogue,
@@ -59,11 +57,45 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         store,
         settings,
         request,
-        select: (value: ImageGenerationProvider | undefined) => {
+        select: (value: DesktopChatImageGenerationPreference) => {
           selection = value;
         },
       };
     }
+
+    it("enables images as soon as a key is saved and prefers OpenRouter when both are available", async () => {
+      const { root, store, settings, request, select } = await setup();
+      const routes = new NativeImageRoutes(settings);
+      const chat = { sessionId: call.sessionId };
+      try {
+        await store.remove("openrouter");
+        await store.remove("vercel");
+        expect(await routes.resolve(chat)).toBeNull();
+
+        await store.set("vercel", "synthetic-vercel");
+        const automaticVercel = await routes.resolve(chat);
+        expect(automaticVercel?.binding).toBeDefined();
+        select("vercel");
+        expect(await routes.resolve(chat)).toEqual(automaticVercel);
+
+        await store.set("openrouter", originalKey);
+        expect(await routes.resolve(chat)).toEqual(automaticVercel);
+        select("auto");
+        const automaticOpenRouter = await routes.resolve(chat);
+        expect(automaticOpenRouter?.binding).toBeDefined();
+        expect(automaticOpenRouter?.binding).not.toBe(automaticVercel?.binding);
+        select("openrouter");
+        expect(await routes.resolve(chat)).toEqual(automaticOpenRouter);
+
+        select("vercel");
+        await store.remove("vercel");
+        expect(await routes.resolve(chat)).toBeNull();
+        expect(request).not.toHaveBeenCalled();
+      } finally {
+        routes.close();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
 
     it("captures the explicitly selected image route and can resolve its original authority after reopening", async () => {
       const { root, store, settings, request, select } = await setup();
@@ -74,6 +106,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           "openrouter",
           "vercel",
         ]);
+        select(null);
         expect(await first.resolve({ sessionId })).toBeNull();
         select("openrouter");
         const selected = (await first.resolve({ sessionId }))!;

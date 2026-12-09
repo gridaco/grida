@@ -28,20 +28,25 @@ describe("DesktopPreferences", () => {
     });
   });
 
-  it("persists only the selected chat image provider and clears it when turned off", async () => {
+  it("defaults chat images to Automatic and persists a provider or Off", async () => {
     const preferences = await createPreferences();
-    expect(preferences.getImageGenerationProvider()).toBeUndefined();
+    expect(preferences.getImageGenerationProvider()).toBe("auto");
     await preferences.setImageGenerationProvider("openrouter");
     const reopened = await createPreferences();
     expect(reopened.getImageGenerationProvider()).toBe("openrouter");
     await expect(readPersisted()).resolves.toMatchObject({
       imageGenerationProvider: "openrouter",
     });
-    await reopened.setImageGenerationProvider(undefined);
+    await reopened.setImageGenerationProvider(null);
+    expect((await createPreferences()).getImageGenerationProvider()).toBeNull();
+    await expect(readPersisted()).resolves.toMatchObject({
+      imageGenerationProvider: null,
+    });
+    await reopened.setImageGenerationProvider("auto");
     expect(await readPersisted()).not.toHaveProperty("imageGenerationProvider");
-    expect(
-      (await createPreferences()).getImageGenerationProvider()
-    ).toBeUndefined();
+    expect((await createPreferences()).getImageGenerationProvider()).toBe(
+      "auto"
+    );
   });
 
   it("migrates renderer onboarding completion exactly once", async () => {

@@ -3,9 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "@grida/daemon/server";
 import {
-  isDesktopImageGenerationProvider,
+  isDesktopChatImageGenerationPreference,
   isDesktopVoiceProvider,
-  type DesktopImageGenerationProvider,
+  type DesktopChatImageGenerationPreference,
   type DesktopVoiceProvider,
   type DesktopVoiceSettings,
 } from "@grida/desktop-bridge";
@@ -114,20 +114,23 @@ export class DesktopPreferences {
     });
   }
 
-  getImageGenerationProvider(): DesktopImageGenerationProvider | undefined {
+  getImageGenerationProvider(): DesktopChatImageGenerationPreference {
     const provider = this.#value.imageGenerationProvider;
-    return isDesktopImageGenerationProvider(provider) ? provider : undefined;
+    return isDesktopChatImageGenerationPreference(provider) ? provider : "auto";
   }
 
   setImageGenerationProvider(
-    provider: DesktopImageGenerationProvider | undefined,
+    provider: DesktopChatImageGenerationPreference,
     check?: () => void
   ): Promise<void> {
     return this.#update(() => {
       check?.();
-      if (provider !== undefined && !isDesktopImageGenerationProvider(provider))
+      if (!isDesktopChatImageGenerationPreference(provider))
         throw new Error("chat_image_generation_provider_invalid");
-      return { ...this.#value, imageGenerationProvider: provider };
+      return {
+        ...this.#value,
+        imageGenerationProvider: provider === "auto" ? undefined : provider,
+      };
     });
   }
 

@@ -7,7 +7,7 @@ import {
   NativeSelectOption,
 } from "@app/ui/components/native-select";
 import {
-  isDesktopImageGenerationProvider,
+  isDesktopChatImageGenerationPreference,
   type DesktopChatImageGeneration,
   type DesktopChatImageGenerationSettings,
 } from "@grida/desktop-bridge";
@@ -56,11 +56,12 @@ export function ChatImageGenerationSettings({
     ) : null;
 
   async function change(value: string) {
-    if (value !== "off" && !isDesktopImageGenerationProvider(value)) return;
+    const provider = value === "off" ? null : value;
+    if (!isDesktopChatImageGenerationPreference(provider)) return;
     setSaving(true);
     setError(null);
     try {
-      setSettings(await api.set(value === "off" ? null : value));
+      setSettings(await api.set(provider));
     } catch {
       setError(
         "Couldn’t save the chat image provider. Check your provider key and try again."
@@ -70,23 +71,35 @@ export function ChatImageGenerationSettings({
     }
   }
 
+  const selectedProvider =
+    settings.provider === "auto"
+      ? settings.availableProviders[0]
+      : settings.provider;
   const selectedUnavailable =
-    settings.provider !== null &&
-    !settings.availableProviders.includes(settings.provider);
+    selectedProvider != null &&
+    !settings.availableProviders.includes(selectedProvider);
+  const selectedLabel = PROVIDERS.find(
+    ([provider]) => provider === selectedProvider
+  )?.[1];
+  let description: string | undefined;
+  if (selectedUnavailable)
+    description = "The selected provider is unavailable.";
+  else if (selectedLabel)
+    description = `Chat images are billed to ${selectedLabel}.`;
+  else if (settings.provider === "auto")
+    description = "Save a provider key to enable chat images.";
 
   return (
     <SettingsGroup className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
       <div>
         <Label htmlFor={id}>Chat image generation</Label>
-        <p
-          id={`${id}-description`}
-          className="mt-1 text-sm text-muted-foreground"
-        >
-          Chat images are billed to this provider.
-        </p>
-        {selectedUnavailable && (
-          <p role="status" className="mt-1 text-sm text-muted-foreground">
-            The selected provider is unavailable.
+        {description && (
+          <p
+            id={`${id}-description`}
+            role={selectedUnavailable ? "status" : undefined}
+            className="mt-1 text-sm text-muted-foreground"
+          >
+            {description}
           </p>
         )}
         {error && (
@@ -97,12 +110,12 @@ export function ChatImageGenerationSettings({
       </div>
       <NativeSelect
         id={id}
-        aria-describedby={`${id}-description`}
+        aria-describedby={description ? `${id}-description` : undefined}
         value={settings.provider ?? "off"}
         disabled={saving}
         onChange={(event) => void change(event.currentTarget.value)}
       >
-        <NativeSelectOption value="off">Off</NativeSelectOption>
+        <NativeSelectOption value="auto">Automatic</NativeSelectOption>
         {PROVIDERS.map(([provider, label]) => (
           <NativeSelectOption
             key={provider}
@@ -112,6 +125,7 @@ export function ChatImageGenerationSettings({
             {label}
           </NativeSelectOption>
         ))}
+        <NativeSelectOption value="off">Off</NativeSelectOption>
       </NativeSelect>
     </SettingsGroup>
   );

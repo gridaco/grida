@@ -6,6 +6,7 @@ import path from "node:path";
 import { catalog, VisualModels } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
+import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import {
   NativeImageGeneration,
@@ -16,7 +17,7 @@ const PROVIDERS = ["openrouter", "vercel"] as const;
 const MAX_ROUTES = 256;
 
 export type ImageRouteSettings = Readonly<{
-  provider: () => ImageGenerationProvider | undefined;
+  provider: () => DesktopChatImageGenerationPreference;
   catalogue: () => ModelCatalogueSnapshot;
   providerHome: string;
   directory: string;
@@ -75,7 +76,8 @@ export class NativeImageRoutes {
       return null;
 
     const selected = this.settings.provider();
-    const candidates = binding ? PROVIDERS : selected ? [selected] : [];
+    const candidates =
+      binding || selected === "auto" ? PROVIDERS : selected ? [selected] : [];
     const snapshot = this.settings.catalogue();
     for (const provider of candidates) {
       const model = catalog.image.desktop_chat_default_id;
@@ -117,7 +119,7 @@ export class NativeImageRoutes {
         }
       );
       if (!owner || (binding && owner.binding !== binding)) continue;
-      if (this.closed || (!binding && this.settings.provider() !== provider))
+      if (this.closed || (!binding && this.settings.provider() !== selected))
         return null;
       if (!this.routes.has(owner.binding)) {
         if (this.routes.size >= MAX_ROUTES) return null;

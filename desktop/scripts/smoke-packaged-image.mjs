@@ -555,7 +555,11 @@ try {
   await until("Settings provider custody", () =>
     settings.evaluate(`document.readyState === 'complete' &&
       document.querySelector('[data-testid="desktop-settings"]') !== null &&
-      Boolean(window.grida?.secrets.set)`)
+      Boolean(window.grida?.secrets.set && window.grida?.chatImageGeneration?.get)`)
+  );
+  assert.deepEqual(
+    await settings.evaluate("window.grida.chatImageGeneration.get()"),
+    { provider: "auto", availableProviders: [] }
   );
   const installFixtureKey = async (provider) => {
     const id = JSON.stringify(provider);
@@ -637,24 +641,30 @@ try {
     console.log("The packaged Sunburst panel rendered its FX output.");
   }
 
-  if (imageProvider !== "openrouter") await installFixtureKey(imageProvider);
+  if (includesPanel) await installFixtureKey("vercel");
+  if (chatProvider === "vercel") {
+    await settings.evaluate(`window.grida.secrets.delete("openrouter")`);
+    assert.equal(
+      await settings.evaluate(`window.grida.secrets.has("openrouter")`),
+      false
+    );
+  }
+  const expectedProviders =
+    chatProvider === "openrouter" ? ["openrouter", "vercel"] : [imageProvider];
+  const imageSettings = await settings.evaluate(
+    "window.grida.chatImageGeneration.get()"
+  );
+  assert.equal(imageSettings.provider, "auto");
+  assert.deepEqual(imageSettings.availableProviders.sort(), expectedProviders);
+
   await click(settings, '[role="tab"]', "Media Providers");
-  await until("the chat image provider setting", () =>
+  await until("the Automatic chat image provider setting", () =>
     settings.evaluate(`(() => {
-      const provider = ${JSON.stringify(imageProvider)};
       const setting = [...document.querySelectorAll('label')].find(
         label => label.textContent.trim() === 'Chat image generation'
       )?.control;
-      if (!setting || [...setting.options].find(({ value }) => value === provider)?.disabled !== false)
-        return false;
-      setting.value = provider;
-      setting.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      return setting?.selectedOptions[0]?.textContent.trim() === 'Automatic';
     })()`)
-  );
-  await until("the saved chat image provider", () =>
-    settings.evaluate(`(async () =>
-      (await window.grida.chatImageGeneration.get()).provider === ${JSON.stringify(imageProvider)})()`)
   );
   await welcome.send("Page.reload");
   await click(welcome, 'button[aria-label="Model connection"]');
@@ -777,7 +787,7 @@ try {
   }
   assert.deepEqual(dimensions.sort(), includesPanel ? ["1x1", "2x2"] : ["1x1"]);
   console.log(
-    `The packaged chat used ${providerLabel} for reasoning and FX routed GPT Image 2.6 Sunburst through ${providers[imageProvider].label}. Tools Recents reopened the fixture image.`
+    `The packaged chat used ${providerLabel} for reasoning and automatically routed GPT Image 2.6 Sunburst through ${providers[imageProvider].label} with FX. Tools Recents reopened the fixture image.`
   );
 } catch (error) {
   console.error(output);

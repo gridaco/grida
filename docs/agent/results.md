@@ -87,22 +87,22 @@ save each version you want to keep.
 
 ## Generate an image from chat
 
-Save an OpenRouter or Vercel AI Gateway key and select its provider under
-**Settings → Media Providers → Chat image generation**. In a Desktop project
-chat, describe the image you want without the **Plan** badge. The agent generates
-one image using the selected image provider’s key while you continue chatting
-with your chosen model. It can honor an explicit background where the image
-provider supports it.
+With a saved OpenRouter or Vercel AI Gateway key, describe the image you want in
+a Desktop project chat without the **Plan** badge. Desktop picks a provider for
+images independently of your chat model and prefers OpenRouter when both are
+available. You can choose a provider or turn this off in **Settings → Media
+Providers → Chat image generation**. The agent generates one image and can
+honor an explicit background where the image provider supports it.
 
 Ask the agent to find Library references. When it pauses to ask you to choose,
 open the picker, refine the suggested search, and select the items you want to
 use. The tool card records your choices. In a supported chat with OpenRouter
-selected for image generation, the agent can use a selected raster image as a
+as the image provider, the agent can use a selected raster image as a
 reference. Choose **Skip** to continue without references. Closing the picker
 leaves the request open, and **Retry answer** resends the same selection after
 an unconfirmed reply.
 
-With OpenRouter selected for images and a chat model that accepts images, you
+With OpenRouter as the image provider and a chat model that accepts images, you
 can also attach one unchanged PNG of at most 256 KiB and ask the agent to
 generate an image using it. Resized, converted or animated inputs do not
 automatically become generator references. Desktop asks before sending the

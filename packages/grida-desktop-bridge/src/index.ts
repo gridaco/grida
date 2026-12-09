@@ -344,15 +344,32 @@ export function isDesktopImageGenerationProvider(
   return value === "openrouter" || value === "vercel";
 }
 
+/** Automatic, an explicit provider, or null for Off. */
+export type DesktopChatImageGenerationPreference =
+  | "auto"
+  | DesktopImageGenerationProvider
+  | null;
+
+export function isDesktopChatImageGenerationPreference(
+  value: unknown
+): value is DesktopChatImageGenerationPreference {
+  return (
+    value === "auto" ||
+    value === null ||
+    isDesktopImageGenerationProvider(value)
+  );
+}
+
 export type DesktopChatImageGenerationSettings = Readonly<{
-  provider: DesktopImageGenerationProvider | null;
+  provider: DesktopChatImageGenerationPreference;
+  /** Eligible providers in Automatic selection order. */
   availableProviders: readonly DesktopImageGenerationProvider[];
 }>;
 
 export type DesktopChatImageGeneration = {
   get(): Promise<DesktopChatImageGenerationSettings | null>;
   set(
-    provider: DesktopImageGenerationProvider | null
+    provider: DesktopChatImageGenerationPreference
   ): Promise<DesktopChatImageGenerationSettings>;
 };
 

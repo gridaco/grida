@@ -37,7 +37,7 @@ import {
   type LocalOpenOutcome,
 } from "../bridge/local-open";
 import {
-  isDesktopImageGenerationProvider,
+  isDesktopChatImageGenerationPreference,
   isDesktopVoiceReady,
   type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
@@ -1966,8 +1966,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         .availableProviders()
         .catch(() => []);
       return {
-        provider:
-          chatImageGeneration.preferences.getImageGenerationProvider() ?? null,
+        provider: chatImageGeneration.preferences.getImageGenerationProvider(),
         availableProviders,
       };
     }
@@ -1975,10 +1974,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(
     IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET,
     (event, provider: unknown, ...args: unknown[]) => {
-      if (
-        args.length ||
-        (provider !== null && !isDesktopImageGenerationProvider(provider))
-      )
+      if (args.length || !isDesktopChatImageGenerationPreference(provider))
         throw new Error("chat_image_generation_provider_invalid");
       if (!chatImageGeneration)
         throw new Error("chat_image_generation_unavailable");
@@ -1991,11 +1987,12 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
           > = chatImageGeneration.availableProviders().catch(() => []);
           if (
             provider !== null &&
+            provider !== "auto" &&
             !(await availableProviders).includes(provider)
           )
             throw new Error("chat_image_generation_provider_unavailable");
           await chatImageGeneration.preferences.setImageGenerationProvider(
-            provider ?? undefined,
+            provider,
             check
           );
           return { provider, availableProviders: await availableProviders };

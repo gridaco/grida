@@ -751,7 +751,7 @@ it("allows Personalization edits only from the live Settings frame", async () =>
 });
 
 it("accepts only an eligible chat image provider from the current Settings frame", async () => {
-  let selected: "openrouter" | "vercel" | undefined;
+  let selected: "auto" | "openrouter" | "vercel" | null = "auto";
   const availableProviders = vi.fn<
     () => Promise<readonly ("openrouter" | "vercel")[]>
   >(async () => ["openrouter"]);
@@ -774,7 +774,7 @@ it("accepts only an eligible chat image provider from the current Settings frame
   expect(() => f.hook(set, "openrouter")).toThrow("denied");
   f.mainFrame.url = "grida-app://desktop/desktop/settings";
   expect(await f.hook(get)).toEqual({
-    provider: null,
+    provider: "auto",
     availableProviders: ["openrouter"],
   });
   expect(() => f.hook(set, "fal")).toThrow(
@@ -798,7 +798,11 @@ it("accepts only an eligible chat image provider from the current Settings frame
     provider: null,
     availableProviders: [],
   });
-  expect(selected).toBeUndefined();
+  expect(selected).toBeNull();
+  await expect(f.hook(set, "auto")).resolves.toEqual({
+    provider: "auto",
+    availableProviders: ["openrouter"],
+  });
   availableProviders.mockImplementationOnce(async () => {
     f.event.sender.emit("did-start-navigation", { isMainFrame: true });
     return ["openrouter"];
@@ -806,7 +810,7 @@ it("accepts only an eligible chat image provider from the current Settings frame
   await expect(f.hook(set, "openrouter")).rejects.toThrow(
     "chat_image_generation_settings_denied"
   );
-  expect(selected).toBeUndefined();
+  expect(selected).toBe("auto");
 });
 
 it("reports that the preference is unavailable when Main has no native chat owner", () => {
