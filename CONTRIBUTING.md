@@ -117,6 +117,23 @@ For the Videos editor on Apple Silicon, see
 [`supabase/seed.md`](./supabase/seed.md) documents the other seeded personas
 for multi-tenant and no-organization testing.
 
+### Develop Desktop with a local FX checkout
+
+On macOS or Linux, install the FX build prerequisites and dependencies. With
+the FX repository at `../fx`, run these commands from the Grida repository root.
+[FX build instructions](https://github.com/gridaco/fx/blob/main/CONTRIBUTING.md#build-from-source)
+
+```sh
+(cd ../fx && CARGO_TARGET_DIR="$PWD/target" python3 tools/build_engine.py --debug)
+(cd ../fx/js/fx && bun --no-env-file run build)
+GRIDA_FX_CHECKOUT="$(cd ../fx && pwd -P)" just desktop hot
+```
+
+Set `GRIDA_FX_CHECKOUT` to the absolute path to the FX repository root. The dev
+launcher stages `target/debug/grida-fx` and `js/fx/dist` from that checkout and
+prints the selected path. Rebuild FX and restart Desktop after changing either
+artifact. `hot` watches the Desktop renderer. Packaged builds use the npm pin.
+
 ## Application Rust and the graphics engine
 
 The root Cargo workspace contains application crates, starting with the native

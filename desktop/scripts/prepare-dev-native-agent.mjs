@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import fx from "../../extensions/desktop-fx/extension.json" with { type: "json" };
 import { stageNativeAgent } from "./native-agent-package.mjs";
 
-import { stageBundledPrograms } from "./bundled-programs.mjs";
+import { stageDevBundledPrograms } from "./bundled-programs.mjs";
 
 const desktop = fileURLToPath(new URL("../", import.meta.url));
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
@@ -67,7 +67,7 @@ if (process.platform !== "win32") {
       recursive: true,
       force: true,
     });
-    stageBundledPrograms(resources, process.platform, process.arch);
+    stageDevBundledPrograms(resources, process.platform, process.arch);
   } finally {
     fs.rmSync(artifacts, { recursive: true, force: true });
   }

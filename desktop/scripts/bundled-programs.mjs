@@ -45,9 +45,7 @@ function resolveBundledSdk(name) {
   return {
     carrierPath,
     sdk,
-    modules: sdkFiles(sdk).filter(
-      (name) => name === "package.json" || name.endsWith(".js")
-    ),
+    modules: sdkModules(sdk),
     version,
   };
 }
@@ -72,7 +70,20 @@ export function resolveBundledProgramSource(platform, arch) {
     version,
     "Installed FX binary differs from Desktop pin"
   );
-  return { source: path.dirname(platformPath), sdk, modules, version };
+  const source = path.dirname(platformPath);
+  return {
+    executable: path.join(source, "bin", definition.command),
+    license: path.join(source, "LICENSE"),
+    sdk,
+    modules,
+    version,
+  };
+}
+
+function sdkModules(sdk) {
+  return sdkFiles(sdk).filter(
+    (name) => name === "package.json" || name.endsWith(".js")
+  );
 }
 
 function sdkFiles(root) {
@@ -101,13 +112,50 @@ function hasSafeSdkMode(info) {
 /** Stage the exact SDK modules, target executable and license. */
 export function stageBundledPrograms(resources, platform, arch) {
   const target = resolveBundledProgramSource(platform, arch);
-  if (!target) return;
-  const { source, sdk, modules, version } = target;
-  const bytes = readExecutable(
-    path.join(source, "bin", definition.command),
-    platform,
-    arch
+  if (target) stageProgram(resources, platform, arch, target);
+}
+
+export function stageDevBundledPrograms(resources, platform, arch) {
+  const checkout = process.env.GRIDA_FX_CHECKOUT;
+  if (checkout === undefined)
+    return stageBundledPrograms(resources, platform, arch);
+  assert(
+    path.isAbsolute(checkout),
+    "GRIDA_FX_CHECKOUT must be an absolute FX checkout path"
   );
+  assert(
+    fxPackage(platform, arch),
+    "Local FX is unavailable on this Desktop platform"
+  );
+  const directory = fs.realpathSync(checkout);
+  const sdk = path.join(directory, "js", "fx");
+  const { name, version } = JSON.parse(
+    fs.readFileSync(path.join(sdk, "package.json"), "utf8")
+  );
+  assert.equal(name, definition.package, "Unexpected SDK in GRIDA_FX_CHECKOUT");
+  assert(
+    typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version),
+    "Invalid local FX SDK version"
+  );
+  stageProgram(
+    resources,
+    platform,
+    arch,
+    {
+      executable: path.join(directory, "target", "debug", definition.command),
+      license: path.join(directory, "LICENSE"),
+      sdk,
+      modules: sdkModules(sdk),
+      version,
+    },
+    true
+  );
+  console.log(`Staged FX ${version} from ${directory}`);
+}
+
+function stageProgram(resources, platform, arch, target, checkRuntime = false) {
+  const { sdk, modules, version } = target;
+  const bytes = readExecutable(target.executable, platform, arch);
   const destination = path.join(resources, definition.resourceDirectory);
   assert(
     !fs.existsSync(destination),
@@ -123,10 +171,7 @@ export function stageBundledPrograms(resources, platform, arch) {
       flag: "wx",
     });
     fs.chmodSync(executable, 0o755);
-    fs.copyFileSync(
-      path.join(source, "LICENSE"),
-      path.join(staging, definition.licenseFile)
-    );
+    fs.copyFileSync(target.license, path.join(staging, definition.licenseFile));
     for (const name of modules) {
       const destination = path.join(staging, definition.sdkDirectory, name);
       fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
@@ -144,11 +189,49 @@ export function stageBundledPrograms(resources, platform, arch) {
         flag: "wx",
       }
     );
+    if (checkRuntime) {
+      verifySdk(path.join(staging, definition.sdkDirectory), version);
+      verifyEngine(executable, version);
+    }
     fs.chmodSync(staging, 0o755);
     fs.renameSync(staging, destination);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
+}
+
+function verifySdk(sdk, version) {
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const sdk = await import(process.argv[1]);
+       if (sdk.version !== process.argv[2]) {
+         throw new Error("FX SDK version differs from its manifest. Rebuild the SDK.");
+       }
+       if (typeof sdk.HostedCalls !== "function") {
+         throw new Error("FX SDK is missing its HostedCalls export.");
+       }`,
+      pathToFileURL(path.join(sdk, "dist", "index.js")).href,
+      version,
+    ],
+    { env: {}, timeout: 5000, maxBuffer: 4096 }
+  );
+}
+
+function verifyEngine(file, version) {
+  const reported = execFileSync(file, ["--version"], {
+    encoding: "utf8",
+    timeout: 5000,
+    maxBuffer: 4096,
+    env: {},
+  });
+  assert.equal(
+    reported.trim(),
+    `${definition.command} ${version}`,
+    "FX engine and SDK versions differ"
+  );
 }
 
 /** Check the staged payload on disk, and execute it on the matching target. */
@@ -187,30 +270,13 @@ export function verifyBundledPrograms(resources, platform, arch) {
       fs.readFileSync(path.join(source, name))
     );
   }
-  execFileSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      "const sdk = await import(process.argv[1]); if (sdk.version !== process.argv[2] || typeof sdk.HostedCalls !== 'function') process.exit(1)",
-      pathToFileURL(path.join(sdk, "dist", "index.js")).href,
-      version,
-    ],
-    { env: {}, timeout: 5000, maxBuffer: 4096 }
-  );
+  verifySdk(sdk, version);
   assert.equal(
     fs.readFileSync(path.join(carrier, definition.versionFile), "utf8"),
     version + "\n"
   );
-  if (process.platform === platform && process.arch === arch) {
-    const reported = execFileSync(file, ["--version"], {
-      encoding: "utf8",
-      timeout: 5000,
-      maxBuffer: 4096,
-      env: {},
-    });
-    assert.equal(reported.trim(), `${definition.command} ${version}`);
-  }
+  if (process.platform === platform && process.arch === arch)
+    verifyEngine(file, version);
   return true;
 }
 
