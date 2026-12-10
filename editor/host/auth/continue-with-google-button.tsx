@@ -1,7 +1,17 @@
 "use client";
 
+import type { Provider } from "@supabase/supabase-js";
 import { Env } from "@/env";
 import { createBrowserClient } from "@/lib/supabase/client";
+
+// Local development only: sign in through Mockatoo's mock Google, registered on
+// the local Supabase stack by scripts/mockatoo-local/create-provider.sh.
+const GOOGLE_PROVIDER = (
+  process.env.NODE_ENV !== "production" &&
+  process.env.NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE === "1"
+    ? "custom:mockatoo-google"
+    : "google"
+) as Provider;
 
 type OAuthButtonProps = {
   skipBrowserRedirect?: boolean;
@@ -61,7 +71,7 @@ function ContinueWithGoogleOAuthButton({
       onClick={() => {
         client.auth
           .signInWithOAuth({
-            provider: "google",
+            provider: GOOGLE_PROVIDER,
             options: {
               redirectTo: url.toString(),
               skipBrowserRedirect: skipBrowserRedirect,
