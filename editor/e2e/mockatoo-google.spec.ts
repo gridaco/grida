@@ -1,6 +1,15 @@
 // Mock Google sign-in through Mockatoo's hosted mock Google. Only runs when
 // the local stack is configured per scripts/mockatoo-local/README.md.
+import { loadEnvFile } from "node:process";
+import path from "node:path";
 import { test, expect } from "@playwright/test";
+
+// Pick up editor/.env.local so local credentials match the workflow env.
+try {
+  loadEnvFile(path.join(__dirname, "..", ".env.local"));
+} catch (err) {
+  if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+}
 
 test.skip(
   process.env.NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE !== "1",

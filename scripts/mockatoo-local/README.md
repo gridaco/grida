@@ -30,9 +30,10 @@ runs against the editor dev server:
   from a free account at https://app.mockatoo.globalunderdog.com, and skips
   without them.
 
+The spec reads `editor/.env.local` as well as the environment.
+
 ```sh
-NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE=1 pnpm --filter editor exec \
-  playwright test e2e/mockatoo-google.spec.ts --project="Desktop Chrome"
+pnpm --filter editor exec playwright test e2e/mockatoo-google.spec.ts --project="Desktop Chrome"
 ```
 
 CI runs both in `.github/workflows/mockatoo-google.yml`.

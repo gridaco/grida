@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   sign-in:
-    runs-on: ubuntu-latest
+    # Keep the browser on an OS supported by the pinned Playwright.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout Repository
