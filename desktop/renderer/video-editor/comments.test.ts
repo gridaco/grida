@@ -176,7 +176,17 @@ function editor({ mediaSkimming = false } = {}) {
       }),
       isCurrent: () => true,
     },
-    timeline: { describeTarget: () => undefined },
+    timeline: {
+      describeTarget: () => undefined,
+      rowLayout: () => ({
+        scope: "root",
+        rows: [],
+        rulerHeight: 26,
+        scrollTop: 0,
+        contentHeight: 0,
+        viewportHeight: 100,
+      }),
+    },
     media: { clearSkim: clearMediaSkim, contextFor: () => undefined },
     contextDismissal,
     editingText: () => false,

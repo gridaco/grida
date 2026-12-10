@@ -20,9 +20,12 @@ import {
 } from "@app/ui/components/resizable";
 
 import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
+import type { Editor } from "@nothing-sdk/n4-editor/viewer";
+import { Bolt, BookmarkPlus, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   useCallback,
   useId,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ComponentProps,
@@ -33,8 +36,10 @@ import {
 } from "./media-context-menu";
 import type { MediaContext } from "./media-pane";
 import type { VideoContextDismissal } from "./context-dismissal";
+import { TimelineNavigationHistory } from "./timeline-navigation";
+import { VideoTimelineRows } from "./timeline-rows";
 
-type TimelineTimeUnit = "milliseconds" | "frames";
+export const VIDEO_TIMELINE_RULER_HEIGHT = 32;
 
 export function VideoEditorLayout({
   mediaWidth,
@@ -44,8 +49,8 @@ export function VideoEditorLayout({
   contextDismissal,
   mediaPanelRef,
   timelineHeight,
-  timeline,
-  onTimelineUnitChange,
+  editor,
+  report,
 }: {
   mediaWidth?: number;
   projectRoot?: string;
@@ -57,12 +62,9 @@ export function VideoEditorLayout({
   contextDismissal: VideoContextDismissal;
   mediaPanelRef: ComponentProps<typeof ResizablePanel>["panelRef"];
   timelineHeight: number;
-  timeline?: TimelineController;
-  onTimelineUnitChange(unit: TimelineTimeUnit): void;
+  editor?: Editor;
+  report(error: unknown): void;
 }) {
-  const unitsId = useId();
-  const [unit, setUnit] = useState<TimelineTimeUnit>("milliseconds");
-
   return (
     <ResizablePanelGroup orientation="vertical">
       <ResizablePanel id="video-body">
@@ -150,6 +152,12 @@ export function VideoEditorLayout({
                     </svg>
                   </button>
                 </div>
+                {editor && (
+                  <TimelineMarkerButton
+                    timeline={editor.timeline}
+                    report={report}
+                  />
+                )}
               </div>
             </section>
           </ResizablePanel>
@@ -168,135 +176,63 @@ export function VideoEditorLayout({
           data-role="timeline"
           aria-label="Timeline"
         >
-          <div
-            className="timeline-transport"
-            data-role="timeline-transport"
-            hidden
+          <nav
+            className="timeline-toolbar gap-1 px-2 text-xs"
+            aria-label="Timeline navigation"
           >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="text-foreground"
-              data-role="playback"
-              aria-label="Play"
-              aria-keyshortcuts="Space"
-              title="Play (Space)"
-              disabled
-            >
-              <PlayFilledRoundedIcon className="play-icon" aria-hidden="true" />
-              <PauseFilledRoundedIcon
-                className="pause-icon"
-                aria-hidden="true"
-              />
-            </Button>
-            <Input
-              className="h-6 min-w-0 flex-1 border-transparent bg-muted px-1.5 py-0 font-mono text-xs tabular-nums shadow-none md:text-xs dark:bg-muted"
-              data-role="timeline-position"
-              aria-label="Timeline position"
-              title="Enter a time such as 0:01.500 or 1500 ms"
-              placeholder="—"
-              autoComplete="off"
-              spellCheck={false}
-              disabled
-            />
-            {timeline && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="text-muted-foreground"
-                    aria-label="Timeline options"
-                    title="Timeline options"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                    >
-                      <circle cx="5" cy="12" r="1" />
-                      <circle cx="12" cy="12" r="1" />
-                      <circle cx="19" cy="12" r="1" />
-                    </svg>
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  aria-label="Timeline options"
-                  align="start"
-                  className="grid w-56 gap-2 p-2"
-                  onOpenAutoFocus={(event) => {
-                    event.preventDefault();
-                    if (event.currentTarget instanceof HTMLElement) {
-                      event.currentTarget.focus({ preventScroll: true });
-                    }
-                  }}
+            <TimelineNavigation timeline={editor?.timeline} />
+          </nav>
+          <div className="timeline-body">
+            <div className="timeline-sidebar" data-role="timeline-sidebar">
+              <div
+                className="timeline-transport"
+                data-role="timeline-transport"
+                style={{ height: VIDEO_TIMELINE_RULER_HEIGHT }}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="text-foreground"
+                  data-role="playback"
+                  aria-label="Play"
+                  aria-keyshortcuts="Space"
+                  title="Play (Space)"
+                  disabled
                 >
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <label
-                      htmlFor={unitsId}
-                      className="text-xs text-muted-foreground"
-                    >
-                      Units
-                    </label>
-                    <NativeSelect
-                      id={unitsId}
-                      size="sm"
-                      className="text-xs"
-                      value={unit}
-                      onChange={(event) => {
-                        const next =
-                          event.currentTarget.value === "frames"
-                            ? "frames"
-                            : "milliseconds";
-                        setUnit(next);
-                        onTimelineUnitChange(next);
-                      }}
-                    >
-                      <NativeSelectOption value="milliseconds">
-                        Milliseconds
-                      </NativeSelectOption>
-                      <NativeSelectOption value="frames">
-                        Frames
-                      </NativeSelectOption>
-                    </NativeSelect>
-                  </div>
-                  <div className="flex justify-end gap-1 px-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Zoom out"
-                      onClick={() => timeline.navigate("wider")}
-                    >
-                      −
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Zoom in"
-                      onClick={() => timeline.navigate("closer")}
-                    >
-                      +
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      aria-label="Fit timeline"
-                      onClick={() => timeline.navigate("fit")}
-                    >
-                      Fit
-                    </Button>
-                  </div>
-                  <TimelineNavigation timeline={timeline} />
-                </PopoverContent>
-              </Popover>
-            )}
+                  <PlayFilledRoundedIcon
+                    className="play-icon"
+                    aria-hidden="true"
+                  />
+                  <PauseFilledRoundedIcon
+                    className="pause-icon"
+                    aria-hidden="true"
+                  />
+                </Button>
+                <div className="timeline-time-control">
+                  <label className="timeline-time-field">
+                    <Input
+                      className="h-full w-[10ch] min-w-0 rounded-none border-0 bg-transparent p-0 text-xs tabular-nums shadow-none focus-visible:ring-0 data-[time-unit=frames]:w-[9ch] md:text-xs dark:bg-transparent"
+                      data-role="timeline-position"
+                      aria-label="Timeline position"
+                      title="Enter a time such as 0:01.500 or 1500 ms"
+                      placeholder="—"
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled
+                    />
+                    <span data-role="timeline-time-unit" aria-hidden="true">
+                      ms
+                    </span>
+                  </label>
+                  {editor && (
+                    <TimelineOptions editor={editor} report={report} />
+                  )}
+                </div>
+              </div>
+              {editor && <VideoTimelineRows editor={editor} />}
+            </div>
+            <div className="timeline-plot" data-role="timeline-plot" />
           </div>
         </section>
       </ResizablePanel>
@@ -304,31 +240,197 @@ export function VideoEditorLayout({
   );
 }
 
-function TimelineNavigation({ timeline }: { timeline: TimelineController }) {
-  const subscribe = useCallback(
+function useTimelineSubscription(timeline: TimelineController) {
+  return useCallback(
     (listener: () => void) => timeline.subscribe(listener),
     [timeline]
   );
-  const { scopePath, use } = useSyncExternalStore(subscribe, () =>
-    timeline.layout()
-  );
-  if (!scopePath) return null;
+}
+
+function TimelineMarkerButton({
+  timeline,
+  report,
+}: {
+  timeline: TimelineController;
+  report(error: unknown): void;
+}) {
+  const subscribe = useTimelineSubscription(timeline);
+  const canAdd = useSyncExternalStore(subscribe, () => timeline.canEditMarkers);
+  const pending = useSyncExternalStore(subscribe, () => timeline.addingMarker);
+  if (!canAdd) return null;
 
   return (
-    <div className="flex items-center justify-between gap-2 px-1">
-      <Button variant="ghost" size="xs" onClick={() => timeline.navigate("up")}>
-        Back to parent timeline
-      </Button>
+    <button
+      type="button"
+      data-role="add-marker"
+      aria-label="Add marker"
+      aria-keyshortcuts="M"
+      title="Add marker (M)"
+      disabled={pending}
+      onClick={() => void timeline.addMarkerAtSkim().catch(report)}
+    >
+      <BookmarkPlus aria-hidden="true" />
+    </button>
+  );
+}
+
+function TimelineOptions({
+  editor,
+  report,
+}: {
+  editor: Editor;
+  report(error: unknown): void;
+}) {
+  const { timeline } = editor;
+  const subscribe = useTimelineSubscription(timeline);
+  const subscribeEditor = useCallback(
+    (listener: () => void) => editor.subscribeState(listener),
+    [editor]
+  );
+  const unit = useSyncExternalStore(subscribe, () => timeline.timeUnit);
+  const snap = useSyncExternalStore(subscribe, () => timeline.skimSnapEnabled);
+  const loop = useSyncExternalStore(
+    subscribeEditor,
+    () => editor.state.loopPlayback
+  );
+  const unitsId = useId();
+  const [loopPending, setLoopPending] = useState(false);
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="h-full rounded-s-none rounded-e-md border-s border-background text-foreground focus-visible:ring-inset"
+          aria-label="Timeline options"
+          title="Timeline options"
+        >
+          <Bolt className="size-3" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label="Timeline options"
+        align="start"
+        className="grid w-56 gap-2 p-2"
+      >
+        <div className="flex items-center justify-between gap-2 px-1">
+          <label htmlFor={unitsId} className="text-xs text-muted-foreground">
+            Units
+          </label>
+          <NativeSelect
+            id={unitsId}
+            size="sm"
+            className="text-xs"
+            value={unit}
+            onChange={(event) =>
+              timeline.setTimeUnit(
+                event.currentTarget.value === "frames"
+                  ? "frames"
+                  : "milliseconds"
+              )
+            }
+          >
+            <NativeSelectOption value="milliseconds">
+              Milliseconds
+            </NativeSelectOption>
+            <NativeSelectOption value="frames">Frames</NativeSelectOption>
+          </NativeSelect>
+        </div>
+        <label className="flex items-center justify-between gap-2 px-1 text-xs">
+          Snapping
+          <input
+            type="checkbox"
+            className="accent-primary"
+            checked={snap}
+            onChange={(event) =>
+              timeline.setSkimSnapEnabled(event.currentTarget.checked)
+            }
+          />
+        </label>
+        {loop !== undefined && (
+          <label className="flex items-center justify-between gap-2 px-1 text-xs">
+            Loop playback
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={loop}
+              disabled={loopPending}
+              onChange={(event) => {
+                setLoopPending(true);
+                void editor
+                  .setLoopPlayback(event.currentTarget.checked)
+                  .catch(report)
+                  .finally(() => setLoopPending(false));
+              }}
+            />
+          </label>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+const subscribeToEmptyHistory = () => () => {};
+const emptyHistory = () => undefined;
+
+function TimelineNavigation({ timeline }: { timeline?: TimelineController }) {
+  const history = useMemo(
+    () => timeline && new TimelineNavigationHistory(timeline),
+    [timeline]
+  );
+  const navigation = useSyncExternalStore(
+    history?.subscribe ?? subscribeToEmptyHistory,
+    history?.getSnapshot ?? emptyHistory
+  );
+  const scopeName = navigation?.layout.scopePath
+    ? timeline?.scopeNavigation.ancestors.at(-1)?.name
+    : undefined;
+  const title = scopeName?.replace(/(.+)\.[a-z][a-z\d]*$/i, "$1") || "Index";
+  const use = navigation?.layout.use;
+
+  return (
+    <>
+      <div className="timeline-navigation">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Back"
+          title="Back"
+          disabled={!navigation?.canGoBack}
+          onClick={() => history?.move(-1)}
+        >
+          <ChevronLeft aria-hidden="true" />
+        </Button>
+        <span className="truncate text-center" title={title}>
+          {title}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Forward"
+          title="Forward"
+          disabled={!navigation?.canGoForward}
+          onClick={() => history?.move(1)}
+        >
+          <ChevronRight aria-hidden="true" />
+        </Button>
+      </div>
       {use && (
         <Button
+          type="button"
           variant="ghost"
           size="xs"
+          className="col-start-3 justify-self-end"
           aria-label="Next use of this sequence"
-          onClick={() => timeline.navigate("nextUse")}
+          onClick={() => timeline?.navigate("nextUse")}
         >
           Use {use}
         </Button>
       )}
-    </div>
+    </>
   );
 }

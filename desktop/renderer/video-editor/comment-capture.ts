@@ -6,6 +6,7 @@ import {
 import type {
   Inspection,
   TimelineController,
+  TimelineRow,
 } from "@nothing-sdk/n4-editor/timeline";
 import type {
   EditorPreviewSnapshot,
@@ -95,19 +96,31 @@ type CommentContext = CommentDetail & {
   omittedTargets?: number;
 };
 
+type TimelineSidebarRow = Pick<TimelineRow, "label" | "target">;
+
 type TimelineCommentTarget =
   | NonNullable<ReturnType<EditorViewInspection["timelineAt"]>>
   | {
       document: EditorViewSnapshot;
-      hit?: undefined;
+      hit?: { kind: "row"; row: TimelineSidebarRow };
       frame?: undefined;
     };
 
 export function timelineCommentAt(
   inspect: Pick<EditorViewInspection, "timelineAt" | "document">,
   start: CommentPoint,
-  sidebar: boolean
+  sidebar: boolean,
+  sidebarRow?: TimelineSidebarRow
 ): TimelineCommentTarget | undefined {
+  if (sidebar && sidebarRow) {
+    if (
+      sidebarRow.target?.kind !== "track" &&
+      sidebarRow.target?.kind !== "layer"
+    )
+      return;
+    const document = inspect.document();
+    return document && { document, hit: { kind: "row", row: sidebarRow } };
+  }
   const at = inspect.timelineAt(start);
   if (at) {
     const { hit } = at;

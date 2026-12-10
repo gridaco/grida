@@ -33,7 +33,7 @@ The editor launches `n4-host` through the SDK. On macOS and Linux, runtimes
 that include the CLI make `n4` available alongside `grida-fx` in the agent's
 workspace shell. The CLI inspects, validates, and renders saved project files.
 When qualifying a CLI-enabled build, check both commands resolve and run
-`n4 inspect` and `n4 validate` from an open Film workspace. Check a
+`n4 inspect` and `n4 check` from an open Film workspace. Check a
 `n4 render` output in Chat with GPU access. The default macOS sandbox does
 not provide Metal to shell commands.
 

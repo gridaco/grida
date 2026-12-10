@@ -23,6 +23,6 @@ description: Work with an N4 film in Grida Desktop. Identify the active project,
 - Use **Videos** to check the frame or timeline range affected by the edit. If
   you can only check the files, say which changes you verified there so the
   user can confirm playback in Desktop.
-- When `command -v n4` finds the CLI, use `n4 inspect` and `n4 validate` on the
+- When `command -v n4` finds the CLI, use `n4 inspect` and `n4 check` on the
   project entry. The CLI reads the saved files in the workspace. If a render
   needs GPU access the shell does not have, verify the frame in Videos.

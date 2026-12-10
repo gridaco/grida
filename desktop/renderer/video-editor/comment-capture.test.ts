@@ -345,6 +345,9 @@ function placement(
 
 it("captures the clicked track header using its authored track identity", async () => {
   const target: EditorTarget = { kind: "track", scope: "V1/cut", track: "A2" };
+  const inspect = inspection({
+    document: () => ({ ...snapshot, scope: target.scope }),
+  });
   const capture = await captureVideoComment({
     ...timelineSidebar,
     inspection: {
@@ -353,27 +356,10 @@ it("captures the clicked track header using its authored track identity", async 
         cut: { file: "sequences/cut/composition.timeline", layers: [] },
       },
     },
-    inspect: inspection({
-      timelineAt: () => ({
-        document: { ...snapshot, scope: target.scope },
-        frame: 0,
-        hit: {
-          kind: "row",
-          row: {
-            target,
-            id: "A2",
-            kind: "lane",
-            label: "A2",
-            depth: 0,
-            top: 0,
-            height: 56,
-            expandable: false,
-            expanded: false,
-            clips: [],
-            keys: [],
-          },
-        },
-      }),
+    inspect,
+    timelineTarget: timelineCommentAt(inspect, timelineSidebar.start, true, {
+      label: "A2",
+      target,
     }),
   });
   expect(capture?.label).toBe("A2");
