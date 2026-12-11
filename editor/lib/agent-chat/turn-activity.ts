@@ -591,11 +591,15 @@ export namespace turn_activity {
         }
       subagents = [];
     };
-    // Known sleep positions are transparent in the transcript. Gaps in
-    // recorded activity still separate groups.
+    // Routine sleep positions are transparent. Failed or interrupted waits
+    // stay inspectable at their recorded position.
     let hidden = 0;
     const visible = atoms.flatMap(({ item, order }) => {
-      if (item.kind === "call" && item.call.title === "clock_sleep") {
+      if (
+        item.kind === "call" &&
+        item.call.title === "clock_sleep" &&
+        (item.call.outcome === "succeeded" || item.call.outcome === "running")
+      ) {
         if (order !== undefined) hidden++;
         return [];
       }

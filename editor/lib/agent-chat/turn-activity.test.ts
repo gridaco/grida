@@ -181,7 +181,7 @@ describe("turn_activity.merge", () => {
     turn_activity.items([{ ...message("tools"), text: "", activity }]);
 
   it("skips clock sleeps and leaves agent waits visible between ordinary tool groups", () => {
-    const sleep = { ...command, title: "clock_sleep", callId: "sleep" };
+    const sleep = { ...read, title: "clock_sleep", callId: "sleep" };
     const wait = { ...command, title: "wait_agent", callId: "wait" };
     const result = turn_activity.merge(
       tools(
@@ -199,7 +199,7 @@ describe("turn_activity.merge", () => {
   });
 
   it("groups subagent activity across a known hidden sleep but preserves unknown gaps", () => {
-    const sleep = { ...command, title: "clock_sleep", activityOrder: 3 };
+    const sleep = { ...read, title: "clock_sleep", activityOrder: 3 };
     const agents = [firstStart, { ...secondStart, kind: "finished" as const }];
     expect(ids(turn_activity.merge(tools(sleep), agents, "parent"))).toEqual([
       "start-a+start-b",

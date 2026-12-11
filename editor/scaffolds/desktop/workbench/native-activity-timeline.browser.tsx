@@ -365,9 +365,16 @@ it("discloses a live group by keyboard and opens the exact child after replay", 
     name: "Researcher and Reviewer worked",
   });
   const reviewed = page.getByRole("button", {
-    name: "Reviewer started working · finished",
+    name: "Reviewer #5 started working · #6 finished",
     exact: true,
   });
+  await expect
+    .element(
+      page.getByRole("button", {
+        name: "Researcher #3 started working · #7 finished",
+      })
+    )
+    .toBeVisible();
   await expect.element(mixedGroup).toHaveAttribute("aria-expanded", "true");
   await expect.element(reviewed).toBeVisible();
   await expect.element(reviewer).not.toBeInTheDocument();

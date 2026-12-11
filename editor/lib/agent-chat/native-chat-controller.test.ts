@@ -10600,6 +10600,63 @@ it("retains catalog activity by chat and drops it when a later page omits the me
   controller.disconnect();
 });
 
+it("keeps the workspace unread badge across chat switches", async () => {
+  const { bridge, controller } = fixture();
+  bridge.observeCatalog = async () => () => {};
+  controller.connect(null);
+  await controller.select("chat-a");
+  const close = controller.observeChatList(
+    () => false,
+    async () => true
+  );
+  try {
+    await vi.waitFor(() => expect(controller.read().hasUnreadChats).toBe(true));
+    await controller.select("chat-b");
+    expect(controller.read().hasUnreadChats).toBe(true);
+  } finally {
+    close();
+    controller.disconnect();
+  }
+});
+
+it("reads the workspace badge after retrying a displayed reply's acknowledgement", async () => {
+  const { bridge, controller } = fixture();
+  let unread = true;
+  bridge.observeCatalog = async () => () => {};
+  bridge.list = async () => ({
+    sessionIds: ["chat-a"],
+    nextCursor: null,
+    readStates: [
+      { sessionId: "chat-a", unread, replyId: "reply", revision: 1 },
+    ],
+  });
+  const acknowledge = vi.fn<NonNullable<typeof bridge.setReadState>>(
+    async () => {
+      unread = false;
+    }
+  );
+  acknowledge.mockRejectedValueOnce(new Error("temporarily disconnected"));
+  bridge.setReadState = acknowledge;
+  controller.connect(null);
+  await controller.select("chat-a");
+  await controller.listChats();
+  await controller.acknowledgeReply("chat-a", "reply", 1);
+  expect(unread).toBe(true);
+  const close = controller.observeChatList(
+    () => false,
+    async () => unread
+  );
+  try {
+    await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(controller.read().hasUnreadChats).toBe(false)
+    );
+  } finally {
+    close();
+    controller.disconnect();
+  }
+});
+
 it("refreshes a live picker after registration and a racing burst without idle polling", async () => {
   const { bridge, controller } = fixture();
   const page = (replyId: string, unread: boolean): NativeChatPage => ({

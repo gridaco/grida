@@ -377,6 +377,14 @@ function SubagentGroup({
       )
   );
   const kinds = new Set(labels.flatMap((labels) => [...labels]));
+  const positions = agents.flatMap(({ assignments }) =>
+    assignments.flatMap(({ events }) =>
+      events.map((event) => event.activityOrder!)
+    )
+  );
+  const interleaved = positions.some(
+    (position, index) => index > 0 && position < positions[index - 1]
+  );
   const outcomes = ["failed", "stopped", "finished · result uncertain"].flatMap(
     (label) => {
       const count = labels.filter((labels) => labels.has(label)).length;
@@ -414,6 +422,7 @@ function SubagentGroup({
             <SubagentEventRow
               events={events}
               onOpen={onOpen}
+              showPositions={interleaved}
               assignmentNumber={assignments.length > 1 ? index + 1 : undefined}
             />
           </Fragment>
@@ -440,10 +449,12 @@ function SubagentEventRow({
   events,
   onOpen,
   assignmentNumber,
+  showPositions = false,
 }: {
   events: readonly NativeSubagentLifecycleEvent[];
   onOpen?: (childId: string, inputId: string) => void;
   assignmentNumber?: number;
+  showPositions?: boolean;
 }) {
   const { childId, inputId, name } = events[0];
   const content = (
@@ -457,7 +468,13 @@ function SubagentEventRow({
             ? name
             : `Assignment ${assignmentNumber}`}
         </bdi>{" "}
-        {events.map(subagentEventLabel).join(" · ")}
+        {events
+          .map((event) =>
+            showPositions
+              ? `#${event.activityOrder} ${subagentEventLabel(event)}`
+              : subagentEventLabel(event)
+          )
+          .join(" · ")}
       </span>
     </>
   );

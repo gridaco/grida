@@ -817,6 +817,7 @@ const SESSION_INDEPENDENT_FIELDS = [
   "sessions",
   "runningSessionIds",
   "inputNeededSessionIds",
+  "hasUnreadChats",
   "catalogCursor",
   "nextCatalogCursor",
   "catalogLoading",
@@ -2564,9 +2565,6 @@ export class NativeChatController {
           while (this.catalogNavigation) await this.catalogNavigation;
           if (observer.signal.aborted) return;
           dirty = false;
-          const unread = readUnreadChats?.().catch(
-            () => this.view.hasUnreadChats
-          );
           if (pickerVisible()) {
             await this.readChatPage(
               this.view.catalogCursor,
@@ -2585,9 +2583,11 @@ export class NativeChatController {
           )
             await this.readCatalogEntry(scope, "quiet");
           if (scope?.readReceipt) await this.deliverReadReceipt(scope);
-          const hasUnreadChats = await unread;
+          if (observer.signal.aborted || !readUnreadChats) continue;
+          const hasUnreadChats = await readUnreadChats().catch(
+            () => this.view.hasUnreadChats
+          );
           if (
-            unread &&
             !observer.signal.aborted &&
             hasUnreadChats !== this.view.hasUnreadChats
           )
