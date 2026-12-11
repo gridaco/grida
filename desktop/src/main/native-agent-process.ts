@@ -32,7 +32,11 @@ import type { NativeMcpLaunch } from "./native-mcp-launch";
 import { NativeAgentGoals } from "./native-agent-goals";
 import { NativeChatTitle } from "./native-chat-title";
 import { NativeFxCommandHost } from "./native-fx-command-host";
-import type { FxCommandHooks, FxCommandScope } from "./fx-chat-command";
+import {
+  FxReconciliationBusy,
+  type FxCommandHooks,
+  type FxCommandScope,
+} from "./fx-chat-command";
 import { FxChatMedia } from "./fx-chat-media";
 import {
   NativeImageGeneration,
@@ -2030,12 +2034,19 @@ export class NativeAgentProcess {
               (result) => {
                 if (this.connected) this.write({ jsonrpc: "2.0", id, result });
               },
-              () => {
+              (error) => {
                 if (this.connected)
                   this.write({
                     jsonrpc: "2.0",
                     id,
-                    error: { code: -32603, message: "FX host unavailable" },
+                    error:
+                      error instanceof FxReconciliationBusy
+                        ? {
+                            code: -32000,
+                            message:
+                              "FX is checking this command. Try again when the current check finishes.",
+                          }
+                        : { code: -32603, message: "FX host unavailable" },
                   });
               }
             )

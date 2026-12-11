@@ -145,10 +145,11 @@ export class FxExtension {
             child.stdout?.destroy();
           }, 1_000);
           force.unref();
+          void stopped.then(() => clearTimeout(force));
           try {
-            await Promise.all([session.close(), stopped]);
+            await session.close();
           } finally {
-            clearTimeout(force);
+            await stopped;
           }
         })());
       cleanup = close;

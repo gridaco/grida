@@ -18,6 +18,7 @@ import { FxExtension, type FxMediaSdk } from "./fx-extension";
 import {
   FxChatCommand,
   FxChatJournal,
+  FxReconciliationBusy,
   type FxCommandPolicy,
   type FxCommandHooks,
   type FxCommandScope,
@@ -35,6 +36,7 @@ const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const JOURNAL_MAX_BYTES = 1024;
 const UNAVAILABLE = { kind: "unavailable" } as const;
+const CHAT_OUTPUT_UNAVAILABLE = { kind: "chat_output_unavailable" } as const;
 const UNCERTAIN = { kind: "uncertain" } as const;
 const UNRETAINED = { kind: "generated_unretained" } as const;
 const IMAGE_MODEL = catalog.image.desktop_chat_default_id;
@@ -55,6 +57,7 @@ type Journal = Funding &
     route: HostedRouteEntry;
     mediaType: MediaType;
   }>;
+type DirectClaim = Journal | typeof CHAT_OUTPUT_UNAVAILABLE;
 type FxChatRoute = Readonly<{
   entry: HostedRouteEntry;
   model: string;
@@ -70,6 +73,7 @@ type FxChatRoute = Readonly<{
 }>;
 type Reply =
   | typeof UNAVAILABLE
+  | typeof CHAT_OUTPUT_UNAVAILABLE
   | typeof UNCERTAIN
   | typeof UNRETAINED
   | { kind: "pending"; reason?: string }
@@ -402,11 +406,16 @@ export class FxChatMedia {
       scope,
       this.options.outputs
     );
+    // Native pages the committed receipts of a command-wide collection by ID.
+    if (mode === "status" && operationId !== undefined)
+      return this.commands.activity(
+        scope.sessionId,
+        scope.turnId,
+        scope.toolCallId,
+        { authority: command.authority, id: operationId }
+      );
     const lease = this.begin(command);
-    if (!lease)
-      return command.policy()
-        ? this.commandActivity(scope.sessionId, scope.turnId, scope.toolCallId)
-        : [];
+    if (!lease) throw new FxReconciliationBusy();
     signal = AbortSignal.any([
       signal,
       lease.abort.signal,
@@ -714,8 +723,6 @@ export class FxChatMedia {
       );
       if ("kind" in selection) return selection;
       const { route, request } = selection;
-      const outputs = await this.options.outputs.prepare(scope.sessionId);
-      await this.options.outputs.checkCapacity(outputs);
       const key = await this.credential(funding);
       if (!key)
         return failure(
@@ -739,11 +746,18 @@ export class FxChatMedia {
         snapshot
       );
       const client = this.client(funding, [binding]);
+      let claim: DirectClaim = retained;
+      try {
+        const outputs = await this.options.outputs.prepare(scope.sessionId);
+        await this.options.outputs.checkCapacity(outputs);
+      } catch {
+        claim = CHAT_OUTPUT_UNAVAILABLE;
+      }
       signal.throwIfAborted();
       // The synchronous durable claim and FX entry share one event-loop turn.
       // Cancellation during preparation leaves no claim, and competing hosts
       // can only inspect the operation claimed for this request ID.
-      const serialized = JSON.stringify(retained);
+      const serialized = JSON.stringify(claim);
       if (Buffer.byteLength(serialized) > JOURNAL_MAX_BYTES)
         throw new Error("fx_chat_journal_invalid");
       const claimed = this.commands.db
@@ -757,6 +771,7 @@ export class FxChatMedia {
           ? this.resume(scope, operation, original, signal)
           : UNCERTAIN;
       }
+      if ("kind" in claim) return claim;
       let result: HostedCapabilityResult;
       try {
         result = await client.calls.start(request, {
@@ -793,9 +808,10 @@ export class FxChatMedia {
   private async resume(
     scope: SessionBinding,
     operation: Operation,
-    retained: Journal,
+    retained: DirectClaim,
     signal: AbortSignal
   ): Promise<Reply> {
+    if ("kind" in retained) return retained;
     const offline = this.client(retained);
     const original = await offline.calls.status(operation.requestId, {
       signal,
@@ -1189,11 +1205,15 @@ export class FxChatMedia {
     }
   }
 
-  private async read(operation: Operation): Promise<Journal | undefined> {
+  private async read(operation: Operation): Promise<DirectClaim | undefined> {
     const claimed = this.commands.db
       .prepare("SELECT details FROM direct_calls WHERE id=?")
       .get(operation.requestId);
-    if (claimed) return this.parse(operation, String(claimed.details));
+    if (claimed) {
+      if (claimed.details === JSON.stringify(CHAT_OUTPUT_UNAVAILABLE))
+        return CHAT_OUTPUT_UNAVAILABLE;
+      return this.parse(operation, String(claimed.details));
+    }
     // Operations recorded by the file-based journal can still be collected.
     let file;
     try {

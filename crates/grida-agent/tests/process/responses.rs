@@ -311,6 +311,7 @@ mod subscription_history {
         offer: Option<Value>,
         command_opens: Vec<Value>,
         starts: Vec<Value>,
+        start_reply: Option<Value>,
         recoveries: Vec<Value>,
         recovery_reply: Option<Value>,
     }
@@ -504,7 +505,13 @@ mod subscription_history {
                     let media = self.hosted_media.as_mut().expect("hosted adapter offered");
                     media.starts.push(frame["params"].clone());
                     self.client
-                        .respond(&frame["id"], json!({"kind":"pending"}))
+                        .respond(
+                            &frame["id"],
+                            media
+                                .start_reply
+                                .clone()
+                                .unwrap_or_else(|| json!({"kind":"pending"})),
+                        )
                         .await;
                 }
                 Some("_co.grida/media/recover-generation") => {
@@ -1092,24 +1099,14 @@ mod subscription_history {
         worker.close().await;
     }
 
-    #[tokio::test]
-    async fn hosted_video_continues_the_original_operation_after_reopen() {
-        use super::super::lifecycle::{prompt_request, task_basis};
+    fn hosted_media_fixture() -> (Fixture, impl Fn(&str) -> std::path::PathBuf) {
         use sha2::{Digest, Sha256};
         use std::fs;
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-        let capabilities = [
-            "media/generate-image",
-            "media/image-route",
-            "media/hosted-calls",
-        ];
-        let original = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let replacement = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
-        let mut fixture = Fixture::new(false);
+        let fixture = Fixture::new(false);
         let state = fixture.state.clone();
-        let directory = state.parent().unwrap();
+        let directory = state.parent().unwrap().to_owned();
         let outputs = directory.join("chat-outputs");
         let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
         private(&outputs);
@@ -1119,7 +1116,7 @@ mod subscription_history {
         let helper_digest: [u8; 32] = Sha256::digest(&helper_bytes).into();
         let base_profile: Value =
             serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
-        let launch_profile = |inventory: &str| {
+        let launch_profile = move |inventory: &str| {
             let revision = agent_kit_core::Fingerprint::of(inventory).unwrap().to_hex();
             let projection = directory.join(format!(
                 "grida-command-runtime-{}-{revision}",
@@ -1149,7 +1146,86 @@ mod subscription_history {
             fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
             profile
         };
+        (fixture, launch_profile)
+    }
+
+    #[tokio::test]
+    async fn hosted_video_without_a_broker_reports_no_dispatch_when_chat_storage_is_unavailable() {
+        use super::super::lifecycle::prompt_request;
+        let (mut fixture, launch_profile) = hosted_media_fixture();
+        fixture.profile = launch_profile("video-only inventory");
+        let mut worker = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![
+                Reply::Choose(Box::new(|request| {
+                    let tools = request["tools"].as_array().unwrap();
+                    for (name, expected) in [
+                        ("generate_video", true),
+                        ("list_media_routes", true),
+                        ("generate_image", false),
+                    ] {
+                        assert_eq!(
+                            tools.iter().any(|tool| tool["name"] == name),
+                            expected,
+                            "{tools:?}"
+                        );
+                    }
+                    Reply::Tool(
+                        "generate_video",
+                        r#"{"prompt":"A turning lantern","model":"WAN"}"#,
+                    )
+                })),
+                Reply::Choose(Box::new(|request| {
+                    assert!(
+                        request["input"]
+                            .to_string()
+                            .contains("No generation was submitted.")
+                    );
+                    Reply::Finished("Check chat storage before trying again.")
+                })),
+            ],
+            &[
+                "media/generate-image",
+                "media/image-route",
+                "media/hosted-calls",
+            ],
+        )
+        .await;
+        worker.image_offer =
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let media = worker.hosted_media.as_mut().unwrap();
+        media.offer = Some(json!({"image":false,"video":true}));
+        media.start_reply = Some(json!({"kind":"chat_output_unavailable"}));
+        let session = worker.new_session(&fixture).await;
+        let mut prompt = prompt_request(&session, "video", "Generate a video with WAN.");
+        prompt["operatingRegime"] = json!("act");
+        let submitted = worker.request("_co.grida/session/submit", prompt).await;
+        assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
+        let complete = worker.idle(&session).await;
+        assert_eq!(complete["latest"]["status"], "succeeded", "{complete}");
+        let media = worker.hosted_media.as_ref().unwrap();
+        assert_eq!(media.starts.len(), 1);
+        assert!(media.command_opens.is_empty() && media.recoveries.is_empty());
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn hosted_video_continues_the_original_operation_after_reopen() {
+        use super::super::lifecycle::{prompt_request, task_basis};
+        use sha2::{Digest, Sha256};
+        let capabilities = [
+            "media/generate-image",
+            "media/image-route",
+            "media/hosted-calls",
+        ];
+        let original = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let replacement = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
+        let (mut fixture, launch_profile) = hosted_media_fixture();
         fixture.profile = launch_profile("original inventory");
+        let outputs = fixture.state.with_file_name("chat-outputs");
 
         // The connection offers a broker but this turn has only read command
         // access. Its hosted video must recover without the broker on reconnect.

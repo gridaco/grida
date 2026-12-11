@@ -329,7 +329,7 @@ export class NativeImageRoutes {
       if (method === FxChatMedia.recoverMethod)
         return await media.recover(scope, capability, callId, signal);
       let captured = this.routes.get(imageBinding);
-      if (!captured) {
+      if (!captured || (captured.sessionId === sessionId && !captured.media)) {
         await this.resolve({ sessionId, binding: imageBinding }, true);
         captured = this.routes.get(imageBinding);
       }

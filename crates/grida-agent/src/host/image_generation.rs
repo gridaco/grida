@@ -598,11 +598,7 @@ impl ImageConnection {
             || binding.is_some_and(|binding| *binding != reply.binding)
             || reply.media.is_some_and(|media| {
                 media.image == Some(false)
-                    && (!hosted_calls
-                        || !command_host
-                        || binding.is_some()
-                        || !media.video
-                        || reply.references)
+                    && (!hosted_calls || binding.is_some() || !media.video || reply.references)
             })
         {
             return None;
@@ -1139,6 +1135,7 @@ enum Reply {
         path: Option<String>,
     },
     Unavailable,
+    ChatOutputUnavailable,
     GeneratedUnretained,
     ReferenceDeclined,
     Failed {
@@ -1238,6 +1235,7 @@ impl Reply {
                 outcome
             }
             Self::Unavailable => ToolOutcome::failed(capability.unavailable()),
+            Self::ChatOutputUnavailable => ToolOutcome::failed("Desktop could not reserve space for the generated file in this chat. No generation was submitted. Check chat storage before trying again."),
             Self::Failed { reason } if !reason.is_empty() && reason.len() <= 512 && !reason.chars().any(char::is_control) => ToolOutcome::failed(&reason),
             Self::Pending { reason } => ToolOutcome {
                 status: OutcomeStatus::Uncertain,

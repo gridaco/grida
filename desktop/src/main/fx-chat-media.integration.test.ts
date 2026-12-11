@@ -17,7 +17,12 @@ import {
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { stageDevBundledPrograms } from "../../scripts/bundled-programs.mjs";
-import { FxChatJournal, type FxCommandHooks } from "./fx-chat-command";
+import {
+  FxChatCommand,
+  FxChatJournal,
+  FxReconciliationBusy,
+  type FxCommandHooks,
+} from "./fx-chat-command";
 import { Fx } from "@grida/fx";
 import { FxExtension } from "./fx-extension";
 import { FxChatMedia } from "./fx-chat-media";
@@ -553,6 +558,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
             (error: Error) => error.message
           );
           expect(failure).toMatch(hasFile ? /deliver|host|publication/i : /^$/);
+          await expect(
+            owner.recoverCommand(scope, "collect", { placeFile })
+          ).rejects.toBeInstanceOf(FxReconciliationBusy);
         } finally {
           await live!.close();
         }
@@ -569,9 +577,45 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         expect(
           await reopened.recoverCommand(scope, "status", { placeFile })
         ).toMatchObject(expected);
+        const [receipt] = reopened.commandActivity(sessionId, "turn", "tool");
+        {
+          using listen = vi.spyOn(FxChatCommand.prototype, "listen");
+          const page = (callId: string, operationId: string) =>
+            reopened.recoverCommand(
+              { ...scope, callId },
+              "status",
+              { placeFile },
+              undefined,
+              operationId
+            );
+          await expect(page(scope.callId, receipt!.id)).resolves.toEqual([
+            receipt,
+          ]);
+          await expect(page("another-command", receipt!.id)).resolves.toEqual(
+            []
+          );
+          await expect(page(scope.callId, "0".repeat(32))).resolves.toEqual([]);
+          expect(listen).not.toHaveBeenCalled();
+        }
         expect(publish).toHaveBeenCalledTimes(hasFile ? 1 : 0);
         expect(placeFile).not.toHaveBeenCalled();
         expect(await fs.readdir(outputs.directory(sessionId))).toEqual([]);
+        const activity = vi.fn<() => void>();
+        if (hasFile) {
+          const rejectPlacement: FxCommandHooks["placeFile"] = async () => {
+            throw new Error("destination unavailable");
+          };
+          await reopened.recoverCommand(scope, "collect", {
+            onActivity: activity,
+            placeFile: rejectPlacement,
+          });
+          // The saved output and pending placement stay unchanged on a repeat.
+          await reopened.recoverCommand(scope, "collect", {
+            onActivity: activity,
+            placeFile: rejectPlacement,
+          });
+        }
+        expect(activity).toHaveBeenCalledTimes(hasFile ? 1 : 0);
         expect(
           await reopened.recoverCommand(scope, "collect", { placeFile })
         ).toMatchObject([{ kind: "workflow", status: "ok" }]);
@@ -817,6 +861,35 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(submit).toHaveBeenCalledOnce();
     }, 45_000);
 
+    it("restores hosted offers when an ordinary image call populated the binding cache", async () => {
+      const sessionId = "restored-binding";
+      const original = await worker();
+      const { binding } = (await original.resolve({ sessionId }, true))!;
+      original.close();
+      const restored = await worker();
+      try {
+        // Ordinary reference calls restore their image executor before validating the input.
+        await restored.generate(binding, 1, { sessionId }, {});
+        const list = (sessionId: string) =>
+          restored.hosted(FxChatMedia.routesMethod, 2, {
+            imageBinding: binding,
+            sessionId,
+            capability: "image.generate",
+          });
+        expect(await list("another-chat")).toEqual({ routes: [] });
+        expect(await list(sessionId)).toMatchObject({
+          routes: expect.arrayContaining([
+            expect.objectContaining({
+              route: "openai/gpt-image-2.6-sunburst@openrouter",
+            }),
+          ]),
+        });
+        expect(submit).not.toHaveBeenCalled();
+      } finally {
+        restored.close();
+      }
+    });
+
     it("starts PNG and animated GIF directly and reopens the same files offline", async () => {
       submit.mockImplementation(async (url, body) => {
         expect(url).toBe("https://openrouter.ai/api/v1/images");
@@ -914,7 +987,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     it.each(["status", "deliver"] as const)(
       "bounds a stalled SDK %s subprocess and admits no duplicate",
       async (verb) => {
+        await using cleanup = new AsyncDisposableStack();
         const journal = await FxChatJournal.open(root);
+        cleanup.defer(() => journal.db.close());
         const fixture = path.join(root, "stalled-fx");
         const observed = path.join(root, "observed");
         const release = path.join(root, "release");
@@ -941,6 +1016,7 @@ const timer = setInterval(() => {
             env: { GRIDA_FX_BIN: fixture },
           },
         }).listen({ authorize: async () => null });
+        cleanup.defer(() => session.close());
         const abort = new AbortController();
         const id = "a".repeat(32);
         try {
@@ -961,47 +1037,60 @@ const timer = setInterval(() => {
           await expect
             .poll(() => fs.readFile(done, "utf8").catch(() => ""))
             .toBe("done");
-          await session.close();
-          journal.db.close();
         }
       }
     );
 
-    it("forcibly stops an inspector that ignores graceful shutdown", async () => {
-      const fixture = path.join(root, "stuck-inspector");
-      const pidFile = path.join(root, "inspector-pid");
-      await fs.writeFile(
-        fixture,
-        `#!${process.execPath}
+    it.each([false, true])(
+      "forcibly stops an inspector that ignores graceful shutdown (session close fails: %s)",
+      async (rejectClose) => {
+        await using cleanup = new AsyncDisposableStack();
+        const fixture = path.join(root, "stuck-inspector");
+        const pidFile = path.join(root, "inspector-pid");
+        await fs.writeFile(
+          fixture,
+          `#!${process.execPath}
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 process.on("SIGTERM",()=>{});
 console.log("http://127.0.0.1:9876/r/"+"a".repeat(64)+"/");
 setInterval(()=>{},1000);`,
-        { mode: 0o700 }
-      );
-      const session = await new Fx({
-        host: { directory: root, authority: "inspector-fixture" },
-      }).listen({ authorize: async () => null });
-      const viewer = await FxExtension.viewOperation(
-        fixture,
-        root,
-        session,
-        "a".repeat(32),
-        new AbortController().signal
-      );
-      const pid = Number(await fs.readFile(pidFile, "utf8"));
-      try {
-        await viewer.close();
+          { mode: 0o700 }
+        );
+        const session = await new Fx({
+          host: { directory: root, authority: "inspector-fixture" },
+        }).listen({ authorize: async () => null });
+        cleanup.defer(() => session.close());
+        const viewer = await FxExtension.viewOperation(
+          fixture,
+          root,
+          {
+            connect: () => session.connect(),
+            close: async () => {
+              await session.close();
+              if (rejectClose) throw new Error("session cleanup failed");
+            },
+          },
+          "a".repeat(32),
+          new AbortController().signal
+        );
+        const pid = Number(await fs.readFile(pidFile, "utf8"));
+        cleanup.defer(() => {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            /* already stopped */
+          }
+        });
+        const closeError = await viewer.close().then(
+          () => undefined,
+          (error: Error) => error.message
+        );
+        expect(closeError).toBe(
+          rejectClose ? "session cleanup failed" : undefined
+        );
         expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-      } finally {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          /* already stopped */
-        }
-        await session.close();
       }
-    });
+    );
     it("reattaches an ordinary shell after key rotation and denies paid calls under its old binding", async () => {
       const owner = await worker();
       const sessionId = "rotated-shell";
@@ -1118,6 +1207,45 @@ setInterval(()=>{},1000);`,
           });
         }
       );
+    });
+
+    it("keeps an output-capacity refusal terminal across recovery", async () => {
+      const owner = await worker();
+      const sessionId = "full-chat-output";
+      const { binding } = (await owner.resolve({ sessionId }, true))!;
+      const input = {
+        sessionId,
+        imageBinding: binding,
+        chatOutput: true,
+        callId: "image",
+        prompt: "Blue",
+      };
+      const refused = { kind: "chat_output_unavailable" };
+      const capacity = vi.spyOn(outputs, "checkCapacity");
+      capacity.mockRejectedValueOnce(new Error("private storage detail"));
+      expect(
+        await owner.hosted(NativeImageGeneration.method, 1, input)
+      ).toEqual(refused);
+      capacity.mockRestore();
+      const reopened = await worker();
+      expect(
+        await reopened.hosted(FxChatMedia.recoverMethod, 2, {
+          ...input,
+          capability: "image.generate",
+        })
+      ).toEqual(refused);
+      expect(
+        await reopened.hosted(NativeImageGeneration.method, 3, input)
+      ).toEqual(refused);
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      expect(
+        await reopened.hosted(NativeImageGeneration.method, 4, {
+          ...input,
+          callId: "retry",
+        })
+      ).toMatchObject({ kind: "retained" });
+      expect(submit).toHaveBeenCalledOnce();
     });
 
     it("retries the same direct-call identity after cancellation during preparation", async () => {

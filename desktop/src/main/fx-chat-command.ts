@@ -69,6 +69,14 @@ const OPERATION = /^[a-f0-9]{32}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 
+export class FxReconciliationBusy extends Error {
+  constructor() {
+    super("fx_chat_reconciliation_busy");
+  }
+}
+
+type RecoverySession = Pick<FxHostSession, "status" | "collect" | "deliver">;
+
 /** A single private journal links native tool rows and FX receipts before spend. */
 export class FxChatJournal {
   // FX 0.15 does not expose cancellation for session status/collect/deliver.
@@ -82,7 +90,7 @@ export class FxChatJournal {
   ) {}
 
   async operation(
-    session: FxHostSession,
+    session: RecoverySession,
     verb: "status" | "collect" | "deliver",
     id: string,
     signal: AbortSignal
@@ -90,7 +98,7 @@ export class FxChatJournal {
     signal.throwIfAborted();
     const key = this.file + ":" + id;
     if (FxChatJournal.running.has(key) || FxChatJournal.running.size >= 32)
-      throw new Error("fx_chat_reconciliation_busy");
+      throw new FxReconciliationBusy();
     FxChatJournal.running.add(key);
     const cancelled = Promise.withResolvers<never>();
     const cancel = () => cancelled.reject(signal.reason);
@@ -199,13 +207,25 @@ export class FxChatJournal {
     );
   }
 
-  activity(session: string, turn: string, tool: string): FxCommandActivity[] {
+  activity(
+    session: string,
+    turn: string,
+    tool: string,
+    page?: { authority: string; id: string }
+  ): FxCommandActivity[] {
     return this.db
       .prepare(`
       SELECT o.id,o.kind,o.status,o.outputs,m.capability,m.prompt
       FROM commands c JOIN operations o USING(authority) LEFT JOIN media_calls m ON m.id=o.id
-      WHERE c.session=? AND c.turn=? AND c.tool=? ORDER BY o.rowid`)
-      .all(session, turn, tool)
+      WHERE c.session=$session AND c.turn=$turn AND c.tool=$tool
+      AND ($id IS NULL OR (c.authority=$authority AND o.id=$id)) ORDER BY o.rowid`)
+      .all({
+        session,
+        turn,
+        tool,
+        id: page?.id ?? null,
+        authority: page?.authority ?? null,
+      })
       .map((row) => ({
         id: String(row.id),
         kind: row.kind as FxCommandActivity["kind"],
@@ -466,20 +486,26 @@ export class FxChatCommand {
         const serialized = JSON.stringify(retained);
         if (Buffer.byteLength(serialized) > 64 * 1024)
           throw new Error("fx_chat_output_receipt_too_large");
+        const status = outputs.some(
+          (output) => output.requestedPath !== undefined
+        )
+          ? "awaiting_placement"
+          : "recoverable";
         const stored = this.journal.db
-          .prepare(
-            "UPDATE operations SET outputs=?,status=CASE WHEN delivered=1 THEN status ELSE ? END WHERE authority=? AND id=? AND (outputs IS NULL OR outputs=?)"
-          )
-          .run(
-            serialized,
-            outputs.some((output) => output.requestedPath !== undefined)
-              ? "awaiting_placement"
-              : "recoverable",
-            this.authority,
-            id,
-            serialized
-          );
-        if (!stored.changes) throw new Error("fx_chat_output_receipt_changed");
+          .prepare(`
+            UPDATE operations SET outputs=$serialized,status=CASE WHEN delivered=1 THEN status ELSE $status END
+            WHERE authority=$authority AND id=$id AND
+            (outputs IS NULL OR (outputs=$serialized AND delivered=0 AND status!=$status))`)
+          .run({ serialized, status, authority: this.authority, id });
+        if (stored.changes) hooks.onActivity?.();
+        else if (
+          !this.journal.db
+            .prepare(
+              "SELECT 1 FROM operations WHERE authority=? AND id=? AND outputs=?"
+            )
+            .get(this.authority, id, serialized)
+        )
+          throw new Error("fx_chat_output_receipt_changed");
         const visible: [string, string][] = [];
         for (const [index, output] of outputs.entries()) {
           const file = retained[index]!;
@@ -493,19 +519,19 @@ export class FxChatCommand {
           ]);
         }
         signal.throwIfAborted();
-        this.journal.db
+        const delivered = this.journal.db
           .prepare(
-            "UPDATE operations SET status='ok',delivered=1 WHERE authority=? AND id=?"
+            "UPDATE operations SET status='ok',delivered=1 WHERE authority=? AND id=? AND delivered=0"
           )
           .run(this.authority, id);
-        hooks.onActivity?.();
+        if (delivered.changes) hooks.onActivity?.();
         return Object.fromEntries(visible);
       },
     });
   }
 
   async recover(
-    session: FxHostSession,
+    session: RecoverySession,
     mode: "status" | "collect",
     hooks: FxCommandHooks,
     signal: AbortSignal,
@@ -542,7 +568,10 @@ export class FxChatCommand {
           // A collect-only run can exit nonzero after recording a terminal provider failure.
           result = await this.journal
             .operation(session, "collect", id, signal)
-            .catch(() => this.journal.operation(session, "status", id, signal));
+            .catch((error) => {
+              if (error instanceof FxReconciliationBusy) throw error;
+              return this.journal.operation(session, "status", id, signal);
+            });
         status = result.status === "ok" ? "recoverable" : result.status;
         if (
           result.status === "ok" &&
@@ -552,7 +581,10 @@ export class FxChatCommand {
           // FX returns an empty paths map without invoking the publisher for file-free workflows.
           const delivery = await this.journal
             .operation(session, "deliver", id, signal)
-            .catch(() => undefined);
+            .catch((error) => {
+              if (error instanceof FxReconciliationBusy) throw error;
+              return undefined;
+            });
           signal.throwIfAborted();
           if (
             delivery?.status === "ok" &&
@@ -561,21 +593,27 @@ export class FxChatCommand {
           )
             status = "ok";
         }
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof FxReconciliationBusy) throw error;
         // A failed status read cannot change an already accepted operation.
         continue;
       }
       signal.throwIfAborted();
-      this.journal.db
-        .prepare(
-          "UPDATE operations SET status=?,delivered=? WHERE authority=? AND id=? AND delivered=0 AND status!='awaiting_placement'"
-        )
-        .run(status, status === "ok" ? 1 : 0, this.authority, id);
+      const updated = this.journal.db
+        .prepare(`
+          UPDATE operations SET status=$status,delivered=$delivered
+          WHERE authority=$authority AND id=$id AND delivered=0 AND status!='awaiting_placement'
+          AND (status!=$status OR delivered!=$delivered)`)
+        .run({
+          status,
+          delivered: status === "ok" ? 1 : 0,
+          authority: this.authority,
+          id,
+        });
+      if (updated.changes) hooks.onActivity?.();
     }
-    const result = current();
-    if (result.length) hooks.onActivity?.();
-    return result;
+    return current();
   }
 }
 
