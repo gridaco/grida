@@ -131,8 +131,9 @@ GRIDA_FX_CHECKOUT="$(cd ../fx && pwd -P)" just desktop hot
 
 Set `GRIDA_FX_CHECKOUT` to the absolute path to the FX repository root. The dev
 launcher stages `target/debug/grida-fx` and `js/fx/dist` from that checkout and
-prints the selected path. Rebuild FX and restart Desktop after changing either
-artifact. `hot` watches the Desktop renderer. Packaged builds use the npm pin.
+prints the selected path. After rebuilding either FX artifact, stop the launcher
+and rerun the `just desktop hot` command above to stage it. `hot` watches the
+Desktop renderer. Packaged builds use the npm pin.
 
 ## Application Rust and the graphics engine
 

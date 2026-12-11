@@ -338,6 +338,7 @@ pub(super) struct Prepared {
     scoped_read: Option<BoundScopedRead>,
     disk_read: bool,
     broker_socket: Option<PathBuf>,
+    fx_broker: Option<std::os::unix::net::UnixStream>,
     #[cfg(target_os = "macos")]
     http_proxy_port: Option<u16>,
     listen_port: Option<std::num::NonZeroU16>,
@@ -669,6 +670,7 @@ impl Installation {
             scoped_read,
             disk_read: scope.disk_read,
             broker_socket: None,
+            fx_broker: None,
             #[cfg(target_os = "macos")]
             http_proxy_port: None,
             listen_port: scope.listen_port,
@@ -886,6 +888,21 @@ pub(super) use process::Running;
 pub(super) use session::Session;
 
 impl Prepared {
+    pub(super) fn attach_fx_broker(
+        &mut self,
+        socket: std::os::unix::net::UnixStream,
+    ) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        if self.fx_broker.is_some() || socket.as_raw_fd() < 3 || socket.peer_addr().is_err() {
+            return Err(refused(
+                ErrorKind::InvalidInput,
+                "sandbox_fx_broker_invalid",
+            ));
+        }
+        self.fx_broker = Some(socket);
+        Ok(())
+    }
+
     pub(super) fn verify_executable(&self, executable: &TrustedExecutable) -> Result<()> {
         let changed = || refused(ErrorKind::Conflict, "reviewed_executable_changed");
         let bound = &self
@@ -1226,6 +1243,7 @@ impl Prepared {
             || self.process.is_none()
             || self.disk_read
             || self.broker_socket.is_some()
+            || self.fx_broker.is_some()
             || !self.stdin.is_empty()
             || self.locations.iter().any(|location| {
                 location.access == Access::Write && location.bound.path() != self.temporary.path()

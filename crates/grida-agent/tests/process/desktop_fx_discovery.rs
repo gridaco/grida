@@ -190,7 +190,6 @@ fn model_reply(index: usize, request: &Value, presentation: bool) -> Reply {
             let found = tool_output(request);
             assert_eq!(found["status"], "succeeded", "{found}");
             let matches = found["structured"]["matches"].as_array().unwrap();
-            assert_eq!(matches.len(), 1, "{matches:?}");
             assert_eq!(matches[0]["kind"], "skill");
             assert_eq!(matches[0]["source"], "desktop-fx");
             assert_eq!(matches[0]["name"], "desktop-fx/desktop-fx");

@@ -45,6 +45,7 @@ on:
       - "editor/public/brand/grida-symbol-240.svg"
       - "editor/public/brands/figma/symbol-outline.svg"
       - "editor/public/onboarding/*.webp"
+      - "editor/public/dummy/video/mp4/mp4-30s-5mb.mp4"
       - ".github/workflows/realease-desktop-app.yml"
       - ".github/workflows/verify-desktop-package.yml"
   workflow_dispatch:
@@ -106,6 +107,10 @@ jobs:
 
       - name: Verify Film runtime and command admission
         run: pnpm exec vitest run film-extension.test.ts
+
+      - name: Verify hosted FX commands with the installed engine
+        if: matrix.image == 'ubuntu-24.04' || matrix.image == 'macos-26'
+        run: pnpm exec vitest run src/main/native-fx-command-host.test.ts src/main/fx-chat-media.integration.test.ts
 
       - name: Verify package and make unsigned installers
         # Successful Windows runs take 10–16 minutes. Allow room for cold

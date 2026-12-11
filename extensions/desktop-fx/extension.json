@@ -1,7 +1,7 @@
 {
   "id": "desktop-fx",
-  "description": "Plan and run Grida FX workflows, adapt examples, and inspect saved runs.",
-  "skills": ["desktop-fx"],
+  "description": "Generate images, GIFs and videos. Author Grida FX workflows and inspect their runs.",
+  "skills": ["desktop-fx", "generate-media"],
   "package": "@grida/fx",
   "command": "grida-fx",
   "resourceDirectory": "bundled-programs",

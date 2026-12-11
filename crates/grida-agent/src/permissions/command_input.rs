@@ -54,6 +54,7 @@ impl TurnPermissions {
         };
         Ok((
             Ready {
+                source_call: None,
                 request: ApprovalRequest {
                     launch_scope: None,
                     session: self.selection.0.clone(),
@@ -138,6 +139,8 @@ impl TurnPermissions {
         Ok(AuthorizedProcess {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             network_home: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            fx_host: None,
             spawn_finite: Some(spawn),
             scope,
             expected,

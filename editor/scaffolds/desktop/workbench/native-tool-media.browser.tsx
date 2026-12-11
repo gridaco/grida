@@ -1,0 +1,544 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import type { NativeChatActivity } from "@grida/desktop-bridge";
+import type { turn_activity } from "@/lib/agent-chat/turn-activity";
+import { NativeTurnActivity } from "./native-turn-activity";
+import "@/app/ui.css";
+
+const PNG = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  ),
+  (character) => character.charCodeAt(0)
+);
+// A looping one-pixel GIF with black and red frames.
+const GIF = Uint8Array.from(
+  atob(
+    "R0lGODlhAQABAIAAAAAAAP8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw=="
+  ),
+  (character) => character.charCodeAt(0)
+);
+const PATH = "/fixture/workspace/viewed.png";
+const roots: Root[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+function activity(
+  outcome: NativeChatActivity["outcome"] = "succeeded"
+): NativeChatActivity {
+  return {
+    callId: "viewed-image-call",
+    title: "view_image",
+    kind: "read",
+    outcome,
+    input: { path: PATH },
+    output: {
+      text:
+        outcome === "succeeded"
+          ? "Viewed prepared image"
+          : "The source image could not be read.",
+      truncated: false,
+      images: [
+        {
+          previewId: "captured-image",
+          mimeType: "image/png",
+          size: PNG.byteLength,
+        },
+      ],
+    },
+  };
+}
+
+type ActivityProps = Parameters<typeof NativeTurnActivity>[0];
+type LoadMedia = NonNullable<ActivityProps["loadGeneratedMedia"]>;
+type OpenResult = NonNullable<ActivityProps["openFxResult"]>;
+type CollectResult = NonNullable<ActivityProps["collectFxResult"]>;
+
+async function setup(
+  calls: NativeChatActivity | NativeChatActivity[] = activity(),
+  loader?: LoadMedia,
+  finished = false,
+  loadGeneratedMedia?: LoadMedia,
+  openFxResult?: OpenResult,
+  collectFxResult?: CollectResult
+) {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  await page.viewport(860, 800);
+  const container = document.createElement("section");
+  container.className = "h-[760px] w-[820px] overflow-auto bg-background p-4";
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const block: Extract<turn_activity.Block, { kind: "turn" }> = {
+    kind: "turn",
+    turnId: "image-turn",
+    requests: [],
+    finished,
+    outcome: finished ? "succeeded" : null,
+    durationMs: finished ? 1_000 : null,
+    work: [
+      {
+        kind: "activity",
+        key: "media-work",
+        calls: Array.isArray(calls) ? calls : [calls],
+      },
+    ],
+    answers: [],
+  };
+  await act(async () =>
+    root.render(
+      <NativeTurnActivity
+        block={block}
+        renderMessage={() => null}
+        loadToolImage={loader}
+        loadGeneratedMedia={loadGeneratedMedia}
+        openFxResult={openFxResult}
+        collectFxResult={collectFxResult}
+      />
+    )
+  );
+  return { container, root };
+}
+
+async function imageIn(container: Element) {
+  await expect
+    .poll(() => container.querySelector<HTMLImageElement>("img")?.naturalWidth)
+    .toBe(1);
+  return container.querySelector<HTMLImageElement>("img")!;
+}
+
+describe("Retained viewed-image preview", () => {
+  it("shows captured tool pixels inline and reuses their read for fullscreen, including a reopened completed turn", async () => {
+    const blob = new Blob([PNG], { type: "image/png" });
+    const loader = vi.fn<(previewId: string) => Promise<Blob>>(
+      async () => blob
+    );
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const first = await setup(activity(), loader);
+    const inline = await imageIn(first.container);
+    expect(await (await globalThis.fetch(inline.src)).arrayBuffer()).toEqual(
+      PNG.buffer
+    );
+    expect(loader).toHaveBeenCalledExactlyOnceWith("captured-image");
+    // The retained fixture is one pixel. Keyboard activation exercises the
+    // fullscreen interaction without inventing a larger pointer target.
+    await act(async () => {
+      inline.closest<HTMLButtonElement>("button")!.focus();
+      await userEvent.keyboard("{Enter}");
+    });
+    const dialog = page.getByRole("dialog", {
+      name: `Preview ${PATH}`,
+      exact: true,
+    });
+    await expect.element(dialog).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          document.querySelector<HTMLImageElement>(
+            '[data-testid="dialog-image-preview"] img'
+          )?.naturalWidth
+      )
+      .toBe(1);
+    await expect
+      .element(
+        dialog.getByRole("button", { name: "Download image", exact: true })
+      )
+      .toBeEnabled();
+    expect(loader).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      dialog.getByRole("button", { name: "Close", exact: true }).click()
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
+    act(() => first.root.unmount());
+    roots.splice(roots.indexOf(first.root), 1);
+    first.container.remove();
+
+    const replayed = structuredClone(activity());
+    const reopened = await setup(replayed, loader, true);
+    expect(reopened.container.querySelector("img")).toBeNull();
+    await act(async () =>
+      page.getByRole("button", { name: /Worked for/ }).click()
+    );
+    const restored = await imageIn(reopened.container);
+    expect(await (await globalThis.fetch(restored.src)).arrayBuffer()).toEqual(
+      PNG.buffer
+    );
+    expect(loader.mock.calls).toEqual([["captured-image"], ["captured-image"]]);
+    expect(fetch.mock.calls.some(([url]) => String(url).includes(PATH))).toBe(
+      false
+    );
+  });
+
+  it("shows an unavailable state when captured bytes cannot be read", async () => {
+    const loader = vi.fn<(previewId: string) => Promise<Blob>>(async () => {
+      throw new Error("native_chat_tool_image_unavailable");
+    });
+    const f = await setup(activity(), loader);
+    await act(async () => {
+      await expect.poll(() => loader.mock.calls.length).toBe(1);
+    });
+    await expect
+      .element(page.getByRole("button", { name: /Preview unavailable/ }))
+      .toBeVisible();
+    expect(f.container.querySelector("img")).toBeNull();
+    expect(loader).toHaveBeenCalledExactlyOnceWith("captured-image");
+  });
+
+  it("keeps missing capability results visible without trying the original path", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const f = await setup(activity());
+    await expect
+      .element(page.getByText("Preview unavailable", { exact: true }))
+      .toBeVisible();
+    expect(f.container.textContent).toContain(PATH);
+    expect(f.container.querySelector("img")).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => String(url).includes(PATH))).toBe(
+      false
+    );
+  });
+
+  it("shows the failure text and never retrieves pixels for a failed tool call", async () => {
+    const loader = vi.fn<(previewId: string) => Promise<Blob>>();
+    const f = await setup(activity("failed"), loader);
+    await expect
+      .element(
+        page.getByText("The source image could not be read.", { exact: true })
+      )
+      .toBeVisible();
+    expect(f.container.querySelector("img")).toBeNull();
+    expect(loader).not.toHaveBeenCalled();
+  });
+});
+
+describe("Retained generated-image preview", () => {
+  it.each([
+    { type: "image/png", bytes: PNG },
+    { type: "image/gif", bytes: GIF },
+  ])(
+    "shows the original $type in a reopened, collapsed turn",
+    async ({ type, bytes }) => {
+      const call: NativeChatActivity = {
+        callId: "generated-image-call",
+        title: "generate_image_from_workspace_reference",
+        kind: "generate",
+        outcome: "succeeded",
+        input: { prompt: "A blue compass" },
+        output: {
+          text: "Generated one image",
+          truncated: false,
+          generatedImage: { previewId: "retained-image" },
+        },
+      };
+      const load = vi.fn<(previewId: string) => Promise<Blob>>(
+        async () => new Blob([bytes], { type })
+      );
+      const { container } = await setup(call, undefined, true, load);
+      await act(async () => {
+        await expect.poll(() => load.mock.calls.length).toBe(1);
+      });
+      const image = await imageIn(container);
+      const preview = await fetch(image.src);
+      expect(preview.headers.get("content-type")).toBe(type);
+      expect(await preview.arrayBuffer()).toEqual(bytes.buffer);
+      expect(image.alt).toBe("Generated image");
+      expect(
+        container.querySelector('[data-state="collapsed"]')
+      ).not.toBeNull();
+      expect(load).toHaveBeenCalledExactlyOnceWith("retained-image");
+    }
+  );
+});
+
+describe("Retained generated-video preview", () => {
+  it("plays the chat-owned video after route discovery in a reopened, collapsed turn", async () => {
+    const fixture = await fetch("/dummy/video/mp4/mp4-30s-5mb.mp4");
+    expect(fixture.ok).toBe(true);
+    const bytes = await fixture.arrayBuffer();
+    const call: NativeChatActivity = {
+      callId: "generated-video-call",
+      title: "generate_video",
+      kind: "generate",
+      outcome: "succeeded",
+      input: { prompt: "A blue compass in motion" },
+      output: {
+        text: "Generated one video",
+        truncated: false,
+        generatedVideo: { previewId: "retained-video" },
+      },
+    };
+    const routes: NativeChatActivity = {
+      callId: "list-media-routes-call",
+      title: "list_media_routes",
+      kind: "read",
+      outcome: "succeeded",
+      input: { capability: "video.generate" },
+      output: { text: "Available Desktop media routes", truncated: false },
+    };
+    const verify: NativeChatActivity = {
+      callId: "verify-video-call",
+      title: "exec_command",
+      kind: "execute",
+      outcome: "succeeded",
+      input: { cmd: "file video.mp4" },
+      output: { text: "MP4 video", truncated: false },
+    };
+    const load = vi.fn<(previewId: string) => Promise<Blob>>(
+      async () => new Blob([bytes], { type: "video/mp4" })
+    );
+    const { container } = await setup(
+      [routes, call, verify],
+      undefined,
+      true,
+      load
+    );
+    await act(async () => {
+      await expect.poll(() => load.mock.calls.length).toBe(1);
+    });
+    await expect
+      .poll(() => container.querySelector("video")?.readyState ?? 0)
+      .toBeGreaterThanOrEqual(2);
+    const video = container.querySelector("video")!;
+    expect(video.controls).toBe(true);
+    expect(video.src).toMatch(/^blob:/);
+    expect(video.getAttribute("aria-label")).toBe("Generated video");
+    expect(load).toHaveBeenCalledExactlyOnceWith("retained-video");
+    expect(container.querySelector('[data-state="collapsed"]')).not.toBeNull();
+    video.muted = true;
+    try {
+      await video.play();
+      await expect.poll(() => video.currentTime).toBeGreaterThan(0);
+    } finally {
+      video.pause();
+    }
+  });
+});
+
+it("shows a direct media call's prompt before delivery and its verified preview on reopening", async () => {
+  const command = {
+    callId: "shell",
+    title: "exec_command",
+    kind: "execute",
+    input: { cmd: "grida-fx call image.generate" },
+  } as const;
+  const operation = {
+    id: "direct",
+    kind: "call",
+    capability: "image.generate",
+    prompt: "A cobalt compass",
+  } as const;
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const active = await setup(
+    {
+      ...command,
+      outcome: "succeeded",
+      output: {
+        text: "Process running with session ID 7\nOutput:\n",
+        truncated: false,
+      },
+      fxOperations: [{ ...operation, status: "accepted" }],
+    },
+    undefined,
+    false,
+    load,
+    undefined,
+    vi.fn<CollectResult>()
+  );
+  expect(active.container.textContent).toContain("Generating image");
+  expect(active.container.textContent).toContain(operation.prompt);
+  expect(active.container.textContent).not.toContain("Collect result");
+  expect(load).not.toHaveBeenCalled();
+  act(() => active.root.unmount());
+  roots.splice(roots.indexOf(active.root), 1);
+  active.container.remove();
+  const reopened = await setup(
+    {
+      ...command,
+      outcome: "succeeded",
+      fxOperations: [
+        {
+          ...operation,
+          status: "ok",
+          outputs: [
+            {
+              name: "compass",
+              path: "/chat/compass.png",
+              mediaType: "image/png",
+              previewId: "compass-preview",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load
+  );
+  expect((await imageIn(reopened.container)).alt).toBe("compass");
+  expect(reopened.container.textContent).toContain("Generated image");
+  expect(reopened.container.textContent).toContain(operation.prompt);
+  expect(load).toHaveBeenCalledExactlyOnceWith("compass-preview");
+});
+
+it.each(["recoverable", "accepted"] as const)(
+  "collects the original %s job from a reopened, finished turn without resuming its chat",
+  async (status) => {
+    const reply = Promise.withResolvers<void>();
+    const collect = vi.fn<CollectResult>(() => reply.promise);
+    const { container } = await setup(
+      {
+        callId: "shell",
+        title: "exec_command",
+        kind: "execute",
+        outcome: "succeeded",
+        fxOperations: [
+          {
+            id: "original",
+            kind: "call",
+            status,
+            ...(status === "accepted" && {
+              capability: "video.generate" as const,
+              prompt: "Slow pan across the lake",
+            }),
+          },
+        ],
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      collect
+    );
+    if (status === "accepted") {
+      expect(container.textContent).toContain("Pending video generation");
+      expect(container.textContent).toContain("Slow pan across the lake");
+      expect(container.querySelector("p.shimmer")).toBeNull();
+    }
+    const button = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Collect result"
+    );
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(button!.disabled).toBe(true);
+    expect(collect).toHaveBeenCalledExactlyOnceWith(
+      "image-turn",
+      "shell",
+      "original"
+    );
+    await act(async () => reply.resolve());
+    expect(button!.disabled).toBe(false);
+  }
+);
+
+it.each(["pending", "unavailable"] as const)(
+  "shows the saved media when workspace placement is %s",
+  async (placement) => {
+    const collect = vi.fn<CollectResult>(async () => {});
+    const { container } = await setup(
+      {
+        callId: "shell",
+        title: "exec_command",
+        kind: "execute",
+        outcome: "succeeded",
+        fxOperations: [
+          {
+            id: "saved",
+            kind: "call",
+            capability: "video.generate",
+            status: "recoverable",
+            placement,
+            outputs: [
+              { name: "video", path: "/chat/reel.mp4", mediaType: "video/mp4" },
+            ],
+          },
+        ],
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      collect
+    );
+    expect(container.textContent).toContain("Generated video");
+    expect(container.textContent).toContain("Saved in this chat.");
+    expect(container.textContent).not.toContain("Collect result");
+    expect(container.textContent?.includes("Retry workspace copy")).toBe(
+      placement === "pending"
+    );
+  }
+);
+
+it("shows named command outputs after completion and opens the originating workflow", async () => {
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const open = vi.fn<OpenResult>();
+  const { container } = await setup(
+    {
+      callId: "shell",
+      title: "exec_command",
+      kind: "execute",
+      outcome: "succeeded",
+      fxOperations: [
+        {
+          id: "original",
+          kind: "workflow",
+          status: "ok",
+          outputs: [
+            {
+              name: "cover",
+              path: "/chat/cover.png",
+              mediaType: "image/png",
+              previewId: "cover-preview",
+            },
+            {
+              name: "manifest",
+              path: "/chat/data.bin",
+              mediaType: "application/octet-stream",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load,
+    open
+  );
+  expect((await imageIn(container)).alt).toBe("cover");
+  expect(load).toHaveBeenCalledExactlyOnceWith("cover-preview");
+  expect(container.textContent).toContain("/chat/data.bin");
+  const button = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Open workflow"
+  );
+  expect(button).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    "image-turn",
+    "shell",
+    "original",
+    undefined
+  );
+  const file = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show manifest in file manager"]'
+  );
+  expect(file?.textContent).toContain("/chat/data.bin");
+  await act(async () => file!.click());
+  expect(open).toHaveBeenLastCalledWith(
+    "image-turn",
+    "shell",
+    "original",
+    "manifest"
+  );
+});

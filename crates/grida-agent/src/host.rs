@@ -587,7 +587,7 @@ struct StoredPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_tools_capture: Option<host_tools::Capture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    desktop_image_generation: Option<BindingId>,
+    desktop_image_generation: Option<image_generation::Capture>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     chat_image_output: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -682,7 +682,7 @@ struct SubmissionPolicy {
     allow_library_selection: bool,
     library_references: bool,
     allow_host_tools: bool,
-    desktop_image_generation: Option<BindingId>,
+    desktop_image_generation: Option<image_generation::Capture>,
     allow_image_placement: bool,
     editor_endpoint: Option<BindingId>,
     editor_presentation: bool,
@@ -2447,6 +2447,27 @@ impl Host {
                 self.processes.raise_number_floor(chat, floor);
             }
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if prepared.operating_regime.is_act()
+            && !prepared.subagent
+            && !cancellation_only
+            && let Some(permissions) = &permission_scope
+            && let Some(generation) = prepared.image_generation.as_mut()
+            && let Some((owner, requests)) = generation.command_host(claim.lease.binding())
+        {
+            generation.use_command = permissions.attach_fx_commands(owner)?;
+            if generation.use_command
+                && prepared.skills.as_ref().is_some_and(|listing| {
+                    listing
+                        .bundled()
+                        .any(|skill| skill == "desktop-fx/generate-media")
+                })
+            {
+                prepared.config.instructions.push_str(&format!(
+                    "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
+                ));
+            }
+        }
         let command = match &permission_scope {
             Some(permissions) if prepared.shell_exploration => permissions.insert_workspace_tools(
                 &mut inventory,
@@ -2546,7 +2567,7 @@ impl Host {
                 crate::file_tools::CAPTURE_IMAGE_REFERENCE,
             )?);
             prepared.host_tools.push(image_generation.bind(
-                self.store.clone(),
+                self,
                 execution,
                 claim.lease.binding(),
                 workspace_capture,
@@ -2776,6 +2797,19 @@ impl Host {
         }
         if !closing && let Some(clock) = &clock {
             clock.reconcile(&operations, &tools).await?;
+        }
+        if !closing && !cancellation_only {
+            image_generation::reconcile(&operations, &tools).await?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !fresh
+            && !closing
+            && !cancellation_only
+            && let Some(permissions) = &permission_scope
+        {
+            prepared
+                .messages
+                .extend(permissions.recover_fx_commands(&operations).await?);
         }
         if let Some(disclosure) = history.disclosure {
             if !prepared.config.instructions.is_empty() {

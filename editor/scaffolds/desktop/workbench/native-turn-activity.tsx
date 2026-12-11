@@ -26,7 +26,7 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
 /**
  * One turn of the native transcript. While the turn runs, its commentary and
  * activity stay in view. Once it finishes, they collapse beneath a header and
- * generated images and the final answer stay visible. Disclosure only reveals
+ * generated media and the final answer stay visible. Disclosure only reveals
  * recorded work.
  */
 export function NativeTurnActivity({
@@ -40,7 +40,9 @@ export function NativeTurnActivity({
   onOpenSubagent,
   loadAttachmentPreview,
   loadToolImage,
-  loadGeneratedImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
   showModelChanges?: boolean;
@@ -55,7 +57,18 @@ export function NativeTurnActivity({
   onOpenSubagent?: (childId: string, inputId: string) => void;
   loadAttachmentPreview?: (previewId: string) => Promise<Blob>;
   loadToolImage?: (previewId: string) => Promise<Blob>;
-  loadGeneratedImage?: (previewId: string) => Promise<Blob>;
+  collectFxResult?: (
+    turnId: string,
+    callId: string,
+    operationId: string
+  ) => Promise<void>;
+  openFxResult?: (
+    turnId: string,
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: (previewId: string) => Promise<Blob>;
 }) {
   const [expanded, setExpanded] = useState(false);
   // A stopped turn shows its partial work as is; there is no answer to keep
@@ -68,9 +81,14 @@ export function NativeTurnActivity({
     block.turnId
   );
   const isGeneratedResult = (item: turn_activity.TimelineItem) =>
-    !!loadGeneratedImage &&
     item.kind === "activity" &&
-    item.calls.some((call) => call.output?.generatedImage !== undefined);
+    item.calls.some(
+      (call) =>
+        (!!loadGeneratedMedia &&
+          (call.output?.generatedImage !== undefined ||
+            call.output?.generatedVideo !== undefined)) ||
+        !!call.fxOperations?.length
+    );
   const visibleWork = open
     ? timeline.work
     : timeline.work.filter(isGeneratedResult);
@@ -219,8 +237,19 @@ export function NativeTurnActivity({
           <ToolCallGroupView
             key={item.key}
             entries={item.calls.map(native_tool_parts.entry)}
+            turnFinished={block.finished}
             loadToolImage={loadToolImage}
-            loadGeneratedImage={loadGeneratedImage}
+            loadGeneratedMedia={loadGeneratedMedia}
+            collectFxResult={
+              collectFxResult &&
+              ((callId, operationId) =>
+                collectFxResult(block.turnId, callId, operationId))
+            }
+            openFxResult={
+              openFxResult &&
+              ((callId, operationId, outputName) =>
+                openFxResult(block.turnId, callId, operationId, outputName))
+            }
             reviewCounts={reviewCounts}
           />
         )

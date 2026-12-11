@@ -4,7 +4,10 @@ import { constants, lstatSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { RetainedImageOperation } from "@grida/ai-host/media-transport";
-import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
+import {
+  NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+  NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES,
+} from "@grida/desktop-bridge";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import { RetainedFileExport } from "./retained-file-export";
 
@@ -16,6 +19,8 @@ const EXTENSIONS = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "video/mp4": ".mp4",
+  "application/octet-stream": ".bin",
 } as const;
 
 type MediaType = keyof typeof EXTENSIONS;
@@ -29,9 +34,13 @@ type Receipt = Readonly<{
 type Directory = Readonly<{ path: string; stat: BigIntStats }>;
 type Scope = Readonly<{ root: Directory; directory: Directory }>;
 
-/** Atomic publication and exact reads of generated images for native chats. */
+/** Atomic publication and exact reads of generated media for native chats. */
 export class NativeChatOutputs {
-  static readonly maxBytes = NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES;
+  static readonly maxVideoBytes = NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES;
+  static readonly maxBytes = Math.max(
+    NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+    NativeChatOutputs.maxVideoBytes
+  );
   static readonly maxItems = 512;
   static readonly maxTotalBytes = 4 * 1024 * 1024 * 1024;
   private readonly publishing = new Map<string, Promise<void>>();
@@ -55,7 +64,7 @@ export class NativeChatOutputs {
     const directory = this.directory(sessionId);
     await this.prepareRoot();
     await createDirectory(directory);
-    return await this.scope(sessionId);
+    return await this.existing(sessionId);
   }
 
   /** Reconcile a previously published operation before making a provider call. */
@@ -144,7 +153,7 @@ export class NativeChatOutputs {
     if (
       scope.root.path !== this.root ||
       !isMediaType(mediaType) ||
-      !isImage(mediaType, bytes)
+      !isMedia(mediaType, bytes)
     )
       throw unavailable();
     const id = artifactId(operationId);
@@ -199,26 +208,60 @@ export class NativeChatOutputs {
     }
   }
 
+  /** Copy the exact file described by an FX artifact resolved in this host. */
+  async publishFile(
+    scope: Scope,
+    operationId: string,
+    source: { path: string; mediaType: string; bytes: number; sha256: string },
+    signal?: AbortSignal
+  ): Promise<Receipt> {
+    if (
+      scope.root.path !== this.root ||
+      !path.isAbsolute(source.path) ||
+      path.normalize(source.path) !== source.path ||
+      !validMediaReceipt(source)
+    )
+      throw unavailable();
+    verifyScope(scope);
+    const bytes = await readStableFile(
+      source.path,
+      (stat) => {
+        if (
+          !stat.isFile() ||
+          stat.uid !== BigInt(process.geteuid?.() ?? -1) ||
+          stat.size !== BigInt(source.bytes)
+        )
+          throw unavailable();
+        return stat;
+      },
+      signal
+    );
+    if (digest(bytes) !== source.sha256) throw unavailable();
+    return await this.publish(
+      scope,
+      operationId,
+      source.mediaType,
+      bytes,
+      signal
+    );
+  }
+
   async read(
     sessionId: string,
     expected: { id: string; mediaType: string; bytes: number; sha256: string }
   ): Promise<{ bytes: Buffer; path: string; fileName: string }> {
-    const { id, mediaType } = expected;
-    if (
-      !ARTIFACT_ID.test(id) ||
-      !isMediaType(mediaType) ||
-      !Number.isSafeInteger(expected.bytes) ||
-      expected.bytes < 1 ||
-      expected.bytes > NativeChatOutputs.maxBytes ||
-      !/^[a-f0-9]{64}$/.test(expected.sha256)
-    )
+    const { id } = expected;
+    if (!ARTIFACT_ID.test(id) || !validMediaReceipt(expected))
       throw unavailable();
     try {
-      const scope = await this.scope(sessionId);
-      const fileName = `${id}${EXTENSIONS[mediaType]}`;
+      const scope = await this.existing(sessionId);
+      const fileName = `${id}${EXTENSIONS[expected.mediaType]}`;
       const source = path.join(scope.directory.path, fileName);
       const bytes = await this.readFile(scope, source, expected.bytes);
-      if (!isImage(mediaType, bytes) || digest(bytes) !== expected.sha256)
+      if (
+        !isMedia(expected.mediaType, bytes) ||
+        digest(bytes) !== expected.sha256
+      )
         throw unavailable();
       return { bytes, path: source, fileName };
     } catch {
@@ -226,7 +269,7 @@ export class NativeChatOutputs {
     }
   }
 
-  private async scope(sessionId: string): Promise<Scope> {
+  async existing(sessionId: string): Promise<Scope> {
     const directory = this.directory(sessionId);
     const root = await pinDirectory(this.root);
     const owner = await pinDirectory(directory);
@@ -252,7 +295,7 @@ export class NativeChatOutputs {
         if (hasCode(error, "ENOENT")) continue;
         throw error;
       }
-      if (result || !isImage(mediaType, bytes)) throw unavailable();
+      if (result || !isMedia(mediaType, bytes)) throw unavailable();
       result = {
         id,
         mediaType,
@@ -271,42 +314,14 @@ export class NativeChatOutputs {
     expected?: number
   ): Promise<Buffer> {
     verifyScope(scope);
-    const file = await fs.open(
-      source,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const stat = await this.outputStat(
-        scope,
-        source,
-        await file.stat({ bigint: true })
-      );
+    const bytes = await readStableFile(source, async (found) => {
+      const stat = await this.outputStat(scope, source, found);
       if (expected !== undefined && stat.size !== BigInt(expected))
         throw unavailable();
-      const bytes = Buffer.alloc(Number(stat.size));
-      for (let offset = 0; offset < bytes.length; ) {
-        const { bytesRead } = await file.read(
-          bytes,
-          offset,
-          bytes.length - offset,
-          offset
-        );
-        if (!bytesRead) throw unavailable();
-        offset += bytesRead;
-      }
-      const current = lstatSync(source, { bigint: true });
-      if (
-        stat.dev !== current.dev ||
-        stat.ino !== current.ino ||
-        stat.ctimeNs !== current.ctimeNs ||
-        stat.size !== current.size
-      )
-        throw unavailable();
-      verifyScope(scope);
-      return bytes;
-    } finally {
-      await file.close();
-    }
+      return stat;
+    });
+    verifyScope(scope);
+    return bytes;
   }
 
   private async outputStat(
@@ -358,8 +373,33 @@ function isOutputExtension(value: string): boolean {
   return Object.values<string>(EXTENSIONS).includes(value);
 }
 
-function isImage(mediaType: MediaType, bytes: Uint8Array): boolean {
-  if (bytes.byteLength < 12 || bytes.byteLength > NativeChatOutputs.maxBytes)
+function mediaLimit(mediaType: MediaType): number {
+  return mediaType === "video/mp4"
+    ? NativeChatOutputs.maxVideoBytes
+    : NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES;
+}
+
+function validMediaReceipt(receipt: {
+  mediaType: string;
+  bytes: number;
+  sha256: string;
+}): receipt is { mediaType: MediaType; bytes: number; sha256: string } {
+  return (
+    isMediaType(receipt.mediaType) &&
+    Number.isSafeInteger(receipt.bytes) &&
+    receipt.bytes >=
+      (receipt.mediaType === "application/octet-stream" ? 1 : 12) &&
+    receipt.bytes <= mediaLimit(receipt.mediaType) &&
+    /^[a-f0-9]{64}$/.test(receipt.sha256)
+  );
+}
+
+function isMedia(mediaType: MediaType, bytes: Uint8Array): boolean {
+  if (mediaType === "application/octet-stream")
+    return (
+      bytes.byteLength >= 1 && bytes.byteLength <= NativeChatOutputs.maxBytes
+    );
+  if (bytes.byteLength < 12 || bytes.byteLength > mediaLimit(mediaType))
     return false;
   const prefix = Buffer.from(bytes.buffer, bytes.byteOffset, 12);
   switch (mediaType) {
@@ -374,6 +414,46 @@ function isImage(mediaType: MediaType, bytes: Uint8Array): boolean {
       );
     case "image/gif":
       return ["GIF87a", "GIF89a"].includes(prefix.toString("ascii", 0, 6));
+    case "video/mp4":
+      return prefix.toString("ascii", 4, 8) === "ftyp";
+  }
+}
+
+async function readStableFile(
+  source: string,
+  validate: (found: BigIntStats) => BigIntStats | Promise<BigIntStats>,
+  signal?: AbortSignal
+): Promise<Buffer> {
+  signal?.throwIfAborted();
+  const file = await fs.open(
+    source,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const stat = await validate(await file.stat({ bigint: true }));
+    const bytes = Buffer.alloc(Number(stat.size));
+    for (let offset = 0; offset < bytes.length; ) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await file.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset
+      );
+      if (!bytesRead) throw unavailable();
+      offset += bytesRead;
+    }
+    const current = lstatSync(source, { bigint: true });
+    if (
+      stat.dev !== current.dev ||
+      stat.ino !== current.ino ||
+      stat.ctimeNs !== current.ctimeNs ||
+      stat.size !== current.size
+    )
+      throw unavailable();
+    return bytes;
+  } finally {
+    await file.close();
   }
 }
 

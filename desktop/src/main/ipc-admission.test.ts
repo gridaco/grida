@@ -583,8 +583,12 @@ describe("ipc_admission", () => {
     }
   });
 
-  it("limits generated image previews to attached chat surfaces", () => {
-    const channel = IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE;
+  it.each([
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+    IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
+  ])("limits %s to attached chat surfaces", (channel) => {
     expect(allowedFor("main", "/desktop/workspace")).toContain(channel);
     expect(allowedFor("main", "/desktop/file")).toContain(channel);
     for (const pathname of [

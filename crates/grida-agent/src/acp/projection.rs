@@ -934,7 +934,7 @@ pub(super) fn activity_update(
             if output.get("structured").is_none()
                 && matches!(
                     call.tool.as_str(),
-                    "generate_image" | "generate_image_from_workspace_reference"
+                    "generate_image" | "generate_image_from_workspace_reference" | "generate_video"
                 )
                 && let Some(receipt) = result.structured.as_ref().and_then(generated_image_preview)
             {

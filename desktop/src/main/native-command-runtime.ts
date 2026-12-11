@@ -17,6 +17,11 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
 const MAX_DATA_FILE = 128 * 1024 * 1024;
 
 export namespace NativeCommandRuntime {
+  export type BundledRuntime = Readonly<{
+    directory: string;
+    revision: string;
+  }>;
+
   export type Command = Pin & {
     bundledSkill?: string;
     /** Pinned files relative to the executable's own directory. */
@@ -61,6 +66,7 @@ export namespace NativeCommandRuntime {
     commands: readonly Command[] = []
   ): Promise<{
     helper: Pin;
+    bundledRuntime?: BundledRuntime;
     programs?: {
       bin: string;
       runtimePaths: readonly string[];
@@ -116,8 +122,15 @@ export namespace NativeCommandRuntime {
       }
     }
 
+    // An application restart gives the same content a new private location.
+    const contents = [...entries.keys()].sort().map((name) => {
+      const entry = entries.get(name)!;
+      return "link" in entry
+        ? [name, entry.link]
+        : [name, entry.copy.executable, entry.copy.sha256];
+    });
     const revision = createHash("sha256")
-      .update(JSON.stringify([...entries]))
+      .update(JSON.stringify(contents))
       .digest("hex");
     const directory = path.join(
       await commandTemporaryRoot(),
@@ -151,6 +164,7 @@ export namespace NativeCommandRuntime {
       helper: projectHelper
         ? { ...helper, path: path.join(directory, helperName) }
         : helper,
+      bundledRuntime: { directory, revision },
       ...(commands.length
         ? {
             programs: {

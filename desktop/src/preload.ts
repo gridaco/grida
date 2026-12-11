@@ -1303,6 +1303,29 @@ const bridge: DesktopBridge = {
         attachmentId,
         previewId
       ),
+    collectFxResult: (attachmentId, turnId, callId, operationId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+        attachmentId,
+        turnId,
+        callId,
+        operationId
+      ),
+    openFxResult: (attachmentId, turnId, callId, operationId, outputName) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+        attachmentId,
+        turnId,
+        callId,
+        operationId,
+        outputName
+      ),
+    readGeneratedVideo: (attachmentId, previewId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
+        attachmentId,
+        previewId
+      ),
     readArtifact: (attachmentId, observationId, artifactId) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,

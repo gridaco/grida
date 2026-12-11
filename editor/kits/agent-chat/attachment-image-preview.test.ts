@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
-import { AttachmentImagePreview } from "./attachment-image-preview";
+import { AttachmentImagePreview } from "./retained-media-preview";
 
 const PNG = Uint8Array.from(
   Buffer.from(

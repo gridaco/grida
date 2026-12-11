@@ -922,8 +922,8 @@ function NativeChatPane({
     ? controller.readAttachmentPreview
     : undefined;
   const loadToolImage = canReadPreviews ? controller.readToolImage : undefined;
-  const loadGeneratedImage = canReadPreviews
-    ? controller.readGeneratedImage
+  const loadGeneratedMedia = canReadPreviews
+    ? controller.readGeneratedMedia
     : undefined;
   const [composerReady, setComposerReady] = useState(false);
   const bindComposer = useCallback(
@@ -1166,7 +1166,7 @@ function NativeChatPane({
         ref={replyId === message.messageId ? bindReply : undefined}
         loadAttachmentPreview={loadAttachmentPreview}
         loadToolImage={loadToolImage}
-        loadGeneratedImage={loadGeneratedImage}
+        loadGeneratedMedia={loadGeneratedMedia}
         responseFooter={
           openWeb && cards?.length ? (
             <ChatResponseCards cards={cards} open={openWeb} />
@@ -1365,7 +1365,15 @@ function NativeChatPane({
                       renderMessage={renderMessage}
                       loadAttachmentPreview={loadAttachmentPreview}
                       loadToolImage={loadToolImage}
-                      loadGeneratedImage={loadGeneratedImage}
+                      loadGeneratedMedia={loadGeneratedMedia}
+                      collectFxResult={
+                        controller.canCollectFxResult
+                          ? controller.collectFxResult
+                          : undefined
+                      }
+                      openFxResult={
+                        canReadPreviews ? controller.openFxResult : undefined
+                      }
                       subagentEvents={subagentActivity?.events.filter(
                         (event) => event.parentTurnId === block.turnId
                       )}

@@ -1153,6 +1153,81 @@ fn session_options(terminal: bool) -> SessionOptions {
     }
 }
 
+async fn check_fx_broker(fixture: &Fixture, sandbox: &Sandbox, unconfined: bool) {
+    use std::os::unix::net::UnixStream;
+
+    let prepare = |script| {
+        let spec = fixture.session_command(script);
+        if unconfined {
+            sandbox
+                .prepare_unconfined(spec, fixture.unconfined_scope())
+                .unwrap()
+        } else {
+            sandbox.prepare(spec, fixture.scope()).unwrap()
+        }
+    };
+    let script = r#"
+        test "$GRIDA_FX_HOST" = broker:3 || exit 11
+        /bin/bash -c 'IFS= read -r line <&3 && printf "%s" "$line" >&3' || exit 12
+        exec 3>&-
+        while test -d gate; do /bin/sleep 0.05; done
+    "#;
+    for mode in [None, Some(false), Some(true)] {
+        let (host, shell) = UnixStream::pair().unwrap();
+        host.set_nonblocking(true).unwrap();
+        let mut host = tokio::net::UnixStream::from_std(host).unwrap();
+        host.write_all(b"command-specific\n").await.unwrap();
+        let prepared = prepare(script);
+        let captured = prepared.capture_fingerprint().unwrap();
+        let prepared = prepared.with_fx_broker(shell).unwrap();
+        assert_eq!(prepared.capture_fingerprint().unwrap(), captured);
+        let gate = fixture.workspace.join("gate");
+        fs::create_dir(&gate).unwrap();
+        let stop = CancellationToken::new();
+        let running = match mode {
+            None => tokio::spawn(prepared.spawn(stop).unwrap().finish()),
+            Some(terminal) => tokio::spawn(
+                prepared
+                    .spawn_session(session_options(terminal), stop)
+                    .unwrap()
+                    .finish(),
+            ),
+        };
+        // EOF while the shell is still running proves no helper or launcher
+        // retained an extra copy of the command endpoint.
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), host.read_to_end(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received, b"command-specific");
+        fs::remove_dir(gate).unwrap();
+        let evidence = running.await.unwrap().unwrap();
+        assert_eq!(evidence.completion, Completion::Exited(0), "{evidence:?}");
+    }
+    let ordinary = prepare(r#"test -z "${GRIDA_FX_HOST+x}" && ! (: >&3) 2>/dev/null"#)
+        .spawn(CancellationToken::new())
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(ordinary.completion, Completion::Exited(0), "{ordinary:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires native Seatbelt or bubblewrap and working namespaces"]
+async fn fx_broker_is_delivered_only_to_its_confined_payload() {
+    let fixture = Fixture::new();
+    check_fx_broker(&fixture, &fixture.sandbox(), false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires native ordinary-user execution without outer confinement"]
+async fn fx_broker_is_delivered_only_to_its_unconfined_payload() {
+    let fixture = Fixture::new();
+    check_fx_broker(&fixture, &fixture.unconfined(), true).await;
+}
+
 /// Read until `done` holds for everything read so far or the session ends.
 async fn read_until(
     session: &RunningSession,
@@ -2259,6 +2334,7 @@ async fn finite_proxy_grant_reaches_only_the_protected_socket() {
 #[tokio::test]
 #[cfg_attr(target_os = "linux", ignore = "requires bubblewrap")]
 async fn managed_http_proxy_is_the_only_route_for_parallel_session_connections() {
+    use std::os::unix::net::UnixStream;
     use tokio::net::{TcpListener, UnixListener};
 
     let fixture = Fixture::new();
@@ -2303,6 +2379,7 @@ async fn managed_http_proxy_is_the_only_route_for_parallel_session_connections()
          if /usr/bin/curl --noproxy '*' --max-time 1 -sf http://{}/; then exit 22; fi
          if /usr/bin/curl --noproxy '*' --unix-socket '{}' --max-time 1 -sf http://localhost/; then exit 23; fi
          {other_family_check}
+         test \"$GRIDA_FX_HOST\" = broker:3 && printf hosted >&3 || exit 25
          /usr/bin/curl --max-time 5 -fsS http://feed.example/metadata & first=$!
          /usr/bin/curl --max-time 5 -fsS http://feed.example/artifact & second=$!
          wait \"$first\" && wait \"$second\"",
@@ -2312,9 +2389,14 @@ async fn managed_http_proxy_is_the_only_route_for_parallel_session_connections()
     );
     let mut scope = fixture.scope();
     scope.disk_read = true;
+    let (host, command) = UnixStream::pair().unwrap();
+    host.set_nonblocking(true).unwrap();
+    let mut host = tokio::net::UnixStream::from_std(host).unwrap();
     let session = fixture
         .sandbox()
         .prepare(fixture.command(&script), scope)
+        .unwrap()
+        .with_fx_broker(command)
         .unwrap()
         .spawn_session_with_http_proxy(session_options(false), &proxy, CancellationToken::new())
         .unwrap();
@@ -2360,6 +2442,12 @@ async fn managed_http_proxy_is_the_only_route_for_parallel_session_connections()
         String::from_utf8_lossy(&output)
     );
     assert_eq!(output, b"fixturefixture");
+    let mut seen = String::new();
+    tokio::time::timeout(Duration::from_secs(1), host.read_to_string(&mut seen))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen, "hosted");
     tokio::time::timeout(Duration::from_secs(1), peer)
         .await
         .expect("managed proxy did not relay both connections")

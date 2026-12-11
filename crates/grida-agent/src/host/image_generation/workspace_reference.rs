@@ -214,6 +214,7 @@ impl CapabilityExecutor for Generate {
                                     arguments.prompt,
                                     arguments.background,
                                     Some(reference),
+                                    ImageOverrides::default(),
                                 )
                                 .await
                         }
@@ -321,6 +322,9 @@ mod tests {
             session_id: SessionId::new("session").unwrap(),
             call_id: BindingId::new("generate").unwrap(),
             prompt: "Create a variant".into(),
+            hosted_call: false,
+            model: None,
+            output_format: None,
             chat_output: true,
             background: None,
             credential: Some(CredentialWitness {

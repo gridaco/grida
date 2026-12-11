@@ -115,13 +115,26 @@ of at most 256 KiB. Desktop shows the source path before sending it. If the file
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
-The image is saved with the chat and appears inline when you reopen it.
+The generation activity shows the submitted prompt when available. The image
+is saved with the chat and appears inline when you reopen it.
 Click it to view, copy, or download the original. The agent can use the saved
 path to work with the image. Tools saves its own generations in **Recents**.
 If Desktop could not save the chat image, the turn explains what happened.
 
+On compatible builds, ask for a specific image model or an animated GIF in
+the same message. The agent can check what the selected provider supports.
+Each request leaves your saved provider preference in place. When an FX command produces several files, its activity lists each named output. Select **Open workflow** to inspect a saved workflow after reopening the chat. **Continue** can retry delivery of completed outputs. If the workflow still has unfinished steps, a new Desktop command cannot resume them with the original authorization.
+
 The agent cannot turn an SVG or HTML file it made into an image. Open the file
 in its editor to see it.
+
+### Generate a video from chat
+
+In a compatible Desktop build with OpenRouter selected for chat media, describe
+the clip, and name a model such as Wan 3.0 if you want to use it for that call.
+Play the saved MP4 inline when it finishes. If the turn ends with a pending
+job, choose **Collect result** on its command to retrieve the same job, even
+after reopening the chat.
 
 ### Place a generated image in the workspace
 

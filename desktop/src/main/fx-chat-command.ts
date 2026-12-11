@@ -1,0 +1,536 @@
+// GRIDA-SEC-004 / GRIDA-SEC-014 — retain each authorized FX operation under its originating command.
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type {
+  Fx,
+  FxHostFileTransfer,
+  FxHostOperation,
+  FxHostOperationStatus,
+  FxHostOutput,
+  FxHostSession,
+  HostedCapability,
+  HostedRouteEntry,
+} from "@grida/fx";
+import { DatabaseSync } from "node:sqlite";
+import { noAcl } from "./native-agent-files";
+import { requirePrivateDirectory } from "./native-agent-hooks";
+import type { NativeChatOutputs } from "./native-chat-outputs";
+import type { ImageGenerationProvider } from "./native-image-generation";
+
+export type FxCommandScope = Readonly<{
+  sessionId: string;
+  turnId: string;
+  callId: string;
+  imageBinding: string;
+  toolCallId: string;
+}>;
+export type FxFunding = Readonly<{
+  provider: ImageGenerationProvider;
+  fundingId: string;
+}>;
+export type FxCommandOutput = Awaited<
+  ReturnType<NativeChatOutputs["publishFile"]>
+> & { name: string };
+export type FxCommandActivity = Readonly<{
+  id: string;
+  kind: "call" | "workflow";
+  status: FxHostOperationStatus | "authorized" | "accepted";
+  capability?: HostedCapability;
+  prompt?: string;
+  placement?: "pending" | "unavailable";
+  outputs?: readonly FxCommandOutput[];
+}>;
+export type FxCommandHooks = Readonly<{
+  onActivity?: () => void;
+  authorizeFiles?: (
+    transfer: FxHostFileTransfer,
+    route: { provider: ImageGenerationProvider; model: string }
+  ) => Promise<boolean>;
+  authorizeSpend?: (operation: FxHostOperation) => Promise<number | undefined>;
+  placeFile?: (
+    output: FxHostOutput,
+    retained: FxCommandOutput
+  ) => Promise<string>;
+}>;
+export type FxCommandPolicy = FxFunding &
+  Readonly<{
+    routes: readonly { entry: HostedRouteEntry; maxUsd: number }[];
+    defaults: Readonly<Record<string, HostedRouteEntry["route"]>>;
+  }>;
+type Entry = Readonly<{
+  kind: "call" | "workflow";
+  planId: string;
+  maxUsd: number;
+  capability?: HostedCapability;
+}>;
+const OPERATION = /^[a-f0-9]{32}$/;
+const HASH = /^[a-f0-9]{64}$/;
+const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
+
+/** A single private journal links native tool rows and FX receipts before spend. */
+export class FxChatJournal {
+  private constructor(readonly db: DatabaseSync) {}
+
+  static async open(root: string) {
+    await requirePrivateDirectory(root);
+    const file = path.join(root, "commands.sqlite");
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      const location = file + suffix;
+      const handle = await fs
+        .open(
+          location,
+          constants.O_RDWR |
+            constants.O_NOFOLLOW |
+            constants.O_NONBLOCK |
+            (suffix ? 0 : constants.O_CREAT),
+          0o600
+        )
+        .catch((error: NodeJS.ErrnoException) => {
+          if (suffix && error.code === "ENOENT") return;
+          throw error;
+        });
+      if (!handle) continue;
+      try {
+        const stat = await handle.stat();
+        if (
+          !stat.isFile() ||
+          stat.nlink !== 1 ||
+          stat.uid !== process.geteuid?.() ||
+          (stat.mode & 0o7777) !== 0o600
+        )
+          throw new Error("fx_chat_journal_invalid");
+        await noAcl(location);
+      } finally {
+        await handle.close();
+      }
+    }
+    const db = new DatabaseSync(file, { allowExtension: false });
+    try {
+      db.exec(`
+        PRAGMA trusted_schema=OFF;
+        PRAGMA foreign_keys=ON;
+        PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS commands (
+          authority TEXT PRIMARY KEY, session TEXT NOT NULL, turn TEXT NOT NULL, tool TEXT NOT NULL,
+          invocation TEXT NOT NULL, binding TEXT NOT NULL, policy TEXT NOT NULL, owner TEXT NOT NULL,
+          UNIQUE(session,turn,tool)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS operations (
+          id TEXT PRIMARY KEY, authority TEXT NOT NULL REFERENCES commands(authority) ON DELETE CASCADE,
+          kind TEXT NOT NULL, plan TEXT NOT NULL, ceiling REAL NOT NULL,
+          status TEXT NOT NULL, outputs TEXT, delivered INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS operation_command ON operations(authority);
+        CREATE TABLE IF NOT EXISTS media_calls (
+          id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
+          capability TEXT NOT NULL, prompt TEXT
+        ) STRICT;
+      `);
+      return new FxChatJournal(db);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  forget(sessionId: string) {
+    this.db.prepare("DELETE FROM commands WHERE session=?").run(sessionId);
+  }
+
+  scope(
+    session: string,
+    turn: string,
+    tool: string,
+    id: string,
+    kind: FxCommandActivity["kind"]
+  ): FxCommandScope | undefined {
+    const row = this.db
+      .prepare(`
+      SELECT c.invocation,c.binding FROM commands c JOIN operations o USING(authority)
+      WHERE c.session=? AND c.turn=? AND c.tool=? AND o.id=? AND o.kind=?`)
+      .get(session, turn, tool, id, kind);
+    return (
+      row && {
+        sessionId: session,
+        turnId: turn,
+        toolCallId: tool,
+        callId: String(row.invocation),
+        imageBinding: String(row.binding),
+      }
+    );
+  }
+
+  activity(session: string, turn: string, tool: string): FxCommandActivity[] {
+    return this.db
+      .prepare(`
+      SELECT o.id,o.kind,o.status,o.outputs,m.capability,m.prompt
+      FROM commands c JOIN operations o USING(authority) LEFT JOIN media_calls m ON m.id=o.id
+      WHERE c.session=? AND c.turn=? AND c.tool=? ORDER BY o.rowid`)
+      .all(session, turn, tool)
+      .map((row) => ({
+        id: String(row.id),
+        kind: row.kind as FxCommandActivity["kind"],
+        status:
+          row.status === "awaiting_placement"
+            ? "recoverable"
+            : (row.status as FxCommandActivity["status"]),
+        ...(row.status === "awaiting_placement" && {
+          placement: "pending" as const,
+        }),
+        ...((row.capability === "image.generate" ||
+          row.capability === "video.generate") && {
+          capability: row.capability,
+        }),
+        ...(typeof row.prompt === "string" && { prompt: row.prompt }),
+        ...(typeof row.outputs === "string" && {
+          outputs: JSON.parse(row.outputs) as FxCommandOutput[],
+        }),
+      }));
+  }
+}
+
+export class FxChatCommand {
+  readonly authority: string;
+  private readonly owner = randomUUID();
+
+  constructor(
+    private readonly journal: FxChatJournal,
+    readonly scope: FxCommandScope,
+    private readonly outputs: NativeChatOutputs
+  ) {
+    if (
+      !ID.test(scope.sessionId) ||
+      !ID.test(scope.turnId) ||
+      !ID.test(scope.callId) ||
+      !ID.test(scope.toolCallId) ||
+      !HASH.test(scope.imageBinding)
+    )
+      throw new Error("fx_chat_command_invalid");
+    this.authority = hash([
+      "desktop-fx-command-v1",
+      scope.sessionId,
+      scope.turnId,
+      scope.callId,
+      scope.toolCallId,
+      scope.imageBinding,
+    ]);
+  }
+
+  policy(): FxCommandPolicy | undefined {
+    const row = this.journal.db
+      .prepare("SELECT policy FROM commands WHERE authority=?")
+      .get(this.authority);
+    return row && (JSON.parse(String(row.policy)) as FxCommandPolicy);
+  }
+
+  private authorize(id: string, entry: Entry, policy: FxCommandPolicy) {
+    const { sessionId, turnId, toolCallId, callId, imageBinding } = this.scope;
+    const { db } = this.journal;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const admitted = db
+        .prepare(
+          "INSERT INTO commands VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(authority) DO UPDATE SET owner=excluded.owner WHERE commands.owner=excluded.owner"
+        )
+        .run(
+          this.authority,
+          sessionId,
+          turnId,
+          toolCallId,
+          callId,
+          imageBinding,
+          JSON.stringify(policy),
+          this.owner
+        );
+      if (!admitted.changes) throw new Error("fx_command_already_launched");
+      db.prepare(
+        "INSERT INTO operations(id,authority,kind,plan,ceiling,status) VALUES(?,?,?,?,?,'authorized')"
+      ).run(id, this.authority, entry.kind, entry.planId, entry.maxUsd);
+      if (entry.capability)
+        db.prepare("INSERT INTO media_calls(id,capability) VALUES(?,?)").run(
+          id,
+          entry.capability
+        );
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Adapter calls carry the validated prompt but no enclosing operation ID. */
+  notePrompt(
+    capability: HostedCapability,
+    prompt: string,
+    hooks: FxCommandHooks
+  ) {
+    const updated = this.journal.db
+      .prepare(`
+      UPDATE media_calls SET prompt=? WHERE prompt IS NULL AND id=(
+        SELECT min(o.id) FROM operations o LEFT JOIN media_calls m ON m.id=o.id
+        WHERE o.authority=? AND o.delivered=0 AND (o.kind='workflow' OR m.capability=?)
+        HAVING count(*)=1
+      )`)
+      .run(prompt, this.authority, capability);
+    if (updated.changes) hooks.onActivity?.();
+  }
+
+  private entry(id: string) {
+    const row = this.journal.db
+      .prepare(
+        "SELECT kind,plan,ceiling,delivered FROM operations WHERE authority=? AND id=?"
+      )
+      .get(this.authority, id);
+    return (
+      row && {
+        kind: row.kind as FxCommandActivity["kind"],
+        planId: String(row.plan),
+        maxUsd: Number(row.ceiling),
+        delivered: row.delivered === 1,
+      }
+    );
+  }
+
+  async listen(
+    client: Fx,
+    policy: FxCommandPolicy,
+    hooks: FxCommandHooks,
+    signal: AbortSignal,
+    mode: "launch" | "status" | "collect"
+  ) {
+    const commandLimit = Math.max(
+      0,
+      ...policy.routes.map((route) => route.maxUsd)
+    );
+    let authorized = 0;
+    return await client.listen({
+      authorize: async (operation) => {
+        if (
+          mode !== "launch" ||
+          signal.aborted ||
+          !OPERATION.test(operation.id)
+        )
+          return null;
+        const route = policy.routes.find(
+          ({ entry }) =>
+            entry.route === operation.route &&
+            entry.capability === operation.capability
+        );
+        let maximum =
+          operation.kind === "workflow" ? commandLimit : route?.maxUsd;
+        const high = operation.forecast.highUsd;
+        if (
+          maximum === undefined ||
+          high === null ||
+          operation.forecast.unpricedCalls !== 0 ||
+          !Number.isFinite(high) ||
+          high < 0 ||
+          (operation.ceilingUsd !== null && high > operation.ceilingUsd)
+        )
+          return null;
+        if (operation.kind === "workflow" && high > maximum)
+          maximum = await hooks.authorizeSpend?.(operation);
+        if (
+          maximum === undefined ||
+          !Number.isFinite(maximum) ||
+          high > maximum ||
+          authorized >= 32
+        )
+          return null;
+        authorized++;
+        await this.outputs.checkCapacity(
+          await this.outputs.existing(this.scope.sessionId)
+        );
+        signal.throwIfAborted();
+        this.authorize(
+          operation.id,
+          {
+            kind: operation.kind,
+            planId: operation.planId,
+            maxUsd: high,
+            capability:
+              operation.kind === "call" ? route?.entry.capability : undefined,
+          },
+          policy
+        );
+        hooks.onActivity?.();
+        return { maxUsd: high };
+      },
+      authorizeFiles: async (transfer) => {
+        const route = policy.routes.find(
+          ({ entry }) =>
+            entry.route === transfer.route &&
+            entry.capability === transfer.capability
+        )?.entry;
+        return (
+          mode === "launch" &&
+          !signal.aborted &&
+          !!route?.model_id &&
+          !!hooks.authorizeFiles &&
+          !!this.entry(transfer.id) &&
+          (await hooks.authorizeFiles(transfer, {
+            provider: policy.provider,
+            model: route.model_id,
+          })) &&
+          !signal.aborted
+        );
+      },
+      onAccepted: async (receipt) => {
+        const entry = this.entry(receipt.id);
+        if (
+          !entry ||
+          entry.kind !== receipt.kind ||
+          entry.planId !== receipt.planId ||
+          receipt.ceilingUsd > entry.maxUsd
+        )
+          return;
+        signal.throwIfAborted();
+        this.journal.db
+          .prepare(
+            "UPDATE operations SET status='accepted' WHERE authority=? AND id=? AND status='authorized'"
+          )
+          .run(this.authority, receipt.id);
+        hooks.onActivity?.();
+      },
+      deliver: async ({ id, outputs }) => {
+        const entry = this.entry(id);
+        if (mode === "status" || !entry || outputs.length > 128)
+          throw new Error("fx_chat_delivery_unavailable");
+        signal.throwIfAborted();
+        const scope = await this.outputs.existing(this.scope.sessionId);
+        const retained: FxCommandOutput[] = [];
+        for (const output of outputs) {
+          signal.throwIfAborted();
+          const artifact = output.reference.artifact;
+          const file = await this.outputs.publishFile(
+            scope,
+            hash([id, output.name]).slice(0, 32),
+            {
+              path: output.localPath,
+              mediaType: [
+                "image/png",
+                "image/gif",
+                "image/webp",
+                "image/jpeg",
+                "video/mp4",
+              ].includes(artifact.kind)
+                ? artifact.kind
+                : "application/octet-stream",
+              bytes: artifact.size,
+              sha256: artifact.digest,
+            },
+            signal
+          );
+          retained.push({ name: output.name, ...file });
+        }
+        signal.throwIfAborted();
+        const serialized = JSON.stringify(retained);
+        if (Buffer.byteLength(serialized) > 64 * 1024)
+          throw new Error("fx_chat_output_receipt_too_large");
+        const stored = this.journal.db
+          .prepare(
+            "UPDATE operations SET outputs=?,status=CASE WHEN delivered=1 THEN status ELSE ? END WHERE authority=? AND id=? AND (outputs IS NULL OR outputs=?)"
+          )
+          .run(
+            serialized,
+            outputs.some((output) => output.requestedPath !== undefined)
+              ? "awaiting_placement"
+              : "recoverable",
+            this.authority,
+            id,
+            serialized
+          );
+        if (!stored.changes) throw new Error("fx_chat_output_receipt_changed");
+        const visible: [string, string][] = [];
+        for (const [index, output] of outputs.entries()) {
+          const file = retained[index]!;
+          if (output.requestedPath !== undefined && !hooks.placeFile)
+            throw new Error("fx_chat_destination_unavailable");
+          visible.push([
+            output.name,
+            output.requestedPath !== undefined
+              ? await hooks.placeFile!(output, file)
+              : file.path,
+          ]);
+        }
+        signal.throwIfAborted();
+        this.journal.db
+          .prepare(
+            "UPDATE operations SET status='ok',delivered=1 WHERE authority=? AND id=?"
+          )
+          .run(this.authority, id);
+        hooks.onActivity?.();
+        return Object.fromEntries(visible);
+      },
+    });
+  }
+
+  async recover(
+    session: FxHostSession,
+    mode: "status" | "collect",
+    hooks: FxCommandHooks,
+    signal: AbortSignal,
+    canCollect = true,
+    operationId?: string
+  ) {
+    const { sessionId, turnId, toolCallId } = this.scope;
+    const current = () => this.journal.activity(sessionId, turnId, toolCallId);
+    for (const { id, outputs } of current()) {
+      if (operationId && id !== operationId) continue;
+      const entry = this.entry(id);
+      if (!entry || entry.delivered) continue;
+      signal.throwIfAborted();
+      let status: FxHostOperationStatus = "uncertain";
+      try {
+        let result = await session.status(id);
+        if (
+          result.receipt.id !== id ||
+          result.receipt.kind !== entry.kind ||
+          result.receipt.planId !== entry.planId
+        )
+          throw new Error("fx_chat_receipt_invalid");
+        if (
+          mode === "collect" &&
+          canCollect &&
+          entry.kind === "call" &&
+          result.status === "recoverable"
+        )
+          // A collect-only run can exit nonzero after recording a terminal provider failure.
+          result = await session.collect(id).catch(() => session.status(id));
+        status = result.status === "ok" ? "recoverable" : result.status;
+        if (
+          result.status === "ok" &&
+          (mode === "collect" ||
+            (entry.kind === "workflow" && !outputs?.length))
+        ) {
+          // FX returns an empty paths map without invoking the publisher for file-free workflows.
+          const delivery = await session.deliver(id).catch(() => undefined);
+          if (
+            delivery?.status === "ok" &&
+            delivery.paths &&
+            !Object.keys(delivery.paths).length
+          )
+            status = "ok";
+        }
+      } catch {
+        signal.throwIfAborted();
+        // A failed status read cannot change an already accepted operation.
+        continue;
+      }
+      this.journal.db
+        .prepare(
+          "UPDATE operations SET status=?,delivered=? WHERE authority=? AND id=? AND delivered=0 AND status!='awaiting_placement'"
+        )
+        .run(status, status === "ok" ? 1 : 0, this.authority, id);
+    }
+    const result = current();
+    if (result.length) hooks.onActivity?.();
+    return result;
+  }
+}
+
+function hash(value: readonly string[]) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}

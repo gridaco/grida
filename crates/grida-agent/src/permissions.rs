@@ -118,6 +118,13 @@ pub struct CommandProfile {
     pub environment: Arc<BTreeMap<String, String>>,
 }
 
+/// A verified, process-owned copy of the launcher's bundled command inventory.
+pub(crate) struct BundledRuntimeIdentity {
+    pub directory: PathBuf,
+    pub revision: Fingerprint,
+    pub helper: Option<TrustedExecutable>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ReviewedHookCommand {
     pub executable: TrustedExecutable,
@@ -263,7 +270,7 @@ impl PermissionProfile {
                 access: DeniedAccess::ReadWrite,
             })
             .collect();
-        Self::with_denials(revision, workspace, directories, protected, command)
+        Self::with_denials(revision, workspace, directories, protected, command, None)
     }
 
     pub(crate) fn with_denials(
@@ -272,6 +279,7 @@ impl PermissionProfile {
         directories: BTreeMap<BindingId, DirectoryAccess>,
         denials: Vec<ProtectedPath>,
         command: Option<CommandProfile>,
+        bundled_runtime: Option<BundledRuntimeIdentity>,
     ) -> Result<Self> {
         let protected = Arc::new(ProtectedRoots::new(
             denials
@@ -329,7 +337,16 @@ impl PermissionProfile {
         let workspace_identity = workspace.permission_identity(&protected)?;
         let command_identity = command.as_ref().map(|command| {
             (
-                &command.runtime_paths,
+                command
+                    .runtime_paths
+                    .iter()
+                    .map(|path| {
+                        bundled_runtime
+                            .as_ref()
+                            .and_then(|runtime| path.strip_prefix(&runtime.directory).ok())
+                            .unwrap_or(path)
+                    })
+                    .collect::<Vec<_>>(),
                 match command.termination {
                     Termination::ProcessGroup => "process_group",
                     Termination::AllDescendants => "all_descendants",
@@ -341,16 +358,42 @@ impl PermissionProfile {
                 !command.environment.is_empty(),
             )
         });
+        let projected_helper = bundled_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.helper.as_ref());
+        let mut identity_denials = command_denials
+            .iter()
+            .map(|entry| {
+                let path = if entry.access == DeniedAccess::Write
+                    && projected_helper.is_some_and(|helper| helper.path == entry.path)
+                {
+                    Path::new("agent-kit-sandbox-helper")
+                } else {
+                    entry.path.as_path()
+                };
+                (path, entry.access == DeniedAccess::ReadWrite)
+            })
+            .collect::<Vec<_>>();
+        if bundled_runtime.is_some() {
+            identity_denials.sort_unstable();
+        }
         let identity = Fingerprint::of(&(
             &revision,
             workspace_identity,
             &directories,
-            command_denials
-                .iter()
-                .map(|entry| (&entry.path, entry.access == DeniedAccess::ReadWrite))
-                .collect::<Vec<_>>(),
+            identity_denials,
             command_identity,
         ))?;
+        let identity = if let Some(runtime) = bundled_runtime {
+            Fingerprint::of(&(
+                identity,
+                "bundled-command-runtime-v1",
+                runtime.revision,
+                runtime.helper.map(|helper| helper.sha256),
+            ))?
+        } else {
+            identity
+        };
         let private_name_prefixes: Vec<_> = denials
             .into_iter()
             .filter(|entry| entry.access == DeniedAccess::ReadWritePrefix)
@@ -1301,6 +1344,8 @@ impl PermissionProfile {
             },
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             network_review: Arc::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            fx_commands: Arc::default(),
             state: Arc::new(Mutex::new(PermissionState {
                 read_only: capture.plan,
                 ..Default::default()
@@ -1718,6 +1763,8 @@ pub struct TurnPermissions {
     state: Arc<Mutex<PermissionState>>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     network_review: Arc<OnceLock<Arc<ReviewNetwork>>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fx_commands: Arc<OnceLock<crate::fx_command::CommandHost>>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1736,6 +1783,7 @@ struct PermissionState {
 }
 
 struct Ready {
+    source_call: Option<agent_kit_core::ToolCallId>,
     request: ApprovalRequest,
     command_capture: Option<Fingerprint>,
     approval: Option<WaitId>,
@@ -1749,6 +1797,81 @@ impl Ready {
 }
 
 impl TurnPermissions {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn attach_fx_commands(&self, host: crate::fx_command::CommandHost) -> Result<bool> {
+        if self.plan || self.primary_review || self.state()?.read_only {
+            return Err(denied());
+        }
+        let writable_command = self.profile.command.is_some()
+            && !self.profile.hooks_only
+            && self
+                .profile
+                .workspace
+                .primary()
+                .and_then(|id| self.profile.directories.get(id))
+                .is_some_and(|directory| {
+                    directory.command_read_write == AccessRule::Allow
+                        || (directory.command_read_write == AccessRule::Ask && self.allow_review)
+                });
+        if !writable_command
+            || (!self.profile.unconfined && self.command_network == CommandNetwork::Offline)
+        {
+            return Ok(false);
+        }
+        self.fx_commands.set(host).map_err(|_| denied())?;
+        Ok(true)
+    }
+
+    /// Reclaim only work already accepted by Desktop under the recorded command
+    /// identity. Neither shell execution nor its other effects are replayed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) async fn recover_fx_commands(
+        &self,
+        operations: &agent_kit_runtime::TurnOperations,
+    ) -> Result<Vec<agent_kit_core::messages::Message>> {
+        let Some(owner) = self.fx_commands.get() else {
+            return Ok(Vec::new());
+        };
+        let state = operations.view().state;
+        let mut recovered = Vec::new();
+        for op in state.operations().values() {
+            if op.record.grants != self.commands || op.attempts.is_empty() {
+                continue;
+            }
+            let (OperationInput::Tool(invocation), Some(tool_call)) =
+                (&op.record.input, &op.record.source_call)
+            else {
+                continue;
+            };
+            if invocation.definition().id.as_str() != EXEC_COMMAND {
+                continue;
+            }
+            let command = ExecArguments::parse_for_mode(
+                invocation.arguments(),
+                invocation.definition().max_input_bytes,
+                self.command_tool_mode(),
+                self.command_file_input(),
+            )?;
+            if command.access != Some(CommandAccess::ReadWrite)
+                || command.escalation_justification().is_some()
+                || command.network.is_some()
+            {
+                continue;
+            }
+            let controls = operations.view().state.controls().clone();
+            if !controls.admits_work() {
+                break;
+            }
+            let message = tokio::select! {
+                biased;
+                () = operations.wait_for_interruption(controls.revision) => break,
+                message = owner.collect(invocation.id(), tool_call) => message?,
+            };
+            recovered.extend(message);
+        }
+        Ok(recovered)
+    }
+
     fn with_generated_output_read(&self, mut scope: ProcessScope) -> Result<ProcessScope> {
         if let ProcessScope::Confined(scope) = &mut scope
             && !self.primary_review
@@ -2353,6 +2476,7 @@ impl TurnPermissions {
                     let (_, scope) = self.open_external_file(&path)?;
                     return Ok((
                         Ready {
+                            source_call: None,
                             request: ApprovalRequest {
                                 launch_scope: None,
                                 session: self.selection.0.clone(),
@@ -2444,6 +2568,7 @@ impl TurnPermissions {
         };
         Ok((
             Ready {
+                source_call: None,
                 request: ApprovalRequest {
                     launch_scope: None,
                     session: self.selection.0.clone(),
@@ -2772,6 +2897,22 @@ impl TurnPermissions {
         Ok(AuthorizedProcess {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             network_home,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            fx_host: if let Some(host) = self.fx_commands.get()
+                && !state.read_only
+                && matches!(
+                    ready.request.effect,
+                    ApprovalEffect::Command {
+                        access: CommandAccess::ReadWrite,
+                        finite: false,
+                        network: None,
+                        ..
+                    }
+                ) {
+                Some((host.clone(), ready.source_call.clone().ok_or_else(denied)?))
+            } else {
+                None
+            },
             spawn_finite: finite.then_some(spawn_finite),
             scope,
             expected,
@@ -2861,6 +3002,11 @@ impl ToolGate for TurnPermissions {
                     })??;
             let wait_id = wait_id(&ready.request.operation)?;
             let view = context.operations.view();
+            ready.source_call = view
+                .state
+                .operations()
+                .get(&ready.request.operation)
+                .and_then(|op| op.record.source_call.clone());
             if self.primary_review {
                 if view.state.waits().contains_key(&wait_id) {
                     return Err(denied());

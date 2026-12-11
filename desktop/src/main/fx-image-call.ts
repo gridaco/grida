@@ -56,7 +56,7 @@ export class FxImageCall implements RetainedImageExecution {
     return new FxImageCall(
       program.path,
       await fs.realpath(options.directory),
-      await FxExtension.hostedSdk(program),
+      (await FxExtension.sdk(program)).HostedCalls,
       options.bind
     );
   }

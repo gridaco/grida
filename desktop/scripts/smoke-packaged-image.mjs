@@ -21,14 +21,15 @@ const executable = process.argv[2] && path.resolve(process.argv[2]);
 const chatProvider = process.argv[3] ?? "openrouter";
 const imageProvider = chatProvider === "chatgpt" ? "openrouter" : chatProvider;
 const includesPanel = chatProvider !== "chatgpt";
+const resumeVideo = process.argv[4] === "resume";
 const background = process.argv[4] === "background" ? "opaque" : undefined;
 assert(
   process.platform === "darwin" &&
     executable &&
     ["openrouter", "vercel", "chatgpt"].includes(chatProvider) &&
     (process.argv[4] === undefined ||
-      (background && imageProvider === "openrouter")),
-  "Usage on macOS: node scripts/smoke-packaged-image.mjs <packaged Insiders executable> [openrouter|vercel|chatgpt] [background]"
+      ((resumeVideo || background) && imageProvider === "openrouter")),
+  "Usage on macOS: node scripts/smoke-packaged-image.mjs <packaged Insiders executable> [openrouter|vercel|chatgpt] [background|resume]"
 );
 assert.equal(
   execFileSync(
@@ -74,6 +75,9 @@ const panelModel = "openai/gpt-image-2.5-sunburst";
 const chatImageModel = "openai/gpt-image-2.6-sunburst";
 const panelPrompt = "A blue compass from the packaged panel";
 const chatPrompt = "A blue compass from packaged chat";
+const workflowPrompt = "A gold compass from the packaged workflow";
+const videoPrompt = "A rotating compass from packaged chat";
+const includeVideo = imageProvider === "openrouter";
 const chatAnswer = "The fixture image is ready in chat.";
 const probeInput = "Check the saved image file in this chat.";
 const foreignInput = "Check that the other chat’s saved image is private.";
@@ -83,8 +87,20 @@ const panelPng = Buffer.from(
   "base64"
 );
 const chatPng = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+  background === "opaque"
+    ? "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQcbsEAAGeAS3nC9h9AAAAAElFTkSuQmCC"
+    : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
   "base64"
+);
+const animatedGif = Buffer.from(
+  "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==",
+  "base64"
+);
+const movie = await readFile(
+  new URL(
+    "../../editor/public/dummy/video/mp4/mp4-30s-5mb.mp4",
+    import.meta.url
+  )
 );
 
 async function until(description, inspect, timeout = 25_000) {
@@ -213,8 +229,13 @@ async function fixture(root) {
     )
     .digest("base64");
   const images = [];
+  const videoPosts = [];
+  let videoReady = !resumeVideo;
+  let videoPolled = false;
+  const jobPath = "/api/v1/videos/packaged-compass";
   const chatRequests = [];
   let chatImagePath;
+  const chatPaths = [];
   const errors = [];
   const requests = [];
   let phase = "generate";
@@ -226,7 +247,12 @@ async function fixture(root) {
     const cmd = verifyDenial
       ? `if /bin/cat ${quoted} >/dev/null 2>&1; then printf 'fixture access granted'; else printf 'fixture access denied'; fi`
       : `/usr/bin/base64 -i ${quoted}`;
-    return tool(id, commandName, { cmd, access: "read" });
+    return tool(id, commandName, {
+      cmd:
+        'test -z "${GRIDA_FX_HOST+x}" && ! (: >&3) 2>/dev/null || exit 70\n' +
+        cmd,
+      access: "read",
+    });
   }
   const handler = async (req, res) => {
     const json = (status, body) => {
@@ -248,6 +274,26 @@ async function fixture(root) {
       );
       if (!provider) return json(404, {});
       const route = providers[provider];
+      if (
+        provider === "openrouter" &&
+        req.method === "GET" &&
+        pathname.startsWith(jobPath)
+      ) {
+        assert.equal(req.headers.authorization, `Bearer ${route.key}`);
+        if (pathname === jobPath) {
+          videoPolled = true;
+          if (!videoReady)
+            return json(200, { id: "packaged-compass", status: "pending" });
+          return json(200, {
+            id: "packaged-compass",
+            status: "completed",
+            usage: { cost: 0.5 },
+          });
+        }
+        assert.equal(pathname, jobPath + "/content");
+        res.writeHead(200, { "content-type": "video/mp4" });
+        return res.end(movie);
+      }
       if (provider === "chatgpt") {
         assert.equal(req.headers["chatgpt-account-id"], subscriptionAccount);
         if (req.method === "GET" && pathname === "/backend-api/codex/models") {
@@ -259,7 +305,9 @@ async function fixture(root) {
       }
       if (req.method !== "POST") return json(404, {});
       assert(
-        pathname === route.image || pathname === route.chat,
+        pathname === route.image ||
+          pathname === route.chat ||
+          (provider === "openrouter" && pathname === "/api/v1/videos"),
         "Unexpected synthetic provider POST"
       );
       assert(
@@ -269,8 +317,16 @@ async function fixture(root) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (pathname === "/api/v1/videos") {
+        assert.equal(body.model, "alibaba/wan-3.0");
+        assert.equal(body.prompt, videoPrompt);
+        assert.equal(body.duration, 5);
+        videoPosts.push(body);
+        return json(202, { id: "packaged-compass", status: "pending" });
+      }
       if (pathname === route.image) {
         const panel = body.prompt === panelPrompt;
+        const gif = provider === "openrouter" && body.prompt === workflowPrompt;
         const model =
           provider === "vercel" ? req.headers["ai-model-id"] : body.model;
         const providerOptions =
@@ -282,19 +338,28 @@ async function fixture(root) {
         if (panel) {
           assert.equal(body.quality, "max");
         } else {
-          assert.equal(body.prompt, chatPrompt);
+          assert([chatPrompt, workflowPrompt].includes(body.prompt));
           assert.equal(providerOptions?.quality, undefined);
-          if (background) assert.equal(providerOptions?.background, background);
+          if (background && body.prompt === chatPrompt)
+            assert.equal(providerOptions?.background, background);
           else
             assert([undefined, "auto"].includes(providerOptions?.background));
         }
-        const base64 = (panel ? panelPng : chatPng).toString("base64");
+        if (gif) assert.equal(body.output_format, "gif");
+        const base64 = (
+          panel ? panelPng : gif ? animatedGif : chatPng
+        ).toString("base64");
         return json(
           200,
           provider === "vercel"
             ? { images: [base64] }
             : {
-                data: [{ b64_json: base64, media_type: "image/png" }],
+                data: [
+                  {
+                    b64_json: base64,
+                    media_type: gif ? "image/gif" : "image/png",
+                  },
+                ],
                 usage: { cost: 0.01 },
               }
         );
@@ -330,29 +395,141 @@ async function fixture(root) {
       };
       let next;
       let answer = "Fixture image";
-      if (phase === "generate" && offers("generate_image")) {
-        next = tool(chatToolCall, "generate_image", {
-          prompt: chatPrompt,
-          ...(background && { background }),
+      if (phase === "generate" && offers(commandName)) {
+        assert(!offers("generate_video") && !offers("list_media_routes"));
+        const instructions = subscription
+          ? body.instructions
+          : body.messages.find((message) =>
+              ["system", "developer"].includes(message.role)
+            )?.content;
+        assert(
+          offers("read_skill") &&
+            JSON.stringify(instructions)?.includes("desktop-fx/generate-media")
+        );
+        const image = body.tools
+          .map((entry) => (subscription ? entry : entry.function))
+          .find((entry) => entry?.name === "generate_image");
+        if (image) {
+          const needsReference = (shape) =>
+            shape.required?.some(
+              (name) =>
+                name === "attached_image" || name === "library_reference_id"
+            );
+          assert(
+            needsReference(image.parameters) ||
+              image.parameters.oneOf?.every(needsReference),
+            "Workspace image generation must require an explicit reference"
+          );
+        }
+        const script = [
+          "set -eu",
+          'test "$GRIDA_FX_HOST" = broker:3',
+          'test -z "${OPENROUTER_API_KEY+x}${VERCEL_API_KEY+x}${GRIDA_FX_HOST_TOKEN+x}"',
+          // The initial exec must yield before FX has connected or accepted a job.
+          "/bin/sleep 2",
+          "mkdir -p packaged-project/workflows",
+          "cd packaged-project",
+          'printf "fx: project/v1\\n" >fx.yaml',
+          "cat >workflows/compass.yaml <<'WORKFLOW'",
+          "fx: workflow/v1",
+          "id: compass",
+          "title: Packaged compass",
+          "steps:",
+          "  draw:",
+          "    uses: fx/image.generate@2",
+          `    with: { prompt: "${workflowPrompt}", output_format: ${includeVideo ? "gif" : "png"} }`,
+          "outputs:",
+          "  compass: ${{ steps.draw.outputs.image }}",
+          "WORKFLOW",
+          'grida-fx nodes image.generate >"$TMPDIR/routes"',
+          'grida-fx plan compass >"$TMPDIR/plan" & first=$!',
+          `grida-fx call image.generate --prompt '${chatPrompt}' --dry-run >"$TMPDIR/estimate" & second=$!`,
+          'wait "$first" && wait "$second"',
+          "cd ..",
+          `grida-fx call image.generate --prompt '${chatPrompt}' ${background ? "--background opaque " : ""}--live --json`,
+        ].join("\n");
+        next = tool(chatToolCall, commandName, {
+          cmd: script,
+          access: "read_write",
+          yield_time_ms: 1000,
         });
-        phase = "read-generated";
-      } else if (phase === "read-generated") {
-        const receipt = result(chatToolCall, "generate_image");
+        phase = "poll-image";
+      } else if (phase === "poll-image") {
+        const receipt = result(chatToolCall, commandName);
+        if (receipt) {
+          const running = JSON.stringify(receipt).match(
+            /Process running with session ID (\d+)/
+          );
+          assert(running, "The image command should survive its first yield");
+          next = tool("packaged-image-poll", "write_stdin", {
+            session_id: Number(running[1]),
+            chars: "",
+            yield_time_ms: 30000,
+          });
+          phase = "run-workflow";
+        }
+      } else if (
+        ["run-workflow", "run-video", "read-generated"].includes(phase)
+      ) {
+        const first = phase === "run-workflow";
+        const collecting = resumeVideo && phase === "read-generated";
+        const receipt = collecting
+          ? (subscription ? body.input : body.messages)?.find(
+              (item) =>
+                item.role === "user" &&
+                JSON.stringify(item.content).includes(
+                  "Desktop recovered these FX operation records"
+                ) &&
+                JSON.stringify(item.content).includes(".mp4")
+            )
+          : result(
+              first
+                ? "packaged-image-poll"
+                : phase === "run-video" || !includeVideo
+                  ? "packaged-workflow"
+                  : "packaged-video",
+              first ? "write_stdin" : commandName
+            );
         if (receipt) {
           const match = JSON.stringify(receipt).match(
-            /(\/[^"\\\n]+?\.grida-chat-outputs\/[a-f0-9]{64}\/[a-f0-9-]{36}\.png)/
+            /\/[^"\\\n]+?\.grida-chat-outputs\/[a-f0-9]{64}\/[a-f0-9-]{36}\.(?:png|gif|mp4)/
           );
           assert(
             match,
-            "Expected the generated image's absolute path in the model tool result"
+            `Expected a chat output path in the shell's result: ${JSON.stringify(receipt)}`
           );
-          chatImagePath = match[1];
+          chatPaths.push(match[0]);
+          if (!first && (phase === "run-video" || !includeVideo)) {
+            assert(
+              /operation\s+[a-f0-9]{32}\b/.test(JSON.stringify(receipt)),
+              "The workflow must report its operation ID"
+            );
+          }
           assert(
             offers(commandName),
             "Expected an ordinary command tool to be offered"
           );
-          next = command("packaged-image-first-read");
-          phase = "settle-first";
+          if (first) {
+            chatImagePath = match[0];
+            next = tool("packaged-workflow", commandName, {
+              cmd: "cd packaged-project && grida-fx run compass --live",
+              access: "read_write",
+              yield_time_ms: 30000,
+            });
+            phase = includeVideo ? "run-video" : "read-generated";
+          } else if (phase === "run-video") {
+            assert.equal(path.extname(match[0]), ".gif");
+            next = tool("packaged-video", commandName, {
+              cmd: `cd packaged-project && grida-fx call video.generate --route alibaba/wan-3.0@openrouter --duration 5 --prompt '${videoPrompt}' --live --json`,
+              access: "read_write",
+              yield_time_ms: 30000,
+            });
+            phase = "read-generated";
+          } else {
+            assert.notEqual(match[0], chatImagePath);
+            next = command("packaged-image-first-read");
+            phase = "settle-first";
+          }
         }
       } else if (phase === "reopen" && offers(commandName)) {
         next = command("packaged-image-reopened-read");
@@ -445,8 +622,14 @@ async function fixture(root) {
     provider,
     pin,
     images,
+    videoPosts,
+    videoPolled: () => videoPolled,
+    completeVideo: () => {
+      videoReady = true;
+    },
     chatRequests,
     chatImagePath: () => chatImagePath,
+    chatPaths: () => chatPaths,
     verifiedReads,
     reopen: () => {
       phase = "reopen";
@@ -497,6 +680,26 @@ let stopped;
 let output = "";
 let browser;
 const pages = [];
+async function stopApp() {
+  for (const page of pages.splice(0)) page.close();
+  if (browser) void browser.send("Browser.close").catch(() => {});
+  if (stopped) {
+    const closed = await Promise.race([
+      stopped.then(
+        () => true,
+        () => true
+      ),
+      delay(4000, false),
+    ]);
+    if (!closed) {
+      app.kill("SIGKILL");
+      await stopped;
+    }
+  }
+  browser?.close();
+  browser = undefined;
+  stopped = undefined;
+}
 
 try {
   const userData = path.join(root, "browser");
@@ -535,45 +738,50 @@ try {
   const providerMappings = Object.values(providers).map(
     ({ host }) => `MAP ${host} 127.0.0.1:${backend.provider.address().port}`
   );
-  app = spawn(
-    executable,
-    [
-      `--user-data-dir=${userData}`,
-      "--use-mock-keychain",
-      "--remote-debugging-port=0",
-      "--no-proxy-server",
-      `--host-resolver-rules=MAP localhost 127.0.0.1, ${providerMappings.join(", ")}, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND`,
-      `--ignore-certificate-errors-spki-list=${backend.pin}`,
-      "--disable-renderer-backgrounding",
-      "--disable-backgrounding-occluded-windows",
-      "--disable-background-timer-throttling",
-    ],
-    {
-      env: {
-        PATH: process.env.PATH,
-        TMPDIR: process.env.TMPDIR,
-        HOME: userHome,
-        CFFIXED_USER_HOME: userHome,
-        GRIDA_HOME: gridaHome,
-        GRIDA_AGENT_DISABLE_MODELS_FETCH: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+  let endpoint;
+  async function startApp() {
+    output = "";
+    app = spawn(
+      executable,
+      [
+        `--user-data-dir=${userData}`,
+        "--use-mock-keychain",
+        "--remote-debugging-port=0",
+        "--no-proxy-server",
+        `--host-resolver-rules=MAP localhost 127.0.0.1, ${providerMappings.join(", ")}, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND`,
+        `--ignore-certificate-errors-spki-list=${backend.pin}`,
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-background-timer-throttling",
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          TMPDIR: process.env.TMPDIR,
+          HOME: userHome,
+          CFFIXED_USER_HOME: userHome,
+          GRIDA_HOME: gridaHome,
+          GRIDA_AGENT_DISABLE_MODELS_FETCH: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    for (const stream of [app.stdout, app.stderr]) {
+      stream.setEncoding("utf8");
+      stream.on("data", (chunk) => {
+        output = (output + chunk).slice(-20_000);
+      });
     }
-  );
-  for (const stream of [app.stdout, app.stderr]) {
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk) => {
-      output = (output + chunk).slice(-20_000);
+    stopped = once(app, "exit");
+    void stopped.catch(() => {});
+    endpoint = await until("the packaged DevTools endpoint", () => {
+      if (app.exitCode !== null)
+        throw new Error(`Grida exited with ${app.exitCode}`);
+      return output.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
     });
+    browser = await connect(endpoint);
   }
-  stopped = once(app, "exit");
-  void stopped.catch(() => {});
-  const endpoint = await until("the packaged DevTools endpoint", () => {
-    if (app.exitCode !== null)
-      throw new Error(`Grida exited with ${app.exitCode}`);
-    return output.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
-  });
-  browser = await connect(endpoint);
+  await startApp();
   const targets = async () =>
     (await browser.send("Target.getTargets")).targetInfos.filter(
       ({ type }) => type === "page"
@@ -671,7 +879,7 @@ try {
   );
 
   await welcome.evaluate("window.grida.window.open_tools()");
-  const tools = await page(
+  let tools = await page(
     "the Tools window",
     (url) => url.pathname === "/desktop/tools"
   );
@@ -799,54 +1007,129 @@ try {
     "Generate the fixture image."
   );
   await click(welcome, 'button[aria-label="Send"]');
-  const chat = await page(
+  let chat = await page(
     "the native workbench",
     (url) => url.pathname === "/desktop/workspace"
   );
+  const retainedChat = await until("the saved chat identity", () =>
+    chat.evaluate(`(async () => {
+      const url = new URL(location.href);
+      const workspaceId = url.searchParams.get('id');
+      if (!workspaceId || !window.grida?.chatCatalog) return;
+      const page = await window.grida.chatCatalog.list({ workspaceId, limit: 1 })
+        .catch(error => {
+          if (String(error).includes('chat_catalog_unavailable')) return;
+          throw error;
+        });
+      const session = page?.entries[0]?.sessionId;
+      if (!session) return;
+      url.searchParams.set('session', session);
+      return url.href;
+    })()`)
+  );
+  async function reopenChat() {
+    const initialPid = app.pid;
+    await stopApp();
+    await startApp();
+    assert.notEqual(app.pid, initialPid);
+    chat = await page("a window after restarting Desktop", (url) =>
+      ["/desktop/workspace", "/desktop/welcome"].includes(url.pathname)
+    );
+    await until("the admitted window after restarting Desktop", () =>
+      chat.evaluate(`(async () => {
+      if (document.readyState !== 'complete' || !window.grida?.window) return false;
+      try { await window.grida.window.open_tools(); return true; } catch { return false; }
+    })()`)
+    );
+    tools = await page(
+      "the Tools window after restarting Desktop",
+      (url) => url.pathname === "/desktop/tools"
+    );
+    await chat.send("Page.navigate", { url: retainedChat });
+  }
+  if (resumeVideo) {
+    await until("the accepted Wan job to enter collection", () =>
+      backend.videoPolled()
+    );
+    app.kill("SIGKILL");
+    await stopped;
+    await reopenChat();
+    backend.completeVideo();
+    await click(chat, 'button[aria-label="Resume"]');
+  }
   await until(
     "the native chat result",
-    () =>
-      chat.evaluate(
-        `[${JSON.stringify(chatAnswer)}, ${JSON.stringify(`Generated image · ${chatPrompt}`)}]
-          .every(text => document.body?.innerText.includes(text))`
-      ),
+    () => {
+      if (backend.errors.length) throw new Error(backend.errors[0]);
+      return chat.evaluate(
+        `document.body?.innerText.includes(${JSON.stringify(chatAnswer)})`
+      );
+    },
     60_000
   );
   const readChatImage = (description, previousSource = "") =>
     until(description, () =>
       chat.evaluate(`(async () => {
       const turn = document.querySelector('[data-testid="native-turn-activity"][data-state="collapsed"]');
-      const image = turn?.querySelector('img[alt="Generated image"][src^="blob:"]');
-      if (!image?.naturalWidth || image.src === ${JSON.stringify(previousSource)}) return;
+      const image = turn?.querySelector('figure img[alt="image"][src^="blob:"]');
+      const workflow = turn?.querySelector('figure img[alt="compass"][src^="blob:"]');
+      if (!image?.naturalWidth || !workflow?.naturalWidth || image.src === ${JSON.stringify(previousSource)}) return;
+      if (${includeVideo}) {
+        const video = turn.querySelector('figure video[src^="blob:"]');
+        if (!video?.videoWidth || !Number.isFinite(video.duration)) return;
+        video.muted = true;
+        await video.play();
+        video.pause();
+      }
       const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
-      return { src: image.src, bytes: [...bytes] };
+      const workflowBytes = new Uint8Array(await (await fetch(workflow.src)).arrayBuffer());
+      return { src: image.src, bytes: [...bytes], workflowBytes: [...workflowBytes] };
     })()`)
     );
   const inlineImage = await readChatImage(
     "the decoded image in the finished chat"
   );
   assert.deepEqual(Buffer.from(inlineImage.bytes), chatPng);
-  const retainedChat = await until("the saved chat identity", () =>
-    chat.evaluate(`(async () => {
-      const url = new URL(location.href);
-      const workspaceId = url.searchParams.get('id');
-      const page = await window.grida.chatCatalog.list({ workspaceId, limit: 1 });
-      const session = page.entries[0]?.sessionId;
-      if (!session) return;
-      url.searchParams.set('session', session);
-      return url.href;
-    })()`)
+  assert.deepEqual(
+    Buffer.from(inlineImage.workflowBytes),
+    includeVideo ? animatedGif : chatPng
   );
-  await chat.send("Page.navigate", { url: retainedChat });
+  await reopenChat();
   const replayedImage = await readChatImage(
     "the decoded image in the reopened chat",
     inlineImage.src
   );
   assert.deepEqual(Buffer.from(replayedImage.bytes), chatPng);
+  assert.deepEqual(
+    Buffer.from(replayedImage.workflowBytes),
+    includeVideo ? animatedGif : chatPng
+  );
+  if (resumeVideo) {
+    // Clicking here would open the tester's default browser. IPC and renderer tests exercise that action.
+    await until("the reopened workflow's viewer action", () =>
+      chat.evaluate(`[...document.querySelectorAll('[data-testid="native-turn-activity"] button')]
+          .some(button => button.textContent.trim() === 'Open workflow' &&
+            button.getClientRects().length > 0 && !button.disabled)`)
+    );
+    console.log(
+      "Resume collected the original Wan job. Its chat and the workflow viewer action were available after restarting Desktop."
+    );
+  }
+  if (includeVideo) {
+    assert.deepEqual(
+      await readFile(backend.chatPaths().find((file) => file.endsWith(".mp4"))),
+      movie
+    );
+    assert.equal(backend.videoPosts.length, 1);
+  }
   assert.deepEqual(await readFile(backend.chatImagePath()), chatPng);
-  assert.deepEqual(await readdir(path.dirname(backend.chatImagePath())), [
-    path.basename(backend.chatImagePath()),
-  ]);
+  assert.deepEqual(
+    (await readdir(path.dirname(backend.chatImagePath()))).sort(),
+    backend
+      .chatPaths()
+      .map((file) => path.basename(file))
+      .sort()
+  );
 
   backend.reopen();
   const composer = '.ProseMirror[contenteditable="true"]';
@@ -872,28 +1155,23 @@ try {
   assert.deepEqual(await readFile(backend.chatImagePath()), chatPng);
   assert.deepEqual(backend.verifiedReads, ["first", "reopened", "foreign"]);
   const completed = await readdir(fxRoot).catch((error) => {
-    if (error.code === "ENOENT" && background && !includesPanel) return [];
+    if (error.code === "ENOENT" && !includesPanel) return [];
     throw error;
   });
-  assert.equal(completed.length, Number(includesPanel) + Number(!background));
+  assert.equal(completed.length, Number(includesPanel));
   if (panelOperation) assert(completed.includes(panelOperation));
-  if (!background) {
-    const chatOperation = completed.find((id) => id !== panelOperation);
-    await verifyImageRun(
-      fxRoot,
-      chatOperation,
-      `${chatImageModel}@${imageProvider}`,
-      chatPng
-    );
-  }
   const expectedImages = [
     ...(includesPanel
       ? [{ provider: "openrouter", model: panelModel, prompt: panelPrompt }]
       : []),
     { provider: imageProvider, model: chatImageModel, prompt: chatPrompt },
+    { provider: imageProvider, model: chatImageModel, prompt: workflowPrompt },
   ];
   assert.deepEqual(backend.images, expectedImages);
-  assert.deepEqual(backend.chatRequests, Array(7).fill(chatProvider));
+  assert.deepEqual(
+    backend.chatRequests,
+    Array(includeVideo ? 10 : 9).fill(chatProvider)
+  );
   assert.deepEqual(
     backend.requests.filter((request) =>
       Object.values(providers).some(
@@ -948,7 +1226,7 @@ try {
   }
   assert.deepEqual(dimensions, includesPanel ? ["2x2"] : []);
   console.log(
-    `The packaged chat used ${providerLabel} for reasoning and ${providers[imageProvider].label} for GPT Image 2.6 Sunburst (${background ? "explicit-background fallback" : "FX"}). Its output rendered inline and was readable from the owning chat before and after reopening. Another chat was denied, and Tools Recents received only Tools outputs.`
+    `The packaged chat used ${providerLabel} for reasoning and ${providers[imageProvider].label} for GPT Image 2.6 Sunburst. Restricted shells ran concurrent estimates, one-shot generation and an authored workflow. The chat reopened its PNG${includeVideo ? ", animated GIF and playable Wan video" : " and workflow PNG"} inline. Another chat was denied access. Tools Recents ${includesPanel ? "contained only the panel’s output" : "was empty"}.`
   );
 } catch (error) {
   console.error(output);
@@ -978,22 +1256,7 @@ try {
   }
   throw error;
 } finally {
-  for (const page of pages) page.close();
-  if (browser) void browser.send("Browser.close").catch(() => {});
-  if (stopped) {
-    const closed = await Promise.race([
-      stopped.then(
-        () => true,
-        () => true
-      ),
-      delay(4000, false),
-    ]);
-    if (!closed) {
-      app.kill("SIGKILL");
-      await stopped;
-    }
-  }
-  browser?.close();
+  await stopApp();
   if (backend) await closeServers(backend.servers);
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
 }

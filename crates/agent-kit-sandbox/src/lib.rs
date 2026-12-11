@@ -490,6 +490,14 @@ impl Sandbox {
 }
 
 impl PreparedProcess {
+    /// Give this command and its descendants a connected FX host broker at
+    /// descriptor 3. The helper sets the matching environment at payload exec.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn with_fx_broker(mut self, socket: std::os::unix::net::UnixStream) -> Result<Self> {
+        self.native.attach_fx_broker(socket)?;
+        Ok(self)
+    }
+
     /// Verify system executable custody and the reviewed digest against the
     /// file bound by preparation. Ordinary commands do not use this check.
     pub fn verify_executable(&self, executable: &TrustedExecutable) -> Result<()> {

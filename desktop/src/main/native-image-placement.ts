@@ -46,6 +46,7 @@ const MIME_EXTENSIONS = new Map([
   ["image/jpeg", [".jpg", ".jpeg"]],
   ["image/webp", [".webp"]],
   ["image/gif", [".gif"]],
+  ["video/mp4", [".mp4"]],
 ]);
 
 /** One bound workspace and one outstanding placement per native worker. */
@@ -70,8 +71,12 @@ export class NativeImagePlacement {
     if (current && current.id === id) current.abort.abort();
   }
 
-  async place(id: number | string, value: unknown): Promise<Reply> {
-    const input = placement(value);
+  async place(
+    id: number | string,
+    value: unknown,
+    commandSignal?: AbortSignal
+  ): Promise<Reply> {
+    const input = placement(value, commandSignal !== undefined);
     if (!input || this.lifetime.signal.aborted) return { kind: "unavailable" };
     const call = JSON.stringify([input.sessionId, input.turnId, input.callId]);
     if (this.calls.has(call)) return { kind: "uncertain" };
@@ -80,7 +85,11 @@ export class NativeImagePlacement {
     this.calls.add(call);
     const abort = new AbortController();
     this.active = { id, abort };
-    const signal = AbortSignal.any([this.lifetime.signal, abort.signal]);
+    const signal = AbortSignal.any([
+      this.lifetime.signal,
+      abort.signal,
+      ...(commandSignal ? [commandSignal] : []),
+    ]);
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
       | undefined;
@@ -198,7 +207,7 @@ function sameIdentity(
   );
 }
 
-function placement(value: unknown) {
+function placement(value: unknown, commandOutput: boolean) {
   const input = record(value);
   const artifact = record(input?.artifact);
   if (
@@ -227,9 +236,16 @@ function placement(value: unknown) {
     typeof id !== "string" ||
     !MEDIA_ID.test(id) ||
     typeof mediaType !== "string" ||
-    !MIME_EXTENSIONS.get(mediaType)?.includes(
-      path.posix.extname(relative).toLowerCase()
-    ) ||
+    (!(commandOutput && source === "chat") &&
+      !mediaType.startsWith("image/")) ||
+    (!(
+      commandOutput &&
+      source === "chat" &&
+      mediaType === "application/octet-stream"
+    ) &&
+      !MIME_EXTENSIONS.get(mediaType)?.includes(
+        path.posix.extname(relative).toLowerCase()
+      )) ||
     typeof bytes !== "number" ||
     !Number.isSafeInteger(bytes) ||
     bytes < 1 ||

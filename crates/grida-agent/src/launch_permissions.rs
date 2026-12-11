@@ -3,8 +3,8 @@
 use crate::command::CommandLimits;
 use crate::goal_verification::ReadVerification;
 use crate::permissions::{
-    AccessRule, CommandProfile, DirectoryAccess, PermissionMode, PermissionProfile,
-    ReviewedHookCommand, ReviewedLifecycleHook,
+    AccessRule, BundledRuntimeIdentity, CommandProfile, DirectoryAccess, PermissionMode,
+    PermissionProfile, ReviewedHookCommand, ReviewedLifecycleHook,
 };
 use crate::workspace::{DirectorySpec, ProtectedRoots, WorkspaceSnapshot, validate_absolute};
 use agent_kit_core::{BindingId, Error, ErrorKind, Fingerprint, Result};
@@ -82,6 +82,7 @@ struct Command {
     helper: Executable,
     bubblewrap: Option<Executable>,
     runtime_paths: Vec<PathBuf>,
+    bundled_runtime: Option<BundledRuntime>,
     temporary_parent: PathBuf,
     #[serde(default)]
     hooks_only: bool,
@@ -96,6 +97,67 @@ struct Command {
     /// Programs start from this environment instead, for a host whose own
     /// environment is not the person's (a desktop app captures their shell's).
     environment: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundledRuntime {
+    directory: PathBuf,
+    revision: Fingerprint,
+}
+
+impl BundledRuntime {
+    fn validate(&self, command: &Command) -> Result<BundledRuntimeIdentity> {
+        let directory = &self.directory;
+        let name = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(invalid)?;
+        let suffix = format!("-{}", self.revision.to_hex());
+        let owner = name
+            .strip_prefix("grida-command-runtime-")
+            .and_then(|name| name.strip_suffix(&suffix))
+            .ok_or_else(invalid)?;
+        if !uuid::Uuid::parse_str(owner).is_ok_and(|id| id.to_string() == owner) {
+            return Err(invalid());
+        }
+        crate::scratch::check_private_directory(directory)?;
+        let bin = directory.join("bin");
+        let runtime = directory.join("runtime");
+        let mut bundled_paths = BTreeSet::new();
+        for path in command
+            .runtime_paths
+            .iter()
+            .filter(|path| path.starts_with(directory))
+        {
+            if (path != &bin && path != &runtime) || !bundled_paths.insert(path) {
+                return Err(invalid());
+            }
+            crate::scratch::check_private_directory(path)?;
+        }
+        let helper = command
+            .helper
+            .path
+            .starts_with(directory)
+            .then(|| {
+                if command.helper.path != directory.join("agent-kit-sandbox-helper") {
+                    return Err(invalid());
+                }
+                Ok(TrustedExecutable {
+                    path: command.helper.path.clone(),
+                    sha256: command.helper.sha256,
+                })
+            })
+            .transpose()?;
+        if (helper.is_none() || bundled_paths.contains(&runtime)) && !bundled_paths.contains(&bin) {
+            return Err(invalid());
+        }
+        Ok(BundledRuntimeIdentity {
+            directory: directory.clone(),
+            revision: self.revision,
+            helper,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -259,9 +321,23 @@ pub fn load_launch_permission_profile(
         (Some(_), Some(_)) => return Err(invalid()),
     };
 
+    let bundled_runtime = profile
+        .command
+        .as_ref()
+        .and_then(|command| {
+            command
+                .bundled_runtime
+                .as_ref()
+                .map(|runtime| runtime.validate(command))
+        })
+        .transpose()?;
     let profile_generated_output_root = profile.generated_output_root;
     let mut read_write = profile.protected_paths;
-    read_write.extend([profile_file.to_owned(), state_directory.to_owned()]);
+    read_write.push(state_directory.to_owned());
+    if bundled_runtime.is_none() || !staged_profile_in_state(profile_file, state_directory, &bytes)
+    {
+        read_write.push(profile_file.to_owned());
+    }
     let mut write = vec![std::env::current_exe().map_err(|_| unavailable())?];
     #[cfg(target_os = "linux")]
     let mut configuration_locks = Vec::new();
@@ -451,6 +527,7 @@ pub fn load_launch_permission_profile(
         rules,
         denials,
         command,
+        bundled_runtime,
     )?;
     let profile = match profile_generated_output_root {
         Some(root) => profile.with_generated_output_root(root)?,
@@ -481,6 +558,18 @@ pub fn load_launch_permission_profile(
             .with_approve_for_me(allow_approve_for_me)
             .with_full_access(allow_full_access, initial_permission_mode)?,
     ))
+}
+
+/// Main's content-addressed profile is already covered by the canonical state directory deny.
+fn staged_profile_in_state(profile: &Path, state: &Path, bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+
+    profile.parent() == Some(state)
+        && profile.file_name().and_then(|name| name.to_str())
+            == Some(&format!(
+                "permissions-{}.json",
+                Fingerprint::from_bytes(Sha256::digest(bytes).into()).to_hex()
+            ))
 }
 
 /// Older Settings writers staged private bytes directly in the home. Retain
@@ -667,6 +756,41 @@ mod tests {
         assert!(profile.matches_primary(&fixture.directory));
         assert!(!profile.matches_primary(&fixture.state));
         assert!(!profile.matches_primary(&fixture.directory.join("nested")));
+    }
+
+    #[test]
+    fn bundled_runtime_marks_only_private_canonical_program_roles() {
+        use serde_json::json;
+
+        let fixture = Fixture::new();
+        let revision = Fingerprint::of("inventory").unwrap();
+        let projection = fixture.directory.join(format!(
+            "grida-command-runtime-{}-{}",
+            uuid::Uuid::new_v4(),
+            revision.to_hex()
+        ));
+        let bin = projection.join("bin");
+        for directory in [&projection, &bin] {
+            fs::create_dir(directory).unwrap();
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut profile = json!({
+            "helper":{"path":"/usr/bin/true","sha256":vec![0; 32]},
+            "temporaryParent":fixture.state,
+            "runtimePaths":["/usr/bin",bin],
+            "bundledRuntime":{"directory":projection,"revision":revision}
+        });
+        let load = |value| {
+            let command: Command = serde_json::from_value(value).unwrap();
+            command.bundled_runtime.as_ref().unwrap().validate(&command)
+        };
+        assert!(load(profile.clone()).is_ok());
+        profile["runtimePaths"][1] = json!(projection.join("other"));
+        assert!(load(profile.clone()).is_err());
+        profile["runtimePaths"][1] = json!(bin);
+        fs::remove_dir(&bin).unwrap();
+        symlink(&fixture.custody, &bin).unwrap();
+        assert!(load(profile).is_err());
     }
 
     #[test]

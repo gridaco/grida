@@ -1,6 +1,6 @@
 # Desktop FX extension
 
-The [manifest](extension.json) declares the workflow skill and the command
+The [manifest](extension.json) declares the [media](skills/generate-media/SKILL.md) and [workflow](skills/desktop-fx/SKILL.md) skills and the command
 resources Desktop stages for each supported platform. Desktop pins the FX
 version in its package manifest. Its [command registration](../../desktop/src/main/fx-extension.ts)
 checks the installed program before admitting the package to a workspace.

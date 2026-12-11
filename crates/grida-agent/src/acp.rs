@@ -328,16 +328,31 @@ async fn serve_connection(
                             || routed
                             || initialized_host.supports_workspace_image_reference())
                             && offered(workspace_reference);
-                        generation.attach(
-                            connection.clone(),
+                        let hosted_calls = crate::host::image_generation::HOSTED_CALLS_CAPABILITY;
+                        let hosted = image_routes && offered(hosted_calls);
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let command_host = hosted && offered(crate::fx_command::CAPABILITY);
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                        let command_host = false;
+                        generation.attach(crate::host::image_generation::DesktopConnection {
+                            client: connection.clone(),
                             references,
-                            place,
-                            attachments,
+                            placement: place,
+                            attachment_references: attachments,
                             workspace_references,
-                        );
+                            hosted_calls: hosted,
+                            command_host,
+                        });
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if command_host {
+                            advertised.insert(crate::fx_command::CAPABILITY.into(), 1.into());
+                        }
                         advertised.insert(image_capability.into(), 1.into());
                         if image_routes {
                             advertised.insert(image_route.into(), 1.into());
+                        }
+                        if hosted {
+                            advertised.insert(hosted_calls.into(), 1.into());
                         }
                         if references {
                             advertised.insert(reference.into(), 1.into());

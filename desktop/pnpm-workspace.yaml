@@ -46,11 +46,11 @@ overrides:
 
 # Exactly the first-party FX and N4 artifacts reviewed for Desktop.
 minimumReleaseAgeExclude:
-  - "@grida/fx-darwin-arm64@0.14.0"
-  - "@grida/fx-darwin-x64@0.14.0"
-  - "@grida/fx-linux-arm64-gnu@0.14.0"
-  - "@grida/fx-linux-x64-gnu@0.14.0"
-  - "@grida/fx@0.14.0"
+  - "@grida/fx-darwin-arm64@0.15.0"
+  - "@grida/fx-darwin-x64@0.15.0"
+  - "@grida/fx-linux-arm64-gnu@0.15.0"
+  - "@grida/fx-linux-x64-gnu@0.15.0"
+  - "@grida/fx@0.15.0"
   - "@nothing-sdk/n4-darwin-arm64@0.9.7"
   - "@nothing-sdk/n4-linux-x64-gnu@0.9.7"
   - "@nothing-sdk/n4-win32-x64@0.9.7"

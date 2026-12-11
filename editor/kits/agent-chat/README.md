@@ -124,8 +124,9 @@ The kit never rereads the displayed source path. Missing capability or bytes
 show **Preview unavailable**, and failed calls show their failure text without
 loading pixels. Legacy inline `{ok, mime, data}` results remain displayable.
 
-Native generated images carry a separate retained preview handle and use
-`loadGeneratedImage(previewId): Promise<Blob>` with the same viewer.
+Native generations carry a separate retained preview handle and use
+`loadGeneratedMedia(previewId): Promise<Blob>`. Images reuse the raster viewer.
+Video plays inline with playback controls.
 
 ## Questions and replies
 

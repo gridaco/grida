@@ -18,7 +18,7 @@ import {
   handleBrowserLinkClick,
 } from "@/lib/desktop/browser-open-context";
 import { DesktopLibraryClient } from "@/lib/desktop/library-client";
-import { AttachmentImagePreview } from "./attachment-image-preview";
+import { AttachmentImagePreview } from "./retained-media-preview";
 
 const typeIcons = {
   Image: ImageIcon,

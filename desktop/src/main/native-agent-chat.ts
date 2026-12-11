@@ -86,7 +86,7 @@ import {
 import { readCommandActions } from "./native-command-actions";
 import { NativeInputImages } from "./native-input-images";
 import { NativeToolImages } from "./native-tool-images";
-import { NativeGeneratedImages } from "./native-generated-images";
+import { NativeGeneratedMedia } from "./native-generated-media";
 import { NativeQueuedMessages } from "./native-queued-messages";
 import { NativeSelectedImages } from "./native-selected-images";
 import { NativeLibraryReferences } from "./native-library-references";
@@ -356,7 +356,8 @@ type TranscriptCapture = {
 type PreviewProjection = {
   sessionId: string;
   tool?: NativeToolImages;
-  generated: NativeGeneratedImages;
+  generated: NativeGeneratedMedia;
+  fxActivity?: NativeAgentProcess["fxActivity"];
 };
 
 export class NativeAgentChat {
@@ -393,7 +394,14 @@ export class NativeAgentChat {
   private readonly transcripts = new Map<string, TranscriptCapture>();
   private readonly inputImages = new NativeInputImages();
   private readonly toolImages = new NativeToolImages();
-  private readonly generatedImages = new NativeGeneratedImages();
+  private readonly generatedMedia = new NativeGeneratedMedia();
+  private readonly commandRows = new Map<
+    string,
+    {
+      sessionId: string;
+      update: Extract<NativeChatStreamUpdate, { kind: "activity" }>;
+    }
+  >();
   private readonly queuedMessages = new NativeQueuedMessages();
   private readonly unverifiedTranscripts = new Set<string>();
   private readonly questionReviews = new WeakSet<NativeQuestionReview>();
@@ -641,6 +649,8 @@ export class NativeAgentChat {
         // Retry progress is observable even in chats that suppress Desktop alerts.
         capabilities: { ...CAPABILITIES, [LIFECYCLE]: 1 },
         onSessionUpdate: (params) => client?.publish(params),
+        onFxActivity: (sessionId, turnId, callId) =>
+          client?.publishCommandActivity(sessionId, turnId, callId),
       },
       library
     );
@@ -1004,6 +1014,12 @@ export class NativeAgentChat {
       expectedCatalogRevision: revision(catalogRevision),
       ...(expectedOwnedChildren && { expectedOwnedChildren }),
     });
+    try {
+      await this.process.forgetFxActivity?.(sessionId);
+    } catch (cause) {
+      // Replaying the same confirmed deletion retries Main's local cleanup.
+      throw new Error("native_chat_deletion_unverified", { cause });
+    }
     // The host discards the deleted chat's side chats with it.
     this.sideChats.forgetParent(sessionId);
     if (!this.ownsSession(session)) return;
@@ -1016,7 +1032,9 @@ export class NativeAgentChat {
     this.transcripts.delete(sessionId);
     this.unverifiedTranscripts.delete(sessionId);
     this.listeners.delete(sessionId);
-    this.generatedImages.forget(sessionId);
+    this.generatedMedia.forget(sessionId);
+    for (const [key, row] of this.commandRows)
+      if (row.sessionId === sessionId) this.commandRows.delete(key);
   }
 
   async previewSavedChatDeletion(session: NativeChatSession) {
@@ -3265,7 +3283,66 @@ export class NativeAgentChat {
   }
 
   requireGeneratedImage(session: NativeChatSession, previewId: string) {
-    return this.generatedImages.require(
+    return this.generatedMedia.requireImage(
+      this.requireAttached(session),
+      previewId
+    );
+  }
+
+  fxActivity(session: NativeChatSession, turnId: string, callId: string) {
+    return this.process.fxActivity(
+      this.requireAttached(session),
+      turnId,
+      callId
+    );
+  }
+
+  async collectFxResult(
+    session: NativeChatSession,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    const sessionId = this.requireAttached(session);
+    await this.process.collectFxResult(
+      sessionId,
+      turnId,
+      callId,
+      operationId,
+      signal
+    );
+    this.requireAttached(session);
+    const result = commandOperations(
+      this.previewProjection(sessionId),
+      turnId,
+      callId
+    )?.find((operation) => operation.id === operationId);
+    if (!result) throw new Error("fx_chat_collection_unavailable");
+    return result;
+  }
+
+  async openFxWorkflow(
+    session: NativeChatSession,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    const id = this.requireAttached(session);
+    const viewer = await this.process.openFxWorkflow(
+      id,
+      turnId,
+      callId,
+      operationId,
+      signal
+    );
+    if (!viewer) throw new Error("fx_chat_viewer_unavailable");
+    return viewer;
+  }
+
+  requireGeneratedVideo(session: NativeChatSession, previewId: string) {
+    return this.generatedMedia.requireVideo(
       this.requireAttached(session),
       previewId
     );
@@ -3275,7 +3352,8 @@ export class NativeAgentChat {
     return {
       sessionId,
       tool: this.process.acceptsToolImages ? this.toolImages : undefined,
-      generated: this.generatedImages,
+      generated: this.generatedMedia,
+      fxActivity: this.process.fxActivity?.bind(this.process),
     };
   }
 
@@ -3287,7 +3365,8 @@ export class NativeAgentChat {
     this.lifecycleSeen.clear();
     this.inputImages.clear();
     this.toolImages.clear();
-    this.generatedImages.clear();
+    this.generatedMedia.clear();
+    this.commandRows.clear();
     this.queuedMessages.clear();
     return this.process.close();
   }
@@ -3308,6 +3387,35 @@ export class NativeAgentChat {
       if (!listeners.size && this.listeners.get(id) === listeners)
         this.listeners.delete(id);
     };
+  }
+
+  private publishCommandActivity(
+    sessionId: string,
+    turnId: string,
+    callId: string
+  ) {
+    const row = this.commandRows.get(
+      JSON.stringify([sessionId, turnId, callId])
+    );
+    const listeners = this.listeners.get(sessionId);
+    if (!row || !listeners?.size) return;
+    const fxOperations = commandOperations(
+      this.previewProjection(sessionId),
+      turnId,
+      callId
+    );
+    if (!fxOperations?.length) return;
+    const update = {
+      ...row.update,
+      activity: { ...row.update.activity, fxOperations },
+    };
+    for (const listener of listeners) {
+      try {
+        listener(update);
+      } catch {
+        /* Observers have independent lifetimes. */
+      }
+    }
   }
 
   private publish(params: unknown): void {
@@ -3454,6 +3562,20 @@ export class NativeAgentChat {
             this.previewProjection(sessionId)
           ),
         });
+        if (
+          projected.activity.title === "exec_command" &&
+          projected.activity.kind === "execute"
+        ) {
+          const key = JSON.stringify([
+            sessionId,
+            projected.turnId,
+            projected.activity.callId,
+          ]);
+          this.commandRows.delete(key);
+          if (this.commandRows.size >= MAX_MESSAGE_ACTIVITY)
+            this.commandRows.delete(this.commandRows.keys().next().value!);
+          this.commandRows.set(key, { sessionId, update: projected });
+        }
         for (const listener of listeners) {
           try {
             listener(projected);
@@ -4192,6 +4314,39 @@ function captureActivity(
   });
 }
 
+/** Join trusted operation receipts even if a shell backgrounds its FX invocation. */
+function commandOperations(
+  previews: PreviewProjection,
+  turnId: string,
+  callId: string
+) {
+  const sessionId = previews.sessionId;
+  return previews
+    .fxActivity?.(sessionId, turnId, callId)
+    .map(({ id, kind, status, capability, prompt, placement, outputs }) => ({
+      id,
+      kind,
+      status,
+      ...(placement && { placement }),
+      ...(capability && { capability }),
+      ...(prompt && { prompt }),
+      ...(outputs?.length && {
+        outputs: outputs.map((file) => ({
+          name: file.name,
+          path: file.path,
+          mediaType: file.mediaType,
+          ...previews.generated.projectFile(
+            sessionId,
+            turnId,
+            callId,
+            id,
+            file
+          ),
+        })),
+      }),
+    }));
+}
+
 /** Validate one projected tool call. Unknown host values are refused. */
 function activity(
   update: Record<string, unknown>,
@@ -4235,7 +4390,15 @@ function activity(
           toolImages.project(imageContext.sessionId, turnId, callId, value)
       : undefined
   );
-  const generatedImage =
+  const fxOperations =
+    title === "exec_command" &&
+    kind === "execute" &&
+    source === undefined &&
+    turnId &&
+    previews
+      ? commandOperations(previews, turnId, callId)
+      : undefined;
+  const generated =
     imageContext && turnId && kind === "generate" && source === undefined
       ? imageContext.generated.project(
           imageContext.sessionId,
@@ -4252,6 +4415,7 @@ function activity(
     ...(source !== undefined && { source }),
     outcome: outcome as NativeChatActivity["outcome"],
     ...(commandActions !== undefined && { commandActions }),
+    ...(fxOperations?.length && { fxOperations }),
     ...NativeActivityOrder.read(
       NativeActivityOrder.notification(
         metadata,
@@ -4264,8 +4428,13 @@ function activity(
     ),
     ...(input !== undefined && { input }),
     ...(output !== undefined && {
-      output: generatedImage
-        ? Object.freeze({ ...output, generatedImage })
+      output: generated
+        ? Object.freeze({
+            ...output,
+            ...(title === "generate_video"
+              ? { generatedVideo: generated }
+              : { generatedImage: generated }),
+          })
         : output,
     }),
   });

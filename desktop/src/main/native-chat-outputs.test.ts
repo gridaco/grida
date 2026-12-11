@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,69 @@ const PNG = Buffer.from(
 );
 const operationId = "ca22db2f6b6f4167a1c4465893de271a";
 const unavailable = "native_chat_generated_image_unavailable";
+
+it.skipIf(process.platform === "win32")(
+  "publishes the exact checked video once after refusing a changed FX artifact",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-chat-output-")
+    );
+    const directory = path.join(root, "outputs");
+    const store = new NativeChatOutputs(directory);
+    try {
+      const owner = await store.prepare("owner");
+      // File custody checks the recorded type, size, and digest. Playback is
+      // exercised separately with a complete MP4 in the renderer.
+      const mp4 = Buffer.from("000000186674797069736f6d", "hex");
+      const source = {
+        path: path.join(root, "fx-video.mp4"),
+        mediaType: "video/mp4",
+        bytes: mp4.length,
+        sha256: createHash("sha256").update(mp4).digest("hex"),
+      };
+      await fs.writeFile(
+        source.path,
+        Buffer.from("000000186674797069736f35", "hex")
+      );
+      await expect(
+        store.publishFile(owner, operationId, source)
+      ).rejects.toThrow(unavailable);
+      await expect(store.find(owner, operationId)).resolves.toBeUndefined();
+
+      const moved = path.join(root, "linked-video.mp4");
+      await fs.unlink(source.path);
+      await fs.writeFile(moved, mp4);
+      await fs.symlink(moved, source.path);
+      await expect(
+        store.publishFile(owner, operationId, source)
+      ).rejects.toMatchObject({ code: "ELOOP" });
+      await expect(fs.readdir(store.directory("owner"))).resolves.toEqual([]);
+
+      await fs.unlink(source.path);
+      await fs.rename(moved, source.path);
+      const first = await store.publishFile(owner, operationId, source);
+      expect(first.path).toBe(
+        path.join(store.directory("owner"), `${first.id}.mp4`)
+      );
+      const reopened = new NativeChatOutputs(directory);
+      const sameScope = await reopened.prepare("owner");
+      await expect(
+        reopened.publishFile(sameScope, operationId, source)
+      ).resolves.toEqual(first);
+      await expect(fs.readdir(store.directory("owner"))).resolves.toEqual([
+        path.basename(first.path),
+      ]);
+      await expect(reopened.read("owner", first)).resolves.toMatchObject({
+        bytes: mp4,
+      });
+      await expect(reopened.read("another-chat", first)).rejects.toThrow(
+        unavailable
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps the chat output immutable and refuses a linked replacement",
@@ -98,3 +162,36 @@ it.skipIf(process.platform === "win32")(
     }
   }
 );
+
+it("publishes an opaque named workflow file without treating it as an image", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "native-fx-file-"));
+  try {
+    const root = await fs.realpath(directory);
+    const store = new NativeChatOutputs(path.join(root, "outputs"));
+    const owner = await store.prepare("owner");
+    const bytes = Buffer.from("{}");
+    const source = {
+      path: path.join(root, "manifest"),
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+    await fs.writeFile(source.path, bytes);
+    const published = await store.publishFile(owner, operationId, {
+      ...source,
+      mediaType: "application/octet-stream",
+    });
+    expect(published.path).toMatch(/\.bin$/);
+    await expect(store.read("owner", published)).resolves.toMatchObject({
+      bytes,
+    });
+    await expect(
+      store.publishFile(owner, operationId, {
+        ...source,
+        mediaType: "image/png",
+      })
+    ).rejects.toThrow(unavailable);
+    await expect(store.read("another", published)).rejects.toThrow(unavailable);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

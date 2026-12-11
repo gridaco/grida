@@ -49,6 +49,12 @@ export type NativeProviderNetwork = {
     headers: Headers,
     signal: AbortSignal
   ): Promise<Response | null>;
+  /** Main-only status and content GETs for an accepted OpenRouter video job. */
+  getOpenRouterVideo?(
+    target: string,
+    headers: Headers,
+    signal: AbortSignal
+  ): Promise<Response | null>;
 };
 
 type Exchange = {

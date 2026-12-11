@@ -23,6 +23,7 @@ import {
   type NativeChatWindowTarget,
   type NativeWelcomeWorkspace,
 } from "./native-chat-ipc";
+import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeChatSelections } from "./native-chat-selections";
 import { NativeAgentChat, type NativeChatSession } from "./native-agent-chat";
 import { DesktopPersonalization } from "./desktop-personalization";
@@ -38,6 +39,8 @@ import {
   DesktopGatewayGrantUnavailable,
 } from "./account-session";
 import type { NativeNestedDeckGrant } from "./native-workspace-catalog";
+
+type FxResultActions = Parameters<NativeChatIpc["openFxResult"]>[5];
 
 const ORIGIN = "https://fixture.invalid";
 const WORKSPACE = "workspace";
@@ -1924,6 +1927,261 @@ describe("native chat IPC", () => {
     first.contents.emit("did-start-navigation", { isMainFrame: true });
     reply.resolve(result);
     await expect(pending).rejects.toThrow("attachment_unavailable");
+  });
+
+  it("collects a saved call from its attached chat and cancels collection on navigation", async () => {
+    const { ipc, first, second, chat } = setup();
+    const opened = await ipc.create(first.event);
+    const id = "1".repeat(32);
+    const done = Promise.withResolvers<void>();
+    const result = { id, kind: "call", status: "recoverable" } as const;
+    let signal: AbortSignal | undefined;
+    chat.collectFxResult = async (session, turn, call, op, abort) => {
+      expect([session.id, turn, call, op]).toEqual([
+        opened.sessionId,
+        "turn",
+        "command",
+        id,
+      ]);
+      signal = abort;
+      await done.promise;
+      return result;
+    };
+    await expect(
+      ipc.collectFxResult(
+        second.event,
+        opened.attachmentId,
+        "turn",
+        "command",
+        id
+      )
+    ).rejects.toThrow("attachment_unavailable");
+    await expect(
+      ipc.collectFxResult(
+        first.event,
+        opened.attachmentId,
+        "turn",
+        "command",
+        "../x"
+      )
+    ).rejects.toThrow("collection_unavailable");
+    const collect = () =>
+      ipc.collectFxResult(
+        first.event,
+        opened.attachmentId,
+        "turn",
+        "command",
+        id
+      );
+    const firstRead = collect();
+    await expect(collect()).rejects.toThrow("collection_unavailable");
+    expect(signal!.aborted).toBe(false);
+    first.contents.emit("did-start-navigation", { isMainFrame: true });
+    expect(signal!.aborted).toBe(true);
+    done.resolve();
+    await expect(firstRead).rejects.toThrow("attachment_unavailable");
+  });
+
+  it("opens only a workflow of the attached chat and revokes its viewer when replaced", async () => {
+    const { ipc, first, second, chat } = setup();
+    const opened = await ipc.create(first.event);
+    const operation = "1".repeat(32);
+    const url = "http://127.0.0.1:8787/r/" + "a".repeat(64) + "/";
+    const signals: AbortSignal[] = [];
+    chat.openFxWorkflow = async (session, turn, call, id, signal) => {
+      expect([session.id, turn, call, id]).toEqual([
+        opened.sessionId,
+        "turn",
+        "command",
+        operation,
+      ]);
+      signals.push(signal);
+      return { url, close: async () => {} };
+    };
+    const open = vi
+      .fn<FxResultActions["openWorkflow"]>()
+      .mockResolvedValue(undefined);
+    const actions = {
+      openWorkflow: open,
+      showFile: vi.fn<FxResultActions["showFile"]>(),
+    };
+    await expect(
+      ipc.openFxResult(
+        second.event,
+        opened.attachmentId,
+        "turn",
+        "command",
+        operation,
+        actions
+      )
+    ).rejects.toThrow("attachment_unavailable");
+    await expect(
+      ipc.openFxResult(
+        first.event,
+        opened.attachmentId,
+        "turn",
+        "command",
+        url,
+        actions
+      )
+    ).rejects.toThrow("viewer_unavailable");
+    expect(open).not.toHaveBeenCalled();
+    await ipc.openFxResult(
+      first.event,
+      opened.attachmentId,
+      "turn",
+      "command",
+      operation,
+      actions
+    );
+    await ipc.openFxResult(
+      first.event,
+      opened.attachmentId,
+      "turn",
+      "command",
+      operation,
+      actions
+    );
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+    expect(open.mock.calls).toEqual([[url], [url]]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "reveals only the attached command’s verified output in the file manager",
+    async () => {
+      const { ipc, first, second, chat } = setup();
+      const opened = await ipc.create(first.event);
+      const root = fs.mkdtempSync(
+        path.join(fs.realpathSync(os.tmpdir()), "grida-verified-output-")
+      );
+      const operation = "2".repeat(32);
+      const outputs = new NativeChatOutputs(path.join(root, "outputs"));
+      const actions = {
+        outputs,
+        showFile: vi.fn<FxResultActions["showFile"]>(),
+        openWorkflow: vi.fn<FxResultActions["openWorkflow"]>(),
+      };
+      try {
+        const saved = await outputs.publish(
+          await outputs.prepare(opened.sessionId),
+          operation,
+          "application/octet-stream",
+          Buffer.from("abc")
+        );
+        chat.fxActivity = (session, turn, call) =>
+          session.id === opened.sessionId && turn === "turn" && call === "call"
+            ? [
+                {
+                  id: operation,
+                  kind: "call",
+                  status: "ok",
+                  outputs: [{ ...saved, name: "report" }],
+                },
+              ]
+            : [];
+        const show = (
+          event = first.event,
+          turn = "turn",
+          call = "call",
+          id = operation,
+          name: unknown = "report"
+        ) =>
+          ipc.openFxResult(
+            event,
+            opened.attachmentId,
+            turn,
+            call,
+            id,
+            actions,
+            name
+          );
+        await expect(show(second.event)).rejects.toThrow(
+          "attachment_unavailable"
+        );
+        await expect(show(first.event, "other")).rejects.toThrow(
+          "output_unavailable"
+        );
+        await expect(show(first.event, "turn", "elsewhere")).rejects.toThrow(
+          "output_unavailable"
+        );
+        await expect(
+          show(first.event, "turn", "call", "3".repeat(32))
+        ).rejects.toThrow("output_unavailable");
+        await expect(
+          show(first.event, "turn", "call", operation, saved.path)
+        ).rejects.toThrow("output_unavailable");
+        expect(actions.showFile).not.toHaveBeenCalled();
+        await show();
+        expect(actions.showFile).toHaveBeenCalledExactlyOnceWith(saved.path);
+        fs.writeFileSync(saved.path, "xyz");
+        await expect(show()).rejects.toThrow("output_unavailable");
+        expect(actions.showFile).toHaveBeenCalledTimes(1);
+        expect(actions.openWorkflow).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("reads generated video only from the attached chat through an opaque preview", async () => {
+    const { ipc, first, second, chat } = setup();
+    const opened = await ipc.create(first.event);
+    const previewId = randomUUID();
+    const bytes = Buffer.from("000000186674797069736f6d", "hex");
+    const video = {
+      id: randomUUID(),
+      mimeType: "video/mp4",
+      bytes: bytes.length,
+      sha256: "a".repeat(64),
+    } as const;
+    chat.requireGeneratedVideo = (session, token) => {
+      if (session.id !== opened.sessionId || token !== previewId)
+        throw new Error("native_chat_generated_video_unavailable");
+      return video;
+    };
+    const chatOutputs = {
+      read: vi.fn<
+        NonNullable<Parameters<typeof ipc.readGeneratedVideo>[3]>["read"]
+      >(async () => ({
+        bytes,
+        path: "/private/video.mp4",
+        fileName: "video.mp4",
+      })),
+    };
+    await expect(
+      ipc.readGeneratedVideo(
+        second.event,
+        opened.attachmentId,
+        previewId,
+        chatOutputs
+      )
+    ).rejects.toThrow("attachment_unavailable");
+    await expect(
+      ipc.readGeneratedVideo(
+        first.event,
+        opened.attachmentId,
+        video.id,
+        chatOutputs
+      )
+    ).rejects.toThrow("generated_video_unavailable");
+    expect(chatOutputs.read).not.toHaveBeenCalled();
+    await expect(
+      ipc.readGeneratedVideo(
+        first.event,
+        opened.attachmentId,
+        previewId,
+        chatOutputs
+      )
+    ).resolves.toEqual({
+      bytes: Uint8Array.from(bytes).buffer,
+      mimeType: video.mimeType,
+    });
+    expect(chatOutputs.read).toHaveBeenCalledExactlyOnceWith(opened.sessionId, {
+      id: video.id,
+      mediaType: video.mimeType,
+      bytes: video.bytes,
+      sha256: video.sha256,
+    });
   });
 
   it("reads an input preview only through its attached frame and rechecks navigation", async () => {

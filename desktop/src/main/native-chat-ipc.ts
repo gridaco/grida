@@ -7,6 +7,7 @@ import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeNestedDeckGrant } from "./native-workspace-catalog";
 import {
   NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+  NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES,
   NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
   NativeEditorSelection,
   NativeEditorSurfaces,
@@ -229,6 +230,10 @@ export type ActiveNativeChat = Readonly<{
         | "readAttachmentPreview"
         | "readToolImage"
         | "requireGeneratedImage"
+        | "openFxWorkflow"
+        | "collectFxResult"
+        | "fxActivity"
+        | "requireGeneratedVideo"
         | "queuedMessage"
         | "acceptsQueuedTextReplacement"
         | "readQueuedAttachmentPreview"
@@ -299,6 +304,8 @@ type Attachment = {
   goals: Map<string, NativeGoalInspection>;
   artifacts?: { turnId: string; items: readonly NativeChatImageArtifact[] };
   readingArtifact?: boolean;
+  fxViewer?: AbortController;
+  fxCollection?: AbortController;
   deletion?: ReviewedDeletion;
   editorSurfaces?: NativeEditorSurfaceLease;
   deckEditorSurface?: NativeEditorSurfaceSnapshot;
@@ -3923,30 +3930,15 @@ export class NativeChatIpc {
     );
     let result;
     if (image.sha256) {
-      if (
-        !chatOutputs ||
-        this.readingChatOutputs >= 2 ||
-        this.readingChatOutputBytes + image.bytes >
-          NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES
-      )
-        throw new Error("native_chat_generated_image_unavailable");
-      this.readingChatOutputs++;
-      this.readingChatOutputBytes += image.bytes;
-      try {
-        const { bytes } = await chatOutputs.read(attachment.session.id, {
-          id: image.id,
-          mediaType: image.mimeType,
-          bytes: image.bytes,
-          sha256: image.sha256,
-        });
-        result = {
-          bytes: Uint8Array.from(bytes).buffer,
-          mimeType: image.mimeType,
-        };
-      } finally {
-        this.readingChatOutputs--;
-        this.readingChatOutputBytes -= image.bytes;
-      }
+      const file = await this.readChatOutput(
+        attachment.session.id,
+        { ...image, sha256: image.sha256 },
+        chatOutputs
+      );
+      result = {
+        bytes: Uint8Array.from(file.bytes).buffer,
+        mimeType: image.mimeType,
+      };
     } else {
       result = await media.readGeneratedImage(image);
     }
@@ -3956,6 +3948,186 @@ export class NativeChatIpc {
     )
       throw new Error("native_chat_generated_image_unavailable");
     return result;
+  }
+
+  async collectFxResult(
+    event: IpcMainInvokeEvent,
+    attachmentId: string,
+    turnId: unknown,
+    callId: unknown,
+    operationId: unknown
+  ) {
+    const { owner, attachment } = this.requireAttachment(event, attachmentId);
+    const chat = owner.active.chat;
+    if (
+      !chat.collectFxResult ||
+      attachment.fxCollection ||
+      typeof turnId !== "string" ||
+      !turnId ||
+      turnId.length > 256 ||
+      typeof callId !== "string" ||
+      !callId ||
+      callId.length > 256 ||
+      typeof operationId !== "string" ||
+      !/^[a-f0-9]{32}$/.test(operationId)
+    )
+      throw new Error("fx_chat_collection_unavailable");
+    const abort = new AbortController();
+    attachment.fxCollection = abort;
+    try {
+      const result = await chat.collectFxResult(
+        attachment.session,
+        turnId,
+        callId,
+        operationId,
+        abort.signal
+      );
+      this.revalidate(owner, attachment);
+      return result;
+    } finally {
+      attachment.fxCollection = undefined;
+    }
+  }
+
+  async openFxResult(
+    event: IpcMainInvokeEvent,
+    attachmentId: string,
+    turnId: unknown,
+    callId: unknown,
+    operationId: unknown,
+    actions: {
+      openWorkflow: (url: string) => Promise<void>;
+      showFile: (path: string) => void;
+      outputs?: Pick<NativeChatOutputs, "read">;
+    },
+    outputName?: unknown
+  ) {
+    const { owner, attachment } = this.requireAttachment(event, attachmentId);
+    if (
+      typeof turnId !== "string" ||
+      !turnId ||
+      turnId.length > 256 ||
+      typeof callId !== "string" ||
+      !callId ||
+      callId.length > 256 ||
+      typeof operationId !== "string" ||
+      !/^[a-f0-9]{32}$/.test(operationId)
+    )
+      throw new Error("fx_chat_viewer_unavailable");
+    if (outputName !== undefined) {
+      if (
+        typeof outputName !== "string" ||
+        !outputName ||
+        outputName.length > 64 * 1024
+      )
+        throw new Error("fx_chat_output_unavailable");
+      const output = () =>
+        owner.active.chat
+          .fxActivity?.(attachment.session, turnId, callId)
+          .find((operation) => operation.id === operationId)
+          ?.outputs?.find((file) => file.name === outputName);
+      const receipt = output();
+      if (!receipt) throw new Error("fx_chat_output_unavailable");
+      const verified = await this.readChatOutput(
+        attachment.session.id,
+        { ...receipt, mimeType: receipt.mediaType },
+        actions.outputs
+      ).catch(() => {
+        throw new Error("fx_chat_output_unavailable");
+      });
+      this.revalidate(owner, attachment);
+      const current = output();
+      if (
+        current?.id !== receipt.id ||
+        current.sha256 !== receipt.sha256 ||
+        receipt.path !== verified.path
+      )
+        throw new Error("fx_chat_output_unavailable");
+      actions.showFile(verified.path);
+      return;
+    }
+    if (!owner.active.chat.openFxWorkflow)
+      throw new Error("fx_chat_viewer_unavailable");
+    attachment.fxViewer?.abort();
+    const abort = new AbortController();
+    attachment.fxViewer = abort;
+    try {
+      const viewer = await owner.active.chat.openFxWorkflow(
+        attachment.session,
+        turnId,
+        callId,
+        operationId,
+        abort.signal
+      );
+      this.revalidate(owner, attachment);
+      abort.signal.throwIfAborted();
+      await actions.openWorkflow(viewer.url);
+    } catch (error) {
+      abort.abort();
+      throw error;
+    }
+  }
+
+  async readGeneratedVideo(
+    event: IpcMainInvokeEvent,
+    attachmentId: string,
+    previewId: unknown,
+    chatOutputs?: Pick<NativeChatOutputs, "read">
+  ) {
+    const { owner, attachment } = this.requireAttachment(event, attachmentId);
+    const require = owner.active.chat.requireGeneratedVideo;
+    if (typeof previewId !== "string" || !TOKEN.test(previewId) || !require)
+      throw new Error("native_chat_generated_video_unavailable");
+    const video = require.call(
+      owner.active.chat,
+      attachment.session,
+      previewId
+    );
+    const { bytes } = await this.readChatOutput(
+      attachment.session.id,
+      video,
+      chatOutputs
+    );
+    this.revalidate(owner, attachment);
+    if (
+      require.call(owner.active.chat, attachment.session, previewId) !== video
+    )
+      throw new Error("native_chat_generated_video_unavailable");
+    return { bytes: Uint8Array.from(bytes).buffer, mimeType: video.mimeType };
+  }
+
+  private async readChatOutput(
+    sessionId: string,
+    item: { id: string; mimeType: string; bytes: number; sha256: string },
+    chatOutputs?: Pick<NativeChatOutputs, "read">
+  ) {
+    if (
+      !chatOutputs ||
+      this.readingChatOutputs >= 2 ||
+      this.readingChatOutputBytes + item.bytes >
+        Math.max(
+          NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+          NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES
+        )
+    )
+      throw new Error(
+        item.mimeType === "video/mp4"
+          ? "native_chat_generated_video_unavailable"
+          : "native_chat_generated_image_unavailable"
+      );
+    this.readingChatOutputs++;
+    this.readingChatOutputBytes += item.bytes;
+    try {
+      return await chatOutputs.read(sessionId, {
+        id: item.id,
+        mediaType: item.mimeType,
+        bytes: item.bytes,
+        sha256: item.sha256,
+      });
+    } finally {
+      this.readingChatOutputs--;
+      this.readingChatOutputBytes -= item.bytes;
+    }
   }
 
   async readArtifact(
@@ -4925,6 +5097,8 @@ export class NativeChatIpc {
         const attachments = [...owner.attachments.values()];
         owner.attachments.clear();
         for (const attachment of attachments) {
+          attachment.fxViewer?.abort();
+          attachment.fxCollection?.abort();
           attachment.editorSurfaces?.close();
           void this.releaseSides(owner, attachment).catch(() => {});
         }
@@ -5019,6 +5193,8 @@ export class NativeChatIpc {
           continue;
         attachment.sides = undefined;
         owner.attachments.delete(attachment.id);
+        attachment.fxViewer?.abort();
+        attachment.fxCollection?.abort();
         attachment.editorSurfaces?.close();
         owner.retired.add(attachment.id);
         if (owner.retired.size > MAX_ATTACHMENTS) {
@@ -5122,6 +5298,8 @@ export class NativeChatIpc {
   private dropAttachment(owner: Owner, attachment: Attachment): void {
     if (owner.attachments.get(attachment.id) === attachment)
       owner.attachments.delete(attachment.id);
+    attachment.fxViewer?.abort();
+    attachment.fxCollection?.abort();
     attachment.editorSurfaces?.close();
     for (const [id, subscription] of owner.subscriptions) {
       if (subscription.attachment === attachment)

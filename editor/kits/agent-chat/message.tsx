@@ -85,7 +85,9 @@ import type { ChatMessage, ToolCallEntry } from "@/lib/agent-chat/types";
 import { toolDisplay, type ToolDisplayDescription } from "./tool-display";
 import {
   formatElapsed,
-  isGenerateImageEntry,
+  fxGenerationTitle,
+  FxOperationContent,
+  isGenerationEntry,
   isMediaPending,
   isMediaToolEntry,
   MediaToolContent,
@@ -101,7 +103,7 @@ import { AnsweredQuestionSummary, isQuestionEntry } from "./question-card";
 import { workspace_links } from "./workspace-links";
 import { reply_images } from "./reply-images";
 import { FullscreenImagePreview } from "@/kits/image-preview";
-import { AttachmentImagePreview } from "./attachment-image-preview";
+import { AttachmentImagePreview } from "./retained-media-preview";
 import { EditorSelectionIndicator } from "./editor-selection-indicator";
 import { MessageContextParts } from "./message-context-parts";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
@@ -266,7 +268,7 @@ export function ChatMessageView({
   edit,
   loadAttachmentPreview,
   loadToolImage,
-  loadGeneratedImage,
+  loadGeneratedMedia,
   responseFooter,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -280,7 +282,7 @@ export function ChatMessageView({
   loadAttachmentPreview?: AttachmentImagePreview.Loader;
   /** Captured tool-result images, with authority kept separate from user attachments. */
   loadToolImage?: AttachmentImagePreview.Loader;
-  loadGeneratedImage?: AttachmentImagePreview.Loader;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   /** Client-supplied display after a final assistant response. */
   responseFooter?: ReactNode;
 }) {
@@ -470,7 +472,7 @@ export function ChatMessageView({
               key={group.key}
               entries={group.entries}
               loadToolImage={loadToolImage}
-              loadGeneratedImage={loadGeneratedImage}
+              loadGeneratedMedia={loadGeneratedMedia}
             />
           );
         })}
@@ -984,13 +986,23 @@ export function CompactionNotice({
 /** Tool calls as cards; consecutive calls collapse into one summary row. */
 export function ToolCallGroupView({
   entries,
+  turnFinished = false,
   loadToolImage,
-  loadGeneratedImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
   reviewCounts,
 }: {
   entries: ToolCallEntry[];
+  turnFinished?: boolean;
   loadToolImage?: AttachmentImagePreview.Loader;
-  loadGeneratedImage?: AttachmentImagePreview.Loader;
+  collectFxResult?: (callId: string, operationId: string) => Promise<void>;
+  openFxResult?: (
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   reviewCounts?: ReadonlyMap<string, number>;
 }) {
   const reviewCount = (entry: ToolCallEntry) =>
@@ -999,8 +1011,11 @@ export function ToolCallGroupView({
     return (
       <ToolCallView
         entry={entries[0]}
+        turnFinished={turnFinished}
         loadToolImage={loadToolImage}
-        loadGeneratedImage={loadGeneratedImage}
+        loadGeneratedMedia={loadGeneratedMedia}
+        collectFxResult={collectFxResult}
+        openFxResult={openFxResult}
         reviewCount={reviewCount(entries[0])}
       />
     );
@@ -1025,8 +1040,11 @@ export function ToolCallGroupView({
         <ToolCallView
           key={`${entry.toolCallId ?? "tool"}-${index}`}
           entry={entry}
+          turnFinished={turnFinished}
           loadToolImage={loadToolImage}
-          loadGeneratedImage={loadGeneratedImage}
+          loadGeneratedMedia={loadGeneratedMedia}
+          collectFxResult={collectFxResult}
+          openFxResult={openFxResult}
           reviewCount={reviewCount(entry)}
         />
       ))}
@@ -1081,13 +1099,23 @@ function isToolRunning(entry: ToolCallEntry): boolean {
 
 function ToolCallView({
   entry,
+  turnFinished,
   loadToolImage,
-  loadGeneratedImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
   reviewCount = 0,
 }: {
   entry: ToolCallEntry;
+  turnFinished: boolean;
   loadToolImage?: AttachmentImagePreview.Loader;
-  loadGeneratedImage?: AttachmentImagePreview.Loader;
+  collectFxResult?: (callId: string, operationId: string) => Promise<void>;
+  openFxResult?: (
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   reviewCount?: number;
 }) {
   // A tool records what was asked. The owning chat presents the answer form.
@@ -1097,9 +1125,15 @@ function ToolCallView({
 
   const status = reviewCount > 0 && <ReviewingToolStatus count={reviewCount} />;
   const description = toolDisplay.describe(entry);
-  const title = description.detail
-    ? `${description.title} · ${description.detail}`
-    : description.title;
+  const singleOperation =
+    entry.fxOperations?.length === 1 ? entry.fxOperations[0] : undefined;
+  const generationTitle =
+    singleOperation && fxGenerationTitle(singleOperation, turnFinished);
+  const title =
+    generationTitle ??
+    (description.detail
+      ? `${description.title} · ${description.detail}`
+      : description.title);
   // design_search renders its result as a thumbnail gallery (the gather step),
   // open by default — the point is to SEE the references, not unfold a JSON row.
   if (isDesignSearchEntry(entry)) {
@@ -1124,39 +1158,56 @@ function ToolCallView({
   // composer (instantly visible). Here we only echo the status passively so the
   // transcript shows which call is awaiting / was approved / was denied.
   const approval = approvalOf(entry);
-  const showTriggerSpinner =
-    isGenerateImageEntry(entry) && isMediaPending(entry);
+  const showTriggerSpinner = isGenerationEntry(entry) && isMediaPending(entry);
 
   return (
-    <Task
-      defaultOpen={mediaTool || humanReadableTool || hasOpenTabsResult(entry)}
-      className="w-full"
-    >
-      <TaskTrigger title={title}>
-        {triggerRow(iconForAction(description.action), title, {
-          busy: showTriggerSpinner,
-          shimmer: isToolRunning(entry),
-          status,
-        })}
-      </TaskTrigger>
-      {mediaTool ? (
-        <TaskContent>
-          <MediaToolContent
-            entry={entry}
-            loadToolImage={loadToolImage}
-            loadGeneratedImage={loadGeneratedImage}
-          />
-        </TaskContent>
-      ) : surfaceTool ? (
-        <TaskContent>
-          <SurfaceToolContent entry={entry} />
-        </TaskContent>
-      ) : (
-        <TaskContent>
-          <ToolCardContent entry={entry} approval={approval} />
-        </TaskContent>
-      )}
-    </Task>
+    <>
+      <Task
+        defaultOpen={mediaTool || humanReadableTool || hasOpenTabsResult(entry)}
+        className="w-full"
+      >
+        <TaskTrigger title={title}>
+          {triggerRow(
+            generationTitle ? SparklesIcon : iconForAction(description.action),
+            title,
+            {
+              busy: showTriggerSpinner,
+              shimmer: isToolRunning(entry),
+              status,
+            }
+          )}
+        </TaskTrigger>
+        {mediaTool ? (
+          <TaskContent>
+            <MediaToolContent
+              entry={entry}
+              loadToolImage={loadToolImage}
+              loadGeneratedMedia={loadGeneratedMedia}
+            />
+          </TaskContent>
+        ) : surfaceTool ? (
+          <TaskContent>
+            <SurfaceToolContent entry={entry} />
+          </TaskContent>
+        ) : (
+          <TaskContent>
+            <ToolCardContent entry={entry} approval={approval} />
+          </TaskContent>
+        )}
+      </Task>
+      {entry.fxOperations?.map((operation) => (
+        <FxOperationContent
+          key={operation.id}
+          operation={operation}
+          commandId={entry.toolCallId}
+          turnFinished={turnFinished}
+          showTitle={!generationTitle}
+          openFxResult={openFxResult}
+          collectFxResult={collectFxResult}
+          loadGeneratedMedia={loadGeneratedMedia}
+        />
+      ))}
+    </>
   );
 }
 
@@ -1334,6 +1385,7 @@ function iconForAction(action: ToolDisplayDescription["action"]): LucideIcon {
     case "view_image":
       return ImageIcon;
     case "generate_image":
+    case "generate_video":
       return SparklesIcon;
     case "plan":
       return ListTodoIcon;

@@ -861,7 +861,7 @@ export class NativeChatController {
   >();
   private generation = 0;
   private attachments = Promise.resolve();
-  private generatedImageReads = Promise.resolve();
+  private generatedMediaReads = Promise.resolve();
   private catalogConnection?: object;
   private catalogRequest?: object;
   private catalog: NativeChatPage | null = null;
@@ -5275,36 +5275,144 @@ export class NativeChatController {
     return new Blob([bytes], { type: image.mimeType });
   };
 
-  readonly readGeneratedImage = (previewId: string): Promise<Blob> => {
+  get canCollectFxResult() {
+    return this.canReadTranscriptPreviews && !!this.bridge.collectFxResult;
+  }
+
+  readonly collectFxResult = async (
+    turnId: string,
+    callId: string,
+    operationId: string
+  ) => {
     const scope = this.scope;
-    const attachment = scope?.attachment;
-    const read = this.bridge.readGeneratedImage;
-    if (!scope || !attachment || !read)
-      return Promise.reject(
-        new Error("native_chat_generated_image_unavailable")
+    if (!scope?.attachment || !this.bridge.collectFxResult) return;
+    try {
+      const result = await this.bridge.collectFxResult(
+        scope.attachment.attachmentId,
+        turnId,
+        callId,
+        operationId
       );
-    const requireCurrent = () => {
-      if (
-        !this.owns(scope) ||
-        !this.view.messages.some((message) =>
-          message.activity?.some(
-            (call) => call.output?.generatedImage?.previewId === previewId
+      if (!this.owns(scope) || result.id !== operationId) return;
+      const merge = <T extends NativeChatMessage>(message: T): T => {
+        if (
+          message.turnId !== turnId ||
+          !message.activity?.some(
+            (call) =>
+              call.callId === callId &&
+              call.fxOperations?.some(
+                (operation) => operation.id === operationId
+              )
           )
         )
+          return message;
+        return {
+          ...message,
+          activity: message.activity.map((call) =>
+            call.callId === callId
+              ? {
+                  ...call,
+                  fxOperations: call.fxOperations?.map((operation) =>
+                    operation.id === operationId ? result : operation
+                  ),
+                }
+              : call
+          ),
+        };
+      };
+      scope.durable = scope.durable.map(merge);
+      scope.earlierPages = scope.earlierPages.map((page) => ({
+        ...page,
+        messages: page.messages.map(merge),
+      }));
+      for (const [id, message] of scope.live)
+        scope.live.set(id, merge(message));
+      this.publishMessages(scope);
+      if (
+        !result.outputs?.length &&
+        (result.status === "recoverable" ||
+          result.status === "pending" ||
+          result.status === "accepted")
       )
-        throw new Error("native_chat_generated_image_unavailable");
+        this.update({
+          error: "The original result is still pending collection.",
+        });
+    } catch {
+      if (this.owns(scope))
+        this.update({ error: "Couldn’t collect the original result." });
+    }
+  };
+
+  readonly openFxResult = async (
+    turnId: string,
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => {
+    const scope = this.scope;
+    if (!scope?.attachment || !this.bridge.openFxResult) return;
+    try {
+      await this.bridge.openFxResult(
+        scope.attachment.attachmentId,
+        turnId,
+        callId,
+        operationId,
+        outputName
+      );
+    } catch {
+      if (this.owns(scope))
+        this.update({
+          error: outputName
+            ? "Couldn’t show this file."
+            : "Couldn’t open this workflow.",
+        });
+    }
+  };
+
+  readonly readGeneratedMedia = (previewId: string): Promise<Blob> => {
+    const scope = this.scope;
+    const attachment = scope?.attachment;
+    const mediaKind = () => {
+      for (const message of this.view.messages) {
+        for (const call of message.activity ?? []) {
+          for (const operation of call.fxOperations ?? []) {
+            const file = operation.outputs?.find(
+              (file) => file.previewId === previewId
+            );
+            if (file) return file.mediaType === "video/mp4" ? "video" : "image";
+          }
+          if (call.output?.generatedImage?.previewId === previewId)
+            return "image";
+          if (call.output?.generatedVideo?.previewId === previewId)
+            return "video";
+        }
+      }
     };
-    const result = this.generatedImageReads.then(async () => {
+    const kind = mediaKind();
+    const read =
+      kind === "video"
+        ? this.bridge.readGeneratedVideo?.bind(this.bridge)
+        : kind === "image"
+          ? this.bridge.readGeneratedImage?.bind(this.bridge)
+          : undefined;
+    if (!scope || !attachment || !read)
+      return Promise.reject(
+        new Error("native_chat_generated_media_unavailable")
+      );
+    const requireCurrent = () => {
+      if (!this.owns(scope) || mediaKind() !== kind)
+        throw new Error("native_chat_generated_media_unavailable");
+    };
+    const result = this.generatedMediaReads.then(async () => {
       requireCurrent();
-      const { bytes, mimeType } = await read.call(
-        this.bridge,
+      const { bytes, mimeType } = await read(
         attachment.attachmentId,
         previewId
       );
       requireCurrent();
       return new Blob([bytes], { type: mimeType });
     });
-    this.generatedImageReads = result.then(
+    this.generatedMediaReads = result.then(
       () => {},
       () => {}
     );
@@ -11856,6 +11964,43 @@ export class NativeChatController {
     scope: Scope,
     update: NativeChatActivityUpdate
   ): void {
+    // An FX process may publish after its original shell row entered durable history.
+    if (update.activity.fxOperations?.length) {
+      const message = scope.durable.find(
+        (message) =>
+          message.messageId === update.messageId &&
+          message.turnId === update.turnId
+      );
+      const command = message?.activity?.find(
+        (call) =>
+          call.callId === update.activity.callId &&
+          call.title === "exec_command" &&
+          call.kind === "execute"
+      );
+      if (command && message) {
+        if (
+          !activityPayloadEqual(
+            command.fxOperations,
+            update.activity.fxOperations
+          )
+        ) {
+          scope.durable = scope.durable.map((item) =>
+            item === message
+              ? {
+                  ...message,
+                  activity: message.activity?.map((call) =>
+                    call === command
+                      ? { ...call, fxOperations: update.activity.fxOperations }
+                      : call
+                  ),
+                }
+              : item
+          );
+          this.publishMessages(scope);
+        }
+        return;
+      }
+    }
     const known = scope.observation?.snapshot.current;
     if (known && known.turnId !== update.turnId) {
       void this.refresh(scope);
@@ -11884,6 +12029,7 @@ export class NativeChatController {
         update.activity.commandActions
       ) ||
       !activityPayloadEqual(prior.input, update.activity.input) ||
+      !activityPayloadEqual(prior.fxOperations, update.activity.fxOperations) ||
       !activityPayloadEqual(prior.output, update.activity.output)
     )
       scope.progressRevision++;

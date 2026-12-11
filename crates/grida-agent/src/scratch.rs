@@ -562,7 +562,7 @@ mod native {
             }
             let (id, suffix) = name.rsplit_once('.').ok_or_else(invalid_storage)?;
             let id = match suffix {
-                "png" | "jpg" | "webp" | "gif" => id,
+                "png" | "jpg" | "webp" | "gif" | "mp4" => id,
                 "tmp" => id
                     .strip_prefix(".grida-export-")
                     .ok_or_else(invalid_storage)?,

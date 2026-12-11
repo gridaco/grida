@@ -9,7 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import { ImageIcon } from "lucide-react";
+import { NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES } from "@grida/desktop-bridge";
 import { FullscreenImagePreview } from "@/kits/image-preview";
+
+type Media = "image" | "video";
 
 /** A retained raster display capability, independent from paths and model input. */
 export namespace AttachmentImagePreview {
@@ -23,17 +26,13 @@ export namespace AttachmentImagePreview {
     revoke(source: string): void;
     observe(target: Element, visible: () => void): () => void;
   };
-  const MAX_BYTES = 20 * 1024 * 1024;
-  const MAX_PIXELS = 64 * 1024 * 1024;
-  const PNG = [137, 80, 78, 71, 13, 10, 26, 10];
-
-  /** One visible attachment owns one bounded read and its display URL. */
+  /** One visible preview owns one bounded read and its display URL. */
   export class Controller {
     private state: Snapshot = { source: null, status: "idle" };
     private readonly listeners = new Set<() => void>();
     private connection?: object;
     private pending?: Promise<Blob>;
-    private image?: Blob;
+    private blob?: Blob;
     private disconnect?: () => void;
 
     constructor(
@@ -57,7 +56,8 @@ export namespace AttachmentImagePreview {
           return () => observer.disconnect();
         },
       },
-      private readonly maxBytes = MAX_BYTES
+      private readonly maxBytes = 20 * 1024 * 1024,
+      private readonly media: Media = "image"
     ) {}
 
     readonly read = () => this.state;
@@ -82,7 +82,7 @@ export namespace AttachmentImagePreview {
         if (this.connection !== connection) return;
         this.connection = undefined;
         this.pending = undefined;
-        this.image = undefined;
+        this.blob = undefined;
         if (this.state.source) this.display.revoke(this.state.source);
         this.update({ source: null, status: "idle" });
       };
@@ -94,7 +94,7 @@ export namespace AttachmentImagePreview {
       const connection = this.connection;
       if (!connection)
         return Promise.reject(new Error("attachment_preview_unavailable"));
-      if (this.image) return Promise.resolve(this.image);
+      if (this.blob) return Promise.resolve(this.blob);
       if (this.pending) return this.pending;
       this.update({ source: null, status: "loading" });
       const pending = Promise.resolve()
@@ -103,57 +103,23 @@ export namespace AttachmentImagePreview {
             throw new Error("attachment_preview_unavailable");
           return this.loader(this.previewId);
         })
-        .then(async (image) => {
+        .then(async (blob) => {
           if (
-            !(image instanceof Blob) ||
-            !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
-              image.type
-            ) ||
-            image.size < 12 ||
-            image.size > this.maxBytes
+            !(blob instanceof Blob) ||
+            blob.size < 12 ||
+            blob.size > this.maxBytes
           )
             throw new Error("attachment_preview_unavailable");
-          const header = new Uint8Array(await image.slice(0, 24).arrayBuffer());
-          if (image.type !== "image/png") {
-            const begins = (signature: number[]) =>
-              signature.every((byte, index) => header[index] === byte);
-            const valid =
-              image.type === "image/jpeg"
-                ? begins([255, 216, 255])
-                : image.type === "image/gif"
-                  ? begins([71, 73, 70, 56])
-                  : begins([82, 73, 70, 70]) &&
-                    [87, 69, 66, 80].every(
-                      (byte, index) => header[index + 8] === byte
-                    );
-            if (!valid || this.connection !== connection)
-              throw new Error("attachment_preview_unavailable");
-            const source = this.display.create(image);
-            this.image = image;
-            this.update({ source, status: "ready" });
-            return image;
-          }
-          if (header.length < 24)
-            throw new Error("attachment_preview_unavailable");
-          const dimensions = new DataView(header.buffer);
-          const width = dimensions.getUint32(16);
-          const height = dimensions.getUint32(20);
+          const header = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
           if (
-            !PNG.every((byte, index) => header[index] === byte) ||
-            dimensions.getUint32(8) !== 13 ||
-            ![73, 72, 68, 82].every(
-              (byte, index) => header[index + 12] === byte
-            ) ||
-            !width ||
-            !height ||
-            width * height > MAX_PIXELS ||
+            !isPreviewHeader(this.media, blob.type, header) ||
             this.connection !== connection
           )
             throw new Error("attachment_preview_unavailable");
-          const source = this.display.create(image);
-          this.image = image;
+          const source = this.display.create(blob);
+          this.blob = blob;
           this.update({ source, status: "ready" });
-          return image;
+          return blob;
         })
         .catch(() => {
           if (this.connection === connection)
@@ -171,7 +137,7 @@ export namespace AttachmentImagePreview {
     failed(source: string): void {
       if (this.state.source !== source) return;
       this.display.revoke(source);
-      this.image = undefined;
+      this.blob = undefined;
       this.update({ source: null, status: "unavailable" });
     }
 
@@ -270,25 +236,6 @@ export namespace AttachmentImagePreview {
     );
   }
 
-  function usePreview<T extends HTMLElement>(
-    previewId: string,
-    loader: Loader,
-    maxBytes?: number
-  ) {
-    const preview = useMemo(
-      () => new Controller(previewId, loader, undefined, maxBytes),
-      [previewId, loader, maxBytes]
-    );
-    const state = useSyncExternalStore(
-      preview.subscribe,
-      preview.read,
-      preview.read
-    );
-    const target = useRef<T>(null);
-    useEffect(() => preview.connect(target.current), [preview]);
-    return { preview, state, target };
-  }
-
   /** A supplied display source: image pixels only, metadata stays accessible. */
   export function Image({
     source,
@@ -346,5 +293,110 @@ export namespace AttachmentImagePreview {
         className="h-auto w-auto max-h-64 max-w-52 rounded-lg object-contain"
       />
     );
+  }
+}
+
+/** A retained video with the browser's playback controls. */
+export function GeneratedVideoPreview({
+  previewId,
+  loader,
+}: {
+  previewId: string;
+  loader: AttachmentImagePreview.Loader;
+}) {
+  const { preview, state, target } = usePreview<HTMLDivElement>(
+    previewId,
+    loader,
+    NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES,
+    "video"
+  );
+  return (
+    <div ref={target}>
+      {state.source ? (
+        <video
+          aria-label="Generated video"
+          className="max-h-96 max-w-full rounded-md bg-black"
+          controls
+          playsInline
+          preload="metadata"
+          src={state.source}
+          onError={() => preview.failed(state.source!)}
+        />
+      ) : (
+        <div
+          aria-busy={state.status === "loading"}
+          className="flex h-36 w-64 max-w-full items-center justify-center rounded-lg bg-muted/30 text-xs text-muted-foreground"
+        >
+          {state.status === "unavailable"
+            ? "Preview unavailable"
+            : "Loading preview…"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function usePreview<T extends HTMLElement>(
+  previewId: string,
+  loader: AttachmentImagePreview.Loader,
+  maxBytes?: number,
+  media?: Media
+) {
+  const preview = useMemo(
+    () =>
+      new AttachmentImagePreview.Controller(
+        previewId,
+        loader,
+        undefined,
+        maxBytes,
+        media
+      ),
+    [previewId, loader, maxBytes, media]
+  );
+  const state = useSyncExternalStore(
+    preview.subscribe,
+    preview.read,
+    preview.read
+  );
+  const target = useRef<T>(null);
+  useEffect(() => preview.connect(target.current), [preview]);
+  return { preview, state, target };
+}
+
+function isPreviewHeader(
+  media: Media,
+  type: string,
+  header: Uint8Array
+): boolean {
+  const matches = (signature: number[], offset = 0) =>
+    signature.every((byte, index) => header[offset + index] === byte);
+  if (media === "video")
+    return type === "video/mp4" && matches([102, 116, 121, 112], 4); // ftyp
+  switch (type) {
+    case "image/jpeg":
+      return matches([255, 216, 255]);
+    case "image/gif":
+      return matches([71, 73, 70, 56]);
+    case "image/webp":
+      return matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8);
+    case "image/png": {
+      if (
+        header.length < 24 ||
+        !matches([137, 80, 78, 71, 13, 10, 26, 10]) ||
+        !matches([73, 72, 68, 82], 12)
+      )
+        return false;
+      const dimensions = new DataView(header.buffer);
+      const width = dimensions.getUint32(16);
+      const height = dimensions.getUint32(20);
+      return (
+        dimensions.getUint32(8) === 13 &&
+        width > 0 &&
+        height > 0 &&
+        width * height <= 64 * 1024 * 1024
+      );
+    }
+    default:
+      return false;
   }
 }

@@ -9,6 +9,8 @@ pub mod configuration;
 mod custody;
 mod editor_surfaces;
 pub mod file_tools;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod fx_command;
 pub mod gg;
 mod goal_verification;
 pub mod host;

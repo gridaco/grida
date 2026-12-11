@@ -1309,6 +1309,40 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       )
   );
   guarded(
+    IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+    (event, id: string, turn: unknown, call: unknown, operation: unknown) =>
+      nativeChat.collectFxResult(event, id, turn, call, operation)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+    (
+      event,
+      id: string,
+      turn: unknown,
+      call: unknown,
+      operation: unknown,
+      output?: unknown
+    ) =>
+      nativeChat.openFxResult(
+        event,
+        id,
+        turn,
+        call,
+        operation,
+        {
+          openWorkflow: (url) => shell.openExternal(url),
+          showFile: (file) => shell.showItemInFolder(file),
+          outputs: options.chat_outputs,
+        },
+        output
+      )
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
+    (event, id: string, preview: unknown) =>
+      nativeChat.readGeneratedVideo(event, id, preview, options.chat_outputs)
+  );
+  guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,
     (event, id: string, observation: string, artifact: unknown) =>
       nativeChat.readArtifact(event, id, observation, artifact)

@@ -1,5 +1,6 @@
 import type { ChatGptTurnCapabilities } from "@grida/ai-host";
 // GRIDA-SEC-004 / GRIDA-SEC-008 — main-owned ACP connection to the packaged agent.
+import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   execFile,
@@ -30,6 +31,9 @@ import { NativeAgentRevisions } from "./native-agent-revisions";
 import type { NativeMcpLaunch } from "./native-mcp-launch";
 import { NativeAgentGoals } from "./native-agent-goals";
 import { NativeChatTitle } from "./native-chat-title";
+import { NativeFxCommandHost } from "./native-fx-command-host";
+import type { FxCommandHooks, FxCommandScope } from "./fx-chat-command";
+import { FxChatMedia } from "./fx-chat-media";
 import {
   NativeImageGeneration,
   type ImageReferenceReview,
@@ -162,6 +166,11 @@ export type NativeAgentLaunch = {
   reviewImageReference?: ImageReferenceReview;
   capabilities?: Readonly<Record<string, 1>>;
   onSessionUpdate?: (params: unknown) => void;
+  onFxActivity?: (
+    sessionId: string,
+    turnId: string,
+    toolCallId: string
+  ) => void;
 };
 const EDITOR_CONTEXT = "co.grida/session/editor-context";
 const MESSAGE_CONTEXT = "co.grida/session/message-context";
@@ -232,6 +241,13 @@ export class NativeAgentProcess {
   private imageInput = false;
   private imageGenerationEnabled = false;
   private imageRouteSupport = false;
+  private hostedMediaSupport = false;
+  private fxCommands?: NativeFxCommandHost;
+  private onFxActivity?: NativeAgentLaunch["onFxActivity"];
+  private reviewFx?: (
+    signal: AbortSignal,
+    prompt: { message: string; detail: string; accept: string }
+  ) => ReturnType<NonNullable<ImageRouteSettings["reviewCommand"]>>;
   private imageRoutes?: NativeImageRoutes;
   private chatOutputs?: NativeChatOutputs | null;
   private imageReference = false;
@@ -325,7 +341,7 @@ export class NativeAgentProcess {
     private readonly reviewImageReference?: ImageReferenceReview,
     private readonly gatewayJobBilling?: NativeAgentLaunch["gatewayJobBilling"],
     private readonly providerRoutes?: NativeProviderRoutes,
-    workspaceRoot?: string,
+    private readonly workspaceRoot?: string,
     private readonly library?: NativeLibraryReferences
   ) {
     this.editorEndpoints = new NativeEditorSurfaceEndpoints(workspaceRoot);
@@ -370,6 +386,150 @@ export class NativeAgentProcess {
 
   get connected(): boolean {
     return this.ready && !this.failure && !this.shutdown;
+  }
+
+  async forgetFxActivity(sessionId: string) {
+    await this.imageRoutes?.forgetCommandActivity(sessionId);
+  }
+
+  async collectFxResult(
+    sessionId: string,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    const routes = this.imageRoutes;
+    const scope = routes?.callScope(sessionId, turnId, callId, operationId);
+    if (!routes || !scope) throw new Error("fx_chat_collection_unavailable");
+    await routes.recoverCommand(
+      scope,
+      "collect",
+      this.fxCommandHooks(scope, signal),
+      signal,
+      operationId
+    );
+  }
+
+  openFxWorkflow(
+    sessionId: string,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    return this.imageRoutes?.openCommandViewer(
+      sessionId,
+      turnId,
+      callId,
+      operationId,
+      signal
+    );
+  }
+
+  fxActivity(sessionId: string, turnId: string, toolCallId: string) {
+    const operations =
+      this.imageRoutes?.commandActivity(sessionId, turnId, toolCallId) ?? [];
+    if (this.imagePlacement && this.workspaceRoot) return operations;
+    return operations.map((operation) =>
+      operation.placement === "pending"
+        ? { ...operation, placement: "unavailable" as const }
+        : operation
+    );
+  }
+
+  private fxCommandHooks(
+    scope: FxCommandScope,
+    signal: AbortSignal
+  ): FxCommandHooks {
+    const review = this.reviewFx;
+    const placement = this.imagePlacement;
+    const root = this.workspaceRoot;
+    return {
+      onActivity: () =>
+        this.onFxActivity?.(scope.sessionId, scope.turnId, scope.toolCallId),
+      ...(review && {
+        authorizeSpend: async (operation) => {
+          const maximum = operation.forecast.highUsd;
+          if (
+            maximum === null ||
+            !Number.isFinite(maximum) ||
+            maximum < 0 ||
+            operation.forecast.unpricedCalls
+          )
+            return;
+          const receipt = await review(signal, {
+            message: `Allow up to $${maximum} for this FX ${operation.kind}?`,
+            detail: operation.workflow ?? operation.route ?? operation.planId,
+            accept: "Allow",
+          });
+          if (receipt.kind !== "approved") return;
+          try {
+            receipt.check();
+            return maximum;
+          } finally {
+            receipt.close();
+          }
+        },
+        authorizeFiles: async (transfer, route) => {
+          const provider =
+            route.provider === "openrouter"
+              ? "OpenRouter"
+              : "Vercel AI Gateway";
+          const receipt = await review(signal, {
+            message: `Send ${transfer.files.length === 1 ? "this file" : "these files"} to ${provider}?`,
+            detail: [
+              route.model,
+              ...transfer.files.map(
+                (file) => `${file.name} (${file.size} bytes)`
+              ),
+            ].join("\n"),
+            accept: "Send",
+          });
+          if (receipt.kind !== "approved") return false;
+          try {
+            receipt.check();
+            return !signal.aborted;
+          } finally {
+            receipt.close();
+          }
+        },
+      }),
+      ...(placement &&
+        root && {
+          placeFile: async (output, retained) => {
+            const requested = output.requestedPath;
+            if (
+              !requested ||
+              !path.isAbsolute(requested) ||
+              path.normalize(requested) !== requested
+            )
+              throw new Error("workspace_media_path_invalid");
+            const relative = path.relative(root, requested);
+            const callId = randomUUID();
+            const reply = await placement.place(
+              callId,
+              {
+                sessionId: scope.sessionId,
+                turnId: scope.turnId,
+                callId,
+                path: relative,
+                artifact: {
+                  source: "chat",
+                  id: retained.id,
+                  mediaType: retained.mediaType,
+                  bytes: retained.bytes,
+                  sha256: retained.sha256,
+                },
+              },
+              signal
+            );
+            if (reply.kind !== "published" && reply.kind !== "already_present")
+              throw new Error("workspace_media_placement_unavailable");
+            return requested;
+          },
+        }),
+    };
   }
 
   get hasExited(): boolean {
@@ -971,6 +1131,21 @@ export class NativeAgentProcess {
       library
     );
     processOwner.imageRoutes = imageRoutes;
+    processOwner.onFxActivity = options.onFxActivity;
+    if (options.workspace && options.imageRouteSettings?.reviewCommand) {
+      const review = options.imageRouteSettings.reviewCommand;
+      const workspaceId = options.workspace.id;
+      processOwner.reviewFx = (signal, prompt) =>
+        review(workspaceId, signal, prompt);
+    }
+    const offerFxHost = Boolean(
+      imageRoutes?.commandAvailable &&
+      permissionProfile &&
+      commandProfile?.bundledSkills?.includes("desktop-fx") &&
+      options.imageRouteSettings?.chatOutputs &&
+      processOwner.child.pid
+    );
+
     const chatOutputs = options.imageRouteSettings?.chatOutputs;
     if (options.workspace?.generatedOutputRoot || chatOutputs !== undefined) {
       processOwner.chatOutputs =
@@ -992,6 +1167,11 @@ export class NativeAgentProcess {
                   [NativeImageGeneration.capability]: 1,
                 }),
                 ...(imageRoutes && { [NativeImageRoutes.capability]: 1 }),
+                ...(offerFxHost && { [NativeFxCommandHost.capability]: 1 }),
+                ...(imageRoutes &&
+                  options.imageRouteSettings?.media && {
+                    [FxChatMedia.capability]: 1,
+                  }),
                 ...((imageGeneration?.supportsReference ||
                   routeImages ||
                   imageRoutes) && {
@@ -1136,6 +1316,22 @@ export class NativeAgentProcess {
       const routedImages = routeImages && processOwner.inputRoutes;
       processOwner.imageRouteSupport =
         !!imageRoutes && advertised?.[NativeImageRoutes.capability] === 1;
+      processOwner.hostedMediaSupport =
+        processOwner.imageRouteSupport &&
+        !!options.imageRouteSettings?.media &&
+        advertised?.[FxChatMedia.capability] === 1;
+      if (
+        offerFxHost &&
+        processOwner.imageRouteSupport &&
+        advertised?.[NativeFxCommandHost.capability] === 1
+      ) {
+        processOwner.fxCommands = new NativeFxCommandHost(
+          imageRoutes!,
+          executable,
+          processOwner.child.pid!,
+          (scope, signal) => processOwner.fxCommandHooks(scope, signal)
+        );
+      }
       const independentImage = processOwner.imageRouteSupport;
       processOwner.imageGenerationEnabled =
         (!!imageGeneration || routedImages || independentImage) &&
@@ -1512,6 +1708,7 @@ export class NativeAgentProcess {
     this.providerRoutes?.close();
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
+    this.fxCommands?.close();
     this.imageRoutes?.close();
     this.imagePlacement?.close();
     this.library?.close();
@@ -1813,12 +2010,56 @@ export class NativeAgentProcess {
             return;
           }
           void this.imageRoutes
-            .resolve(message.params)
+            .resolve(message.params, this.hostedMediaSupport, !!this.fxCommands)
             .catch(() => null)
             .then((result) => {
               if (this.connected) this.write({ jsonrpc: "2.0", id, result });
             });
           return;
+        }
+        if (
+          this.connected &&
+          this.fxCommands &&
+          (message.method === NativeFxCommandHost.open ||
+            message.method === NativeFxCommandHost.recover)
+        ) {
+          const { method, id, params } = message;
+          void this.fxCommands
+            .request(id, method, params)
+            .then(
+              (result) => {
+                if (this.connected) this.write({ jsonrpc: "2.0", id, result });
+              },
+              () => {
+                if (this.connected)
+                  this.write({
+                    jsonrpc: "2.0",
+                    id,
+                    error: { code: -32603, message: "FX host unavailable" },
+                  });
+              }
+            )
+            .catch(() => this.disconnect("native_agent_fx_reply_failed"));
+          return;
+        }
+        if (this.connected && this.hostedMediaSupport && this.imageRoutes) {
+          const { method, id } = message;
+          const params = object(message.params) ?? {};
+          if (
+            method === FxChatMedia.routesMethod ||
+            method === FxChatMedia.recoverMethod ||
+            method === FxChatMedia.videoMethod ||
+            (method === NativeImageGeneration.method &&
+              params.hostedCall === true)
+          ) {
+            void this.imageRoutes
+              .hosted(method, id, params)
+              .then((result) => {
+                if (this.connected) this.write({ jsonrpc: "2.0", id, result });
+              })
+              .catch(() => this.disconnect("native_agent_media_reply_failed"));
+            return;
+          }
         }
         if (
           this.connected &&
@@ -1988,11 +2229,14 @@ export class NativeAgentProcess {
           id: message.id,
           error: { code: -32601, message: "Method not found" },
         });
+      } else if (message.method === NativeFxCommandHost.close) {
+        this.fxCommands?.closeCommand(message.params);
       } else if (message.method === NativeProviderEgress.cancelMethod) {
         this.egress(message.params)?.cancel(message.params);
       } else if (message.method === "$/cancel_request") {
         const id = object(message.params)?.requestId;
         if (typeof id === "number" || typeof id === "string") {
+          this.fxCommands?.cancel(id);
           this.gatewayBillingRequests.get(id)?.abort();
           const request = this.editorRequests.get(id);
           request?.controller.abort();
@@ -2048,6 +2292,7 @@ export class NativeAgentProcess {
     this.providerRoutes?.close();
     this.cancelGatewayBillingRequests();
     this.imageGeneration?.close();
+    this.fxCommands?.close();
     this.imageRoutes?.close();
     this.imagePlacement?.close();
     this.library?.close();

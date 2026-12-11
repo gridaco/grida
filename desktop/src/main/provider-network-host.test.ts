@@ -117,6 +117,44 @@ describe("ProviderNetworkHost", () => {
     expect(project.getSubscriptionModels).toBeUndefined();
   });
 
+  it("uses the OpenRouter key only on fixed video status and content paths", async () => {
+    const authority = new ProviderNetworkAuthority("https://gg.example.test");
+    vi.mocked(session.fromPartition).mockReturnValue({
+      setProxy: vi.fn<() => Promise<void>>(async () => {}),
+      setUserAgent: vi.fn<(value: string) => void>(),
+    } as never);
+    const builtIn = await ProviderNetworkHost.nativeProviderNetwork(
+      authority,
+      ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID
+    );
+    const headers = new Headers({ authorization: "Bearer fixture" });
+    const signal = new AbortController().signal;
+    const base = "https://openrouter.ai/api/v1/videos/";
+    for (const target of [
+      "https://other.openrouter.ai/api/v1/videos/job-1",
+      `${base}job-1%2Fcontent`,
+      `${base}job-1/content?index=1`,
+      `${base}models?model=x`,
+    ]) {
+      expect(
+        await builtIn.getOpenRouterVideo!(target, headers, signal)
+      ).toBeNull();
+    }
+    expect(net.request).not.toHaveBeenCalled();
+    for (const target of [`${base}job-1`, `${base}job-1/content?index=0`]) {
+      mockEmptyProviderResponse();
+      await builtIn.getOpenRouterVideo!(target, headers, signal);
+      expect(net.request).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          url: target,
+          method: "GET",
+          redirect: "manual",
+          credentials: "omit",
+        })
+      );
+    }
+  });
+
   it.each(["openai", "openrouter"] as const)(
     "sends %s Voice only through the private Chromium session and refuses redirects",
     async (provider) => {

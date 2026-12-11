@@ -214,7 +214,10 @@ pub(crate) fn has_context(message: &Message) -> bool {
 pub(crate) fn is_supplemental(message: &Message) -> bool {
     message.role == Role::User
         && message.provenance.kind == ProvenanceKind::Observed
-        && message.provenance.source == SOURCE
+        && matches!(
+            message.provenance.source.as_str(),
+            SOURCE | "desktop-fx-recovery"
+        )
 }
 
 fn supplemental_id(authored: &MessageId) -> String {

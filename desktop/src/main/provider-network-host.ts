@@ -161,6 +161,21 @@ export class ProviderNetworkHost {
       ...(grantId === ProviderNetworkPolicy.OPENAI_PROJECT_GRANT_ID && {
         getOpenAiModels: getModels(ProviderNetworkPolicy.OPENAI_MODELS_URL),
       }),
+      ...(grantId === ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID && {
+        getOpenRouterVideo: async (
+          url: string,
+          headers: Headers,
+          signal: AbortSignal
+        ) => {
+          if (
+            !/^https:\/\/openrouter\.ai\/api\/v1\/videos\/[A-Za-z0-9_-]{1,160}(?:\/content\?index=0)?$/.test(
+              url
+            )
+          )
+            return null;
+          return await getModels(url)(headers, signal);
+        },
+      }),
       isCurrent: () =>
         authority.nativeGrants().some((grant) => grant.id === grantId),
       prepare: (target, headers) => {

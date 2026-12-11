@@ -148,11 +148,13 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     let retired_output = output(&retired);
     let live_output = output(&live);
     let image = "d365c5fb-5833-48e9-a081-ae6d52c9b49c.png";
+    let video = "1df94d1b-7f05-4b42-a979-df1f7dfa5e19.mp4";
     for directory in [&retired_output, &live_output] {
         create_private(directory);
         std::fs::write(directory.join(image), b"retained bytes").unwrap();
+        std::fs::write(directory.join(video), b"retained video").unwrap();
     }
-    for sequence in 0..511 {
+    for sequence in 0..510 {
         let name = format!("{}.png", uuid::Uuid::from_u128(sequence));
         std::fs::write(retired_output.join(name), b"retained bytes").unwrap();
     }
@@ -175,6 +177,10 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     assert_eq!(
         std::fs::read(retired_output.join(image)).unwrap(),
         b"retained bytes"
+    );
+    assert_eq!(
+        std::fs::read(retired_output.join(video)).unwrap(),
+        b"retained video"
     );
 
     let interrupted = retired_output.join("unexpected-file");
@@ -215,6 +221,10 @@ async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
     assert_eq!(
         std::fs::read(live_output.join(image)).unwrap(),
         b"retained bytes"
+    );
+    assert_eq!(
+        std::fs::read(live_output.join(video)).unwrap(),
+        b"retained video"
     );
     assert_eq!(
         std::fs::read(unchanged.join(image)).unwrap(),

@@ -1,13 +1,11 @@
 ---
 name: desktop-fx
-description: Work with Grida FX in a Desktop workspace. Adapt workflow examples, plan and run asset workflows, inspect saved runs, and resolve their viewer URLs.
+description: Author, plan and run Grida FX workflows, manage templates and inspect saved workflow outputs.
 ---
 
 Desktop puts its bundled `grida-fx` executable on `PATH`.
 The Grida CLI exposes the same engine as `grida fx`. Where the docs say
 `grida fx plan`, run `grida-fx plan` in Desktop with the same arguments.
-Check that `command -v grida-fx` resolves in the first directory on `PATH`,
-then check `grida-fx --version`. If the bundled executable is unavailable, tell the user.
 
 Follow the project's FX instructions. Start with `grida-fx <command> --help`
 for the installed version. For details beyond the local help, consult the
@@ -15,7 +13,7 @@ for the installed version. For details beyond the local help, consult the
 
 ## Work with examples and workflows
 
-Use an authored workflow for editable, reference-image or multistep work.
+Use an authored workflow when the user wants an editable or reusable workflow.
 Desktop's numbered `<reference>` entries under `<grida-desktop-context><fx><references>` provide
 the visible result in `showcase` and its implementation in `source`. If the
 user sent only references, infer their intent when clear or ask a focused question.
@@ -24,9 +22,8 @@ For a selected `template-id`, look it up with `grida-fx init --list-templates --
 Install it with `grida-fx add <id> <new-dir> --json` and use the workflow entry
 and optional input preset from the receipt. For a private GitHub template the
 user specified, `add OWNER/REPO@REF --github-auth` uses their authenticated
-GitHub CLI. You can plan workflows and inspect saved runs offline. Before live
-generation, confirm the user's provider route and spending ceiling or subscription
-use. Use `grida-fx doctor` to check provider setup.
+GitHub CLI. You can plan workflows and inspect saved runs offline. Attached commands use the media provider configured in Desktop. Follow any
+requested route or spending ceiling. Use `grida-fx doctor` for standalone setup.
 
 ## Register a plan or saved run
 
@@ -52,7 +49,7 @@ request a durable pause. Active steps may still finish while the status is
 `pausing`. Verify `paused` and `cleanup: complete` before reporting that
 execution has paused.
 
-`grida-fx resume RUN` continues the same attempt from its saved context.
+For standalone runs, `grida-fx resume RUN` continues the same attempt from its saved context.
 `grida-fx rerun RUN` starts a new numbered attempt under the same run ID
 with fresh reviews. For live resume or rerun, supply `--live` and the
 applicable current spending approval.
@@ -63,8 +60,6 @@ A run ID or name selects the latest attempt. Use
 viewer offers attempt history and run controls. Restart a running FX service
 after upgrading so it loads the new viewer.
 
-## Single image
-
-FX can also generate one PNG from text with `grida-fx call image.generate`.
-Use `--dry-run` to preview the request and route. A successful call with
-`--json` reports the PNG in `output` and the saved run in `run`.
+An attached command delivers named workflow outputs to the chat. Desktop can
+retry delivery of completed outputs. A new command has its own authorization.
+Report the recorded status and ask before starting another run.

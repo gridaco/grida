@@ -14,9 +14,9 @@ import type {
   NativeChatGeneratedImageReadResult,
 } from "@grida/desktop-bridge";
 import {
-  NativeGeneratedImages,
+  NativeGeneratedMedia,
   type NativeGeneratedImageReceipt,
-} from "./native-generated-images";
+} from "./native-generated-media";
 import { RetainedFileExport } from "./retained-file-export";
 
 const RECENT_MEDIA_LIMIT = 20;
@@ -60,7 +60,7 @@ export class DesktopMediaHost {
   async readGeneratedImage(
     receipt: NativeGeneratedImageReceipt
   ): Promise<NativeChatGeneratedImageReadResult> {
-    if (receipt.bytes > NativeGeneratedImages.maxBytes)
+    if (receipt.bytes > NativeGeneratedMedia.maxLegacyImageBytes)
       throw new Error("native_chat_generated_image_unavailable");
     const { item, bytes } = await this.readRetained(receipt.id);
     if (
