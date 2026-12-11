@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "private": true,
   "description": "Grida Desktop App",
   "keywords": [],
@@ -22,7 +22,7 @@
     "package": "pnpm run build:linked-packages && pnpm run build:renderer-packages && node scripts/prepare-dev-electron-branding.mjs && node scripts/package-with-native-agent.mjs package",
     "test": "pnpm run build:linked-packages && vitest run",
     "test:watch": "pnpm run build:linked-packages && vitest",
-    "typecheck": "pnpm run build:linked-packages && pnpm run build:renderer-packages && tsc --noEmit",
+    "typecheck": "pnpm run build:linked-packages && pnpm run build:renderer-packages && node scripts/typecheck.mjs",
     "verify:package": "node scripts/verify-packaged-bundle.mjs"
   },
   "dependencies": {
@@ -51,10 +51,10 @@
     "@grida/auth": "link:../packages/grida-auth",
     "@grida/daemon": "link:../packages/grida-daemon",
     "@grida/desktop-bridge": "link:../packages/grida-desktop-bridge",
-    "@grida/fx": "0.13.0",
+    "@grida/fx": "0.15.0",
     "@grida/home": "link:../packages/grida-home",
-    "@nothing-sdk/n4": "0.9.6",
-    "@nothing-sdk/n4-editor": "0.9.6",
+    "@nothing-sdk/n4": "0.9.7",
+    "@nothing-sdk/n4-editor": "0.9.7",
     "@tailwindcss/vite": "^4.2.2",
     "@types/electron-squirrel-startup": "^1.0.2",
     "@types/react": "^19",

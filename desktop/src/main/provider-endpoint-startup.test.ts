@@ -82,7 +82,8 @@ vi.mock("./provider-network-host", () => ({
     }),
   },
 }));
-vi.mock("@grida/ai-host/media-transport", () => ({
+vi.mock("@grida/ai-host/media-transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@grida/ai-host/media-transport")>()),
   MediaTransport: {
     baseUrl: (port: number) => `http://127.0.0.1:${port}`,
     Client: class {

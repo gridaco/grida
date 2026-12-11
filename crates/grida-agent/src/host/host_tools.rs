@@ -184,21 +184,10 @@ impl HostTools {
         Self::with_local(None, Some(host), ids, lease, principal)
     }
 
-    pub(super) fn image_generation(
-        host: ToolHost,
-        lease: BindingId,
-        placement: bool,
-        workspace: bool,
-    ) -> Result<Self> {
-        use super::image_generation::{PLACE_TOOL, PRINCIPAL, TOOL, WORKSPACE_TOOL};
-        let mut capabilities = vec![TOOL];
-        if placement {
-            capabilities.push(PLACE_TOOL);
-        }
-        if workspace {
-            capabilities.push(WORKSPACE_TOOL);
-        }
-        Self::with_local(None, Some(host), &capabilities, lease, PRINCIPAL)
+    pub(super) fn image_generation(host: ToolHost, lease: BindingId) -> Result<Self> {
+        let ids = host.offered_ids();
+        let names = ids.iter().map(ToolId::as_str).collect::<Vec<_>>();
+        Self::local(host, lease, super::image_generation::PRINCIPAL, &names)
     }
 
     fn with_local(

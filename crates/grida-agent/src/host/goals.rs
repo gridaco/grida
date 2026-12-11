@@ -2,7 +2,6 @@
 
 use super::*;
 use agent_kit_core::driver_state::{DriverStateChange, DriverStateRevision};
-use agent_kit_core::messages::OutcomeStatus;
 use agent_kit_core::turn::TurnBinding;
 use agent_kit_core::{GrantId, ToolId};
 use agent_kit_store_sqlite::driver::{DriverControlPlan, DriverControlRequest};
@@ -561,13 +560,7 @@ impl Host {
         let Some(parent) = self
             .store
             .inspect_turn_with(view.session.clone(), turn.clone(), |state| {
-                Ok((state
-                    .outcome()
-                    .is_some_and(|outcome| outcome.status != OutcomeStatus::Uncertain)
-                    && state.operations().values().all(|operation| {
-                        operation.outcome().is_some() && !operation.is_uncertain()
-                    }))
-                .then(|| state.clone()))
+                Ok(grida_agent_master::turn_work_is_settled(state)?.then(|| state.clone()))
             })
             .await?
         else {
@@ -637,11 +630,7 @@ impl Host {
         captured.allow_wakeups = false;
         captured.allow_library_selection = false;
         captured.library_references = false;
-        captured.desktop_image_generation = None;
-        captured.allow_image_reference = false;
-        captured.allow_attachment_reference = false;
-        captured.allow_workspace_reference = false;
-        captured.allow_image_placement = false;
+        captured.clear_image_generation();
         if let Some(permission) = &captured.permission_capture {
             let profile = self
                 .permissions

@@ -15,7 +15,16 @@ export namespace native_tool_parts {
   const NAMES: Readonly<Record<string, string>> = {
     search_text: "grep_files",
     read_scoped_file: "read_file",
+    generate_image_from_workspace_reference: "generate_image",
   };
+
+  function isImageGeneration(title: string): boolean {
+    return (NAMES[title] ?? title) === "generate_image";
+  }
+
+  export function isMediaGeneration(title: string): boolean {
+    return isImageGeneration(title) || title === "generate_video";
+  }
 
   export function entry(call: NativeChatActivity): ToolCallEntry {
     const name =
@@ -26,6 +35,7 @@ export namespace native_tool_parts {
     const base = {
       type: `tool-${name}`,
       toolCallId: call.callId,
+      ...(call.fxOperations?.length && { fxOperations: call.fxOperations }),
       input,
       ...(call.title === "exec_command" &&
         call.commandActions?.length && {
@@ -84,6 +94,10 @@ export namespace native_tool_parts {
   ): unknown {
     if (!output) return undefined;
     const structured = record(output.structured);
+    if (isImageGeneration(tool) && output.generatedImage)
+      return { ...structured, generatedImage: output.generatedImage };
+    if (tool === "generate_video" && output.generatedVideo)
+      return { ...structured, generatedVideo: output.generatedVideo };
     switch (tool) {
       case "view_image":
         return {

@@ -57,7 +57,18 @@ and selected grant IDs. The delay holds no inference permit, survives restart,
 and remains subject to Pause and Stop. A reopened host revalidates its live
 authority before dispatch. The retry requires no output or reported usage from
 the failed attempt. A rate-limit delay above five seconds, missing or unsupported
-advice, changed authority, and uncertain dispatch end without automatic retry.
+advice, changed authority, and uncertain dispatch are outside that
+pre-execution retry.
+
+Conversational recovery follows provider-supplied eligibility. Request retries
+reuse the prepared request while its accepted input remains current. Sampling
+retries rebuild from the current history and settled tool results. Up to four
+request retries can precede each of up to five sampling retries when the failure
+supports both. Every replacement shares the captured provider, grants, and
+inference allowance. Recovery waits within the operation timeout and any
+earlier host deadline. It honors usable provider timing or uses jittered
+backoff when allowed. Each request keeps its outcome and usage evidence.
+Unresolved tool effects block automatic recovery.
 
 The model history projection places responses before corrections absent from
 their prepared requests. It retains published content and tool exchanges while
@@ -125,10 +136,11 @@ Completion accounts expose typed output-limit, refusal, and step-limit reasons
 for client adapters. Provider failure classifications remain available in the
 account, with context exhaustion separate from output-limit exhaustion.
 An inference the provider did not confirm, such as a stream that ends before
-its terminal event, ends the turn with an uncertain account; the conversation
-stays available for a new message. A tool call whose arguments are not one
-JSON object, like a call to an unavailable tool, receives a correctable failed
-result and the turn continues; repeated failures end at the step limit.
+its terminal event, ends the turn with an uncertain account if recovery cannot
+complete it. The conversation stays available for a new message. A tool call
+whose arguments are not one JSON object, like a call to an unavailable tool,
+receives a correctable failed result and the turn continues; repeated failures
+end at the step limit.
 Every account counts tool operations by their recorded final disposition.
 Recovered and stopped turns retain successful partial work without counting a
 replay twice.

@@ -46,6 +46,10 @@ everything it launched. Launcher exit alone cannot establish payload
 completion. Stopping an operation bounds cleanup attempts and preserves
 uncertain effects.
 
+After admission, a host can attach a connected FX broker to one command with
+`PreparedProcess::with_fx_broker`. Its shell and descendants receive FD 3 and
+`GRIDA_FX_HOST=broker:3`. This works with the same filesystem and network scope.
+
 Trusted embedders on macOS and Linux can open bidirectional stdio with
 `PreparedProcess::spawn_streaming`. This requires a reviewed system executable
 and its pinned digest, and the process specification must have empty fixed
@@ -69,7 +73,7 @@ loopback port. On Linux, the sandbox mounts the host-provided Unix socket
 read-only, after checking its canonical location is under a mandatory
 read/write denial. The helper bridges parallel TCP streams from the private
 network namespace's loopback to that socket. The payload cannot open named
-Unix sockets, access the host loopback directly, or inherit a broker descriptor.
+Unix sockets, access the host loopback directly, or inherit the HTTP proxy socket.
 Process-local anonymous Unix stream pairs are available for runtime wakeups.
 
 ## Finite commands with a SOCKS broker

@@ -17,6 +17,7 @@ import { ProviderNetworkAuthority } from "./provider-network-authority";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 import type { NativeGatewayJobNetwork } from "./native-gateway-connection";
 import type { GptTranscription } from "@grida/ai/providers";
+import type { RetainedImageExecution } from "@grida/ai-host/media-server";
 
 const READY_TIMEOUT_MS = 15_000;
 const GRANT_ACK_TIMEOUT_MS = 5_000;
@@ -28,6 +29,10 @@ const MAX_RESPONSE_BODY_BYTES = 512 * 1024 * 1024;
 const RESPONSE_CHUNK_BYTES = 48 * 1024;
 const MAX_REDIRECTS = 5;
 const MAX_TERMINAL_RESPONSE_TOMBSTONES = 128;
+const RETAINED_IMAGE_REFUSALS = {
+  invalid_input: 400,
+  provider_unavailable: 409,
+} as const;
 
 type NetworkAdapter = Readonly<{
   fetch: (url: string, init: RequestInit, grantId: string) => Promise<Response>;
@@ -70,6 +75,7 @@ export class ProviderNetworkHost {
   private readonly incoming = new Map<string, IncomingRequest>();
   private readonly active = new Map<string, ActiveResponse>();
   private readonly requestControllers = new Map<string, AbortController>();
+  private readonly imageExecutions = new Set<string>();
   private readonly terminalResponses = new Set<string>();
   private bufferedRequestBodyBytes = 0;
   // Together with `incoming.size`, this gives O(1) accepted/discarded
@@ -94,7 +100,8 @@ export class ProviderNetworkHost {
     private readonly authority: ProviderNetworkAuthority,
     private readonly adapter: NetworkAdapter,
     private readonly onFatal: (error: Error) => void,
-    private readonly maxBufferedRequestBodyBytes = MAX_BUFFERED_REQUEST_BODY_BYTES
+    private readonly maxBufferedRequestBodyBytes = MAX_BUFFERED_REQUEST_BODY_BYTES,
+    private readonly retainedImages?: RetainedImageExecution
   ) {
     this.writer = new ServicesSidecarChannel.Writer(output);
     input.on("data", (chunk: Buffer | string) => {
@@ -117,13 +124,16 @@ export class ProviderNetworkHost {
     output: Writable;
     authority: ProviderNetworkAuthority;
     onFatal: (error: Error) => void;
+    retainedImages?: RetainedImageExecution;
   }): Promise<ProviderNetworkHost> {
     return new ProviderNetworkHost(
       args.input,
       args.output,
       args.authority,
       ProviderNetworkHost.electronAdapter(args.authority),
-      args.onFatal
+      args.onFatal,
+      MAX_BUFFERED_REQUEST_BODY_BYTES,
+      args.retainedImages
     );
   }
 
@@ -150,6 +160,21 @@ export class ProviderNetworkHost {
       }),
       ...(grantId === ProviderNetworkPolicy.OPENAI_PROJECT_GRANT_ID && {
         getOpenAiModels: getModels(ProviderNetworkPolicy.OPENAI_MODELS_URL),
+      }),
+      ...(grantId === ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID && {
+        getOpenRouterVideo: async (
+          url: string,
+          headers: Headers,
+          signal: AbortSignal
+        ) => {
+          if (
+            !/^https:\/\/openrouter\.ai\/api\/v1\/videos\/[A-Za-z0-9_-]{1,160}(?:\/content\?index=0)?$/.test(
+              url
+            )
+          )
+            return null;
+          return await getModels(url)(headers, signal);
+        },
       }),
       isCurrent: () =>
         authority.nativeGrants().some((grant) => grant.id === grantId),
@@ -267,6 +292,7 @@ export class ProviderNetworkHost {
       daemonPort,
       revision: this.authority.revision,
       grants: this.authority.grants(),
+      ...(this.retainedImages && { retainedImages: true as const }),
     });
   }
 
@@ -426,6 +452,10 @@ export class ProviderNetworkHost {
       case "request.start":
         this.onRequestStart(frame);
         return;
+      case "image.generate":
+      case "image.check-fallback":
+        this.onImageRequest(frame);
+        return;
       case "request.chunk":
         this.onRequestChunk(frame);
         return;
@@ -441,6 +471,82 @@ export class ProviderNetworkHost {
       default:
         throw new Error(`unexpected sidecar frame: ${frame.type}`);
     }
+  }
+
+  private onImageRequest(
+    frame:
+      | ServicesSidecarChannel.ImageGenerateFrame
+      | ServicesSidecarChannel.ImageFallbackFrame
+  ): void {
+    const { requestId } = frame;
+    if (
+      this.incoming.has(requestId) ||
+      this.requestControllers.has(requestId) ||
+      this.terminalResponses.has(requestId)
+    )
+      throw new Error("duplicate retained image request");
+    const execute = this.retainedImages;
+    if (
+      !execute ||
+      this.incoming.size -
+        this.discardedIncomingCount +
+        this.requestControllers.size >=
+        MAX_CONCURRENT_REQUESTS
+    ) {
+      this.rememberTerminalResponse(requestId);
+      void this.responseError(
+        requestId,
+        execute ? "overloaded" : "denied",
+        "retained image unavailable"
+      ).catch((error) => this.fail(asError(error)));
+      return;
+    }
+    const controller = new AbortController();
+    this.requestControllers.set(requestId, controller);
+    this.imageExecutions.add(requestId);
+    void (async () => {
+      if (frame.type === "image.check-fallback") {
+        const allowed = await execute
+          .allowsFallback(frame.operationId, controller.signal)
+          .catch(() => false);
+        await this.publishResponse(
+          requestId,
+          new Response(null, {
+            status: allowed ? 204 : 502,
+          }),
+          controller
+        );
+        return;
+      }
+      const result = await execute
+        .generate({
+          ...frame.image,
+          signal: controller.signal,
+        })
+        .catch(() => ({ kind: "uncertain" as const }));
+      const response =
+        result.kind === "complete"
+          ? new Response(Uint8Array.from(result.image.data), {
+              headers: { "content-type": result.image.media_type },
+            })
+          : new Response(null, {
+              status:
+                result.kind === "unsupported"
+                  ? 204
+                  : result.kind === "uncertain"
+                    ? 502
+                    : RETAINED_IMAGE_REFUSALS[result.code],
+            });
+      await this.publishResponse(requestId, response, controller);
+    })()
+      .finally(() => {
+        this.imageExecutions.delete(requestId);
+        if (!this.closed && controller.signal.aborted) {
+          this.requestControllers.delete(requestId);
+          this.rememberTerminalResponse(requestId);
+        }
+      })
+      .catch((error) => this.fail(asError(error)));
   }
 
   private onRequestStart(
@@ -618,7 +724,9 @@ export class ProviderNetworkHost {
       this.rememberTerminalResponse(requestId);
       void response.reader.cancel().catch(() => undefined);
     }
-    this.requestControllers.delete(requestId);
+    // FX may still be reconciling a paid operation after its reply is dropped.
+    if (!this.imageExecutions.has(requestId))
+      this.requestControllers.delete(requestId);
   }
 
   private onResponseCredit(
@@ -653,69 +761,12 @@ export class ProviderNetworkHost {
       );
       this.releaseRequestBody(request);
       reservationReleased = true;
-      if (
-        controller.signal.aborted ||
-        !this.requestControllers.has(requestId)
-      ) {
-        await response.body?.cancel().catch(() => undefined);
-        return;
-      }
-      const headers = responseHeaders(response.headers);
-      const hasBody =
-        response.body !== null &&
-        request.authorized!.method !== "HEAD" &&
-        response.status !== 204 &&
-        response.status !== 304;
-      if (!hasBody || !response.body) {
-        await this.send({
-          v: 1,
-          type: "response.start",
-          requestId,
-          status: response.status,
-          statusText: response.statusText.slice(0, 1024),
-          headers,
-          hasBody: false,
-        });
-        await response.body?.cancel().catch(() => undefined);
-        await this.send({
-          v: 1,
-          type: "response.end",
-          requestId,
-          sequence: 0,
-        });
-        this.requestControllers.delete(requestId);
-        this.rememberTerminalResponse(requestId);
-        return;
-      }
-      const active: ActiveResponse = {
+      await this.publishResponse(
         requestId,
+        response,
         controller,
-        reader: response.body.getReader(),
-        credit: 0,
-        sequence: 0,
-        total: 0,
-        remainder: Buffer.alloc(0),
-        pumping: false,
-      };
-      // Install before publishing response.start. The sidecar's stream may
-      // synchronously return credit as soon as it parses that frame.
-      this.active.set(requestId, active);
-      await this.send({
-        v: 1,
-        type: "response.start",
-        requestId,
-        status: response.status,
-        statusText: response.statusText.slice(0, 1024),
-        headers,
-        hasBody: true,
-      });
-      if (
-        controller.signal.aborted ||
-        !this.requestControllers.has(requestId)
-      ) {
-        this.active.delete(requestId);
-        await active.reader.cancel().catch(() => undefined);
-      }
+        request.authorized!.method === "HEAD"
+      );
     } catch (error) {
       if (!this.requestControllers.has(requestId)) return;
       const active = this.active.get(requestId);
@@ -752,6 +803,71 @@ export class ProviderNetworkHost {
       this.rememberTerminalResponse(requestId);
     } finally {
       if (!reservationReleased) this.releaseRequestBody(request);
+    }
+  }
+
+  private async publishResponse(
+    requestId: string,
+    response: Response,
+    controller: AbortController,
+    headOnly = false
+  ): Promise<void> {
+    if (controller.signal.aborted || !this.requestControllers.has(requestId)) {
+      await response.body?.cancel().catch(() => undefined);
+      return;
+    }
+    const headers = responseHeaders(response.headers);
+    const hasBody =
+      response.body !== null &&
+      !headOnly &&
+      response.status !== 204 &&
+      response.status !== 304;
+    if (!hasBody || !response.body) {
+      await this.send({
+        v: 1,
+        type: "response.start",
+        requestId,
+        status: response.status,
+        statusText: response.statusText.slice(0, 1024),
+        headers,
+        hasBody: false,
+      });
+      await response.body?.cancel().catch(() => undefined);
+      await this.send({
+        v: 1,
+        type: "response.end",
+        requestId,
+        sequence: 0,
+      });
+      this.requestControllers.delete(requestId);
+      this.rememberTerminalResponse(requestId);
+      return;
+    }
+    const active: ActiveResponse = {
+      requestId,
+      controller,
+      reader: response.body.getReader(),
+      credit: 0,
+      sequence: 0,
+      total: 0,
+      remainder: Buffer.alloc(0),
+      pumping: false,
+    };
+    // Install before publishing response.start. The sidecar's stream may
+    // synchronously return credit as soon as it parses that frame.
+    this.active.set(requestId, active);
+    await this.send({
+      v: 1,
+      type: "response.start",
+      requestId,
+      status: response.status,
+      statusText: response.statusText.slice(0, 1024),
+      headers,
+      hasBody: true,
+    });
+    if (controller.signal.aborted || !this.requestControllers.has(requestId)) {
+      this.active.delete(requestId);
+      await active.reader.cancel().catch(() => undefined);
     }
   }
 
@@ -986,6 +1102,7 @@ export class ProviderNetworkHost {
     this.incoming.clear();
     this.active.clear();
     this.requestControllers.clear();
+    this.imageExecutions.clear();
     this.terminalResponses.clear();
     for (const pending of this.grantAcks.values()) {
       clearTimeout(pending.timeout);

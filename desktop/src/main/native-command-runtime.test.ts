@@ -29,6 +29,10 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         );
         expect(first).toEqual(second);
         const directory = first.programs!.bin;
+        expect(first.bundledRuntime).toEqual({
+          directory: path.dirname(directory),
+          revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
         expect(first.programs).toEqual({
           bin: directory,
           bundledSkills: ["desktop-fx"],
@@ -80,7 +84,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           files,
         };
         const commands = [{ ...fx, bundledSkill: fx.extension }, film];
-        const { programs } = await NativeCommandRuntime.prepare(
+        const { programs, bundledRuntime } = await NativeCommandRuntime.prepare(
           resources,
           workspace,
           [install],
@@ -95,6 +99,13 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           bin,
           path.join(path.dirname(bin), "runtime"),
         ]);
+        const reordered = await NativeCommandRuntime.prepare(
+          resources,
+          workspace,
+          [install],
+          [...commands].reverse()
+        );
+        expect(reordered.bundledRuntime).toEqual(bundledRuntime);
         expect(executable.startsWith(runtimePaths[1]! + path.sep)).toBe(true);
         for (const file of files) {
           const copy = path.join(runtime, file.relativePath);
@@ -187,6 +198,25 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
           second.prepare(resources, workspace, [install], [command])
         ).resolves.toEqual(surviving);
         expect(surviving.programs!.bin).not.toBe(exiting.programs!.bin);
+        expect(surviving.bundledRuntime?.revision).toBe(
+          exiting.bundledRuntime?.revision
+        );
+        expect(surviving.bundledRuntime?.directory).not.toBe(
+          exiting.bundledRuntime?.directory
+        );
+
+        await fs.writeFile(command.path, "updated FX engine");
+        const updated = await FxExtension.command(resources);
+        if (!updated) throw new Error("missing updated FX command");
+        const revised = await second.prepare(
+          resources,
+          workspace,
+          [install],
+          [updated]
+        );
+        expect(revised.bundledRuntime?.revision).not.toBe(
+          surviving.bundledRuntime?.revision
+        );
       } finally {
         for (const listener of process.listeners("exit")) {
           if (previousExitListeners.has(listener)) continue;

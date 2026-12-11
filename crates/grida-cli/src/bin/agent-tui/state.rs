@@ -1,8 +1,8 @@
 //! Local drafts and a projection of the host's most recent observation.
 
 use crate::protocol::{
-    COMPACT_START, Checkout, DraftEffect, Mutation, OptionLabel, Question, QuestionBody, Questions,
-    Snapshot, request_id,
+    COMPACT_START, Checkout, DraftEffect, Mutation, OptionLabel, ProviderRetry,
+    ProviderRetryUpdate, Question, QuestionBody, Questions, Snapshot, TurnSummary, request_id,
 };
 use agent_client_protocol::v1::schema::ContentBlock;
 use serde_json::{Value, json};
@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct State {
     pub snapshot: Option<Snapshot>,
+    terminal_summary: Option<TurnSummary>,
+    provider_retry_update: Option<ProviderRetryUpdate>,
     pub ordinary: String,
     ordinary_revision: u64,
     pub edit: Option<Edit>,
@@ -100,8 +102,75 @@ impl State {
             }
             _ => {}
         }
+        if self.terminal_summary.as_ref().is_some_and(|summary| {
+            observed
+                .snapshot
+                .latest_failure()
+                .is_none_or(|latest| latest.turn_id != summary.turn_id)
+        }) {
+            self.terminal_summary = None;
+        }
         self.snapshot = Some(observed.snapshot);
         changed || journal_changed
+    }
+
+    pub fn note_provider_retry(&mut self, update: ProviderRetryUpdate) {
+        if update
+            .provider_retry
+            .as_ref()
+            .is_some_and(|retry| !retry.valid())
+            || self.snapshot.as_ref().is_some_and(|view| {
+                view.latest
+                    .as_ref()
+                    .is_some_and(|turn| turn.is_settled() && turn.turn_id == update.turn_id)
+                    || view.current.as_ref().is_some_and(|turn| {
+                        turn.turn_id != update.turn_id
+                            || turn.journal_position >= update.journal_position
+                    })
+            })
+            || self.provider_retry_update.as_ref().is_some_and(|previous| {
+                previous.turn_id == update.turn_id
+                    && previous.journal_position >= update.journal_position
+            })
+        {
+            return;
+        }
+        self.provider_retry_update = Some(update);
+    }
+
+    pub fn provider_retry(&self) -> Option<&ProviderRetry> {
+        let snapshot = self.snapshot.as_ref()?;
+        let turn = snapshot.current.as_ref()?;
+        if turn.disposition != "running" || turn.paused || turn.cancelled {
+            return None;
+        }
+        let retry = match self.provider_retry_update.as_ref() {
+            Some(update)
+                if update.turn_id == turn.turn_id
+                    && update.journal_position > turn.journal_position =>
+            {
+                update.provider_retry.as_ref()
+            }
+            _ => snapshot.provider_retry.as_ref(),
+        };
+        retry.filter(|retry| retry.valid())
+    }
+
+    pub fn note_terminal_summary(&mut self, summary: TurnSummary) {
+        if self
+            .snapshot
+            .as_ref()
+            .and_then(Snapshot::latest_failure)
+            .is_some_and(|turn| turn.turn_id == summary.turn_id)
+        {
+            self.terminal_summary = Some(summary);
+        }
+    }
+
+    pub fn terminal_failure_text(&self) -> Option<&str> {
+        let latest = self.snapshot.as_ref()?.latest_failure()?;
+        let summary = self.terminal_summary.as_ref()?;
+        (summary.turn_id == latest.turn_id).then_some(summary.text.as_str())
     }
 
     pub fn completion_draft(&self) -> Option<&str> {

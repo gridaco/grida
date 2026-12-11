@@ -786,11 +786,24 @@ mod tests {
         assert!(validate_optional_bundled(&enabled).is_ok());
         assert!(validate_optional_bundled(&[name.into(), name.into()]).is_err());
         assert!(validate_optional_bundled(&["unknown".into()]).is_err());
+        let listing = SkillListing::capture_with(None, &enabled).unwrap();
         assert!(
-            SkillListing::capture_with(None, &enabled)
-                .unwrap()
+            listing
                 .bundled()
                 .any(|entry| entry == "desktop-fx/desktop-fx")
+        );
+        let media = "desktop-fx/generate-media";
+        assert!(
+            listing
+                .read_bundled(media)
+                .unwrap()
+                .contains("grida-fx call video.generate")
+        );
+        assert!(
+            SkillListing::capture_with(None, &[])
+                .unwrap()
+                .read_bundled(media)
+                .is_err()
         );
         assert_eq!(
             capture_with(None, selected, &enabled)

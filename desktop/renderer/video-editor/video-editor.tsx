@@ -62,12 +62,6 @@ export function VideoEditorSurface({
         aria-hidden
         hidden
       />
-      <div data-role="marker-icon" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-          <path d="M12 7v6m-3-3h6" />
-        </svg>
-      </div>
       <div
         className="comment-overlay"
         data-role="comment-overlay"

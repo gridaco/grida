@@ -18,6 +18,7 @@ export type ToolDisplayAction =
   | "pick_references"
   | "view_image"
   | "generate_image"
+  | "generate_video"
   | "plan"
   | "command"
   | "process"
@@ -47,6 +48,13 @@ export namespace toolDisplay {
     const tone = describeTone(entry);
 
     switch (toolName) {
+      case "wait_agent":
+        return {
+          action: "tool",
+          title: tone === "running" ? "Waiting for agents" : "Finished waiting",
+          tone,
+        };
+
       case chat_vocabulary.TOOL_NAMES.read_file:
         return {
           action: "read",
@@ -187,7 +195,20 @@ export namespace toolDisplay {
             "Generated image",
             "Failed to generate image"
           ),
-          detail: describeGenerateImageDetail(entry),
+          detail: describeGenerationDetail(entry),
+          tone,
+        };
+
+      case "generate_video":
+        return {
+          action: "generate_video",
+          title: describeTitle(
+            tone,
+            "Generating video",
+            "Generated video",
+            "Failed to generate video"
+          ),
+          detail: describeGenerationDetail(entry),
           tone,
         };
 
@@ -391,6 +412,7 @@ const GROUP_VERBS: Record<
   write: ["wrote", "writing", "write"],
   read: ["read", "reading", "read"],
   generate_image: ["generated", "generating", "generate"],
+  generate_video: ["generated", "generating", "generate"],
   view_image: ["viewed", "viewing", "view"],
   pick_references: ["picked", "picking", "pick"],
   search: ["searched", "searching", "search"],
@@ -511,6 +533,8 @@ function nounForAction(action: ToolDisplayAction): string {
     case "view_image":
     case "generate_image":
       return "image";
+    case "generate_video":
+      return "video";
     case "list":
       return "listing";
     case "command":
@@ -732,7 +756,7 @@ function describeCommandDetail(entry: ToolCallEntry): string | undefined {
   return argv ? `${command} ${argv}` : command;
 }
 
-function describeGenerateImageDetail(entry: ToolCallEntry): string | undefined {
+function describeGenerationDetail(entry: ToolCallEntry): string | undefined {
   const args = asRecord(readToolInput(entry));
   const prompt = stringValue(args.prompt);
   if (prompt) return prompt;

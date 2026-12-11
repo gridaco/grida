@@ -699,6 +699,12 @@ const bridge: DesktopBridge = {
     },
   },
 
+  chatImageGeneration: {
+    get: () => ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET),
+    set: (provider) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET, provider),
+  },
+
   personalization: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PERSONALIZATION_GET),
     set: (change) =>
@@ -1288,6 +1294,35 @@ const bridge: DesktopBridge = {
     readToolImage: (attachmentId, previewId) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_READ_TOOL_IMAGE,
+        attachmentId,
+        previewId
+      ),
+    readGeneratedImage: (attachmentId, previewId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+        attachmentId,
+        previewId
+      ),
+    collectFxResult: (attachmentId, turnId, callId, operationId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+        attachmentId,
+        turnId,
+        callId,
+        operationId
+      ),
+    openFxResult: (attachmentId, turnId, callId, operationId, outputName) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+        attachmentId,
+        turnId,
+        callId,
+        operationId,
+        outputName
+      ),
+    readGeneratedVideo: (attachmentId, previewId) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
         attachmentId,
         previewId
       ),

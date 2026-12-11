@@ -106,7 +106,7 @@ if (platform.libc === "glibc") {
     {
       cwd: root,
       env: environment,
-      timeout: 30 * 60_000,
+      timeout: (platform.target === "x86_64-apple-darwin" ? 40 : 30) * 60_000,
       maxBuffer: 8 * 1024 * 1024,
     }
   );

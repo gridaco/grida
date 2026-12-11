@@ -15,15 +15,45 @@ pub(super) struct Artifact {
     media_type: String,
     bytes: u64,
     sha256: String,
+    #[serde(default, skip_serializing_if = "ArtifactSource::is_recents")]
+    source: ArtifactSource,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ArtifactSource {
+    #[default]
+    Recents,
+    Chat,
+}
+
+impl ArtifactSource {
+    fn is_recents(&self) -> bool {
+        matches!(self, Self::Recents)
+    }
+}
+
+pub(super) fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl Artifact {
-    pub(super) fn new(id: String, media_type: String, bytes: u64, sha256: String) -> Result<Self> {
+    pub(super) fn new(
+        id: String,
+        media_type: String,
+        bytes: u64,
+        sha256: String,
+        source: ArtifactSource,
+    ) -> Result<Self> {
         let artifact = Self {
             id,
             media_type,
             bytes,
             sha256,
+            source,
         };
         artifact.verify()?;
         Ok(artifact)
@@ -31,16 +61,9 @@ impl Artifact {
 
     fn verify(&self) -> Result<()> {
         if !canonical_id(&self.id)
-            || !matches!(
-                self.media_type.as_str(),
-                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-            )
+            || image_extension(&self.media_type).is_none()
             || !(1..=MAX_MEDIA_BYTES).contains(&self.bytes)
-            || self.sha256.len() != 64
-            || !self
-                .sha256
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || !valid_digest(&self.sha256)
         {
             return Err(source_unavailable());
         }
@@ -62,12 +85,18 @@ impl Artifact {
         let artifact: Self = serde_json::from_slice(receipt.bytes()).ok()?;
         artifact.verify().ok()?;
         let result = outcome.structured.as_ref()?;
+        let source_matches = if artifact.source.is_recents() {
+            result.get("path").is_none() && result.get("sha256").is_none()
+        } else {
+            result["path"].is_string() && result["sha256"] == artifact.sha256
+        };
         (result["status"] == "retained"
             && result["id"] == artifact.id
             && result["media_type"] == artifact.media_type
             && result["bytes"] == artifact.bytes
-            && result["source_turn_id"] == turn.as_str())
-        .then_some(artifact)
+            && result["source_turn_id"] == turn.as_str()
+            && source_matches)
+            .then_some(artifact)
     }
 }
 
@@ -365,8 +394,9 @@ mod tests {
             media_type: "image/png".into(),
             bytes: 128,
             sha256: Some(digest.clone()),
+            path: None,
         };
-        let mut result = reply.clone().outcome(Some(&turn), None);
+        let mut result = reply.clone().outcome(Some(&turn), None, None);
         assert_eq!(result.status, OutcomeStatus::Succeeded);
         assert_eq!(
             result.structured.as_ref().unwrap()["source_turn_id"],
@@ -394,6 +424,32 @@ mod tests {
             digest
         );
         assert!(Artifact::from_outcome(&result, &TurnId::new("wrong-turn").unwrap()).is_none());
-        assert_eq!(reply.outcome(None, None).receipt, None);
+        assert_eq!(reply.outcome(None, None, None).receipt, None);
+    }
+
+    #[test]
+    fn chat_output_source_is_carried_only_by_the_verified_receipt() {
+        let turn = TurnId::new("generation-turn").unwrap();
+        let digest = "b".repeat(64);
+        let directory = std::env::temp_dir().join("chat-outputs").join("owner");
+        let path = directory.join(format!("{ID}.png"));
+        let mut result = GenerateReply::Retained {
+            id: ID.into(),
+            media_type: "image/png".into(),
+            bytes: 128,
+            sha256: Some(digest),
+            path: Some(path.to_str().unwrap().to_owned()),
+        }
+        .outcome(Some(&turn), None, Some(&directory));
+        let owner_receipt = result.receipt.take().unwrap();
+        result.receipt = Some(crate::host::encode("grida.agent.tool-host.call", 1, &json!({
+            "binding":{"id":"call","endpoint":"owner"}, "reply_verified":true, "owner_receipt":owner_receipt
+        })).unwrap());
+        let artifact = Artifact::from_outcome(&result, &turn).unwrap();
+        let representation = serde_json::to_value(artifact).unwrap();
+        assert_eq!(representation["source"], "chat");
+        assert!(representation.get("path").is_none());
+        result.structured.as_mut().unwrap()["sha256"] = json!("0".repeat(64));
+        assert!(Artifact::from_outcome(&result, &turn).is_none());
     }
 }

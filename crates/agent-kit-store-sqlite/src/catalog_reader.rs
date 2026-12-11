@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 pub const CHANGE_FILE: &str = "catalog.changed";
 pub const LEASE_PREFIX: &str = "catalog.lease-";
+const ACTIVE_BUCKET: u8 = 0;
 
 struct LeaseFiles {
     directory: PathBuf,
@@ -337,6 +338,31 @@ impl CatalogReader {
         inclusive: bool,
         limit: usize,
     ) -> Result<ConversationPage> {
+        self.list_active(group, order, after, inclusive, limit, false)
+            .map(|(page, _)| page)
+    }
+
+    /// Include whether any active conversation in this group is unread, from
+    /// the same snapshot as the page and independently of its cursor or limit.
+    pub fn list_with_unread(
+        &mut self,
+        group: &str,
+        order: ConversationOrder,
+        after: Option<&ConversationAnchor>,
+        limit: usize,
+    ) -> Result<(ConversationPage, bool)> {
+        self.list_active(group, order, after, false, limit, true)
+    }
+
+    fn list_active(
+        &mut self,
+        group: &str,
+        order: ConversationOrder,
+        after: Option<&ConversationAnchor>,
+        inclusive: bool,
+        limit: usize,
+        include_unread: bool,
+    ) -> Result<(ConversationPage, bool)> {
         if !(1..=32).contains(&limit) || after.is_some_and(|a| a.value < -1) {
             return Err(error(ErrorKind::InvalidInput, "invalid_conversation_page"));
         }
@@ -344,7 +370,7 @@ impl CatalogReader {
         let page = catalog::conversation_page(
             &tx,
             Some(group),
-            0,
+            ACTIVE_BUCKET,
             order,
             (after, inclusive),
             limit,
@@ -356,8 +382,17 @@ impl CatalogReader {
                 })
             },
         )?;
+        let has_unread = include_unread
+            && tx
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM sessions
+                     WHERE conversation_group=?1 AND bucket=?2 AND unread=1)",
+                )
+                .map_err(database_error)?
+                .query_row(params![group, ACTIVE_BUCKET], |row| row.get(0))
+                .map_err(database_error)?;
         tx.commit().map_err(database_error)?;
-        Ok(page)
+        Ok((page, has_unread))
     }
 
     /// Observe retained history for a session in the requested conversation
@@ -411,7 +446,7 @@ impl CatalogReader {
         let (state, changed) = catalog::update_conversation_read(
             &mut self.connection,
             group,
-            0,
+            ACTIVE_BUCKET,
             session,
             update,
             admit,

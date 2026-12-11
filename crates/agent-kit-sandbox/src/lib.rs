@@ -108,6 +108,14 @@ pub struct ProtectedPath {
     pub access: DeniedAccess,
 }
 
+/// A read-only data directory owned by one session inside a protected parent.
+/// `directory` must be a direct child of a `ReadWrite`-protected `parent`.
+#[derive(Clone, Debug)]
+pub struct ScopedReadDirectory {
+    pub parent: PathBuf,
+    pub directory: PathBuf,
+}
+
 /// The trusted host issues this scope after evaluating its current policy.
 #[derive(Clone, Debug)]
 pub struct ExecutionScope {
@@ -136,6 +144,8 @@ pub struct ExecutionScope {
     /// path, or a writable location under an unwritable one. A read or
     /// runtime location under an unwritable path stays read-only.
     pub protected: Vec<ProtectedPath>,
+    /// Expose only this direct child of an otherwise hidden parent.
+    pub scoped_read: Option<ScopedReadDirectory>,
     /// A directory only the current user can access (mode `0700` or
     /// stricter), outside every granted location. Each launch gets a private
     /// directory beneath it, exposed as `TMPDIR`, `TMP` and `TEMP` and removed
@@ -480,6 +490,14 @@ impl Sandbox {
 }
 
 impl PreparedProcess {
+    /// Give this command and its descendants a connected FX host broker at
+    /// descriptor 3. The helper sets the matching environment at payload exec.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn with_fx_broker(mut self, socket: std::os::unix::net::UnixStream) -> Result<Self> {
+        self.native.attach_fx_broker(socket)?;
+        Ok(self)
+    }
+
     /// Verify system executable custody and the reviewed digest against the
     /// file bound by preparation. Ordinary commands do not use this check.
     pub fn verify_executable(&self, executable: &TrustedExecutable) -> Result<()> {

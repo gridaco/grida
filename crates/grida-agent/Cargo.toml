@@ -71,7 +71,7 @@ notify = { version = "8", default-features = false, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process", "event"] }
+rustix = { version = "1", features = ["fs", "process", "event", "net"] }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }

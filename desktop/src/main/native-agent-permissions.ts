@@ -44,6 +44,8 @@ export type NativeWorkspaceSelection = Readonly<{
   protectedPaths: readonly string[];
   /** App-specific denials additional to the native host's built-in rules. */
   launchProtectedPaths?: readonly string[];
+  /** Main-owned storage, exposed selectively by the native session sandbox. */
+  generatedOutputRoot?: string;
 }>;
 
 type ApprovalBasis = Readonly<{
@@ -204,7 +206,10 @@ export class NativeAgentPermissions {
         : [...new Set(workspace.launchProtectedPaths)].sort();
     if (
       protectedPaths.some((entry) => !path.isAbsolute(entry)) ||
-      launchProtectedPaths.some((entry) => !protectedPaths.includes(entry))
+      launchProtectedPaths.some((entry) => !protectedPaths.includes(entry)) ||
+      (workspace.generatedOutputRoot !== undefined &&
+        (!path.isAbsolute(workspace.generatedOutputRoot) ||
+          launchProtectedPaths.includes(workspace.generatedOutputRoot)))
     )
       throw invalidProfile();
     const scopedAccess =
@@ -218,6 +223,9 @@ export class NativeAgentPermissions {
       primary: primary.id,
       directories,
       protectedPaths: launchProtectedPaths,
+      ...(workspace.generatedOutputRoot && {
+        generatedOutputRoot: workspace.generatedOutputRoot,
+      }),
       ...(command ? { allowFullAccess: true } : {}),
       ...(hooks ? { hooks: hooks.hooks } : {}),
       ...(command ? { command } : hooks ? { command: hooks.command } : {}),

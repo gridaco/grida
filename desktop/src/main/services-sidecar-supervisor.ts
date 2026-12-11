@@ -14,7 +14,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
 import { SidecarLogWriter } from "./sidecar-log";
-import type { DesktopProfile } from "./desktop-profile";
+import { DesktopProfile } from "./desktop-profile";
 import { ProviderNetworkAuthority } from "./provider-network-authority";
 import { ProviderNetworkHost } from "./provider-network-host";
 import { ServicesSidecarSocketHost } from "./services-sidecar-socket-host";
@@ -28,6 +28,8 @@ import { RetainedServiceSandbox } from "./retained-service-sandbox";
 import { ProviderEndpointConsent } from "./provider-endpoint-consent";
 import { MediaTransport } from "@grida/ai-host/media-transport";
 import { NativeOpenAiModels } from "./native-openai-models";
+import { FxByokImage } from "./fx-byok-image";
+import { FxImageCall } from "./fx-image-call";
 
 export type ServicesSidecarInfo = {
   /** Electron-main-owned TCP listener port (exact 127.0.0.1, ephemeral). */
@@ -359,6 +361,7 @@ export class ServicesSidecarSupervisor {
     const endpointConsent = ProviderEndpointConsent.directory(
       this.profile.userData
     );
+    const fxImageState = DesktopProfile.fxImageDirectory(this.profile.userData);
     if (!RetainedServiceSandbox.isSupportedPlatform()) {
       if (chat) throw new Error("native_retained_sidecar_sandbox_unavailable");
       this.protectedFileRoots = [
@@ -377,12 +380,17 @@ export class ServicesSidecarSupervisor {
       return;
     }
     const nativeStateRoot = preview ? this.profile.userData : chatState;
+    const chatOutputs = DesktopProfile.generatedOutputsDirectory(
+      this.profile.userHome
+    );
     this.protectedFileRoots = [
       ...new Set([
         ...this.protectedStateRoots,
         this.profile.catalogueDirectory,
         nativeStateRoot,
         endpointConsent,
+        fxImageState,
+        chatOutputs,
         ...(this.workspaceCatalog ? [path.dirname(this.workspaceCatalog)] : []),
       ]),
     ];
@@ -395,6 +403,8 @@ export class ServicesSidecarSupervisor {
         ...(protectedRoots?.metadataPaths() ?? []),
         ...developmentRuntime,
         endpointConsent,
+        fxImageState,
+        chatOutputs,
       ],
       catalogueDirectory: this.profile.catalogueDirectory,
       workspaceCatalogRoot: this.workspaceCatalog
@@ -456,6 +466,24 @@ export class ServicesSidecarSupervisor {
     const supportedSandbox = sandbox !== undefined;
     if (!supportedSandbox && process.platform !== "win32")
       throw new Error("services_sidecar_sandbox_unavailable");
+
+    const imageDirectory = DesktopProfile.fxImageDirectory(
+      this.profile.userData
+    );
+    const retainedImages = supportedSandbox
+      ? await FxByokImage.open({
+          resourcesPath: this.profile.resourcesPath,
+          directory: imageDirectory,
+          providerHome: this.profile.providerHome,
+          network: () =>
+            ProviderNetworkHost.nativeProviderNetwork(
+              this.networkAuthority,
+              ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID
+            ),
+        })
+          .catch(() => undefined)
+          .then((host) => host ?? FxImageCall.fallback(imageDirectory))
+      : undefined;
 
     const mode = this.nativeChat ? "native-chat" : "disabled";
     const args = [
@@ -573,6 +601,7 @@ export class ServicesSidecarSupervisor {
           input: child.stdout!,
           output: child.stdin!,
           authority: this.networkAuthority,
+          retainedImages,
           onFatal: (error) => failSpawnChannel("capability channel", error),
         });
         spawnNetworkHost = host;
@@ -589,7 +618,10 @@ export class ServicesSidecarSupervisor {
         await capabilityReady;
         if (!this.isCurrentGeneration(child, generation) || resolved) return;
         daemonSocketHost.markReady(readyPort);
-        const connection = { port: daemonPort, password };
+        const connection: ServicesSidecarInfo = {
+          port: daemonPort,
+          password,
+        };
         const origin = this.editorOrigin;
         this.endpointTransport = new MediaTransport.Client({
           base_url: MediaTransport.baseUrl(daemonPort),

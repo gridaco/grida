@@ -9,7 +9,9 @@ severity: medium
 date: 2026-11-10
 updated: 2026-11-12
 automatable: true
-covered_by: [editor/lib/agent-chat/native-chat-controller.test.ts]
+covered_by:
+  - editor/lib/agent-chat/native-chat-controller.test.ts
+  - editor/scaffolds/desktop/workbench/native-chat-recovery.browser.tsx
 ---
 
 ## Behavior
@@ -17,6 +19,7 @@ covered_by: [editor/lib/agent-chat/native-chat-controller.test.ts]
 A long native chat opens at its latest messages. Scrolling up loads earlier
 messages above them as one continuous transcript, without a separate view and
 without moving what the person is reading. Current work stays at the bottom.
+A running chat stays in place when the Thinking indicator appears or disappears.
 A turn that finishes while the person reads older messages appears at the
 bottom of the same transcript.
 
@@ -34,3 +37,6 @@ bottom of the same transcript.
 5. Send another request, scroll up to older messages while it runs, and let it
    finish. Scroll down and confirm the finished reply appears at the bottom
    without resending the request.
+6. Reopen a long chat where a turn has started producing output and is still
+   running. When the output goes quiet, confirm Thinking appears without moving
+   the transcript. When new output arrives, confirm the view follows it.

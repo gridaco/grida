@@ -168,7 +168,7 @@ distribution. Open **Videos**, play and scrub a film with audio, and verify a
 saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
 For runtimes that ship `n4`, verify that `n4` and `grida-fx` resolve in the
-agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 validate`
+agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 check`
 on a film under the default permissions. Verify a media-backed render in an
 environment with GPU access. On macOS, the default shell sandbox does not
 provide Metal.

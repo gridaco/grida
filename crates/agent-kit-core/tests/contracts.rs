@@ -4,9 +4,10 @@ use agent_kit_core::context::{
 };
 use agent_kit_core::history::{History, HistoryPosition, HistoryProjection, HistoryRecord};
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceOutcome, InferenceRequest, InferenceRun,
-    InferenceStatus, InferenceUpdate, InputFormat, MeasurementKind, Modality, ModelCapabilities,
-    PreparedRequest, ProviderBinding, ProviderEvent, UsageObservation,
+    FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
+    InferenceRequest, InferenceRetry, InferenceRun, InferenceStatus, InferenceUpdate, InputFormat,
+    MeasurementKind, Modality, ModelCapabilities, PreparedRequest, ProviderBinding, ProviderEvent,
+    RetryEligibility, UsageObservation,
 };
 use agent_kit_core::messages::{
     Content, MediaRef, Message, OutcomeStatus, Provenance, ProvenanceKind, ProviderState,
@@ -93,6 +94,38 @@ fn inference_control(cancellation: CancellationToken) -> InferenceControl {
         deadline: None,
         max_output_bytes: 16384,
     }
+}
+
+#[test]
+fn inference_failure_evidence_is_optional_in_retained_records() {
+    let old_record = serde_json::json!({
+        "kind": "transient",
+        "code": "provider_unavailable",
+        "retry_after_ms": null
+    });
+    let mut failure: InferenceFailure = serde_json::from_value(old_record.clone()).unwrap();
+    assert_eq!(failure.source, None);
+    assert_eq!(failure.retry, None);
+    assert_eq!(serde_json::to_value(&failure).unwrap(), old_record);
+
+    failure.source = Some(InferenceFailureSource::Http { status: 504 });
+    failure.retry = Some(InferenceRetry {
+        request: Some(RetryEligibility::Backoff),
+        sampling: Some(RetryEligibility::ServerDirected),
+    });
+    let encoded = serde_json::to_value(&failure).unwrap();
+    assert_eq!(
+        encoded["source"],
+        serde_json::json!({"kind": "http", "status": 504})
+    );
+    assert_eq!(
+        encoded["retry"],
+        serde_json::json!({"request":"backoff", "sampling":"server_directed"})
+    );
+    assert_eq!(
+        serde_json::from_value::<InferenceFailure>(encoded).unwrap(),
+        failure
+    );
 }
 
 struct EchoTool {

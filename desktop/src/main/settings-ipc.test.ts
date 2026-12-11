@@ -251,7 +251,10 @@ function setup(
   preferences?: DesktopPersonalization,
   voice?: Parameters<typeof registerIpcHandlers>[0]["voice"],
   videoProjects?: Parameters<typeof registerIpcHandlers>[0]["video_projects"],
-  projects?: NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>
+  projects?: NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>,
+  chatImageGeneration?: Parameters<
+    typeof registerIpcHandlers
+  >[0]["chat_image_generation"]
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
@@ -267,6 +270,7 @@ function setup(
     open_tools: openTools,
     global_hooks: hooks,
     personalization: preferences,
+    chat_image_generation: chatImageGeneration,
     voice,
     video_projects: videoProjects,
     projects,
@@ -744,6 +748,69 @@ it("allows Personalization edits only from the live Settings frame", async () =>
   await expect(
     f.hook(IPC_CHANNELS.PERSONALIZATION_SET, { suggestedPrompts: true })
   ).rejects.toThrow("denied");
+});
+
+it("accepts only an eligible chat image provider from the current Settings frame", async () => {
+  let selected: "auto" | "openrouter" | "vercel" | null = "auto";
+  const availableProviders = vi.fn<
+    () => Promise<readonly ("openrouter" | "vercel")[]>
+  >(async () => ["openrouter"]);
+  const setImageGenerationProvider = vi.fn<
+    (provider: typeof selected, check?: () => void) => Promise<void>
+  >(async (provider, check) => {
+    check?.();
+    selected = provider;
+  });
+  const f = setup(undefined, undefined, undefined, undefined, undefined, {
+    preferences: {
+      getImageGenerationProvider: () => selected,
+      setImageGenerationProvider,
+    },
+    availableProviders,
+  });
+  const get = IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET;
+  const set = IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET;
+  expect(() => f.hook(get)).toThrow("denied");
+  expect(() => f.hook(set, "openrouter")).toThrow("denied");
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
+  expect(await f.hook(get)).toEqual({
+    provider: "auto",
+    availableProviders: ["openrouter"],
+  });
+  expect(() => f.hook(set, "fal")).toThrow(
+    "chat_image_generation_provider_invalid"
+  );
+  await expect(f.hook(set, "vercel")).rejects.toThrow(
+    "chat_image_generation_provider_unavailable"
+  );
+  expect(setImageGenerationProvider).not.toHaveBeenCalled();
+  await expect(f.hook(set, "openrouter")).resolves.toEqual({
+    provider: "openrouter",
+    availableProviders: ["openrouter"],
+  });
+  availableProviders.mockResolvedValueOnce([]);
+  expect(await f.hook(get)).toEqual({
+    provider: "openrouter",
+    availableProviders: [],
+  });
+  availableProviders.mockRejectedValueOnce(new Error("unavailable"));
+  await expect(f.hook(set, null)).resolves.toEqual({
+    provider: null,
+    availableProviders: [],
+  });
+  expect(selected).toBeNull();
+  await expect(f.hook(set, "auto")).resolves.toEqual({
+    provider: "auto",
+    availableProviders: ["openrouter"],
+  });
+  availableProviders.mockImplementationOnce(async () => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    return ["openrouter"];
+  });
+  await expect(f.hook(set, "openrouter")).rejects.toThrow(
+    "chat_image_generation_settings_denied"
+  );
+  expect(selected).toBe("auto");
 });
 
 it("reports that the preference is unavailable when Main has no native chat owner", () => {

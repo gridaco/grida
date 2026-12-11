@@ -110,6 +110,8 @@ export const IPC_CHANNELS = {
   ARCHIVES_LIST: "grida:archives:list",
   ARCHIVES_UNARCHIVE: "grida:archives:unarchive",
   ARCHIVES_OPEN_RESTORED: "grida:archives:open-restored",
+  CHAT_IMAGE_GENERATION_GET: "grida:chat-image-generation:get",
+  CHAT_IMAGE_GENERATION_SET: "grida:chat-image-generation:set",
   PERSONALIZATION_GET: "grida:personalization:get",
   PERSONALIZATION_SET: "grida:personalization:set",
   PERSONALIZATION_CHANGED: "grida:personalization:changed",
@@ -266,6 +268,10 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_READ_ATTACHMENT_PREVIEW:
     "grida:native-chat:read-attachment-preview",
   NATIVE_CHAT_READ_TOOL_IMAGE: "grida:native-chat:read-tool-image",
+  NATIVE_CHAT_READ_GENERATED_IMAGE: "grida:native-chat:read-generated-image",
+  NATIVE_CHAT_COLLECT_FX_RESULT: "grida:native-chat:collect-fx-result",
+  NATIVE_CHAT_OPEN_FX_RESULT: "grida:native-chat:open-fx-result",
+  NATIVE_CHAT_READ_GENERATED_VIDEO: "grida:native-chat:read-generated-video",
   NATIVE_CHAT_SAVE_ARTIFACT: "grida:native-chat:save-artifact",
   NATIVE_CHAT_QUEUE: "grida:native-chat:queue",
   NATIVE_CHAT_ACCEPTS_QUEUED_TEXT_REPLACEMENT:

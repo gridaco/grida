@@ -9,6 +9,7 @@ import {
   type WebContents,
 } from "electron";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { DesktopBrowserHost } from "./browser-host";
 import { DesktopBrowserTools } from "./desktop-browser-tools";
 import { FxExtension } from "./fx-extension";
@@ -36,7 +37,9 @@ import {
   type LocalOpenOutcome,
 } from "../bridge/local-open";
 import {
+  isDesktopChatImageGenerationPreference,
   isDesktopVoiceReady,
+  type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
   type NativeChatSkill,
@@ -80,6 +83,8 @@ import type { NativeAgentHooks } from "./native-agent-hooks";
 import { ipc_admission, type DesktopIpcRole } from "./ipc-admission";
 import { ipc_sender } from "./ipc-sender";
 import { DesktopMediaHost } from "./media-host";
+import type { NativeChatOutputs } from "./native-chat-outputs";
+import type { DesktopPreferences } from "./desktop-preferences";
 import type { DesktopProfile } from "./desktop-profile";
 import {
   NativeChatIpc,
@@ -114,6 +119,7 @@ import { VideoChatHost } from "./video-chat-host";
 import { DesktopProjects } from "./desktop-projects";
 
 type RegisterIpcHandlersOptions = {
+  chat_outputs?: NativeChatOutputs;
   start_account_sign_in?: () => Promise<void>;
   open_account?: () => Promise<void>;
   open_organization_setup?: () => Promise<void>;
@@ -145,6 +151,15 @@ type RegisterIpcHandlersOptions = {
     current: () => boolean
   ) => Promise<boolean>;
   global_hooks?: NativeAgentHooks;
+  chat_image_generation?: {
+    preferences: Pick<
+      DesktopPreferences,
+      "getImageGenerationProvider" | "setImageGenerationProvider"
+    >;
+    availableProviders: () => Promise<
+      readonly DesktopImageGenerationProvider[]
+    >;
+  };
   personalization?: DesktopPersonalization;
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
   document_files?: NativeDocumentFiles;
@@ -605,7 +620,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   bundledService(
     IPC_CHANNELS.SERVICE_GENERATE_IMAGE,
     (media, request: Parameters<BundledMedia["images"]["generate"]>[0]) =>
-      media.images.generate(request)
+      media.images.generate(request, randomBytes(16).toString("hex"))
   );
   bundledService(
     IPC_CHANNELS.SERVICE_GENERATE_VIDEO,
@@ -1283,6 +1298,51 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       nativeChat.readToolImage(event, id, preview)
   );
   guarded(
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+    (event, id: string, preview: unknown) =>
+      nativeChat.readGeneratedImage(
+        event,
+        id,
+        preview,
+        mediaHost,
+        options.chat_outputs
+      )
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+    (event, id: string, turn: unknown, call: unknown, operation: unknown) =>
+      nativeChat.collectFxResult(event, id, turn, call, operation)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+    (
+      event,
+      id: string,
+      turn: unknown,
+      call: unknown,
+      operation: unknown,
+      output?: unknown
+    ) =>
+      nativeChat.openFxResult(
+        event,
+        id,
+        turn,
+        call,
+        operation,
+        {
+          openWorkflow: (url) => shell.openExternal(url),
+          showFile: (file) => shell.showItemInFolder(file),
+          outputs: options.chat_outputs,
+        },
+        output
+      )
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
+    (event, id: string, preview: unknown) =>
+      nativeChat.readGeneratedVideo(event, id, preview, options.chat_outputs)
+  );
+  guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_ARTIFACT,
     (event, id: string, observation: string, artifact: unknown) =>
       nativeChat.readArtifact(event, id, observation, artifact)
@@ -1942,6 +2002,53 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       voiceUploads.delete(sender);
     }
   });
+  const chatImageGeneration = options.chat_image_generation;
+  guarded(
+    IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET,
+    async (_event, ...args: unknown[]) => {
+      if (args.length)
+        throw new Error("chat_image_generation_provider_invalid");
+      if (!chatImageGeneration) return null;
+      const availableProviders = await chatImageGeneration
+        .availableProviders()
+        .catch(() => []);
+      return {
+        provider: chatImageGeneration.preferences.getImageGenerationProvider(),
+        availableProviders,
+      };
+    }
+  );
+  guarded(
+    IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET,
+    (event, provider: unknown, ...args: unknown[]) => {
+      if (args.length || !isDesktopChatImageGenerationPreference(provider))
+        throw new Error("chat_image_generation_provider_invalid");
+      if (!chatImageGeneration)
+        throw new Error("chat_image_generation_unavailable");
+      return windowRequest(
+        event,
+        "chat_image_generation_settings_denied",
+        async (_signal, check) => {
+          const availableProviders: Promise<
+            readonly DesktopImageGenerationProvider[]
+          > = chatImageGeneration.availableProviders().catch(() => []);
+          if (
+            provider !== null &&
+            provider !== "auto" &&
+            !(await availableProviders).includes(provider)
+          )
+            throw new Error("chat_image_generation_provider_unavailable");
+          await chatImageGeneration.preferences.setImageGenerationProvider(
+            provider,
+            check
+          );
+          return { provider, availableProviders: await availableProviders };
+        },
+        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      );
+    }
+  );
+
   guarded(IPC_CHANNELS.PERSONALIZATION_GET, (_event, ...args: unknown[]) => {
     if (args.length) throw new Error("personalization_preference_invalid");
     if (!personalization) throw new Error("personalization_unavailable");

@@ -69,6 +69,10 @@ export namespace servicesSidecarClient {
     return client().files.write(docId, content);
   }
 
+  export function generateRetainedImage(init: RequestInit) {
+    return client().fetch("/images/generate", init);
+  }
+
   /** Main-owned transport methods bound to the current sidecar launch. */
   export function media(): Pick<
     MediaTransport.Client,

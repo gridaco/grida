@@ -83,6 +83,10 @@ operations that Desktop uses. Start it with the native host binary and a
 dedicated state directory. The arguments after `--` configure the native
 provider in the ordinary `grida-agent serve` launch contract.
 
+When the host offers delegated work, the transcript displays **Waiting for
+agents** and **Finished waiting** as the parent waits for workers. Ordinary
+timed sleeps stay out of view.
+
 ```sh
 cargo build --locked -p grida-agent --bin grida-agent
 cargo run --locked -p grida-cli --features agent-tui --bin grida-agent-tui -- \

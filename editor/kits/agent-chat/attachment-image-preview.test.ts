@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { AttachmentImagePreview } from "./attachment-image-preview";
+import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
+import { AttachmentImagePreview } from "./retained-media-preview";
 
 const PNG = Uint8Array.from(
   Buffer.from(
@@ -8,7 +9,7 @@ const PNG = Uint8Array.from(
   )
 );
 
-function fixture(loader: AttachmentImagePreview.Loader) {
+function fixture(loader: AttachmentImagePreview.Loader, maxBytes?: number) {
   const visible: Array<() => void> = [];
   const display = {
     create: vi.fn<(blob: Blob) => string>(() => "blob:preview"),
@@ -23,13 +24,31 @@ function fixture(loader: AttachmentImagePreview.Loader) {
   const preview = new AttachmentImagePreview.Controller(
     "opaque-preview",
     loader,
-    display
+    display,
+    maxBytes
   );
   const connect = () => preview.connect({} as Element);
   return { preview, display, visible, connect };
 }
 
 describe("AttachmentImagePreview.Controller", () => {
+  it("can display a generated original above the attachment byte limit", async () => {
+    const image = new Blob([PNG, new Uint8Array(20 * 1024 * 1024)], {
+      type: "image/png",
+    });
+    const { preview, display, connect } = fixture(
+      async () => image,
+      NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES
+    );
+    const disconnect = connect();
+    try {
+      await expect(preview.load()).resolves.toBe(image);
+      expect(display.create).toHaveBeenCalledExactlyOnceWith(image);
+    } finally {
+      disconnect();
+    }
+  });
+
   it.each([
     ["image/jpeg", [255, 216, 255, 224, 0, 2, 1, 2, 3, 4, 5, 6]],
     ["image/webp", [82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80]],

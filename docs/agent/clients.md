@@ -777,14 +777,16 @@ turn; Desktop does not show them in the chat.
 
 ## Follow a provider retry
 
-The native host can make one more attempt with the same model and connection
-after a verified rate-limit rejection with a short delay. A direct HTTP
-connection refusal can also get one retry when the host can prove the
-generation request was never sent. The turn stays running while it waits.
-Pause or Stop still apply, and clients can read the retry time from the
-session snapshot.
+When the model service reports a retryable failure or its response stream
+closes early, Grida can retry within the same turn. The replacement request
+uses the same model, connection, and permissions, and includes results from
+completed tools. Desktop and the terminal client show **Reconnecting** with
+retry progress. Pause holds the retry, and Stop ends it. Clients can read the
+retry time from the session snapshot.
 
-When the result is uncertain, review any partial work before trying again.
+When recovery ends with an error, check the reported cause and review any
+partial work before trying again. Earlier requests may still have unreported
+usage.
 You can send a new message in the same chat after the failed turn. To use a
 different provider, choose another model for the next turn.
 

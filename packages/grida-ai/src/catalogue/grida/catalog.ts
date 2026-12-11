@@ -699,6 +699,8 @@ export namespace catalog {
     );
     export const default_id: ImageModelId | undefined =
       definitions.image.default_id;
+    export const desktop_chat_default_id =
+      preferences["desktop_chat.image"].default_id;
     export function listed_models(): readonly ImageModelCard[] {
       return Object.freeze(
         resolved.listed().map((card) => models[card.id as ImageModelId]!)

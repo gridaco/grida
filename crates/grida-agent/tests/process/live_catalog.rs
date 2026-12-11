@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 const WATCH: &str = "co.grida/catalog/watch";
 const READ: &str = "co.grida/session/read-state";
 const QUERY: &str = "co.grida/session/catalog-query";
+const HAS_UNREAD_CHATS: &str = "co.grida/hasUnreadChats";
 const CHANGED: &str = "_co.grida/catalog/changed";
 const TRANSCRIPT: &str = "co.grida/catalog/transcript";
 const READ_TRANSCRIPT: &str = "_co.grida/catalog/transcript";
@@ -282,6 +283,121 @@ pub(super) fn stdio_catalog(manifest: &Path) -> super::approvals::Stdio {
         .spawn()
         .unwrap();
     super::approvals::Stdio::from_child(child)
+}
+
+#[tokio::test]
+async fn workspace_unread_summary_covers_all_active_pages_in_scope() {
+    use super::approvals::Stdio;
+
+    let directory = TempDir::new().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = root.join("project");
+    let other = root.join("other");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(&other).unwrap();
+    let state = root.join("state");
+    let manifest = root.join("registry.json");
+    registry(
+        &manifest,
+        &[(&cwd, &state), (&other, &root.join("other-state"))],
+    );
+    let mut catalog = stdio_catalog(&manifest);
+    let mut init = extension_initialize();
+    for key in [READ, QUERY, "co.grida/session/organize"] {
+        init["clientCapabilities"]["_meta"][key] = json!(1);
+    }
+    catalog.request("initialize", init.clone()).await;
+    let params = json!({"cwd":cwd,"_meta":{
+        "co.grida/catalogOrder":"created","co.grida/catalogLimit":1
+    }});
+    let page = catalog.request("session/list", params.clone()).await;
+    assert_eq!(page["result"]["sessions"], json!([]), "{page}");
+    assert_eq!(page["result"]["_meta"][HAS_UNREAD_CHATS], false, "{page}");
+    assert!(!state.exists());
+
+    let mut writer = Stdio::from_child(spawn_serve(&state, "http://127.0.0.1:1"));
+    writer.request("initialize", init).await;
+    let new_session = json!({"cwd":cwd,"mcpServers":[]});
+    let old = writer.request("session/new", new_session.clone()).await;
+    let newest = writer.request("session/new", new_session).await;
+    let old = &old["result"]["sessionId"];
+    let newest = &newest["result"]["sessionId"];
+    let mark = json!({"cwd":cwd,"sessionId":old,"action":"markUnread"});
+    let marked = catalog
+        .request("_co.grida/session/read-state", mark.clone())
+        .await;
+    assert_eq!(marked["result"]["unread"], true, "{marked}");
+
+    let first = catalog.request("session/list", params.clone()).await;
+    assert_eq!(
+        first["result"]["sessions"][0]["sessionId"], *newest,
+        "{first}"
+    );
+    assert_eq!(first["result"]["_meta"][HAS_UNREAD_CHATS], true, "{first}");
+    let mut next = params.clone();
+    next["cursor"] = first["result"]["nextCursor"].clone();
+    assert!(next["cursor"].is_string(), "{first}");
+    let second = catalog.request("session/list", next).await;
+    assert_eq!(
+        second["result"]["sessions"][0]["sessionId"], *old,
+        "{second}"
+    );
+    assert_eq!(
+        second["result"]["_meta"][HAS_UNREAD_CHATS], true,
+        "{second}"
+    );
+
+    let global = catalog.request("session/list", json!({})).await;
+    assert!(
+        global["result"]["_meta"].get(HAS_UNREAD_CHATS).is_none(),
+        "{global}"
+    );
+    let elsewhere = catalog.request("session/list", json!({"cwd":other})).await;
+    assert_eq!(
+        elsewhere["result"]["_meta"][HAS_UNREAD_CHATS], false,
+        "{elsewhere}"
+    );
+
+    let read = catalog
+        .request(
+            "_co.grida/session/read-state",
+            json!({
+                "cwd":cwd,"sessionId":old,"action":"acknowledge",
+                "revision":marked["result"]["revision"],"replyId":marked["result"]["replyId"]
+            }),
+        )
+        .await;
+    assert_eq!(read["result"]["unread"], false, "{read}");
+    let clear = catalog.request("session/list", params.clone()).await;
+    assert_eq!(clear["result"]["_meta"][HAS_UNREAD_CHATS], false, "{clear}");
+
+    let foreign = writer
+        .request("session/new", json!({"cwd":other,"mcpServers":[]}))
+        .await;
+    let foreign = writer
+        .request(
+            "_co.grida/session/read-state",
+            json!({"cwd":other,"sessionId":foreign["result"]["sessionId"],"action":"markUnread"}),
+        )
+        .await;
+    assert_eq!(foreign["result"]["unread"], true, "{foreign}");
+    let page = catalog.request("session/list", params.clone()).await;
+    assert_eq!(page["result"]["_meta"][HAS_UNREAD_CHATS], false, "{page}");
+
+    let marked = catalog.request("_co.grida/session/read-state", mark).await;
+    assert_eq!(marked["result"]["unread"], true, "{marked}");
+    let archived = writer
+        .request(
+            "_co.grida/session/organize",
+            json!({"sessionId":old,"revision":0,"title":null,"archived":true}),
+        )
+        .await;
+    assert_eq!(archived["result"]["archived"], true, "{archived}");
+    let page = catalog.request("session/list", params).await;
+    assert_eq!(page["result"]["_meta"][HAS_UNREAD_CHATS], false, "{page}");
+    assert!(catalog.finish().await.status.success());
+    assert!(writer.finish().await.status.success());
 }
 
 pub(super) async fn stdio_replay(

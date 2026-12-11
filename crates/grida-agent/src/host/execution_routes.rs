@@ -24,6 +24,7 @@ pub(super) struct Routes {
     input_routes: bool,
     prediction_route: bool,
     turn_capabilities: bool,
+    image_routes: bool,
     launch: Arc<Execution>,
     tools: Option<Arc<host_tools::HostTools>>,
     image_generation: Option<image_generation::DesktopImageGeneration>,
@@ -52,6 +53,7 @@ impl Host {
         input_routes: bool,
         prediction_route: bool,
         turn_capabilities: bool,
+        image_routes: bool,
     ) -> Result<()> {
         self.routes
             .set(Routes {
@@ -59,6 +61,7 @@ impl Host {
                 input_routes,
                 prediction_route,
                 turn_capabilities,
+                image_routes,
                 launch: self.execution.clone().ok_or_else(route_changed)?,
                 tools: self.host_tools.clone(),
                 image_generation: self.desktop_image_generation.clone(),
@@ -74,13 +77,17 @@ impl Host {
     pub(crate) fn image_connection(&self) -> Option<image_generation::ImageConnection> {
         self.routes
             .get()
-            .filter(|routes| routes.input_routes)
+            .filter(|routes| routes.input_routes || routes.image_routes)
             .map(|routes| routes.media.clone())
             .or_else(|| {
                 self.desktop_image_generation
                     .as_ref()
                     .map(|owner| owner.connection.clone())
             })
+    }
+
+    pub(super) fn has_image_routes(&self) -> bool {
+        self.routes.get().is_some_and(|routes| routes.image_routes)
     }
 
     pub(crate) fn supervised_route_id(&self) -> Option<uuid::Uuid> {
@@ -443,7 +450,16 @@ impl Host {
     }
 
     pub(crate) async fn for_turn(&self, session: &SessionId, turn: &TurnId) -> Result<Self> {
-        if !self.has_routes() {
+        self.route_turn(session, turn, false).await
+    }
+
+    async fn route_turn(
+        &self,
+        session: &SessionId,
+        turn: &TurnId,
+        load_image: bool,
+    ) -> Result<Self> {
+        if !(self.has_routes() || load_image && self.has_image_routes()) {
             return Ok(self.clone());
         }
         let inputs = self
@@ -455,9 +471,13 @@ impl Host {
             .rev()
             .find(|input| !subagents::is_message(input))
         {
-            return self
+            let mut host = self
                 .for_retained_input(input, "session_active_route_changed")
-                .await;
+                .await?;
+            if load_image {
+                host.load_retained_image(session, input).await?;
+            }
+            return Ok(host);
         }
         let plan = self.compaction_plan(session.clone(), turn.clone()).await?;
         self.resolve_route(plan.and_then(|plan| plan.route)).await
@@ -470,15 +490,18 @@ impl Host {
         turn: &TurnId,
         launch: &Launch,
     ) -> Result<(Self, Option<SessionRevision>)> {
-        if !self.has_routes() {
+        if !self.has_routes() && !self.has_image_routes() {
             return Ok((self.clone(), None));
         }
         match launch {
             Launch::Queued(..) => {
                 let view = self.store.inspect(session.clone()).await?;
                 let host = if let Some(input) = subagents::queued_work(&view) {
-                    self.for_retained_input(input, "session_queued_route_changed")
-                        .await?
+                    let mut host = self
+                        .for_retained_input(input, "session_queued_route_changed")
+                        .await?;
+                    host.load_retained_image(session, input).await?;
+                    host
                 } else if let Some(input) = self.goal_continuation(&view).await? {
                     self.for_retained_input(&input, "session_goal_route_changed")
                         .await?
@@ -488,10 +511,10 @@ impl Host {
                 Ok((host, Some(view.revision)))
             }
 
-            Launch::Resume(_)
-            | Launch::ResumeAnswered(_)
-            | Launch::ResumeSponsored(_)
-            | Launch::RecoverCompaction(_) => Ok((self.for_turn(session, turn).await?, None)),
+            Launch::Resume(_) | Launch::ResumeAnswered(_) | Launch::ResumeSponsored(_) => {
+                Ok((self.route_turn(session, turn, true).await?, None))
+            }
+            Launch::RecoverCompaction(_) => Ok((self.for_turn(session, turn).await?, None)),
             _ => Ok((self.clone(), None)),
         }
     }

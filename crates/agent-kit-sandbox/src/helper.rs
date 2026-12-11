@@ -54,18 +54,25 @@ fn read_control(reader: &mut impl std::io::Read) -> Control {
 
 pub fn run() -> bool {
     let mut arguments = std::env::args_os().skip(1);
-    let (Some(flag), Some(raw_fd), None) = (arguments.next(), arguments.next(), arguments.next())
-    else {
+    let (Some(flag), Some(raw_fd)) = (arguments.next(), arguments.next()) else {
         return false;
     };
     let Ok(status_fd) = raw_fd.to_string_lossy().parse::<i32>() else {
         return false;
     };
-    if flag != wire::HELPER_FLAG || status_fd < 3 {
+    let broker = arguments.next();
+    if flag != wire::HELPER_FLAG || status_fd < 3 || arguments.next().is_some() {
         return false;
     }
-    let Ok(mut status) = status_writer(status_fd) else {
+    let Ok(mut status) = inherited_file(status_fd) else {
         return false;
+    };
+    let fx_broker = match broker
+        .map(|arg| prepare_fx_broker(&arg, &mut status))
+        .transpose()
+    {
+        Ok(broker) => broker,
+        Err(error) => return setup_failed(&mut status, "FX broker", &error),
     };
     let launch = read_launch().and_then(validate);
     let Ok(launch) = launch else {
@@ -88,19 +95,25 @@ pub fn run() -> bool {
             executable,
             arguments,
             cwd,
-            environment,
+            mut environment,
             mode,
-        } => supervise(
-            status,
-            Spec {
-                executable,
-                arguments,
-                cwd,
-                environment,
-                mode,
-                unconfined: launch.enforcement == wire::Enforcement::Unconfined,
-            },
-        ),
+        } => {
+            if fx_broker.is_some() {
+                environment.insert("GRIDA_FX_HOST".into(), "broker:3".into());
+            }
+            supervise(
+                status,
+                Spec {
+                    executable,
+                    arguments,
+                    cwd,
+                    environment,
+                    mode,
+                    unconfined: launch.enforcement == wire::Enforcement::Unconfined,
+                    fx_broker,
+                },
+            )
+        }
     }
 }
 
@@ -111,6 +124,7 @@ struct Spec {
     environment: BTreeMap<String, String>,
     mode: Mode,
     unconfined: bool,
+    fx_broker: Option<File>,
 }
 
 /// A pseudo-terminal allocated inside the sandbox. Both ends close on exec;
@@ -287,10 +301,17 @@ fn supervise(mut status: File, spec: Spec) -> bool {
     let secondary = primary
         .as_mut()
         .and_then(|primary| primary.secondary.take());
+    // This helper starts exactly one payload. Set inheritance here so the
+    // standard library can use posix_spawn under the confined syscall filter.
+    // Relay threads perform I/O and never launch another process.
+    if spec.fx_broker.is_some() && unsafe { libc::fcntl(3, libc::F_SETFD, 0) } < 0 {
+        return setup_failed(&mut status, "FX broker", &std::io::Error::last_os_error());
+    }
     let launched = match &secondary {
         Some(terminal) => spawn_terminal(&spec, terminal).map(Launched::Forked),
         None => command.spawn().map(Launched::Spawned),
     };
+    drop(spec.fx_broker);
     let mut child = match launched {
         Ok(child) => child,
         Err(error) => return setup_failed(&mut status, "spawn", &error),
@@ -821,13 +842,34 @@ fn hold_until_released(status: &mut File) {
 }
 
 #[allow(unsafe_code)]
-fn status_writer(fd: i32) -> std::io::Result<File> {
-    // The launcher reserves this inherited setup descriptor. Only the trusted
-    // helper may write status, so it must close automatically at payload exec.
+fn inherited_file(fd: i32) -> std::io::Result<File> {
+    // The launcher preserves only the explicitly supplied descriptors.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+// Claim descriptor 3 before opening the helper's other files and control
+// pipes. Keep it close-on-exec everywhere except the actual payload.
+fn prepare_fx_broker(arg: &std::ffi::OsStr, status: &mut File) -> std::io::Result<File> {
+    let fd = arg
+        .to_str()
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|&fd| fd >= 3 && fd != status.as_raw_fd())
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let broker = inherited_file(fd)?;
+    if fd == 3 {
+        return Ok(broker);
+    }
+    if status.as_raw_fd() == 3 {
+        *status = status.try_clone()?;
+    }
+    let reserved = broker.try_clone()?;
+    if reserved.as_raw_fd() != 3 {
+        return Err(std::io::Error::other("payload descriptor 3 is occupied"));
+    }
+    Ok(reserved)
 }
 
 #[allow(unsafe_code)]

@@ -60,7 +60,9 @@ pub fn classify(tool: &ToolId) -> Activity {
             ActivityKind::Edit
         }
         "exec_command" | "write_stdin" | "before_completion_command" => ActivityKind::Execute,
-        "generate_image" | "generate_image_from_workspace_reference" => ActivityKind::Generate,
+        "generate_image" | "generate_image_from_workspace_reference" | "generate_video" => {
+            ActivityKind::Generate
+        }
         "review"
         | "delegate_review"
         | "collect_review"

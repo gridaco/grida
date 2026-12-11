@@ -128,11 +128,22 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
     if picker_height > 0 {
         render_file_picker(frame, picker, &app.file_picker);
     }
-    if status_height > 0 {
+    if let Some(failure) = terminal_failure(app) {
+        let skipped = failure
+            .line_count(live_status.width)
+            .saturating_sub(live_status.height.into());
+        let skipped = u16::try_from(skipped).unwrap_or(u16::MAX);
+        frame.render_widget(failure.scroll((skipped, 0)), live_status);
+    } else if status_height > 0 {
         let heading = if review_count == 1 {
             "Reviewing approval request".to_owned()
         } else if review_count > 1 {
             format!("Reviewing {review_count} approval requests")
+        } else if let Some(retry) = state.provider_retry() {
+            format!(
+                "Reconnecting to the provider… {}/{}",
+                retry.attempt, retry.max_attempts
+            )
         } else {
             "Working".to_owned()
         };
@@ -231,13 +242,21 @@ fn review_actions(app: &App) -> impl Iterator<Item = &str> + Clone {
         .reviewing(running_turn(app).map(|turn| turn.turn_id.as_str()))
 }
 
+fn terminal_failure(app: &App) -> Option<Paragraph<'static>> {
+    app.state
+        .terminal_failure_text()
+        .map(|text| Paragraph::new(printable(text)).wrap(Wrap { trim: false }))
+}
+
 fn status_height(area: Rect, app: &App, count: usize) -> u16 {
-    let lines = if count == 0 {
+    let lines = if let Some(failure) = terminal_failure(app) {
+        failure.line_count(area.width)
+    } else if count == 0 {
         usize::from(running_turn(app).is_some_and(|turn| !turn.input_needed))
     } else {
         1 + count.min(REVIEW_DETAILS) + usize::from(count > REVIEW_DETAILS)
     };
-    available_height(area, app).min(lines as u16)
+    available_height(area, app).min(u16::try_from(lines).unwrap_or(u16::MAX))
 }
 
 pub(super) fn picker_height(area: Rect, app: &App) -> u16 {

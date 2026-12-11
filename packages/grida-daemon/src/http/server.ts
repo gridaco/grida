@@ -260,7 +260,7 @@ function createMediaPersistence(
   if (!root) return null;
   const store = new MediaStore(root);
   const persistence: MediaPersistence = {
-    save: (input) => store.save(input),
+    save: (input, operationId) => store.save(input, operationId),
   };
   return Object.freeze(persistence);
 }

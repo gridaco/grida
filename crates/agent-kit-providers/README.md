@@ -56,8 +56,13 @@ and rate limits for every adapter. A context limit is recognized where the
 protocol reports a distinct signal: the `context_length_exceeded` error code,
 or the Anthropic `model_context_window_exceeded` stop reason. A request-size
 rejection is a configuration failure, not a context limit. An HTTP retry delay
-is advisory. Each adapter issues a single transport request per inference
-attempt.
+is advisory. Failure evidence distinguishes an HTTP status, a premature
+stream end, a failure declared by the provider inside the stream, and a host
+transport fault. Eligible failures declare request or sampling recovery with
+local backoff or required server advice. That evidence is independent of
+whether dispatch was rejected and whether usage was reported. Each adapter
+issues a single transport request per inference attempt. The master decides
+whether to retry under the accepted authority and remaining allowance.
 
 The Responses API profile records an admission rejection when generation
 returns a complete HTTP 429 body with the explicit `rate_limit_exceeded`
@@ -65,8 +70,7 @@ error code. An OpenAI-compatible endpoint can supply the same evidence when
 the host opts in to a reviewed contract that guarantees both the error code
 and the `rate_limit_error` type precede execution. Other rate-limit responses
 on that opt-in endpoint retain uncertainty. The evidence applies only to
-complete HTTP rejection bodies from the reviewed generation route. The master
-decides whether to make another attempt.
+complete HTTP rejection bodies from the reviewed generation route.
 
 ## Model requests and streams
 
@@ -91,7 +95,11 @@ attempt.
   option. Completion requires a finish reason and `[DONE]`. It emits calls
   after the tool-call finish reason and JSON validation. Compatible reasoning
   deltas remain separate from answer text and are omitted from portable request
-  history. A terminal accounting chunk may have no choices, or one content-free
+  history. An interrupted OpenRouter stream can end in HTTP 200 with the cause
+  in `error.metadata.error_type` and a choice whose finish reason is `error`.
+  The adapter reports the typed cause and keeps content and completed tool
+  calls that had already been emitted. [OpenRouter error formats](https://openrouter.ai/docs/api_reference/errors-and-debugging#mid-stream-errors)
+  A terminal accounting chunk may have no choices, or one content-free
   choice repeating index zero and the exact normalized/native finish reasons.
   A repeated choice must report at least one supported token counter. It cannot
   add text, reasoning, refusal, tool deltas or non-null unrecognized output
@@ -133,12 +141,15 @@ attempt.
 - `Anthropic` requires an explicit output-token limit and lowers leading
   instructions to the system field. It emits a call after its complete
   tool-use block. Completion requires a stop reason and `message_stop`.
+  A premature close or a declared overload can supply sampling retry evidence.
   Assistant reasoning in history is display-only and is not sent. Reasoning
   levels, extended thinking blocks and server-side tools require a different
   adapter profile. [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)
 - `Gemini` preserves original part order, thought signatures and remote call
   IDs in opaque continuation state. It emits calls only with a completed
-  response and a clean stream end. Results are sent in original call order,
+  response and a clean stream end. A clean end after a known finish reason
+  completes normally. A close before any finish reason can supply sampling
+  retry evidence. Results are sent in original call order,
   with the provider ID when available. Reasoning levels, streamed function
   arguments and media parts require a different profile. [Gemini thought signatures](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking/thought-signatures)
 

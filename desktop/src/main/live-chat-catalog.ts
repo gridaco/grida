@@ -366,7 +366,9 @@ export class LiveChatCatalog {
           page.inputNeededSessionIds?.includes(row.sessionId),
       };
     });
-    for (const root of new Set(page.sessions.map((row) => row.cwd))) {
+    const roots = new Set(page.sessions.map((row) => row.cwd));
+    if (cwd) roots.add(cwd);
+    for (const root of roots) {
       const id = this.locations.get(root)?.id;
       if (!id) throw new Error("chat_catalog_unavailable");
       try {
@@ -387,7 +389,13 @@ export class LiveChatCatalog {
     check();
     if (this.closed || generation !== this.generation)
       throw new Error("native_chat_catalog_cursor_invalid");
-    return { entries: rows, nextCursor: page.nextCursor };
+    return {
+      entries: rows,
+      nextCursor: page.nextCursor,
+      ...(page.hasUnreadChats !== undefined && {
+        hasUnreadChats: page.hasUnreadChats,
+      }),
+    };
   }
 
   async setReadState(

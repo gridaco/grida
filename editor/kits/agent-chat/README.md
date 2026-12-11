@@ -124,6 +124,10 @@ The kit never rereads the displayed source path. Missing capability or bytes
 show **Preview unavailable**, and failed calls show their failure text without
 loading pixels. Legacy inline `{ok, mime, data}` results remain displayable.
 
+Native generations carry a separate retained preview handle and use
+`loadGeneratedMedia(previewId): Promise<Blob>`. Images reuse the raster viewer.
+Video plays inline with playback controls.
+
 ## Questions and replies
 
 The surface pins pending questions above the owning chat's composer.
@@ -163,7 +167,8 @@ tool row starts collapsed. Expand it to see the read-only
   in-progress selections). No global stores, no IPC, no route imports; committed
   outcomes leave through callbacks (`onSubmit`).
 - **Public API** (`index.ts`):
-  - `ChatMessageView`, `ToolCallGroupView` and the transcript indicators
+  - `ChatMessageView`, `ToolCallGroupView`, the shared `ActivityGroupView`
+    disclosure and the transcript indicators
     (`PendingTurnIndicator`, `CompactionNotice`).
   - The session-global question prompt: `QuestionPrompt`,
     `AnsweredQuestionSummary`, and the `QuestionAnswerOutput` type.

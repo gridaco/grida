@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 futures-core = "0.3"
 futures-util = "0.3"
+httpdate = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }

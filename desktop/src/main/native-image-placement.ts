@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { MediaStore } from "@grida/daemon/server";
 import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { WorkspaceReviewReceipt } from "./native-workspace-review";
 import {
   WorkspaceWriteUnverified,
@@ -21,6 +22,7 @@ type Dependencies = {
   catalog: Pick<NativeWorkspaceCatalog, "fileGrant" | "withWriteGrant">;
   workers: Pick<WorkspaceFileWorkers, "publish">;
   media: Pick<MediaStore, "read">;
+  chatOutputs?: Pick<NativeChatOutputs, "read">;
   review: ImagePlacementReview;
 };
 type Reply = {
@@ -44,6 +46,7 @@ const MIME_EXTENSIONS = new Map([
   ["image/jpeg", [".jpg", ".jpeg"]],
   ["image/webp", [".webp"]],
   ["image/gif", [".gif"]],
+  ["video/mp4", [".mp4"]],
 ]);
 
 /** One bound workspace and one outstanding placement per native worker. */
@@ -68,8 +71,12 @@ export class NativeImagePlacement {
     if (current && current.id === id) current.abort.abort();
   }
 
-  async place(id: number | string, value: unknown): Promise<Reply> {
-    const input = placement(value);
+  async place(
+    id: number | string,
+    value: unknown,
+    commandSignal?: AbortSignal
+  ): Promise<Reply> {
+    const input = placement(value, commandSignal !== undefined);
     if (!input || this.lifetime.signal.aborted) return { kind: "unavailable" };
     const call = JSON.stringify([input.sessionId, input.turnId, input.callId]);
     if (this.calls.has(call)) return { kind: "uncertain" };
@@ -78,7 +85,11 @@ export class NativeImagePlacement {
     this.calls.add(call);
     const abort = new AbortController();
     this.active = { id, abort };
-    const signal = AbortSignal.any([this.lifetime.signal, abort.signal]);
+    const signal = AbortSignal.any([
+      this.lifetime.signal,
+      abort.signal,
+      ...(commandSignal ? [commandSignal] : []),
+    ]);
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
       | undefined;
@@ -107,16 +118,7 @@ export class NativeImagePlacement {
         async (grant) => {
           this.requireWorkspace(grant);
           check();
-          const { item, bytes } = await this.deps.media.read(input.artifact.id);
-          if (
-            item.id !== input.artifact.id ||
-            item.media_type !== input.artifact.mediaType ||
-            item.byte_size !== input.artifact.bytes ||
-            bytes.byteLength !== input.artifact.bytes ||
-            createHash("sha256").update(bytes).digest("hex") !==
-              input.artifact.sha256
-          )
-            return { kind: "unavailable" };
+          const bytes = await this.original(input);
           check();
           const result = await this.deps.workers.publish(
             grant,
@@ -147,6 +149,26 @@ export class NativeImagePlacement {
       approval?.close();
       this.active = undefined;
     }
+  }
+
+  private async original(input: NonNullable<ReturnType<typeof placement>>) {
+    const { artifact } = input;
+    if (artifact.source === "chat") {
+      if (!this.deps.chatOutputs)
+        throw new Error("workspace_image_unavailable");
+      return (await this.deps.chatOutputs.read(input.sessionId, artifact))
+        .bytes;
+    }
+    const { item, bytes } = await this.deps.media.read(artifact.id);
+    if (
+      item.id !== artifact.id ||
+      item.media_type !== artifact.mediaType ||
+      item.byte_size !== artifact.bytes ||
+      bytes.byteLength !== artifact.bytes ||
+      createHash("sha256").update(bytes).digest("hex") !== artifact.sha256
+    )
+      throw new Error("workspace_image_unavailable");
+    return bytes;
   }
 
   private requireWorkspace(grant: WorkspaceMediaGrant) {
@@ -185,18 +207,18 @@ function sameIdentity(
   );
 }
 
-function placement(value: unknown) {
+function placement(value: unknown, commandOutput: boolean) {
   const input = record(value);
   const artifact = record(input?.artifact);
   if (
     !input ||
     Object.keys(input).length !== 5 ||
     !artifact ||
-    Object.keys(artifact).length !== 4
+    Object.keys(artifact).length !== (artifact.source === undefined ? 4 : 5)
   )
     return undefined;
   const { sessionId, turnId, callId, path: relative } = input;
-  const { id, mediaType, bytes, sha256 } = artifact;
+  const { id, mediaType, bytes, sha256, source } = artifact;
   if (
     typeof sessionId !== "string" ||
     !ID.test(sessionId) ||
@@ -214,15 +236,23 @@ function placement(value: unknown) {
     typeof id !== "string" ||
     !MEDIA_ID.test(id) ||
     typeof mediaType !== "string" ||
-    !MIME_EXTENSIONS.get(mediaType)?.includes(
-      path.posix.extname(relative).toLowerCase()
-    ) ||
+    (!(commandOutput && source === "chat") &&
+      !mediaType.startsWith("image/")) ||
+    (!(
+      commandOutput &&
+      source === "chat" &&
+      mediaType === "application/octet-stream"
+    ) &&
+      !MIME_EXTENSIONS.get(mediaType)?.includes(
+        path.posix.extname(relative).toLowerCase()
+      )) ||
     typeof bytes !== "number" ||
     !Number.isSafeInteger(bytes) ||
     bytes < 1 ||
     bytes > MAX_BYTES ||
     typeof sha256 !== "string" ||
-    !SHA256.test(sha256)
+    !SHA256.test(sha256) ||
+    (source !== undefined && source !== "chat")
   )
     return undefined;
   return {
@@ -230,7 +260,7 @@ function placement(value: unknown) {
     turnId,
     callId,
     relative,
-    artifact: { id, mediaType, bytes, sha256 },
+    artifact: { id, mediaType, bytes, sha256, source },
   };
 }
 

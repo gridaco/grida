@@ -183,6 +183,7 @@ impl Fixture {
                             path: self.directory.path().join("state"),
                             access: DeniedAccess::ReadWrite,
                         }],
+                        scoped_read: None,
                         temporary_parent: self.temporary.clone(),
                         termination: Termination::ProcessGroup,
                         disk_read: false,

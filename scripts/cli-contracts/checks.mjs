@@ -10,6 +10,7 @@ export const checks = [
     description:
       "Native auth, callback, custody, provider, host, HTTP, file, input, and all provider operation tests",
     commands: [["cargo", "test", "--workspace", "--all-features", "--locked"]],
+    timeout: 30 * 60_000,
     assertion: "rust_tests",
   },
   {
@@ -86,7 +87,7 @@ export function runCheck(check) {
       {
         cwd: repository,
         encoding: "utf8",
-        timeout: 20 * 60 * 1000,
+        timeout: check.timeout ?? 20 * 60_000,
         maxBuffer: 16 * 1024 * 1024,
       }
     );

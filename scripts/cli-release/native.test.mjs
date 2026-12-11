@@ -512,12 +512,23 @@ test("release requires the native manifest, stable tag policy and real installed
       platform: p.id,
       binary_sha256: `${p.id}-binary`,
     })),
-    dependencies: [{ name: "@grida/fx", version: "0.2.0", sha256: "fx" }],
+    dependencies: [
+      { name: "@grida/fx", version: "0.2.0", sha256: "fx" },
+      {
+        name: "@grida/fx-darwin-arm64",
+        version: "0.2.0",
+        sha256: "fx-arm64",
+        os: ["darwin"],
+        cpu: ["arm64"],
+      },
+    ],
   };
   const checks = [
     "offline_npm_install",
     "exact_fx_dependency",
     "fx_dispatch",
+    "hosted_fx_resolution",
+    "hosted_fx_admission",
     "exact_package_version",
     "bundled_platform_matrix",
     "installed_binary_hash",
@@ -527,7 +538,8 @@ test("release requires the native manifest, stable tag policy and real installed
     "usage_exit_2",
     "npm_bin_shim",
   ];
-  for (const p of report.binaries)
+  for (const p of report.binaries) {
+    const admitted = p.platform === "darwin-arm64";
     await writeFile(
       path.join(out, `installed-${p.platform}.json`),
       JSON.stringify({
@@ -536,11 +548,27 @@ test("release requires the native manifest, stable tag policy and real installed
         platform: p.platform,
         archive_sha256: "package",
         binary_sha256: p.binary_sha256,
-        fx: { version: "0.2.0", sha256: "fx", engine: null },
+        fx: {
+          version: "0.2.0",
+          sha256: "fx",
+          engine: admitted
+            ? { name: "@grida/fx-darwin-arm64", sha256: "fx-arm64" }
+            : null,
+          admitted,
+        },
         checks,
       })
     );
+  }
   await verifyInstalledMatrix(out, report);
+  const admittedProof = path.join(out, "installed-darwin-arm64.json");
+  const proof = JSON.parse(await readFile(admittedProof, "utf8"));
+  await writeFile(
+    admittedProof,
+    JSON.stringify({ ...proof, fx: { ...proof.fx, admitted: false } })
+  );
+  await assert.rejects(verifyInstalledMatrix(out, report));
+  await writeFile(admittedProof, JSON.stringify(proof));
   await assert.rejects(
     verifyInstalledMatrix(out, { ...report, fixture_targets: ["win32-arm64"] }),
     /cannot be released/
@@ -628,6 +656,8 @@ test(
     const proof = await proveNative(out);
     assert.equal(proof.platform, host.id);
     assert(proof.checks.includes("installed_binary_hash"));
+    assert(proof.checks.includes("hosted_fx_admission"));
+    assert.equal(proof.fx.admitted, false);
     await rootOnlyInstall(out, report, path.join(scratch, "root-only-install"));
     assert.equal(report.format, 2);
     assert.equal(report.binaries.length, 8);
@@ -727,20 +757,30 @@ test("launcher preserves arguments, stdin, stdout, stderr and exit status", asyn
   const scratch = await mkdtemp(path.join(tmpdir(), "grida-launcher-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const { launcher, installed } = await launcherFixture(scratch);
-  const args = ["a b", "--no-input", "雪", "%PATH%"];
+  const args = ["ai", "generate", "a b", "--no-input", "雪", "%PATH%"];
   const script =
-    "process.stdout.write(JSON.stringify({args:process.argv.slice(1),stdin:require('node:fs').readFileSync(0,'utf8')}));process.stderr.write('diagnostic');process.exitCode=7";
+    "process.stdout.write(JSON.stringify({args:process.argv.slice(1),stdin:require('node:fs').readFileSync(0,'utf8'),hostedFx:process.env.GRIDA_CLI_HOSTED_FX??null}));process.stderr.write('diagnostic');process.exitCode=7";
   const child = spawn(
     process.execPath,
     [launcher, "-e", script, "--", ...args],
-    { stdio: "pipe" }
+    {
+      stdio: "pipe",
+      env: {
+        ...process.env,
+        GRIDA_CLI_HOSTED_FX: path.join(scratch, "foreign"),
+      },
+    }
   );
   const result = childResult(child);
   child.stdin.end("stdin bytes\n");
   const value = await result;
   assert.equal(value.code, 7, JSON.stringify(value));
   assert.equal(value.stderr, "diagnostic");
-  assert.deepEqual(JSON.parse(value.stdout), { args, stdin: "stdin bytes\n" });
+  assert.deepEqual(JSON.parse(value.stdout), {
+    args,
+    stdin: "stdin bytes\n",
+    hostedFx: null,
+  });
   await rm(installed, { recursive: true });
   const missing = spawn(process.execPath, [launcher, "--version"], {
     stdio: "pipe",

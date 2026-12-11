@@ -63,6 +63,8 @@ pub(crate) type SpawnFiniteCommand =
 pub(crate) struct AuthorizedProcess {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub network_home: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fx_host: Option<(crate::fx_command::CommandHost, agent_kit_core::ToolCallId)>,
     pub spawn_finite: Option<Arc<SpawnFiniteCommand>>,
     pub scope: ProcessScope,
     /// The capture the approved action was bound to.
@@ -818,6 +820,8 @@ impl ExecCommand {
             .max_output_bytes
             .min(self.definition.max_output_bytes);
         let budget = output_budget(arguments.max_output_tokens, maximum);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut fx_host = None;
         let (scope, capture, environment, root) = match &shared.authority {
             Authority::Fixed {
                 scope,
@@ -844,12 +848,18 @@ impl ExecCommand {
                 Ok(_) if arguments.network.is_some() => {
                     return ToolOutcome::failed("command_network_unavailable");
                 }
-                Ok(authority) => (
-                    authority.scope,
-                    Some((authority.expected, authority.spawn)),
-                    authority.environment,
-                    authority.root,
-                ),
+                Ok(authority) => {
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        fx_host = authority.fx_host;
+                    }
+                    (
+                        authority.scope,
+                        Some((authority.expected, authority.spawn)),
+                        authority.environment,
+                        authority.root,
+                    )
+                }
                 Err(error) => return ToolOutcome::failed(&error.code),
             },
         };
@@ -882,6 +892,20 @@ impl ExecCommand {
         let sandbox = shared.sandbox.clone();
         let cancellation = context.cancellation.clone();
         let launch_stop = stop.clone();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let (broker, fx_lease) = if let Some((host, call)) = fx_host {
+            let opened = tokio::select! {
+                biased;
+                () = context.cancellation.cancelled() => return cancelled(),
+                result = host.open(invocation.id(), &call, &stop) => result,
+            };
+            match opened {
+                Ok((socket, lease)) => (Some(socket), Some(lease)),
+                Err(error) => return ToolOutcome::failed(&error.code),
+            }
+        } else {
+            (None, None)
+        };
         let launched = tokio::task::spawn_blocking(move || {
             if cancellation.is_cancelled() || launch_stop.is_cancelled() {
                 return Ok(None);
@@ -900,6 +924,11 @@ impl ExecCommand {
                     if prepared.capture_fingerprint()? != expected {
                         return Err(Error::new(ErrorKind::Conflict, "command_capture_changed"));
                     }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    let prepared = match broker {
+                        Some(socket) => prepared.with_fx_broker(socket)?,
+                        None => prepared,
+                    };
                     spawn(prepared, options, launch_stop)
                 }
                 None => prepared.spawn_session(options, launch_stop),
@@ -917,6 +946,14 @@ impl ExecCommand {
             Ok(Err(error)) => return ToolOutcome::failed(&error.code),
             Err(_) => return ToolOutcome::uncertain(),
         };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(lease) = fx_lease {
+            // The supervisor cancels stop on exit, revocation or chat shutdown.
+            tokio::spawn(async move {
+                stop.cancelled().await;
+                drop(lease);
+            });
+        }
         let launched_at = Instant::now();
         let entry = shared.sessions.supervise(
             launch,

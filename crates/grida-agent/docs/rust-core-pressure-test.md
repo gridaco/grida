@@ -831,6 +831,12 @@ with one turn. Exercise portable history after a model switch, an older
 workspace or library preview whose description remains available, and required
 media or an interactive answer that stays outside the covered prefix.
 
+The Desktop context meter estimates the Tools count from available call and
+result content. The
+[composer regression](../../../editor/scaffolds/desktop/workbench/native-chat-composer.test.tsx)
+checks that tool activity contributes without counting image previews and that
+the headline still shows the provider measurement.
+
 For a focused manual request, check that negotiated `compact` and `compact/start`
 send a separate instruction to the compactor with the same fixed rules,
 source, and coverage as the default request. The focus itself stays out of
@@ -1257,16 +1263,18 @@ from the terminal and Desktop clients.
 The complete input budget, error classification, and recovery path need explicit
 contracts even when the happy path is one model request.
 
-| Pressure case                                            | Required result                                                                                                                                                                                 |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Messages fit but tool schemas/framing exceed the budget  | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                                                                           |
-| Rate limiting includes retry-delay advice                | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                                                                               |
-| A connection fails before the provider receives input    | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence.                                                            |
-| Authentication, quota, or refusal prevents a request     | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                                                                                     |
-| A stream fails after one of its tools ran                | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.                                                               |
-| A model emits malformed arguments or an unavailable tool | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                                                                               |
-| Compaction finishes after input or lineage changes       | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.                                                                          |
-| Compaction fails or frees too little space               | Preserve the last usable context. Continue if the request fits, and avoid retrying the same ineffective coverage. If it cannot fit, settle with a context-limit outcome after bounded recovery. |
+| Pressure case                                                 | Required result                                                                                                                                                                                                                             |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Messages fit but tool schemas/framing exceed the budget       | Measure the complete prepared input and retain its exact/upper-bound/estimated basis.                                                                                                                                                       |
+| Rate limiting includes retry-delay advice                     | Show waiting, honor the bounded policy, and allow Stop/Pause during backoff without an occupied inference permit.                                                                                                                           |
+| A connection fails before the provider receives input         | Distinguish verified refusal from an ambiguous transport failure. Use the same bounded retry reservation only for eligible evidence.                                                                                                        |
+| The provider returns a retryable server error or closes early | Journal each replacement as a distinct inference in the same turn. Verify independent request and sampling budgets. Preserve completed tool results, published output and unreported usage. Expose the active retry to reattaching clients. |
+| The provider declares a terminal stream failure               | Retain the reported cause. For an error that requires advice, use the advice attached to that failure. Exhausted recovery retains the last cause and any partial work.                                                                      |
+| Authentication, quota, or refusal prevents a request          | Give its specific outcome and recovery path. Do not treat it as an endless transient retry.                                                                                                                                                 |
+| A stream fails after one of its tools ran                     | Retain that tool's actual outcome and reconcile before continuation or repetition. Fresh call IDs cannot hide a duplicate effect.                                                                                                           |
+| A model emits malformed arguments or an unavailable tool      | Preserve a correlated pre-execution error for bounded correction. Infrastructure failure remains distinguishable.                                                                                                                           |
+| Compaction finishes after input or lineage changes            | Validate its covered basis and preserve later input. Reject an incompatible candidate without replacing the live view.                                                                                                                      |
+| Compaction fails or frees too little space                    | Preserve the last usable context. Continue if the request fits, and avoid retrying the same ineffective coverage. If it cannot fit, settle with a context-limit outcome after bounded recovery.                                             |
 
 Counting the provider representation of the complete request, and classifying
 a retryable failure separately from the wait that reports progress and handles
@@ -1274,15 +1282,24 @@ cancellation, are the mechanisms these contracts need. Retry counts and
 compaction strategy remain product decisions.
 
 For R10, the [native process case](../tests/process.rs) exercises a direct
-connection refusal through its one retry, then a lost reply after the peer
-receives the request. It checks two attempts without execution in the first
+connection refusal through its request retry budget, then a lost reply after the peer
+receives the request. It checks bounded attempts without execution in the first
 case, one received request and an uncertain result in the second, and a
 successful follow-up in the same session. The
 [master tests](../../grida-agent-master/tests/durable.rs) exercise Stop and a
-retained retry deadline across restart. The
-[supervised Responses cases](../tests/process/responses.rs) cover verified
-rate-limit advice and exhaustion. Generic transport failures from the
-supervisor cannot establish a transient connection refusal.
+retained retry deadline across restart. They verify that reopening publishes a
+recorded answer, retires an unstarted retry after the deadline, and incorporates
+steering before dispatch only when the provider permits rebuilding the request. The
+[Responses process cases](../tests/process/responses.rs) cover verified
+rate-limit advice, a counted file effect before HTTP failures and stream
+closes, overload advice, exhaustion, and Pause, reattach, Resume and Stop.
+They verify recovery of a tool result from the same interrupted Chat
+Completions stream. [Adapter cases](../../agent-kit-providers/tests/responses.rs)
+separate declared provider failures and confirmed response-body disconnects
+from ambiguous supervision faults. [Funded Goal cases](../tests/process/goals/funding/supervised.rs)
+observe recovered child work, per-attempt spending authority, and holds across
+restart. [Deletion cases](../tests/process/deletion.rs) cover retirement after
+execution recovery.
 
 ### Lifecycle hooks
 

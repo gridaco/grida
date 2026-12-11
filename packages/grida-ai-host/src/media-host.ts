@@ -28,6 +28,7 @@ export class MediaHost {
   readonly providerHttp: ProviderHttp;
   readonly gridaSession = new GridaGatewaySessionStore();
   private readonly readCatalogue?: VisualModels.Read;
+  private readonly retainedImageExecution: MediaTenantOptions["retained_image_execution"];
   readonly ggCatalog: GGDiscoveryStore;
   readonly gridaGatewayBaseUrl: string | undefined;
   readonly capabilities;
@@ -38,6 +39,7 @@ export class MediaHost {
     private readonly settings: { endpoints?: EndpointProvidersStore } = {}
   ) {
     this.providerHttp = new ProviderHttp(opts.provider_http);
+    this.retainedImageExecution = opts.retained_image_execution;
     this.gridaGatewayBaseUrl =
       typeof opts.gg_base_url === "string" && opts.gg_base_url.length > 0
         ? opts.gg_base_url
@@ -158,6 +160,7 @@ export class MediaHost {
         provider_http: providerHttp,
         runtime_catalogue: this.readCatalogue,
         gg_catalog: this.ggCatalog,
+        retained_image_execution: this.retainedImageExecution,
       });
     }
     if (caps.video) {

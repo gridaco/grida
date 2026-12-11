@@ -5,9 +5,10 @@ use crate::{
 };
 use agent_kit_core::inference::usage::TOKENS;
 use agent_kit_core::inference::{
-    DispatchEvidence, FailureKind, InferenceControl, InferenceFailure, InferenceStatus,
-    InferenceUpdate, InputFormat, InputMeasurement, MeasurementKind, Modality, ModelCapabilities,
-    ProviderEvent, RequestControl, ToolOffer, UsageObservation,
+    DispatchEvidence, FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource,
+    InferenceRetry, InferenceStatus, InferenceUpdate, InputFormat, InputMeasurement,
+    MeasurementKind, Modality, ModelCapabilities, ProviderEvent, RequestControl, RetryEligibility,
+    ToolOffer, UsageObservation,
 };
 use agent_kit_core::messages::{MediaRef, ResultContent, ToolArguments, ToolResult};
 use agent_kit_core::{
@@ -99,6 +100,7 @@ impl WireStream {
                             InferenceStatus::Failed,
                             FailureKind::Transient,
                             "transport_unavailable",
+                            Some(InferenceFailureSource::Transport),
                         );
                     }
                     Err(TransportFailure::ConnectRefused) => {
@@ -109,14 +111,22 @@ impl WireStream {
                                 code: "transport_connect_refused".into(),
                                 retry_after_ms: None,
                                 dispatch: Some(DispatchEvidence::RejectedBeforeExecution),
+                                source: Some(InferenceFailureSource::Transport),
+                                retry: Some(InferenceRetry {
+                                    request: Some(RetryEligibility::Backoff),
+                                    sampling: None,
+                                }),
                             },
                         );
                     }
-                    Err(TransportFailure::Interrupted) => {
+                    Err(
+                        TransportFailure::Interrupted | TransportFailure::ResponseBodyDisconnected,
+                    ) => {
                         return failure(
                             InferenceStatus::Interrupted,
                             FailureKind::Transient,
                             "transport_interrupted",
+                            Some(InferenceFailureSource::Transport),
                         );
                     }
                 }
@@ -126,7 +136,12 @@ impl WireStream {
             }
             if let Some(code) = self.pending_limit.take() {
                 self.close();
-                return failure(InferenceStatus::Limited, FailureKind::OutputLimit, code);
+                return failure(
+                    InferenceStatus::Limited,
+                    FailureKind::OutputLimit,
+                    code,
+                    None,
+                );
             }
             let Some(response) = self.response.as_mut() else {
                 return Incoming::End;
@@ -166,6 +181,7 @@ impl WireStream {
                         InferenceStatus::Interrupted,
                         FailureKind::Protocol,
                         "empty_transport_chunk",
+                        Some(InferenceFailureSource::Transport),
                     );
                 }
                 Some(Ok(bytes)) => {
@@ -178,12 +194,22 @@ impl WireStream {
                         self.pending_limit = Some("response_byte_limit");
                     }
                 }
+                Some(Err(TransportFailure::ResponseBodyDisconnected)) => {
+                    self.close();
+                    return failure(
+                        InferenceStatus::Interrupted,
+                        FailureKind::Transient,
+                        "provider_stream_disconnected",
+                        Some(InferenceFailureSource::StreamClosed),
+                    );
+                }
                 Some(Err(_)) => {
                     self.close();
                     return failure(
                         InferenceStatus::Interrupted,
                         FailureKind::Transient,
                         "transport_interrupted",
+                        Some(InferenceFailureSource::Transport),
                     );
                 }
                 None => {
@@ -193,6 +219,7 @@ impl WireStream {
                             InferenceStatus::Interrupted,
                             FailureKind::Protocol,
                             "incomplete_event",
+                            Some(InferenceFailureSource::StreamClosed),
                         )
                     } else {
                         Incoming::End
@@ -203,7 +230,12 @@ impl WireStream {
     }
 }
 
-fn failure(status: InferenceStatus, kind: FailureKind, code: &str) -> Incoming {
+fn failure(
+    status: InferenceStatus,
+    kind: FailureKind,
+    code: &str,
+    source: Option<InferenceFailureSource>,
+) -> Incoming {
     Incoming::Failure(
         status,
         InferenceFailure {
@@ -211,8 +243,50 @@ fn failure(status: InferenceStatus, kind: FailureKind, code: &str) -> Incoming {
             code: code.into(),
             retry_after_ms: None,
             dispatch: None,
+            source,
+            retry: (source == Some(InferenceFailureSource::StreamClosed)).then_some(
+                InferenceRetry {
+                    request: None,
+                    sampling: Some(RetryEligibility::Backoff),
+                },
+            ),
         },
     )
+}
+
+pub(crate) fn stream_closed_failure(code: &str) -> InferenceFailure {
+    InferenceFailure {
+        kind: FailureKind::Protocol,
+        code: code.into(),
+        retry_after_ms: None,
+        dispatch: None,
+        source: Some(InferenceFailureSource::StreamClosed),
+        retry: Some(InferenceRetry {
+            request: None,
+            sampling: Some(RetryEligibility::Backoff),
+        }),
+    }
+}
+
+pub(crate) fn classify_stream_error(
+    code: Option<&str>,
+    advice: Option<u64>,
+    sampling: Option<RetryEligibility>,
+) -> InferenceFailure {
+    let mut failure = classify_error(200, code, advice);
+    failure.source = Some(InferenceFailureSource::StreamError);
+    failure.retry = sampling
+        .filter(|_| {
+            matches!(
+                failure.kind,
+                FailureKind::RateLimit | FailureKind::Transient
+            )
+        })
+        .map(|sampling| InferenceRetry {
+            request: None,
+            sampling: Some(sampling),
+        });
+    failure
 }
 
 #[derive(Deserialize)]
@@ -226,19 +300,37 @@ pub(crate) struct WireError {
     #[serde(rename = "type")]
     kind: Option<Value>,
     status: Option<Value>,
+    headers: Option<Value>,
+    metadata: Option<Value>,
+    error_type: Option<Value>,
+    message: Option<Value>,
 }
 
 impl WireError {
+    pub(crate) fn explicit_code(&self) -> Option<&str> {
+        self.code.as_ref().and_then(Value::as_str)
+    }
+
     pub(crate) fn code(&self) -> Option<&str> {
-        self.code
-            .as_ref()
-            .and_then(Value::as_str)
+        self.normalized_code()
+            .or_else(|| self.explicit_code())
             .or_else(|| self.kind.as_ref().and_then(Value::as_str))
             .or_else(|| self.status.as_ref().and_then(Value::as_str))
     }
 
+    pub(crate) fn normalized_code(&self) -> Option<&str> {
+        self.error_type
+            .as_ref()
+            .and_then(Value::as_str)
+            .or_else(|| self.metadata.as_ref()?.get("error_type")?.as_str())
+    }
+
+    pub(crate) fn message(&self) -> Option<&str> {
+        self.message.as_ref().and_then(Value::as_str)
+    }
+
     fn proves_rate_rejection(&self, evidence: RateRejectionEvidence) -> bool {
-        self.code.as_ref().and_then(Value::as_str) == Some("rate_limit_exceeded")
+        self.explicit_code() == Some("rate_limit_exceeded")
             && match evidence {
                 RateRejectionEvidence::None => false,
                 RateRejectionEvidence::Code => true,
@@ -247,6 +339,41 @@ impl WireError {
                 }
             }
     }
+
+    pub(crate) fn retry_after_ms(&self) -> Option<u64> {
+        let headers = self.headers.as_ref()?.as_object()?;
+        let mut retry_after = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
+        let (_, value) = retry_after.next()?;
+        if retry_after.next().is_some() {
+            return None;
+        }
+        retry_after_ms(value.as_str()?)
+    }
+}
+
+/// Parse one `Retry-After` field value as seconds or an HTTP date. The caller
+/// retains only the interval and must make its own admission decision.
+pub fn retry_after_ms(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 64 {
+        return None;
+    }
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(
+            value
+                .parse::<u64>()
+                .unwrap_or(u64::MAX)
+                .saturating_mul(1000),
+        );
+    }
+    let deadline = httpdate::parse_http_date(value).ok()?;
+    let delay = deadline
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    // Round up to preserve the earliest permitted retry time.
+    u64::try_from(delay.as_nanos().div_ceil(1_000_000)).ok()
 }
 
 fn receipt(id: String) -> Option<Envelope> {
@@ -295,7 +422,9 @@ pub(crate) async fn count_openai_input(
             TransportFailure::Unavailable => {
                 count_failure("input_measurement_unavailable", FailureKind::Configuration)
             }
-            TransportFailure::ConnectRefused | TransportFailure::Interrupted => {
+            TransportFailure::ConnectRefused
+            | TransportFailure::Interrupted
+            | TransportFailure::ResponseBodyDisconnected => {
                 count_failure("input_measurement_interrupted", FailureKind::Transient)
             }
         })?;
@@ -333,6 +462,8 @@ pub(crate) fn count_failure(code: &str, kind: FailureKind) -> InferenceFailure {
         code: code.into(),
         retry_after_ms: None,
         dispatch: None,
+        source: None,
+        retry: None,
     }
 }
 
@@ -342,7 +473,7 @@ async fn read_http_failure(
     rate_rejection_evidence: RateRejectionEvidence,
 ) -> InferenceFailure {
     if matches!(response.status, 401 | 402) {
-        return classify_error(response.status, None, response.retry_after_ms);
+        return classify_http_error(response.status, None, response.retry_after_ms);
     }
     let mut bytes = Vec::new();
     let complete = loop {
@@ -352,24 +483,65 @@ async fn read_http_failure(
                 if !chunk.is_empty() && chunk.len() <= maximum.saturating_sub(bytes.len()) =>
             {
                 bytes.extend_from_slice(&chunk);
-                if bytes.len() == maximum {
-                    break false;
-                }
             }
             _ => break false,
         }
     };
     let parsed: Option<ErrorBody> = serde_json::from_slice(&bytes).ok();
     let code = parsed.as_ref().and_then(|parsed| parsed.error.code());
-    let mut failure = classify_error(response.status, code, response.retry_after_ms);
+    let mut failure = classify_http_error(response.status, code, response.retry_after_ms);
+    if !complete {
+        // A truncated error body or local response bound cannot authorize a retry.
+        failure.retry = None;
+    }
     if complete
         && response.status == 429
+        && failure.kind == FailureKind::RateLimit
         && parsed
             .as_ref()
             .is_some_and(|body| body.error.proves_rate_rejection(rate_rejection_evidence))
     {
         failure.dispatch = Some(DispatchEvidence::RejectedBeforeExecution);
     }
+    failure
+}
+
+fn classify_http_error(
+    status: u16,
+    code: Option<&str>,
+    retry_after_ms: Option<u64>,
+) -> InferenceFailure {
+    let mut failure = classify_error(status, code, retry_after_ms);
+    failure.source = Some(InferenceFailureSource::Http { status });
+    use RetryEligibility::{Backoff, ServerDirected};
+    failure.retry = match (status, failure.kind, code) {
+        (500..=599, FailureKind::Transient | FailureKind::RateLimit, _) => Some(InferenceRetry {
+            request: Some(Backoff),
+            sampling: Some(
+                if matches!(
+                    code,
+                    Some("server_is_overloaded" | "policy_capacity_unavailable")
+                ) {
+                    ServerDirected
+                } else {
+                    Backoff
+                },
+            ),
+        }),
+        (408, FailureKind::Transient, _) => Some(InferenceRetry {
+            request: None,
+            sampling: Some(Backoff),
+        }),
+        (
+            429,
+            FailureKind::RateLimit,
+            Some("rate_limit_error" | "rate_limit_exceeded" | "slow_down"),
+        ) => Some(InferenceRetry {
+            request: None,
+            sampling: Some(ServerDirected),
+        }),
+        _ => None,
+    };
     failure
 }
 
@@ -391,7 +563,9 @@ pub(crate) fn classify_error(
             _,
             Some(
                 "authentication_error"
+                | "authentication"
                 | "permission_error"
+                | "permission_denied"
                 | "invalid_api_key"
                 | "UNAUTHENTICATED"
                 | "PERMISSION_DENIED",
@@ -401,6 +575,9 @@ pub(crate) fn classify_error(
             _,
             Some(
                 "insufficient_quota"
+                | "billing_error"
+                | "payment_required"
+                | "token_limit_exceeded"
                 | "billing_hard_limit_reached"
                 | "credit_balance_exhausted"
                 | "organization_spend_limit_exceeded"
@@ -411,30 +588,63 @@ pub(crate) fn classify_error(
             ),
         ) => (FailureKind::Quota, "quota_exhausted"),
         (_, Some("context_length_exceeded")) => (FailureKind::ContextLimit, "context_limit"),
+        (_, Some("max_tokens_exceeded")) => (FailureKind::OutputLimit, "output_limit"),
+        (
+            _,
+            Some(
+                "invalid_request"
+                | "invalid_request_error"
+                | "invalid_prompt"
+                | "invalid_image"
+                | "image_too_large"
+                | "image_too_small"
+                | "unsupported_image_format"
+                | "image_not_found"
+                | "image_download_failed"
+                | "precondition_failed"
+                | "refusal"
+                | "request_too_large"
+                | "INVALID_ARGUMENT"
+                | "inference_hook_denied"
+                | "content_filter"
+                | "content_policy_violation"
+                | "cyber_policy"
+                | "bio_policy"
+                | "misalignment_policy_violation"
+                | "access_program_not_enabled"
+                | "invalid_image_request",
+            ),
+        ) => (FailureKind::Configuration, "provider_request_rejected"),
+        (_, Some("unmapped")) => (FailureKind::Protocol, "provider_response_error"),
         (429, _)
         | (
             _,
             Some("rate_limit_error" | "rate_limit_exceeded" | "slow_down" | "RESOURCE_EXHAUSTED"),
         ) => (FailureKind::RateLimit, "rate_limit"),
+        (
+            _,
+            Some(
+                "server_is_overloaded"
+                | "provider_overloaded"
+                | "policy_capacity_unavailable"
+                | "overloaded_error",
+            ),
+        ) => (FailureKind::Transient, "provider_overloaded"),
         (408 | 500..=599, _)
         | (
             _,
             Some(
-                "overloaded_error" | "api_error" | "server_error" | "server_overloaded"
+                "api_error"
+                | "server_error"
+                | "server_overloaded"
+                | "provider_unavailable"
+                | "server"
+                | "timeout"
                 | "UNAVAILABLE",
             ),
         ) => (FailureKind::Transient, "provider_unavailable"),
         // A request-size rejection is a byte bound, not a token context limit.
-        (400 | 404 | 413 | 422, _)
-        | (
-            _,
-            Some(
-                "invalid_request_error"
-                | "invalid_prompt"
-                | "request_too_large"
-                | "INVALID_ARGUMENT",
-            ),
-        ) => (FailureKind::Configuration, "provider_request_rejected"),
+        (400 | 404 | 413 | 422, _) => (FailureKind::Configuration, "provider_request_rejected"),
         _ => (FailureKind::Protocol, "provider_response_error"),
     };
     InferenceFailure {
@@ -442,6 +652,8 @@ pub(crate) fn classify_error(
         code: code.into(),
         retry_after_ms,
         dispatch: None,
+        source: None,
+        retry: None,
     }
 }
 

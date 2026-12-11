@@ -84,6 +84,8 @@ export type { DesktopFxViewer } from "./fx-viewer";
 export type * from "./native-chat";
 export {
   isValidNativeChatRevisionText,
+  NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES,
+  NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES,
   NATIVE_CHAT_MAX_ATTACHMENTS,
   NATIVE_CHAT_MAX_ATTACHMENT_IMAGE_BYTES,
   NATIVE_CHAT_MAX_SESSION_ATTACHMENTS,
@@ -297,6 +299,8 @@ export type DesktopChatCatalogEntry = Readonly<{
 export type DesktopChatCatalogPage = Readonly<{
   entries: readonly DesktopChatCatalogEntry[];
   nextCursor: string | null;
+  /** On supported workspace queries, includes all active chats regardless of pagination. */
+  hasUnreadChats?: boolean;
 }>;
 
 /** Metadata-only Settings view; ids are opaque native-issued handles. */
@@ -334,6 +338,43 @@ export type DesktopComposerPredictionSettings = Readonly<{
   revision: number;
 }>;
 
+export type DesktopImageGenerationProvider = "openrouter" | "vercel";
+
+export function isDesktopImageGenerationProvider(
+  value: unknown
+): value is DesktopImageGenerationProvider {
+  return value === "openrouter" || value === "vercel";
+}
+
+/** Automatic, an explicit provider, or null for Off. */
+export type DesktopChatImageGenerationPreference =
+  | "auto"
+  | DesktopImageGenerationProvider
+  | null;
+
+export function isDesktopChatImageGenerationPreference(
+  value: unknown
+): value is DesktopChatImageGenerationPreference {
+  return (
+    value === "auto" ||
+    value === null ||
+    isDesktopImageGenerationProvider(value)
+  );
+}
+
+export type DesktopChatImageGenerationSettings = Readonly<{
+  provider: DesktopChatImageGenerationPreference;
+  /** Eligible providers in Automatic selection order. */
+  availableProviders: readonly DesktopImageGenerationProvider[];
+}>;
+
+export type DesktopChatImageGeneration = {
+  get(): Promise<DesktopChatImageGenerationSettings | null>;
+  set(
+    provider: DesktopChatImageGenerationPreference
+  ): Promise<DesktopChatImageGenerationSettings>;
+};
+
 export type DesktopRecentProject = Readonly<{
   id: string;
   name: string;
@@ -354,6 +395,8 @@ export type DesktopBridge = {
   browser?: DesktopBrowser.Bridge;
   handshake: () => Promise<HandshakeResponse>;
   nativeChat?: DesktopNativeChat;
+  /** User-wide chat image provider. Only the Settings window can change it. */
+  chatImageGeneration?: DesktopChatImageGeneration;
   /** User-wide preferences shared by Settings and regular workspace chats. */
   personalization?: {
     get(): Promise<DesktopPersonalizationSettings>;

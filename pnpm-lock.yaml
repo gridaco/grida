@@ -1471,8 +1471,8 @@ importers:
   packages/grida-cli:
     dependencies:
       '@grida/fx':
-        specifier: 0.13.0
-        version: 0.13.0
+        specifier: 0.15.0
+        version: 0.15.0
 
   packages/grida-cmath: {}
 
@@ -3962,30 +3962,30 @@ packages:
   '@grida/fonts@0.0.0':
     resolution: {integrity: sha512-ZuuuO4nfdNC5ImLZuwSyNYGVnFDa9H2fpG1hEY0vgp0rNR16ZkOH+IRARbq7EHOlnHTrMDlwDLpBQEGsLrTStw==}
 
-  '@grida/fx-darwin-arm64@0.13.0':
-    resolution: {integrity: sha512-q1zwjF7pjahtPc6jkRk8rO+02wbxzHYhZT59g0p37NvlfrleGkRrCJHddiSt3phS8Ni24ylGIrE+xQVRRCLrLg==}
+  '@grida/fx-darwin-arm64@0.15.0':
+    resolution: {integrity: sha512-TqsAxoUNK7XUShRpfbwGgw2gwwFAk7oxteNvgJH+NOKd/kNSEMT6JwIXKFWeWYCONeDXpf+JtSN+bYQzphD0Fg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@grida/fx-darwin-x64@0.13.0':
-    resolution: {integrity: sha512-EsL1pt7XIe/Mm6GNS7Vsz42qsnZAaY3AeP9ukXLgqQPmBjt8hombcpsp7HyPeRB8pzvWs+CM2b99hvrjBeO74w==}
+  '@grida/fx-darwin-x64@0.15.0':
+    resolution: {integrity: sha512-BsyMRIlpV7Syf2mCLwSuyAmeq2pf/mzIrsROGW6hnN5xATUFolBkS/fcfQXZ2Dun44ZvaSyKVosI3XMjDqpW9Q==}
     cpu: [x64]
     os: [darwin]
 
-  '@grida/fx-linux-arm64-gnu@0.13.0':
-    resolution: {integrity: sha512-eC8G4L5HHdUKKUTQOY9BZPlCsO1EjC8eA+NHZjnR9e7tt/5ETMpgjI5WgwUVnEEZgL9p1IVEhM/wffsubBoc9w==}
+  '@grida/fx-linux-arm64-gnu@0.15.0':
+    resolution: {integrity: sha512-IM/AGq+m66A+NbiHdFPvhk5Ava67XjZ1tV1RV0i6aLVKswBRiAJW8qZZQ3lOUK22EIWRiaBlFPOM8SXGw1wa8Q==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@grida/fx-linux-x64-gnu@0.13.0':
-    resolution: {integrity: sha512-jiFnLL2NyCsB2a9tq5UmiNfxe1fN05wTRPC6AcKmKrpG7G99ONEb7sz9o+GHy1QH18/6ghjusyI5XXDCZ+guRw==}
+  '@grida/fx-linux-x64-gnu@0.15.0':
+    resolution: {integrity: sha512-2SgaZivtqafLSIDdXxA8zlvL6CwEVf41KcHl0k41m/Cd/uBWZYgIpeR3F0xS5EW4r5sCNAqNJpOFKxWQdcBs+Q==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@grida/fx@0.13.0':
-    resolution: {integrity: sha512-Ulakzp5HhBXawkqztQlau0ySzGhb2a8TZYP8f1mWLvZhfG8yBTE4x8RoUKBjkp8vU//IetECALM+SrqRe0/xSw==}
+  '@grida/fx@0.15.0':
+    resolution: {integrity: sha512-8+X/2UX1Lww1M4iromgRS8mwgXk3z+kEMQyCRi3zaIgDrKnZJxmbTWxc3DYB5rzMih8JMgCEZbC3509tdGPdQw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -19584,24 +19584,24 @@ snapshots:
 
   '@grida/fonts@0.0.0': {}
 
-  '@grida/fx-darwin-arm64@0.13.0':
+  '@grida/fx-darwin-arm64@0.15.0':
     optional: true
 
-  '@grida/fx-darwin-x64@0.13.0':
+  '@grida/fx-darwin-x64@0.15.0':
     optional: true
 
-  '@grida/fx-linux-arm64-gnu@0.13.0':
+  '@grida/fx-linux-arm64-gnu@0.15.0':
     optional: true
 
-  '@grida/fx-linux-x64-gnu@0.13.0':
+  '@grida/fx-linux-x64-gnu@0.15.0':
     optional: true
 
-  '@grida/fx@0.13.0':
+  '@grida/fx@0.15.0':
     optionalDependencies:
-      '@grida/fx-darwin-arm64': 0.13.0
-      '@grida/fx-darwin-x64': 0.13.0
-      '@grida/fx-linux-arm64-gnu': 0.13.0
-      '@grida/fx-linux-x64-gnu': 0.13.0
+      '@grida/fx-darwin-arm64': 0.15.0
+      '@grida/fx-darwin-x64': 0.15.0
+      '@grida/fx-linux-arm64-gnu': 0.15.0
+      '@grida/fx-linux-x64-gnu': 0.15.0
 
   '@grida/tailwindcss-colors@4.0.1': {}
 

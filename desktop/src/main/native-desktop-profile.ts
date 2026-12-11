@@ -48,6 +48,7 @@ export namespace NativeDesktopProfile {
       ...new ProtectedRoots([
         ...installedAppData(app),
         ...additionalDesktopHome(userHome),
+        DesktopProfile.fxImageDirectory(app.getPath("userData")),
       ]).metadataPaths(),
       // Source runs use Electron from the checkout's dependencies. Only a
       // packaged launch has an installed application to exclude from grants.
@@ -55,7 +56,10 @@ export namespace NativeDesktopProfile {
     ];
     return {
       workspace: [
-        ...new ProtectedRoots(gridaHomes(app)).metadataPaths(),
+        ...new ProtectedRoots([
+          ...gridaHomes(app),
+          DesktopProfile.generatedOutputsDirectory(userHome),
+        ]).metadataPaths(),
         ...launch,
       ],
       launch,
@@ -170,10 +174,16 @@ export namespace NativeDesktopProfile {
     app.setPath("documents", profile.documents);
     admitted.set(app, {
       installed,
-      all: new ProtectedRoots([...installedPaths, configHome]),
+      all: new ProtectedRoots([
+        ...installedPaths,
+        configHome,
+        DesktopProfile.fxImageDirectory(browserData),
+        DesktopProfile.generatedOutputsDirectory(profile.userHome),
+      ]),
       launch: new ProtectedRoots([
         ...installedAppPaths,
         ...additionalDesktopHome(app.getPath("home")),
+        DesktopProfile.fxImageDirectory(browserData),
       ]),
     });
     return provider;

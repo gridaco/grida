@@ -931,6 +931,15 @@ pub(super) fn activity_update(
         .raw_input(tool_input(&call.arguments))
         .raw_output(result.map(|result| {
             let mut output = tool_output(result);
+            if output.get("structured").is_none()
+                && matches!(
+                    call.tool.as_str(),
+                    "generate_image" | "generate_image_from_workspace_reference" | "generate_video"
+                )
+                && let Some(receipt) = result.structured.as_ref().and_then(generated_image_preview)
+            {
+                output["structured"] = receipt;
+            }
             if let Some(picks) = library_picks {
                 let display = library::display_result(picks);
                 if fits_structured(&display, library::MAX_DISPLAY_RESULT_BYTES) {
@@ -1020,6 +1029,21 @@ fn tool_output(result: &ToolResult) -> Value {
 
 fn fits_structured(value: &Value, maximum: usize) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= maximum)
+}
+
+fn generated_image_preview(value: &Value) -> Option<Value> {
+    if value["status"] != "retained" || !value["path"].is_string() {
+        return None;
+    }
+    let preview = json!({
+        "status": "retained",
+        "source": "chat",
+        "id": value["id"].as_str()?,
+        "media_type": value["media_type"].as_str()?,
+        "bytes": value["bytes"].as_u64()?,
+        "sha256": value["sha256"].as_str()?,
+    });
+    fits_structured(&preview, MAX_STRUCTURED_BYTES).then_some(preview)
 }
 
 fn shorten(text: &str, maximum: usize) -> (String, bool) {
@@ -1226,6 +1250,22 @@ mod attachment_tests {
     use super::*;
     use agent_kit_core::messages::{MediaRef, Provenance, ProvenanceKind, Retention};
     use agent_kit_core::{ArtifactId, BindingId};
+
+    #[test]
+    fn large_generation_result_keeps_its_small_preview_receipt() {
+        let digest = "9".repeat(64);
+        let result = json!({
+            "status": "retained", "id": "image-1", "media_type": "image/png",
+            "path": format!("/outputs/{}.png", "x".repeat(4000)),
+            "bytes": 21 * 1024 * 1024, "sha256": digest,
+        });
+        assert!(!fits_structured(&result, MAX_STRUCTURED_BYTES));
+        let preview = generated_image_preview(&result).unwrap();
+        assert_eq!(preview["source"], "chat");
+        assert_eq!(preview["sha256"], digest);
+        assert_eq!(preview["bytes"], result["bytes"]);
+        assert!(preview.get("path").is_none());
+    }
 
     fn media(id: &str, media_type: &str, locator: &str) -> Content {
         Content::Media(MediaRef {

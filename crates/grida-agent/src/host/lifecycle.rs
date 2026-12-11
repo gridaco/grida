@@ -296,7 +296,7 @@ mod tests {
                 run.completion.await.unwrap().unwrap(),
                 RunResult::Settled(_)
             ));
-            let (view, _, resume) = host.inspect_snapshot(session.clone()).await.unwrap();
+            let (view, _, _, resume) = host.inspect_snapshot(session.clone()).await.unwrap();
             assert!(view.current.is_none() && !view.admission_paused);
             assert_eq!(view.queued[0].input.id.as_str(), "next");
             let queued: StoredPrompt = decode_input(&view.queued[0].input).unwrap();
@@ -1282,11 +1282,24 @@ impl Host {
     pub(crate) async fn inspect_snapshot(
         &self,
         session: SessionId,
-    ) -> Result<(SessionView, Option<u64>, bool)> {
-        let (view, retry) = self
+    ) -> Result<(
+        SessionView,
+        Option<u64>,
+        Option<grida_agent_master::ProviderRetryProgress>,
+        bool,
+    )> {
+        let (view, (retry, provider_retry)) = self
             .store
             .inspect_transcript_with_current(session.clone(), |current| {
-                current.map_or(Ok(None), grida_agent_master::pending_retry_not_before)
+                let Some(current) = current else {
+                    return Ok((None, None));
+                };
+                let progress = grida_agent_master::pending_provider_retry(current)?;
+                let not_before = match progress {
+                    Some(progress) => Some(progress.not_before_ms),
+                    None => grida_agent_master::pending_retry_not_before(current)?,
+                };
+                Ok((not_before, progress))
             })
             .await?;
         let mut idle_queue_resume_available = false;
@@ -1307,7 +1320,7 @@ impl Host {
                     self.store.inspect(session).await?.revision == view.revision;
             }
         }
-        Ok((view, retry, idle_queue_resume_available))
+        Ok((view, retry, provider_retry, idle_queue_resume_available))
     }
 
     pub(super) async fn owned_control<T, F>(
@@ -1364,6 +1377,7 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
+        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
         let admission = self.configuration_admission.lock().await;
         if let Some(accepted) = self.existing_submission(&request, &context).await? {
             return Ok(accepted);
@@ -1469,7 +1483,7 @@ impl Host {
         let host = if let QueueEdit::Replace {
             input, replacement, ..
         } = &edit
-            && self.has_routes()
+            && (self.has_routes() || self.has_image_routes())
             && self
                 .store
                 .input(session.clone(), replacement.clone())
@@ -1477,8 +1491,11 @@ impl Host {
                 .is_none()
             && let Some(previous) = self.store.input(session.clone(), input.clone()).await?
         {
-            self.for_retained_input(&previous.input, "session_queued_route_changed")
-                .await?
+            let mut host = self
+                .for_retained_input(&previous.input, "session_queued_route_changed")
+                .await?;
+            host.load_retained_image(&session, &previous.input).await?;
+            host
         } else {
             self.clone()
         };
@@ -1563,8 +1580,10 @@ impl Host {
                         .as_ref()
                         .map(|input| input.request_options)
                         .unwrap_or_default();
+                    let retained_chat_image_output =
+                        stored.as_ref().map(|input| input.chat_image_output);
                     let effort = stored.and_then(|input| input.effort);
-                    host.capture_input(
+                    host.capture_input_with_predecessor(
                         &view,
                         replacement,
                         parts,
@@ -1591,6 +1610,8 @@ impl Host {
                             reasoning,
                             spending,
                         },
+                        settled_predecessor(&view)?,
+                        retained_chat_image_output,
                     )
                     .await?
                 };

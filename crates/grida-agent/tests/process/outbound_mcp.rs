@@ -741,7 +741,7 @@ async fn stop_during_an_mcp_call_retains_uncertainty_without_redispatch() {
 }
 
 #[tokio::test]
-async fn a_truncated_provider_reply_leaves_committed_tool_work_available_to_the_next_turn() {
+async fn a_truncated_provider_reply_recovers_using_the_committed_tool_work() {
     continue_with_retained_tool_result(false).await;
 }
 
@@ -753,6 +753,7 @@ async fn ending_a_crashed_turn_preserves_committed_tool_work_for_the_next_turn()
 async fn continue_with_retained_tool_result(crash_during_inference: bool) {
     const ORIGINAL: &str = "Present the poster and describe the outcome.";
     const PARTIAL: &str = "Unfinished response after the tool.";
+    const RECOVERED: &str = "Recovered from the interrupted response.";
     const FOLLOW_UP: &str = "What was the recorded outcome?";
     const ANSWER: &str = "The recorded outcome is available.";
     let temporary = TempDir::new().unwrap();
@@ -772,12 +773,12 @@ async fn continue_with_retained_tool_result(crash_during_inference: bool) {
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n{body}"
         ))
     };
-    let mut provider = Endpoint::start(vec![
-        Reply::Tool(TOOL, OPEN_ARGUMENTS),
-        failure,
-        Reply::Finished(ANSWER),
-    ])
-    .await;
+    let mut replies = vec![Reply::Tool(TOOL, OPEN_ARGUMENTS), failure];
+    if !crash_during_inference {
+        replies.push(Reply::Finished(RECOVERED));
+    }
+    replies.push(Reply::Finished(ANSWER));
+    let mut provider = Endpoint::start(replies).await;
     let mut first = serve(&state, &provider.url, &address).await;
     let session = new_session(&mut first, workspace.path()).await;
     let accepted = first
@@ -813,7 +814,12 @@ async fn continue_with_retained_tool_result(crash_during_inference: bool) {
         .unwrap();
         None
     } else {
-        settled_turn(&mut first, &session).await;
+        let replacement = provider.request().await;
+        assert_committed_mcp_result(&replacement);
+        assert!(replacement["messages"].to_string().contains(PARTIAL));
+        let settled = settled_turn(&mut first, &session).await;
+        assert_eq!(settled["latest"]["turnId"], turn, "{settled}");
+        assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
         Some(
             first
                 .request("_co.grida/session/turn-summary", target.clone())
@@ -854,11 +860,12 @@ async fn continue_with_retained_tool_result(crash_during_inference: bool) {
         .await;
     if let Some(before_exit) = before_exit {
         assert_eq!(retained["result"], before_exit["result"]);
-        assert_eq!(retained["result"]["status"], "uncertain", "{retained}");
+        assert_eq!(retained["result"]["status"], "succeeded", "{retained}");
+        assert_eq!(retained["result"]["unresolvedOperations"], 0, "{retained}");
     } else {
         assert_eq!(retained["result"]["status"], "cancelled", "{retained}");
+        assert_eq!(retained["result"]["unresolvedOperations"], 1, "{retained}");
     }
-    assert_eq!(retained["result"]["unresolvedOperations"], 1, "{retained}");
     assert_eq!(
         retained["result"]["toolActivity"]["succeeded"], 1,
         "{retained}"

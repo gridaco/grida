@@ -383,6 +383,8 @@ pub trait Provider: Send + Sync {
                     code: error.code,
                     retry_after_ms: None,
                     dispatch: None,
+                    source: None,
+                    retry: None,
                 })
         })
     }
@@ -516,6 +518,43 @@ pub struct InferenceFailure {
     pub retry_after_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch: Option<DispatchEvidence>,
+    /// Bounded evidence identifying where the failure was observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<InferenceFailureSource>,
+    /// Retry eligibility observed at the provider boundary. This says nothing
+    /// about whether the previous request executed or consumed usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<InferenceRetry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InferenceRetry {
+    /// Send the same prepared request while its admission basis remains valid.
+    pub request: Option<RetryEligibility>,
+    /// Rebuild sampling from the accepted input and retained evidence.
+    pub sampling: Option<RetryEligibility>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryEligibility {
+    /// Retry on local backoff or a valid provider-advised deadline.
+    Backoff,
+    /// Retry only when the provider gave valid retry advice.
+    ServerDirected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InferenceFailureSource {
+    /// The transport received a non-success HTTP response.
+    Http { status: u16 },
+    /// The response body ended before the required terminal event.
+    StreamClosed,
+    /// The provider declared a failure inside the response stream.
+    StreamError,
+    /// The host transport reported a failure rather than a normal body end.
+    Transport,
 }
 
 /// Positive evidence from the adapter about the disposition of the request.
@@ -782,12 +821,17 @@ impl InferenceRun {
                     if size.saturating_add(self.usage.encoded_size()) > remaining {
                         outcome.messages = std::mem::take(&mut self.partial);
                         outcome.status = InferenceStatus::Limited;
-                        outcome.failure.get_or_insert(InferenceFailure {
-                            kind: FailureKind::OutputLimit,
-                            code: "output_limit".into(),
-                            retry_after_ms: None,
-                            dispatch: None,
-                        });
+                        outcome
+                            .failure
+                            .get_or_insert(InferenceFailure {
+                                kind: FailureKind::OutputLimit,
+                                code: "output_limit".into(),
+                                retry_after_ms: None,
+                                dispatch: None,
+                                source: None,
+                                retry: None,
+                            })
+                            .retry = None;
                         size = encoded_size(&outcome.messages);
                     }
                     for observation in std::mem::take(&mut outcome.usage) {
@@ -806,6 +850,8 @@ impl InferenceRun {
                                 code: code.into(),
                                 retry_after_ms: None,
                                 dispatch: None,
+                                source: None,
+                                retry: None,
                             });
                             break;
                         }
@@ -861,6 +907,8 @@ impl InferenceRun {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             }),
             receipt: self.receipt.take(),
             terminal_receipt: None,

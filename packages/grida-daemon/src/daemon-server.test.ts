@@ -360,16 +360,18 @@ describe("DaemonServer tenant seam", () => {
       expect(Object.isFrozen(seen[1]!)).toBe(true);
       expect(Object.keys(seen[1]!)).toEqual(["save"]);
       expect("resolvePath" in seen[1]!).toBe(false);
-      await expect(
-        seen[1]!.save({
-          file_name: "scene.glb",
-          media_type: "model/gltf-binary",
-          bytes: new Uint8Array([1, 2, 3]),
-        })
-      ).resolves.toMatchObject({
+      const input = {
+        file_name: "scene.glb",
+        media_type: "model/gltf-binary",
+        bytes: new Uint8Array([1, 2, 3]),
+      };
+      const operationId = "ca22db2f6b6f4167a1c4465893de271a";
+      const saved = await seen[1]!.save(input, operationId);
+      expect(saved).toMatchObject({
         file_name: "scene.glb",
         media_type: "model/gltf-binary",
       });
+      await expect(seen[1]!.save(input, operationId)).resolves.toEqual(saved);
     } finally {
       await absent.daemon.stop();
       await configured.daemon.stop();

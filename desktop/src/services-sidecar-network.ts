@@ -1,7 +1,12 @@
 /** GRIDA-SEC-004 — sandbox-side provider transport over the private channel. */
 import crypto from "node:crypto";
 import type { Readable, Writable } from "node:stream";
-import type { ProviderHttpTransport } from "@grida/ai-host/media-server";
+import type {
+  ProviderHttpTransport,
+  RetainedImageExecution,
+  RetainedImageResult,
+} from "@grida/ai-host/media-server";
+import { RetainedImageOperation } from "@grida/ai-host/media-transport";
 import { ProviderNetworkPolicy } from "./provider-network-policy";
 import { ServicesSidecarChannel } from "./services-sidecar-channel";
 
@@ -14,6 +19,7 @@ type Bootstrap = Readonly<{
   password: string;
   daemonPort: number;
   revision: number;
+  retainedImages?: true;
 }>;
 
 type PendingResponse = {
@@ -28,12 +34,48 @@ type PendingResponse = {
 };
 
 /**
- * Sidecar half of the private provider-HTTP channel. This is the only
- * network capability handed to `@grida/ai-host`; spawned children receive
- * neither the object nor a channel address/token in argv or environment.
+ * Sidecar half of the private host channel. It supplies provider HTTP and,
+ * when the host advertises it, retained image execution. Spawned children
+ * receive neither capability nor a channel address or token.
  */
 export class ServicesSidecarNetwork {
   readonly providerHttp: ProviderHttpTransport;
+  readonly retainedImageExecution: RetainedImageExecution = {
+    generate: async ({ signal, ...image }) => {
+      const response = await this.imageExchange(
+        { type: "image.generate", image },
+        signal
+      );
+      return response
+        ? readImageResponse(response)
+        : { kind: "uncertain" as const };
+    },
+    allowsFallback: async (operationId, signal) =>
+      (
+        await this.imageExchange(
+          { type: "image.check-fallback", operationId },
+          signal
+        )
+      )?.status === 204,
+  };
+
+  private async imageExchange(
+    request:
+      | Pick<ServicesSidecarChannel.ImageGenerateFrame, "type" | "image">
+      | Pick<ServicesSidecarChannel.ImageFallbackFrame, "type" | "operationId">,
+    signal: AbortSignal
+  ): Promise<Response | undefined> {
+    if (this.closed || !this.retainedImages || signal.aborted) return;
+    const requestId = crypto.randomUUID();
+    try {
+      const response = this.beginResponse(requestId, signal);
+      await this.send({ v: 1, requestId, ...request });
+      return await response;
+    } catch (error) {
+      this.rejectPending(requestId, asError(error));
+      return undefined;
+    }
+  }
 
   private readonly decoder = new ServicesSidecarChannel.Decoder();
   private readonly writer: ServicesSidecarChannel.Writer;
@@ -42,6 +84,7 @@ export class ServicesSidecarNetwork {
   private grants: ServicesSidecarChannel.NetworkGrant[] = [];
   private revision = -1;
   private bootstrapped = false;
+  private retainedImages = false;
   private bootstrapValue: Bootstrap | null = null;
   private closed = false;
   private bootstrapResolve: ((value: Bootstrap) => void) | null = null;
@@ -187,35 +230,7 @@ export class ServicesSidecarNetwork {
     if (request.signal.aborted) throw abortError(request.signal.reason);
 
     const requestId = crypto.randomUUID();
-    const response = new Promise<Response>((resolve, reject) => {
-      const abort = () => {
-        const current = this.pending.get(requestId);
-        if (!current) return;
-        this.rememberCancelled(requestId);
-        void this.send({
-          v: 1,
-          type: "request.abort",
-          requestId,
-          reason: "caller aborted",
-        }).catch(() => undefined);
-        this.rejectPending(requestId, abortError(request.signal.reason));
-      };
-      request.signal.addEventListener("abort", abort, { once: true });
-      this.pending.set(requestId, {
-        resolve,
-        reject,
-        controller: null,
-        sequence: 0,
-        credit: 0,
-        started: false,
-        settled: false,
-        abortCleanup: () => request.signal.removeEventListener("abort", abort),
-      });
-    });
-    // The host may deny/overload immediately after request.start while a large
-    // upload is still being framed. Observe that rejection synchronously; the
-    // final await below still propagates the original error to the caller.
-    void response.catch(() => undefined);
+    const response = this.beginResponse(requestId, request.signal);
 
     try {
       await this.send({
@@ -262,6 +277,39 @@ export class ServicesSidecarNetwork {
     return await response;
   }
 
+  private beginResponse(
+    requestId: string,
+    signal: AbortSignal
+  ): Promise<Response> {
+    const response = new Promise<Response>((resolve, reject) => {
+      const abort = () => {
+        if (!this.pending.has(requestId)) return;
+        this.rememberCancelled(requestId);
+        void this.send({
+          v: 1,
+          type: "request.abort",
+          requestId,
+          reason: "caller aborted",
+        }).catch(() => undefined);
+        this.rejectPending(requestId, abortError(signal.reason));
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      this.pending.set(requestId, {
+        resolve,
+        reject,
+        controller: null,
+        sequence: 0,
+        credit: 0,
+        started: false,
+        settled: false,
+        abortCleanup: () => signal.removeEventListener("abort", abort),
+      });
+    });
+    // A rejection can arrive before the caller finishes writing request frames.
+    void response.catch(() => undefined);
+    return response;
+  }
+
   private onFrame(frame: ServicesSidecarChannel.Frame): void {
     switch (frame.type) {
       case "bootstrap": {
@@ -269,6 +317,7 @@ export class ServicesSidecarNetwork {
           throw new Error("duplicate services sidecar bootstrap");
         }
         this.bootstrapped = true;
+        this.retainedImages = frame.retainedImages === true;
         this.revision = frame.revision;
         this.grants = frame.grants.map((grant) => ({
           ...grant,
@@ -281,6 +330,7 @@ export class ServicesSidecarNetwork {
           password: frame.password,
           daemonPort: frame.daemonPort,
           revision: frame.revision,
+          ...(frame.retainedImages && { retainedImages: true as const }),
         };
         if (resolve) resolve(value);
         else this.bootstrapValue = value;
@@ -505,6 +555,59 @@ function abortError(reason: unknown): Error {
   );
   error.name = "AbortError";
   return error;
+}
+
+async function readImageResponse(
+  response: Response
+): Promise<RetainedImageResult> {
+  if (response.status !== 200) {
+    if (response.body) {
+      await response.body.cancel();
+      return { kind: "uncertain" };
+    }
+    switch (response.status) {
+      case 204:
+        return { kind: "unsupported" };
+      case 400:
+        return { kind: "refused", code: "invalid_input" };
+      case 409:
+        return { kind: "refused", code: "provider_unavailable" };
+      default:
+        return { kind: "uncertain" };
+    }
+  }
+  const media_type = response.headers.get("content-type");
+  if (
+    !response.body ||
+    !media_type ||
+    !/^image\/(png|jpeg|webp|gif)$/.test(media_type)
+  ) {
+    await response.body?.cancel();
+    return { kind: "uncertain" };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > RetainedImageOperation.maxImageBytes) {
+        await reader.cancel();
+        return { kind: "uncertain" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return bytes
+    ? {
+        kind: "complete",
+        image: { data: Buffer.concat(chunks, bytes), media_type },
+      }
+    : { kind: "uncertain" };
 }
 
 function asError(error: unknown): Error {

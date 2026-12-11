@@ -30,7 +30,7 @@ it
     {
       name: "inspects and validates a Film project",
       command: {
-        cmd: "command -v n4 && n4 inspect . && n4 validate .",
+        cmd: "command -v n4 && n4 inspect . && n4 check .",
         access: "read",
       },
       verify: verifyInspection,

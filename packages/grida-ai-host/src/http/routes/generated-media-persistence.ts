@@ -59,16 +59,20 @@ export namespace GeneratedMediaPersistence {
 
   export async function save(
     media: MediaPersistence | null | undefined,
-    generated: GeneratedMedia
+    generated: GeneratedMedia,
+    operationId?: string
   ): Promise<MediaItem | undefined> {
     if (!media) return undefined;
 
     try {
-      return await media.save({
+      const input = {
         file_name: generated.file_name,
         media_type: generated.media_type,
         bytes: Buffer.from(generated.base64, "base64"),
-      });
+      };
+      return operationId
+        ? await media.save(input, operationId)
+        : await media.save(input);
     } catch {
       // GRIDA-SEC-004 — do not reflect the native root, filename-bearing Node
       // error, or other host filesystem details into logs available to the

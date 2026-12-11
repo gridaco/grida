@@ -18,6 +18,8 @@ pub const LIVE: &str = "co.grida/session/updates";
 pub const COMPACTION: &str = "co.grida/session/compaction-items";
 pub const LIFECYCLE: &str = "co.grida/session/lifecycle";
 pub const COMPACT_START: &str = "compact/start";
+const TURN_SUMMARY: &str = "co.grida/session/turn-summary";
+const MAX_SUMMARY_BYTES: usize = 8 * 1024;
 
 const CAPABILITIES: &[&str] = &[
     WINDOW,
@@ -42,6 +44,7 @@ pub struct Session {
     connection: ConnectionTo<Agent>,
     pub id: String,
     workspace: PathBuf,
+    turn_summary: bool,
 }
 
 impl Session {
@@ -57,6 +60,7 @@ impl Session {
         let capabilities = ClientCapabilities::new().meta(
             CAPABILITIES
                 .iter()
+                .chain([&TURN_SUMMARY])
                 .map(|capability| (capability.to_string(), json!(1)))
                 .collect::<Map<_, _>>(),
         );
@@ -71,15 +75,17 @@ impl Session {
         if initialized.protocol_version != ProtocolVersion::V1 {
             return Err(failure("The host does not speak ACP v1"));
         }
-        for capability in CAPABILITIES {
-            let supported = initialized
+        let supports = |capability: &str| {
+            initialized
                 .agent_capabilities
                 .meta
                 .as_ref()
-                .and_then(|meta| meta.get(*capability))
+                .and_then(|meta| meta.get(capability))
                 .and_then(Value::as_u64)
-                == Some(1);
-            if !supported {
+                == Some(1)
+        };
+        for capability in CAPABILITIES {
+            if !supports(capability) {
                 return Err(failure(format!("The host does not offer {capability} v1")));
             }
         }
@@ -109,6 +115,7 @@ impl Session {
             connection,
             id,
             workspace,
+            turn_summary: supports(TURN_SUMMARY),
         })
     }
 
@@ -145,6 +152,25 @@ impl Session {
             return Err(failure("The host returned an unrelated session snapshot"));
         }
         Ok(snapshot)
+    }
+
+    pub async fn turn_summary(&self, expected: &SettledTurn) -> Result<Option<TurnSummary>> {
+        if !self.turn_summary {
+            return Ok(None);
+        }
+        let summary: TurnSummary = self
+            .request(
+                "turn-summary",
+                &json!({"sessionId":self.id,"turnId":expected.turn_id}),
+            )
+            .await?;
+        if summary.turn_id != expected.turn_id
+            || Some(summary.status.as_str()) != expected.status.as_deref()
+            || summary.text.len() > MAX_SUMMARY_BYTES
+        {
+            return Err(failure("The host returned an invalid turn summary"));
+        }
+        Ok(Some(summary))
     }
 
     pub async fn checkout_prompt(&self, checkout: &Checkout) -> Result<Vec<ContentBlock>> {
@@ -256,6 +282,8 @@ pub struct Snapshot {
     pub queue: Vec<Queued>,
     pub queue_checkout: Option<Checkout>,
     pub current: Option<Turn>,
+    pub latest: Option<SettledTurn>,
+    pub provider_retry: Option<ProviderRetry>,
     pub idle_queue_resume_available: bool,
     pub admission_paused: bool,
 }
@@ -264,6 +292,55 @@ impl Snapshot {
     pub fn can_resume_queue(&self) -> bool {
         self.current.is_none() && (self.admission_paused || self.idle_queue_resume_available)
     }
+
+    pub fn latest_failure(&self) -> Option<&SettledTurn> {
+        self.latest.as_ref().filter(|turn| {
+            self.current.is_none() && matches!(turn.status.as_deref(), Some("failed" | "uncertain"))
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledTurn {
+    pub turn_id: String,
+    status: Option<String>,
+}
+
+impl SettledTurn {
+    pub fn is_settled(&self) -> bool {
+        self.status.is_some()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnSummary {
+    pub turn_id: String,
+    status: String,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRetry {
+    not_before_ms: u64,
+    pub attempt: u32,
+    pub max_attempts: u32,
+}
+
+impl ProviderRetry {
+    pub fn valid(&self) -> bool {
+        self.not_before_ms > 0 && self.attempt > 0 && self.attempt <= self.max_attempts
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRetryUpdate {
+    pub turn_id: String,
+    pub journal_position: u64,
+    pub provider_retry: Option<ProviderRetry>,
 }
 
 #[derive(Debug, Deserialize)]

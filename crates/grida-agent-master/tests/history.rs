@@ -372,6 +372,8 @@ fn interrupted(responses: &[HistoryRecord], code: &str) -> OperationOutcome {
             code: code.into(),
             retry_after_ms: None,
             dispatch: None,
+            source: None,
+            retry: None,
         }),
         receipt: None,
         terminal_receipt: None,

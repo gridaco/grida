@@ -87,39 +87,54 @@ save each version you want to keep.
 
 ## Generate an image from chat
 
-With a saved OpenRouter or Vercel AI Gateway key, describe the image you want
-in a Desktop project chat, without the **Plan** badge. The agent generates one
-image from text and can honor an explicit background where the provider
-supports it. The request uses your saved provider key.
+With a saved OpenRouter or Vercel AI Gateway key, describe the image you want in
+a Desktop project chat without the **Plan** badge. Desktop picks a provider for
+images independently of your chat model and prefers OpenRouter when both are
+available. You can choose a provider or turn this off in **Settings → Media
+Providers → Chat image generation**. The agent generates one image and can
+honor an explicit background where the image provider supports it.
 
 Ask the agent to find Library references. When it pauses to ask you to choose,
 open the picker, refine the suggested search, and select the items you want to
-use. The tool card records your choices. On a supported image-generation
-connection the agent can use a selected raster image for the generation. Choose
-**Skip** to continue without references. Closing the picker leaves the request
-open, and **Retry answer** resends the same selection after an unconfirmed reply.
+use. The tool card records your choices. In a supported chat with OpenRouter
+as the image provider, the agent can use a selected raster image as a
+reference. Choose **Skip** to continue without references. Closing the picker
+leaves the request open, and **Retry answer** resends the same selection after
+an unconfirmed reply.
 
-On such a model, you can also attach one unchanged PNG of at most 256 KiB and
-ask the agent to generate an image using it. Raster perception does not broaden
-this generation-transfer contract: resized, converted or animated inputs do
-not automatically become generator references. Desktop asks before sending the attachment to OpenRouter for
-generation. If you cancel, nothing is sent to the image provider; attach the
-PNG again to use it in a later turn.
+With OpenRouter as the image provider and a chat model that accepts images, you
+can also attach one unchanged PNG of at most 256 KiB and ask the agent to
+generate an image using it. Resized, converted or animated inputs do not
+automatically become generator references. Desktop asks before sending the
+attachment to OpenRouter for generation. If you cancel, nothing is sent to the
+image provider. Attach the PNG again to use it in a later turn.
 
-You can also ask the agent to use a PNG in the workspace, for example
-“Generate an image using `assets/reference.png`.” Use a regular PNG of at most
-256 KiB. Desktop shows the source path before sending the PNG. If the file
+With OpenRouter as the image provider, ask the agent to use a workspace PNG,
+for example “Generate an image using `assets/reference.png`.” Use a regular PNG
+of at most 256 KiB. Desktop shows the source path before sending it. If the file
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
-The result appears below the turn's answer while that is the latest finished
-turn; once another turn starts, it leaves the chat. Desktop keeps a retained
-image in **Tools → Recents**, where you can find it later. If the provider
-generated the image and Desktop could not keep it, the turn's answer explains
-what happened and no second image is generated.
+The generation activity shows the submitted prompt when available. The image
+is saved with the chat and appears inline when you reopen it.
+Click it to view, copy, or download the original. The agent can use the saved
+path to work with the image. Tools saves its own generations in **Recents**.
+If Desktop could not save the chat image, the turn explains what happened.
+
+On compatible builds, ask for a specific image model or an animated GIF in
+the same message. The agent can check what the selected provider supports.
+Each request leaves your saved provider preference in place. When an FX command produces several files, its activity lists each named output. Select **Open workflow** to inspect a saved workflow after reopening the chat. **Continue** can retry delivery of completed outputs. If the workflow still has unfinished steps, a new Desktop command cannot resume them with the original authorization.
 
 The agent cannot turn an SVG or HTML file it made into an image. Open the file
 in its editor to see it.
+
+### Generate a video from chat
+
+In a compatible Desktop build with OpenRouter selected for chat media, describe
+the clip, and name a model such as Wan 3.0 if you want to use it for that call.
+Play the saved MP4 inline when it finishes. If the turn ends with a pending
+job, choose **Collect result** on its command to retrieve the same job, even
+after reopening the chat.
 
 ### Place a generated image in the workspace
 

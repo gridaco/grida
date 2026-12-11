@@ -438,6 +438,9 @@
         "openai/gpt-image-2.5-sunburst"
       ]
     },
+    "desktop_chat.image": {
+      "default_id": "openai/gpt-image-2.6-sunburst"
+    },
     "video": {
       "default_id": "google/veo-3.1"
     },

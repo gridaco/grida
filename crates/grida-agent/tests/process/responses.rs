@@ -28,7 +28,7 @@ pub(super) fn legacy_input_limit(state: &Path, tokens: u64) {
 }
 
 #[tokio::test]
-async fn verified_responses_admission_rejection_retries_once_after_the_advised_delay() {
+async fn verified_responses_admission_rejection_retries_after_the_advised_delay() {
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
     let workspace = TempDir::new().unwrap();
@@ -77,22 +77,18 @@ async fn verified_responses_admission_rejection_retries_once_after_the_advised_d
 }
 
 #[tokio::test]
-async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
+async fn responses_rate_limit_exhausts_the_sampling_budget() {
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
     let workspace = TempDir::new().unwrap();
     let mut endpoint = Endpoint::start_protocol(
         ProviderProtocol::Responses,
-        vec![
-            Reply::RateLimited {
+        (0..6)
+            .map(|_| Reply::RateLimited {
                 code: "rate_limit_exceeded",
                 retry_after: &["0"],
-            },
-            Reply::RateLimited {
-                code: "rate_limit_exceeded",
-                retry_after: &["0"],
-            },
-        ],
+            })
+            .collect(),
         Some(TEST_CREDENTIAL),
     )
     .await;
@@ -112,13 +108,16 @@ async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
     assert_eq!(output.status.code(), Some(1));
     let result = records(&output.stdout);
     let account = &result[1]["account"];
-    assert_eq!(account["steps"], 2);
+    assert_eq!(account["steps"], 6);
     assert_eq!(account["inference_failure"]["kind"], "rate_limit");
     assert_eq!(
         account["inference_failure"]["dispatch"],
         "rejected_before_execution"
     );
-    assert_eq!(endpoint.request().await, endpoint.request().await);
+    let first = endpoint.request().await;
+    for _ in 0..5 {
+        assert_eq!(endpoint.request().await, first);
+    }
     assert!(endpoint.requests.try_recv().is_err());
     endpoint.done().await;
 }
@@ -127,7 +126,7 @@ async fn responses_rate_limit_budget_stops_after_the_second_rejection() {
 async fn responses_leaves_quota_or_unusable_retry_advice_for_the_client() {
     for (code, advice, kind) in [
         ("insufficient_quota", &["0"][..], "quota"),
-        ("rate_limit_exceeded", &["6"][..], "rate_limit"),
+        ("rate_limit_exceeded", &["121"][..], "rate_limit"),
         (
             "rate_limit_exceeded",
             &["Sun, 06 Nov 2094 08:49:37 GMT"][..],
@@ -276,7 +275,7 @@ mod subscription_history {
 
     struct Exchange {
         body: Vec<u8>,
-        response: Option<String>,
+        response: VecDeque<Vec<u8>>,
         held: bool,
     }
 
@@ -300,6 +299,21 @@ mod subscription_history {
         requests: Vec<Value>,
         cancelled: usize,
         updates: Vec<Value>,
+        image_offer: Option<&'static str>,
+        retained_image_binding: Option<&'static str>,
+        image_resolutions: Vec<Value>,
+        image_requests: Vec<Value>,
+        hosted_media: Option<MediaFixture>,
+    }
+
+    #[derive(Default)]
+    struct MediaFixture {
+        offer: Option<Value>,
+        command_opens: Vec<Value>,
+        starts: Vec<Value>,
+        start_reply: Option<Value>,
+        recoveries: Vec<Value>,
+        recovery_reply: Option<Value>,
     }
 
     impl Worker {
@@ -378,6 +392,13 @@ mod subscription_history {
                 requests: Vec::new(),
                 cancelled: 0,
                 updates: Vec::new(),
+                image_offer: None,
+                retained_image_binding: None,
+                image_resolutions: Vec::new(),
+                image_requests: Vec::new(),
+                hosted_media: capabilities
+                    .contains(&"media/hosted-calls")
+                    .then(MediaFixture::default),
             };
             let mut initialize = extension_initialize();
             for capability in [
@@ -406,6 +427,24 @@ mod subscription_history {
                 ready["result"]["agentCapabilities"]["_meta"]["co.grida/session/effort"], 1,
                 "{ready}"
             );
+            if capabilities.contains(&"media/image-route") {
+                assert_eq!(
+                    ready["result"]["agentCapabilities"]["_meta"]["co.grida/media/image-route"], 1,
+                    "{ready}"
+                );
+            }
+            if worker.hosted_media.is_some() {
+                assert_eq!(
+                    ready["result"]["agentCapabilities"]["_meta"]["co.grida/media/hosted-calls"], 1,
+                    "{ready}"
+                );
+            }
+            if capabilities.contains(&"fx/command-host") {
+                assert_eq!(
+                    ready["result"]["agentCapabilities"]["_meta"]["co.grida/fx/command-host"], 1,
+                    "{ready}"
+                );
+            }
             if worker.alternate_route.is_none() {
                 assert!(
                     ready["result"]["agentCapabilities"]["_meta"]["co.grida/goal/spending"]
@@ -433,6 +472,70 @@ mod subscription_history {
 
         async fn on_frame(&mut self, frame: Value) {
             match frame["method"].as_str() {
+                Some("_co.grida/fx/open-command") => {
+                    self.hosted_media
+                        .as_mut()
+                        .unwrap()
+                        .command_opens
+                        .push(frame["params"].clone());
+                    self.client
+                        .respond(&frame["id"], json!({"attached": false}))
+                        .await;
+                }
+                Some("_co.grida/media/image-route") => {
+                    let params = &frame["params"];
+                    self.image_resolutions.push(params.clone());
+                    let binding = match params["binding"].as_str() {
+                        Some(binding) => self
+                            .retained_image_binding
+                            .filter(|saved| *saved == binding),
+                        None => self.image_offer,
+                    };
+                    let answer = binding.map_or(Value::Null, |binding| {
+                        let mut route = json!({"binding":binding,"references":false});
+                        if let Some(media) = &self.hosted_media {
+                            route["media"] =
+                                media.offer.clone().unwrap_or_else(|| json!({"video":true}));
+                        }
+                        route
+                    });
+                    self.client.respond(&frame["id"], answer).await;
+                }
+                Some("_co.grida/media/generate-video") => {
+                    let media = self.hosted_media.as_mut().expect("hosted adapter offered");
+                    media.starts.push(frame["params"].clone());
+                    self.client
+                        .respond(
+                            &frame["id"],
+                            media
+                                .start_reply
+                                .clone()
+                                .unwrap_or_else(|| json!({"kind":"pending"})),
+                        )
+                        .await;
+                }
+                Some("_co.grida/media/recover-generation") => {
+                    let media = self.hosted_media.as_mut().expect("hosted adapter offered");
+                    media.recoveries.push(frame["params"].clone());
+                    self.client
+                        .respond(
+                            &frame["id"],
+                            media
+                                .recovery_reply
+                                .clone()
+                                .expect("explicit recovery fixture"),
+                        )
+                        .await;
+                }
+                Some("_co.grida/media/generate-image") => {
+                    self.image_requests.push(frame["params"].clone());
+                    self.client
+                        .respond(
+                            &frame["id"],
+                            json!({"kind":"retained","id":"d365c5fb-5833-48e9-a081-ae6d52c9b49c","mediaType":"image/png","bytes":128}),
+                        )
+                        .await;
+                }
                 Some("_co.grida/provider/resolve") if !frame["params"]["purpose"].is_null() => {
                     let (expected, route) = self
                         .prediction_route
@@ -585,7 +688,7 @@ mod subscription_history {
                             body: STANDARD
                                 .decode(params["initial"].as_str().unwrap())
                                 .unwrap(),
-                            response: None,
+                            response: VecDeque::new(),
                             held: false,
                         },
                     );
@@ -625,15 +728,27 @@ mod subscription_history {
                     while let Reply::Choose(choose) = response {
                         response = choose(&request);
                     }
-                    exchange.held = matches!(response, Reply::Hold(_));
+                    let request_id = format!("fixture-subscription-{}", self.requests.len() + 1);
                     self.requests.push(request);
-                    exchange.response = Some(fixture_body(response, protocol).replace(
-                        "retained-private-reasoning",
-                        &format!("private-{}", self.model),
-                    ));
-                    json!({"status":"ready","httpStatus":200,"requestId":"fixture-subscription","retryAfterMs":null})
+                    let (status, retry_after_ms) = match response {
+                        Reply::SupervisedHttpFailure {
+                            status,
+                            retry_after_ms,
+                        } => (status, retry_after_ms),
+                        response => {
+                            exchange.held = matches!(response, Reply::Hold(_));
+                            let body = fixture_body(response, protocol).replace(
+                                "retained-private-reasoning",
+                                &format!("private-{}", self.model),
+                            );
+                            exchange.response =
+                                body.as_bytes().chunks(32 * 1024).map(Vec::from).collect();
+                            (200, None)
+                        }
+                    };
+                    json!({"status":"ready","httpStatus":status,"requestId":request_id,"retryAfterMs":retry_after_ms})
                 }
-                "read" => match self.exchanges.get_mut(&id).unwrap().response.take() {
+                "read" => match self.exchanges.get_mut(&id).unwrap().response.pop_front() {
                     Some(body) => json!({"status":"chunk","data":STANDARD.encode(body)}),
                     None => {
                         if self.exchanges.get(&id).unwrap().held {
@@ -682,6 +797,16 @@ mod subscription_history {
             assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
         }
 
+        async fn new_session(&mut self, fixture: &Fixture) -> String {
+            let response = self
+                .request(
+                    "session/new",
+                    json!({"cwd":fixture.primary,"mcpServers":[]}),
+                )
+                .await;
+            response["result"]["sessionId"].as_str().unwrap().into()
+        }
+
         async fn load(&mut self, fixture: &Fixture, session: &str) {
             let result = self
                 .request(
@@ -726,6 +851,1012 @@ mod subscription_history {
             .await
             .unwrap()
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a reviewed native helper and OS confinement"]
+    async fn desktop_fx_command_offer_follows_the_captured_shell_grant() {
+        use super::super::lifecycle::prompt_request;
+        use std::os::unix::fs::DirBuilderExt;
+        for (regime, network, image, video, ready_for) in [
+            ("plan", true, true, true, None),
+            ("act", false, true, true, None),
+            ("act", true, true, true, Some("an image or video")),
+            ("act", true, true, false, Some("an image")),
+            ("act", true, false, true, Some("a video")),
+            ("act", false, false, true, None),
+        ] {
+            let args = if regime == "plan" {
+                r#"{"cmd":"/usr/bin/env","access":"read"}"#
+            } else {
+                r#"{"cmd":"/usr/bin/env","access":"read_write"}"#
+            };
+            let attached = regime == "act" && network;
+            let fixture = Fixture::new(true);
+            let outputs = fixture.state.with_file_name("outputs");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&outputs)
+                .unwrap();
+            let mut profile: Value =
+                serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
+            profile["directories"][0]["commandRead"] = json!("allow");
+            profile["directories"][0]["commandReadWrite"] = json!("allow");
+            profile["allowCommandNetwork"] = json!(network);
+            profile["command"]["bundledSkills"] = json!(["desktop-fx"]);
+            profile["generatedOutputRoot"] = json!(outputs);
+            std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+            let mut worker = Worker::start(
+                &fixture,
+                FIRST,
+                Some('c'),
+                vec![
+                    Reply::Choose(Box::new(move |request| {
+                        let tools = request["tools"].as_array().unwrap();
+                        let instructions = request["instructions"].as_str().unwrap();
+                        let ready = "Desktop media generation is ready through exec_command.";
+                        assert_eq!(instructions.contains(ready), ready_for.is_some());
+                        if let Some(requests) = ready_for {
+                            let hint = instructions.lines().find(|line| line.starts_with(ready)).unwrap();
+                            assert!(hint.starts_with(&format!("{ready} For {requests}, read desktop-fx/generate-media directly with read_skill")), "image {image}, video {video}: {hint}");
+                            assert!(tools.iter().any(|tool| tool["name"] == "read_skill"));
+                        }
+                        for name in ["generate_image", "generate_video", "list_media_routes"] {
+                            let offered = tools.iter().any(|tool| tool["name"] == name);
+                            assert_eq!(
+                                offered,
+                                regime == "act"
+                                    && !network
+                                    && (name != "generate_image" || image)
+                                    && (name != "generate_video" || video),
+                                "{name} on {regime}, network {network}"
+                            );
+                        }
+                        Reply::Tool("exec_command", args)
+                    })),
+                    Reply::Choose(Box::new(move |request| {
+                        let output = request["input"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|item| item["type"] == "function_call_output")
+                            .expect("command result");
+                        let evidence = output["output"].to_string();
+                        if attached {
+                            assert!(
+                                evidence.contains("fx_command_host_unavailable"),
+                                "{evidence}"
+                            );
+                            assert!(!evidence.contains("TMPDIR="));
+                        } else {
+                            assert!(
+                                evidence.contains("TMPDIR=")
+                                    && evidence.contains("Process exited with code 0"),
+                                "{evidence}"
+                            );
+                            assert!(!evidence.contains("GRIDA_FX_HOST="), "{evidence}");
+                        }
+                        Reply::Finished("Command finished.")
+                    })),
+                ],
+                &[
+                    "media/generate-image",
+                    "media/image-route",
+                    "media/hosted-calls",
+                    "fx/command-host",
+                ],
+            )
+            .await;
+            worker.image_offer =
+                Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            let mut offer = json!({"video":video});
+            if !image {
+                offer["image"] = json!(false);
+            }
+            worker.hosted_media.as_mut().unwrap().offer = Some(offer);
+            let session = worker.new_session(&fixture).await;
+            let mut prompt = prompt_request(&session, "check", "Inspect the command environment.");
+            prompt["operatingRegime"] = json!(regime);
+            let submitted = worker.request("_co.grida/session/submit", prompt).await;
+            assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
+            worker
+                .wait_for_snapshot(&session, |view| {
+                    view["current"].is_null() && view["latest"].is_object()
+                })
+                .await;
+            assert_eq!(worker.requests.len(), 2);
+            assert_eq!(
+                worker.hosted_media.as_ref().unwrap().command_opens.len(),
+                usize::from(attached)
+            );
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_chat_runs_a_queued_image_tool_with_its_accepted_media_binding() {
+        use super::super::lifecycle::prompt_request;
+
+        const ORIGINAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const REPLACEMENT: &str =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let fixture = Fixture::new(false);
+        let has_image_tool = |request: &Value| {
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "generate_image")
+        };
+        let mut worker = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![
+                Reply::Choose(Box::new(move |request| {
+                    assert!(!has_image_tool(request), "{request}");
+                    Reply::Finished("No image provider configured.")
+                })),
+                Reply::Choose(Box::new(move |request| {
+                    assert!(has_image_tool(request), "{request}");
+                    Reply::Tool("generate_image", r#"{"prompt":"A blue square"}"#)
+                })),
+                Reply::Choose(Box::new(|request| {
+                    assert!(
+                        request["input"]
+                            .to_string()
+                            .contains("d365c5fb-5833-48e9-a081-ae6d52c9b49c"),
+                        "{request}"
+                    );
+                    Reply::Finished("Image retained.")
+                })),
+            ],
+            &["media/generate-image", "media/image-route"],
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let input = |id, text| {
+            let mut input = prompt_request(&session, id, text);
+            input["operatingRegime"] = json!("act");
+            input
+        };
+        let running = worker
+            .client
+            .send("_co.grida/session/submit", input("first", "Say hello."))
+            .await;
+        let mut running_turn = None;
+        let mut held_read = None;
+        while running_turn.is_none() || held_read.is_none() {
+            let frame = worker.client.read_frame().await;
+            if frame["method"].is_null() && frame["id"] == running {
+                assert_eq!(frame["result"]["disposition"], "claimed", "{frame}");
+                running_turn = Some(frame["result"]["turnId"].clone());
+            } else if frame["method"] == "_co.grida/provider/exchange"
+                && frame["params"]["action"] == "read"
+            {
+                held_read = Some(frame);
+            } else {
+                worker.on_frame(frame).await;
+            }
+        }
+        worker.image_offer = Some(ORIGINAL);
+        worker.retained_image_binding = Some(ORIGINAL);
+        let queued = worker
+            .request(
+                "_co.grida/session/enqueue",
+                input("image", "Generate a blue square."),
+            )
+            .await;
+        assert_eq!(queued["result"]["disposition"], "queued", "{queued}");
+        assert_eq!(
+            worker.image_resolutions,
+            vec![json!({"sessionId":session}); 2]
+        );
+        worker.image_offer = Some(REPLACEMENT);
+        worker.on_frame(held_read.unwrap()).await;
+        let retained = loop {
+            let frame = worker.client.read_frame().await;
+            if frame["method"] == "_co.grida/media/image-route" {
+                break frame;
+            }
+            worker.on_frame(frame).await;
+        };
+        assert_eq!(
+            retained["params"],
+            json!({"sessionId":session,"binding":ORIGINAL})
+        );
+        // Observation must settle while the worker is waiting for media authority.
+        let view = worker
+            .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+            .await;
+        assert_eq!(view["result"]["queuedInputs"], 1, "{view}");
+        worker.on_frame(retained).await;
+        let running_turn = running_turn.unwrap();
+        let settled = worker
+            .wait_for_snapshot(&session, |view| {
+                view["current"].is_null()
+                    && view["queuedInputs"] == 0
+                    && view["latest"]["turnId"].is_string()
+                    && view["latest"]["turnId"] != running_turn
+            })
+            .await;
+        assert_eq!(settled["latest"]["status"], "succeeded");
+        assert_eq!(
+            worker.image_resolutions,
+            [
+                json!({"sessionId":session}),
+                json!({"sessionId":session}),
+                json!({"sessionId":session,"binding":ORIGINAL}),
+            ]
+        );
+        let [request] = worker.image_requests.as_slice() else {
+            panic!("expected exactly one image request");
+        };
+        assert_eq!(request["sessionId"], session);
+        assert_eq!(request["imageBinding"], ORIGINAL);
+        assert_eq!(request["prompt"], "A blue square");
+        assert!(request.get("routeId").is_none() && request.get("credential").is_none());
+        worker.close().await;
+    }
+
+    fn hosted_media_fixture() -> (Fixture, impl Fn(&str) -> std::path::PathBuf) {
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        let fixture = Fixture::new(false);
+        let state = fixture.state.clone();
+        let directory = state.parent().unwrap().to_owned();
+        let outputs = directory.join("chat-outputs");
+        let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        private(&outputs);
+        private(&state);
+        let binary = Path::new("/usr/bin/true").canonicalize().unwrap();
+        let helper_bytes = fs::read(&binary).unwrap();
+        let helper_digest: [u8; 32] = Sha256::digest(&helper_bytes).into();
+        let base_profile: Value =
+            serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+        let launch_profile = move |inventory: &str| {
+            let revision = agent_kit_core::Fingerprint::of(inventory).unwrap().to_hex();
+            let projection = directory.join(format!(
+                "grida-command-runtime-{}-{revision}",
+                uuid::Uuid::new_v4()
+            ));
+            private(&projection);
+            let bin = projection.join("bin");
+            private(&bin);
+            let helper = projection.join("agent-kit-sandbox-helper");
+            fs::write(&helper, &helper_bytes).unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o500)).unwrap();
+            let mut profile = base_profile.clone();
+            profile["directories"][0]["commandRead"] = json!("allow");
+            profile["generatedOutputRoot"] = json!(outputs);
+            profile["command"] = json!({
+                "helper":{"path":helper,"sha256":helper_digest},
+                "runtimePaths":[bin],"temporaryParent":directory.join("temporary"),
+                "bundledRuntime":{"directory":projection,"revision":revision}
+            });
+            if cfg!(target_os = "linux") {
+                profile["command"]["bubblewrap"] = json!({"path":binary,"sha256":helper_digest});
+            }
+            let bytes = serde_json::to_vec(&profile).unwrap();
+            let digest = agent_kit_core::Fingerprint::from_bytes(Sha256::digest(&bytes).into());
+            let profile = state.join(format!("permissions-{}.json", digest.to_hex()));
+            fs::write(&profile, bytes).unwrap();
+            fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+            profile
+        };
+        (fixture, launch_profile)
+    }
+
+    #[tokio::test]
+    async fn hosted_video_without_a_broker_reports_no_dispatch_when_chat_storage_is_unavailable() {
+        use super::super::lifecycle::prompt_request;
+        let (mut fixture, launch_profile) = hosted_media_fixture();
+        fixture.profile = launch_profile("video-only inventory");
+        let mut worker = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![
+                Reply::Choose(Box::new(|request| {
+                    let tools = request["tools"].as_array().unwrap();
+                    for (name, expected) in [
+                        ("generate_video", true),
+                        ("list_media_routes", true),
+                        ("generate_image", false),
+                    ] {
+                        assert_eq!(
+                            tools.iter().any(|tool| tool["name"] == name),
+                            expected,
+                            "{tools:?}"
+                        );
+                    }
+                    Reply::Tool(
+                        "generate_video",
+                        r#"{"prompt":"A turning lantern","model":"WAN"}"#,
+                    )
+                })),
+                Reply::Choose(Box::new(|request| {
+                    assert!(
+                        request["input"]
+                            .to_string()
+                            .contains("No generation was submitted.")
+                    );
+                    Reply::Finished("Check chat storage before trying again.")
+                })),
+            ],
+            &[
+                "media/generate-image",
+                "media/image-route",
+                "media/hosted-calls",
+            ],
+        )
+        .await;
+        worker.image_offer =
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let media = worker.hosted_media.as_mut().unwrap();
+        media.offer = Some(json!({"image":false,"video":true}));
+        media.start_reply = Some(json!({"kind":"chat_output_unavailable"}));
+        let session = worker.new_session(&fixture).await;
+        let mut prompt = prompt_request(&session, "video", "Generate a video with WAN.");
+        prompt["operatingRegime"] = json!("act");
+        let submitted = worker.request("_co.grida/session/submit", prompt).await;
+        assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
+        let complete = worker.idle(&session).await;
+        assert_eq!(complete["latest"]["status"], "succeeded", "{complete}");
+        let media = worker.hosted_media.as_ref().unwrap();
+        assert_eq!(media.starts.len(), 1);
+        assert!(media.command_opens.is_empty() && media.recoveries.is_empty());
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn hosted_video_continues_the_original_operation_after_reopen() {
+        use super::super::lifecycle::{prompt_request, task_basis};
+        use sha2::{Digest, Sha256};
+        let capabilities = [
+            "media/generate-image",
+            "media/image-route",
+            "media/hosted-calls",
+        ];
+        let original = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let replacement = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
+        let (mut fixture, launch_profile) = hosted_media_fixture();
+        fixture.profile = launch_profile("original inventory");
+        let outputs = fixture.state.with_file_name("chat-outputs");
+
+        // The connection offers a broker but this turn has only read command
+        // access. Its hosted video must recover without the broker on reconnect.
+        let mut initial_capabilities = capabilities.to_vec();
+        initial_capabilities.push("fx/command-host");
+        let mut first = Worker::start(&fixture, FIRST, Some('c'), vec![Reply::Choose(Box::new(|request| {
+            let offers = request["tools"].as_array().unwrap();
+            for name in ["list_media_routes", "generate_image", "generate_video"] {
+                assert!(offers.iter().any(|tool| tool["name"] == name), "{offers:?}");
+            }
+            Reply::Tool("generate_video", r#"{"prompt":"A turning lantern","model":"WAN","duration":5,"resolution":"720p"}"#)
+        }))], &initial_capabilities).await;
+        first.image_offer = Some(original);
+        let session = first.new_session(&fixture).await;
+        let mut prompt = prompt_request(&session, "video", "Generate a video with WAN.");
+        prompt["operatingRegime"] = json!("act");
+        let submitted = first.request("_co.grida/session/submit", prompt).await;
+        assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
+        let paused = first
+            .wait_for_snapshot(&session, |snapshot| {
+                snapshot["current"]["disposition"] == "suspended"
+            })
+            .await;
+        let media = first.hosted_media.as_ref().unwrap();
+        let [start] = media.starts.as_slice() else {
+            panic!("expected one start: {:?}", media.starts)
+        };
+        let call_id = start["callId"].as_str().unwrap().to_owned();
+        assert_eq!(
+            *start,
+            json!({"sessionId":session,"imageBinding":original,"callId":call_id,
+            "prompt":"A turning lantern","model":"WAN","duration":5.0,"resolution":"720p"})
+        );
+        assert!(media.recoveries.is_empty());
+        first.close().await;
+
+        let resume = |paused: &Value, request_id| {
+            json!({
+                "task":task_basis(paused, &session, request_id), "expectedEpoch":paused["current"]["epoch"],
+                "expectedJournalPosition":paused["current"]["journalPosition"]
+            })
+        };
+        fixture.profile = launch_profile("different inventory");
+        let mut changed =
+            Worker::start(&fixture, FIRST, Some('c'), Vec::new(), &capabilities).await;
+        changed.load(&fixture, &session).await;
+        let refused = changed
+            .request(
+                "_co.grida/session/resume",
+                resume(&paused, "changed-bundle"),
+            )
+            .await;
+        assert_eq!(
+            refused["error"]["data"], "permission_profile_changed",
+            "{refused}"
+        );
+        let media = changed.hosted_media.as_ref().unwrap();
+        assert!(media.starts.is_empty() && media.recoveries.is_empty());
+        changed.close().await;
+
+        fixture.profile = launch_profile("original inventory");
+
+        let session_directory =
+            agent_kit_core::Fingerprint::from_bytes(Sha256::digest(session.as_bytes()).into())
+                .to_hex();
+        let file = outputs.join(session_directory).join(format!("{id}.mp4"));
+        let expected = file.clone();
+        let mut reopened = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![Reply::Choose(Box::new(move |request| {
+                let input = request["input"].to_string();
+                assert!(
+                    input.contains(expected.to_str().unwrap()) && input.contains("video/mp4"),
+                    "{input}"
+                );
+                Reply::Finished("Video retained.")
+            }))],
+            &capabilities,
+        )
+        .await;
+        reopened.image_offer = Some(replacement);
+        reopened.hosted_media.as_mut().unwrap().recovery_reply =
+            Some(json!({"kind":"unavailable"}));
+        reopened.load(&fixture, &session).await;
+        assert!(reopened.image_resolutions.is_empty());
+        assert!(
+            reopened
+                .hosted_media
+                .as_ref()
+                .unwrap()
+                .recoveries
+                .is_empty()
+        );
+
+        let retried = reopened
+            .request(
+                "_co.grida/session/resume",
+                resume(&paused, "retry-existing-video"),
+            )
+            .await;
+        assert!(retried.get("result").is_some(), "{retried}");
+        let paused_again = reopened
+            .wait_for_snapshot(&session, |snapshot| {
+                snapshot["current"]["disposition"] == "suspended"
+            })
+            .await;
+        assert_eq!(reopened.hosted_media.as_ref().unwrap().recoveries.len(), 1);
+
+        reopened.hosted_media.as_mut().unwrap().recovery_reply =
+            Some(json!({"kind":"retained", "id":id,
+                "mediaType":"video/mp4", "bytes":128,"sha256":"d".repeat(64),"path":file
+            }));
+        let resumed = reopened
+            .request(
+                "_co.grida/session/resume",
+                resume(&paused_again, "resume-existing-video"),
+            )
+            .await;
+        assert!(resumed.get("result").is_some(), "{resumed}");
+        let complete = reopened.idle(&session).await;
+        assert_eq!(complete["latest"]["status"], "succeeded", "{complete}");
+        assert!(reopened.image_resolutions.is_empty());
+        let recovery = json!({"sessionId":session,"imageBinding":original,"callId":call_id,"capability":"video.generate"});
+        let media = reopened.hosted_media.as_ref().unwrap();
+        assert_eq!(&media.recoveries, &[recovery.clone(), recovery]);
+        assert!(media.starts.is_empty());
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn compatible_recovery_retains_a_tool_from_the_interrupted_stream() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Provider progress before a declared failure.";
+        let fixture = Fixture::new(false);
+        let mut profile: Value =
+            serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
+        profile["directories"][0]["write"] = json!("allow");
+        std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+        let effect = fixture.primary.join("effect.txt");
+        std::fs::write(&effect, "marker\n").unwrap();
+
+        let tool = fixture_tool_body(
+            "edit_file",
+            r#"{"path":"effect.txt","old_string":"marker","new_string":"marker\napplied"}"#,
+        );
+        let delta = json!({"id":"declared-failure","choices":[{"index":0,"delta":{"content":PARTIAL},"finish_reason":null}]});
+        let failure = json!({
+            "id":"declared-failure", "object":"chat.completion.chunk",
+            "error":{"code":429,"message":"fixture rate limit", "metadata":{"error_type":"rate_limit_exceeded"}},
+            "choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]
+        });
+        let mut worker = Worker::open_route(
+            &fixture,
+            "fixture-a",
+            None,
+            vec![
+                Reply::SseBody(tool.strip_suffix("data: [DONE]\n\n").unwrap().into()),
+                Reply::SseBody(format!("data: {delta}\n\ndata: {failure}\n\n")),
+                Reply::Finished("Recovered on the first turn."),
+            ],
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(
+                    &session,
+                    "recover",
+                    "Edit the marker and report the result.",
+                ),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let settled = worker.idle(&session).await;
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert_eq!(settled["latest"]["turnId"], turn, "{settled}");
+        assert_eq!(settled["latest"]["status"], "succeeded", "{summary}");
+        assert_eq!(summary["result"]["steps"], 3, "{summary}");
+        assert_eq!(
+            summary["result"]["toolActivity"]["succeeded"], 1,
+            "{summary}"
+        );
+        assert_eq!(summary["result"]["unresolvedOperations"], 0, "{summary}");
+        assert_eq!(
+            std::fs::read_to_string(effect).unwrap(),
+            "marker\napplied\n"
+        );
+        assert_eq!(worker.requests.len(), 3);
+        let tool_result = |request: &Value| {
+            let results: Vec<_> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["role"] == "tool")
+                .cloned()
+                .collect();
+            assert_eq!(results.len(), 1, "{request}");
+            let call = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|message| message["tool_calls"].as_array())
+                .unwrap();
+            assert_eq!(call.len(), 1, "{request}");
+            assert_eq!(call[0]["id"], results[0]["tool_call_id"]);
+            results
+        };
+        assert_eq!(
+            tool_result(&worker.requests[1]),
+            tool_result(&worker.requests[2])
+        );
+        assert!(worker.requests[2]["messages"].to_string().contains(PARTIAL));
+        let history = worker
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        assert_eq!(
+            history["result"].to_string().matches(PARTIAL).count(),
+            1,
+            "{history}"
+        );
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_continues_the_same_turn_with_the_committed_tool_result() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Progress before the stream closed.";
+        for (failed_request, published) in [
+            (
+                Reply::SupervisedHttpFailure {
+                    status: 503,
+                    retry_after_ms: Some(0),
+                },
+                false,
+            ),
+            (
+                Reply::SupervisedHttpFailure {
+                    status: 504,
+                    retry_after_ms: None,
+                },
+                false,
+            ),
+            (
+                Reply::ResponsesEvents(vec![json!({
+                    "type":"response.created", "response":{"id":"early-close","status":"in_progress"}
+                })]),
+                false,
+            ),
+            (
+                Reply::ResponsesEvents(vec![json!({
+                    "type":"response.output_text.delta", "item_id":"partial", "delta":PARTIAL
+                })]),
+                true,
+            ),
+        ] {
+            let fixture = Fixture::new(false);
+            let mut profile: Value =
+                serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
+            profile["directories"][0]["write"] = json!("allow");
+            std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+            let effect = fixture.primary.join("effect.txt");
+            std::fs::write(&effect, "marker\n").unwrap();
+            // Applying this replace twice would add a second line.
+            let mut worker = Worker::start(
+                &fixture,
+                FIRST,
+                Some('a'),
+                vec![
+                    Reply::Choose(Box::new(|request| {
+                        assert!(request["tools"].as_array().unwrap().iter().any(|tool| {
+                            tool["name"] == "edit_file"
+                        }), "{request}");
+                        Reply::Tool(
+                            "edit_file",
+                            r#"{"path":"effect.txt","old_string":"marker","new_string":"marker\napplied"}"#,
+                        )
+                    })),
+                    failed_request,
+                    Reply::Finished("Recovered in the same turn."),
+                ],
+                &["session/lifecycle", "session/updates"],
+            )
+            .await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(
+                        &session,
+                        "recover",
+                        "Edit the marker and report what happened.",
+                    ),
+                )
+                .await;
+            let turn = accepted["result"]["turnId"].as_str().unwrap();
+            let settled = worker.idle(&session).await;
+            assert_eq!(settled["latest"]["turnId"], turn, "{settled}");
+            let summary = worker
+                .request(
+                    "_co.grida/session/turn-summary",
+                    json!({"sessionId":session,"turnId":turn}),
+                )
+                .await;
+            assert_eq!(settled["latest"]["status"], "succeeded", "{summary}");
+            assert!(settled.get("providerRetry").is_none(), "{settled}");
+            assert_eq!(
+                std::fs::read_to_string(effect).unwrap(),
+                "marker\napplied\n"
+            );
+            assert_eq!(worker.requests.len(), 3);
+            assert_eq!(
+                worker.requests[1]["reasoning"],
+                worker.requests[2]["reasoning"]
+            );
+            let result = |request: &Value| {
+                let items: Vec<_> = request["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|item| item["type"] == "function_call_output")
+                    .cloned()
+                    .collect();
+                assert_eq!(items.len(), 1, "{request}");
+                items
+            };
+            assert_eq!(result(&worker.requests[1]), result(&worker.requests[2]));
+            if published {
+                let history = worker
+                    .request("_co.grida/session/history", json!({"sessionId":session}))
+                    .await;
+                assert_eq!(
+                    history["result"].to_string().matches(PARTIAL).count(),
+                    1,
+                    "{history}"
+                );
+                assert!(worker.requests[2]["input"].to_string().contains(PARTIAL));
+            }
+
+            let summary = &summary["result"];
+            assert_eq!(summary["toolActivity"]["succeeded"], 1, "{summary}");
+            assert_eq!(summary["unresolvedOperations"], 0, "{summary}");
+            assert_eq!(
+                summary["tokenUsage"]["attemptsWithoutCounts"], 1,
+                "{summary}"
+            );
+            let lifecycle =
+                |update: &Value| update["_meta"]["co.grida/session/lifecycle"]["kind"] == "settled";
+            timeout(WAIT, async {
+                while !worker.updates.iter().any(lifecycle) {
+                    let frame = worker.client.read_frame().await;
+                    worker.on_frame(frame).await;
+                }
+            })
+            .await
+            .unwrap();
+            let retry_updates: Vec<_> = worker
+                .updates
+                .iter()
+                .map(|update| &update["_meta"]["co.grida/session/lifecycle"])
+                .filter(|event| event["kind"] == "provider_retry")
+                .collect();
+            assert_eq!(retry_updates.len(), 2, "{retry_updates:?}");
+            assert_eq!(retry_updates[0]["turnId"], turn);
+            assert_eq!(retry_updates[0]["providerRetry"]["attempt"], 1);
+            assert!(retry_updates[1]["providerRetry"].is_null());
+            assert!(
+                retry_updates[1]["journalPosition"].as_u64().unwrap()
+                    > retry_updates[0]["journalPosition"].as_u64().unwrap()
+            );
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_overload_requires_advice_on_the_failure_event() {
+        use super::super::lifecycle::prompt_request;
+
+        for retry in [false, true] {
+            let fixture = Fixture::new(false);
+            let mut error = json!({"code":"server_is_overloaded"});
+            if retry {
+                error["headers"] = json!({"Retry-After":"0"});
+            }
+            let mut replies = vec![Reply::ResponsesEvents(vec![json!({
+                "type":"response.failed", "response":{"id":"overloaded", "status":"failed", "error":error}
+            })])];
+            if retry {
+                replies.push(Reply::Finished("Recovered after provider advice."));
+            }
+            let mut worker = Worker::open(&fixture, FIRST, 'a', replies).await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(&session, "overload", "Answer once."),
+                )
+                .await;
+            let turn = &accepted["result"]["turnId"];
+            assert!(turn.is_string(), "{accepted}");
+            let settled = worker.idle(&session).await;
+            assert_eq!(&settled["latest"]["turnId"], turn, "{settled}");
+            assert_eq!(worker.requests.len(), if retry { 2 } else { 1 });
+            if retry {
+                assert_eq!(settled["latest"]["status"], "succeeded", "{settled}");
+            } else {
+                let summary = worker
+                    .request(
+                        "_co.grida/session/turn-summary",
+                        json!({"sessionId":session,"turnId":turn}),
+                    )
+                    .await;
+                let result = &summary["result"];
+                assert!(
+                    result["text"].as_str().unwrap().contains("overloaded"),
+                    "{summary}"
+                );
+                assert_ne!(result["status"], "succeeded");
+            }
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_response_size_limit_preserves_progress_without_retrying() {
+        use super::super::lifecycle::prompt_request;
+
+        const PARTIAL: &str = "Saved before the response exceeded the limit.";
+        let fixture = Fixture::new(false);
+        let mut worker = Worker::open(
+            &fixture,
+            FIRST,
+            'a',
+            vec![Reply::ResponsesEvents(vec![
+                json!({"type":"response.output_text.delta", "item_id":"partial", "delta":PARTIAL}),
+                json!({"type":"response.output_text.delta", "item_id":"partial", "delta":"x".repeat(256 * 1024)}),
+            ])],
+        ).await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(&session, "oversized", "Answer once."),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let ended = worker.idle(&session).await;
+        assert_eq!(ended["latest"]["turnId"], turn);
+        assert_eq!(ended["latest"]["status"], "failed", "{ended}");
+        assert!(ended.get("providerRetry").is_none());
+        assert_eq!(worker.requests.len(), 1);
+        let history = worker
+            .request("_co.grida/session/history", json!({"sessionId":session}))
+            .await;
+        assert_eq!(
+            history["result"].to_string().matches(PARTIAL).count(),
+            1,
+            "{history}"
+        );
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert!(
+            summary["result"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("size limit"),
+            "{summary}"
+        );
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_wait_survives_pause_and_reattach_or_ends_on_stop() {
+        use super::super::lifecycle::{prompt_request, task_basis};
+
+        async fn check_controls(stop: bool) {
+            let fixture = Fixture::new(false);
+            let mut worker = Worker::open(
+                &fixture,
+                FIRST,
+                'a',
+                vec![Reply::SupervisedHttpFailure {
+                    status: 503,
+                    retry_after_ms: Some(60_000),
+                }],
+            )
+            .await;
+            let session = worker.new_session(&fixture).await;
+            let accepted = worker
+                .request(
+                    "_co.grida/session/submit",
+                    prompt_request(&session, "wait", "Keep my prompt."),
+                )
+                .await;
+            let turn = accepted["result"]["turnId"].as_str().unwrap();
+            let waiting = worker
+                .wait_for_snapshot(&session, |view| view["providerRetry"].is_object())
+                .await;
+            let progress = &waiting["providerRetry"];
+            assert_eq!(progress["notBeforeMs"], waiting["retryNotBeforeMs"]);
+            assert_eq!(progress["attempt"], 1);
+            assert_eq!(waiting["current"]["turnId"], turn);
+            let method = if stop { "stop" } else { "pause" };
+            let held = worker
+                .request(
+                    &format!("_co.grida/session/{method}"),
+                    task_basis(&waiting, &session, method),
+                )
+                .await;
+            assert_eq!(held["result"]["turnId"], turn, "{held}");
+            if stop {
+                let ended = worker.idle(&session).await;
+                assert_eq!(ended["latest"]["status"], "cancelled", "{ended}");
+                assert!(ended.get("providerRetry").is_none());
+                assert_eq!(worker.requests.len(), 1);
+                worker.close().await;
+                return;
+            }
+            let paused = worker
+                .wait_for_snapshot(&session, |view| {
+                    view["current"]["disposition"] == "suspended"
+                })
+                .await;
+            assert_eq!(&paused["providerRetry"], progress);
+            assert_eq!(worker.requests.len(), 1);
+            worker.close().await;
+
+            let mut reopened = Worker::open(&fixture, FIRST, 'a', vec![]).await;
+            reopened.load(&fixture, &session).await;
+            let restored = reopened.wait_for_snapshot(&session, |_| true).await;
+            assert_eq!(&restored["providerRetry"], progress);
+            assert!(reopened.requests.is_empty());
+            let resumed = reopened
+                .request(
+                    "_co.grida/session/resume",
+                    json!({
+                        "task": task_basis(&restored, &session, "resume"),
+                        "expectedEpoch": restored["current"]["epoch"],
+                        "expectedJournalPosition": restored["current"]["journalPosition"],
+                    }),
+                )
+                .await;
+            assert_eq!(resumed["result"]["turn"]["turnId"], turn, "{resumed}");
+            let running = reopened
+                .wait_for_snapshot(&session, |view| {
+                    view["current"]["disposition"] == "running" && view["providerRetry"].is_object()
+                })
+                .await;
+            assert_eq!(&running["providerRetry"], progress);
+            let stopped = reopened
+                .request(
+                    "_co.grida/session/stop",
+                    task_basis(&running, &session, "stop-resumed"),
+                )
+                .await;
+            assert_eq!(stopped["result"]["turnId"], turn);
+            let ended = reopened.idle(&session).await;
+            assert_eq!(ended["latest"]["status"], "cancelled", "{ended}");
+            assert!(reopened.requests.is_empty());
+            reopened.close().await;
+        }
+
+        // A successful IPC check must finish before the advised retry can run.
+        for stop in [true, false] {
+            timeout(WAIT, check_controls(stop))
+                .await
+                .expect("controls settle before the provider retry can be admitted");
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_recovery_exhaustion_retains_the_final_http_status() {
+        use super::super::lifecycle::prompt_request;
+
+        // A 504 can be retried at both scopes. Each of the six sampling
+        // requests receives its original dispatch plus four request retries.
+        const REQUESTS: usize = 30;
+        let fixture = Fixture::new(false);
+        let mut worker = Worker::open(
+            &fixture,
+            FIRST,
+            'a',
+            (0..REQUESTS)
+                .map(|_| Reply::SupervisedHttpFailure {
+                    status: 504,
+                    retry_after_ms: Some(0),
+                })
+                .collect(),
+        )
+        .await;
+        let session = worker.new_session(&fixture).await;
+        let accepted = worker
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(&session, "exhaust", "Use the original prompt."),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        let ended = worker.idle(&session).await;
+        assert_eq!(ended["latest"]["turnId"], turn);
+        assert_eq!(ended["latest"]["status"], "uncertain", "{ended}");
+        assert!(ended.get("providerRetry").is_none());
+        assert_eq!(worker.requests.len(), REQUESTS);
+        let summary = worker
+            .request(
+                "_co.grida/session/turn-summary",
+                json!({"sessionId":session,"turnId":turn}),
+            )
+            .await;
+        assert!(
+            summary["result"]["text"].as_str().unwrap().contains("504"),
+            "{summary}"
+        );
+        assert_eq!(
+            summary["result"]["tokenUsage"]["attemptsWithoutCounts"], REQUESTS,
+            "{summary}"
+        );
+        worker.close().await;
     }
 
     #[tokio::test]

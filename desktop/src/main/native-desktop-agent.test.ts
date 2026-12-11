@@ -787,6 +787,135 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "recovers HTTP failure and a dropped body on the selected OpenRouter route",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-openrouter-recovery-")
+    );
+    const credentialHome = path.join(root, "credentials");
+    const cwd = path.join(root, "workspace");
+    const model = "openai/gpt-5.6-terra";
+    const key = "openrouter-recovery-fixture-key";
+    const reply = "OpenRouter recovered the original request.";
+    const dispatch = vi.fn<(body: Buffer) => Promise<Response>>();
+    dispatch.mockResolvedValueOnce(
+      new Response("private upstream details", {
+        status: 503,
+        headers: { "retry-after": "0" },
+      })
+    );
+    dispatch.mockImplementationOnce(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("private response-body error"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } }
+        )
+    );
+    const completion = {
+      id: "fixture-openrouter-recovery",
+      choices: [{ index: 0, delta: { content: reply }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 8, completion_tokens: 7 },
+    };
+    dispatch.mockResolvedValueOnce(
+      new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    );
+    let child: NativeAgentProcess | undefined;
+    try {
+      await Promise.all(
+        [cwd, credentialHome].map((directory) =>
+          fs.mkdir(directory, { mode: 0o700 })
+        )
+      );
+      const secrets = new SecretsStore(new AuthStore(root), credentialHome);
+      await secrets.set("openrouter", key);
+      const prepare: NativeProviderNetwork["prepare"] = (target, headers) => {
+        expect(target).toBe("https://openrouter.ai/api/v1/chat/completions");
+        expect(headers.get("authorization")).toBe(`Bearer ${key}`);
+        return dispatch;
+      };
+      const launch = await NativeProviderSelection.builtInByok(
+        "openrouter",
+        model,
+        {
+          credentialHome,
+          hasKey: (id) => secrets.has(id),
+          network: async () => ({ prepare }),
+        }
+      );
+      const owner = await NativeAgentProcess.start({
+        ...launch,
+        resourcesPath: resources!,
+        stateDirectory: path.join(root, "state"),
+        capabilities: {
+          "co.grida/session/submit": 1,
+          "co.grida/session/snapshot": 1,
+          "co.grida/session/turn-summary": 1,
+        },
+      });
+      child = owner;
+      const { sessionId } = (await owner.request("session/new", {
+        cwd,
+        mcpServers: [],
+      })) as { sessionId: string };
+      const prompt = "Review this single message.";
+      const { turnId } = (await owner.request("_co.grida/session/submit", {
+        sessionId,
+        inputId: "openrouter-recovery",
+        prompt: [{ type: "text", text: prompt }],
+      })) as { turnId: string };
+      const settled = await vi.waitFor(
+        async () => {
+          const snapshot = await owner.request("_co.grida/session/snapshot", {
+            sessionId,
+          });
+          expect(snapshot).toMatchObject({
+            current: null,
+            latest: { turnId, status: "succeeded" },
+          });
+          return snapshot;
+        },
+        { timeout: 8000 }
+      );
+      const summary = await owner.request("_co.grida/session/turn-summary", {
+        sessionId,
+        turnId,
+      });
+      expect(summary).toMatchObject({
+        turnId,
+        text: reply,
+        status: "succeeded",
+        tokenUsage: { attemptsWithoutCounts: 2 },
+      });
+      expect(settled).not.toHaveProperty("providerRetry");
+      expect(JSON.stringify(summary)).not.toContain("private");
+      expect(dispatch).toHaveBeenCalledTimes(3);
+      const requests = dispatch.mock.calls.map(([body]) =>
+        JSON.parse(body.toString())
+      );
+      expect(requests[0]).toMatchObject({
+        model: launch.wireModel,
+        stream: true,
+        messages: expect.arrayContaining([{ role: "user", content: prompt }]),
+      });
+      expect(requests.slice(1)).toEqual([requests[0], requests[0]]);
+    } finally {
+      try {
+        await child?.close();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  },
+  20_000
+);
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
   "delivers a selected Library PNG on the approved OpenRouter tool continuation",
   async () => {
     const root = await fs.mkdtemp(

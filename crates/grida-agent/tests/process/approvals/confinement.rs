@@ -274,6 +274,53 @@ async fn approve_scoped_command() {
     endpoint.done().await;
 }
 
+#[tokio::test]
+#[ignore = "requires a reviewed native helper and working Seatbelt or bubblewrap"]
+async fn approval_keeps_its_scope_when_a_chat_publishes_its_first_image() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = Fixture::new(true);
+    let outputs = fixture._base.path().canonicalize().unwrap().join("outputs");
+    fs::DirBuilder::new().mode(0o700).create(&outputs).unwrap();
+    let mut profile: Value = serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+    profile["generatedOutputRoot"] = json!(outputs);
+    fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Tool(
+            "exec_command",
+            r#"{"directory":"extra","access":"read_write","cmd":"printf approved > effect"}"#,
+        ),
+        Reply::Finished("Command complete."),
+    ])
+    .await;
+    let records = fixture.run(&endpoint.url, &fixture.primary, 6).await;
+    let session = records[0]["session_id"].as_str().unwrap();
+    let turn = records[0]["turn_id"].as_str().unwrap();
+    let wait = records[1]["approvals"][0]["waitId"].as_str().unwrap();
+    endpoint.request().await;
+    let child = outputs.join(
+        agent_kit_core::Fingerprint::from_bytes(Sha256::digest(session.as_bytes()).into()).to_hex(),
+    );
+    assert!(child.is_dir());
+    fs::write(
+        child.join("d365c5fb-5833-48e9-a081-ae6d52c9b49c.png"),
+        b"fixture generated image",
+    )
+    .unwrap();
+
+    let mut owner = approve(&fixture, &endpoint.url, session, turn, wait).await;
+    endpoint.request().await;
+    settle(&mut owner, session).await;
+    assert_eq!(
+        fs::read_to_string(fixture.extra.join("effect")).unwrap(),
+        "approved"
+    );
+    owner.close().await;
+    endpoint.done().await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires a reviewed native helper and working Linux bubblewrap"]

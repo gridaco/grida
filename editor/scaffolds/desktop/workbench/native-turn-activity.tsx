@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { BoxIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { differenceInCalendarDays } from "date-fns";
 import { models } from "@grida/ai/catalogue";
@@ -12,6 +12,7 @@ import type {
   NativeSubagentLifecycleEvent,
 } from "@grida/desktop-bridge";
 import {
+  ActivityGroupView,
   ChatMessageView,
   CompactionNotice,
   ToolCallGroupView,
@@ -25,7 +26,8 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
 /**
  * One turn of the native transcript. While the turn runs, its commentary and
  * activity stay in view. Once it finishes, they collapse beneath a header and
- * the final answer stays visible. Disclosure only reveals recorded work.
+ * generated media and the final answer stay visible. Disclosure only reveals
+ * recorded work.
  */
 export function NativeTurnActivity({
   block,
@@ -38,6 +40,9 @@ export function NativeTurnActivity({
   onOpenSubagent,
   loadAttachmentPreview,
   loadToolImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
   showModelChanges?: boolean;
@@ -52,6 +57,18 @@ export function NativeTurnActivity({
   onOpenSubagent?: (childId: string, inputId: string) => void;
   loadAttachmentPreview?: (previewId: string) => Promise<Blob>;
   loadToolImage?: (previewId: string) => Promise<Blob>;
+  collectFxResult?: (
+    turnId: string,
+    callId: string,
+    operationId: string
+  ) => Promise<void>;
+  openFxResult?: (
+    turnId: string,
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: (previewId: string) => Promise<Blob>;
 }) {
   const [expanded, setExpanded] = useState(false);
   // A stopped turn shows its partial work as is; there is no answer to keep
@@ -63,6 +80,18 @@ export function NativeTurnActivity({
     subagentEvents,
     block.turnId
   );
+  const isGeneratedResult = (item: turn_activity.TimelineItem) =>
+    item.kind === "activity" &&
+    item.calls.some(
+      (call) =>
+        (!!loadGeneratedMedia &&
+          (call.output?.generatedImage !== undefined ||
+            call.output?.generatedVideo !== undefined)) ||
+        !!call.fxOperations?.length
+    );
+  const visibleWork = open
+    ? timeline.work
+    : timeline.work.filter(isGeneratedResult);
   const visibleReviews = approvalReviews?.filter(
     (review) =>
       review.decision !== "approved" && review.failure !== "interrupted"
@@ -71,9 +100,15 @@ export function NativeTurnActivity({
     visibleReviews?.filter((review) => review.decision === "reviewing") ?? [];
   const displayedCalls = new Set(
     pending.length
-      ? timeline.work.flatMap((item) =>
-          item.kind === "activity" ? item.calls.map((call) => call.callId) : []
-        )
+      ? timeline.work.flatMap((item) => {
+          if (item.kind === "activity")
+            return item.calls.map((call) => call.callId);
+          if (item.kind === "subagent-group")
+            return item.agents.flatMap(({ assignments }) =>
+              assignments.flatMap(({ spawn }) => (spawn ? [spawn.callId] : []))
+            );
+          return [];
+        })
       : []
   );
   const reviewCounts = new Map<string, number>();
@@ -89,7 +124,7 @@ export function NativeTurnActivity({
     (review) => review.decision !== "reviewing"
   );
   const hasWork =
-    (timeline.work.length > 0 ||
+    (timeline.work.some((item) => !isGeneratedResult(item)) ||
       timeline.unplaced.length > 0 ||
       !!visibleReviews?.length) &&
     !stopped;
@@ -109,7 +144,7 @@ export function NativeTurnActivity({
         <TurnTimeDivider atMs={block.timeDividerAtMs} />
       )}
       {block.requests.map((message) => renderMessage(message))}
-      {(turn_activity.showsHeader(block) ||
+      {(turn_activity.showsHeader({ ...block, work: timeline.work }) ||
         (block.finished &&
           (subagentEvents.length > 0 || !!visibleReviews?.length))) && (
         <div className="border-b pb-1">
@@ -166,41 +201,59 @@ export function NativeTurnActivity({
             ))}
         </p>
       ))}
-      {open &&
-        timeline.work.map((item) =>
-          item.kind === "compaction" ? (
-            <CompactionNotice
-              key={item.compaction.id}
-              summary={item.compaction.summary}
-              elapsedMs={compactionDurations?.get(item.compaction.id)}
-            />
-          ) : item.kind === "commentary" ? (
-            <ChatMessageView
-              key={item.message.messageId}
-              // A turn's actions sit under its final answer only.
-              actions={{ hidden: true }}
-              loadAttachmentPreview={loadAttachmentPreview}
-              message={{
-                id: item.message.messageId,
-                role: item.message.role,
-                parts: native_message_parts.of(item.message),
-              }}
-            />
-          ) : item.kind === "subagent" ? (
-            <SubagentEventRow
-              key={item.key}
-              event={item.event}
-              onOpen={onOpenSubagent}
-            />
-          ) : (
-            <ToolCallGroupView
-              key={item.key}
-              entries={item.calls.map(native_tool_parts.entry)}
-              loadToolImage={loadToolImage}
-              reviewCounts={reviewCounts}
-            />
-          )
-        )}
+      {visibleWork.map((item) =>
+        item.kind === "compaction" ? (
+          <CompactionNotice
+            key={item.compaction.id}
+            summary={item.compaction.summary}
+            elapsedMs={compactionDurations?.get(item.compaction.id)}
+          />
+        ) : item.kind === "commentary" ? (
+          <ChatMessageView
+            key={item.message.messageId}
+            // A turn's actions sit under its final answer only.
+            actions={{ hidden: true }}
+            loadAttachmentPreview={loadAttachmentPreview}
+            message={{
+              id: item.message.messageId,
+              role: item.message.role,
+              parts: native_message_parts.of(item.message),
+            }}
+          />
+        ) : item.kind === "subagent" ? (
+          <SubagentEventRow
+            key={item.key}
+            events={[item.event]}
+            onOpen={onOpenSubagent}
+          />
+        ) : item.kind === "subagent-group" ? (
+          <SubagentGroup
+            key={item.key}
+            group={item}
+            onOpen={onOpenSubagent}
+            reviewCounts={reviewCounts}
+          />
+        ) : (
+          <ToolCallGroupView
+            key={item.key}
+            entries={item.calls.map(native_tool_parts.entry)}
+            turnFinished={block.finished}
+            loadToolImage={loadToolImage}
+            loadGeneratedMedia={loadGeneratedMedia}
+            collectFxResult={
+              collectFxResult &&
+              ((callId, operationId) =>
+                collectFxResult(block.turnId, callId, operationId))
+            }
+            openFxResult={
+              openFxResult &&
+              ((callId, operationId, outputName) =>
+                openFxResult(block.turnId, callId, operationId, outputName))
+            }
+            reviewCounts={reviewCounts}
+          />
+        )
+      )}
       {open && timeline.unplaced.length > 0 && (
         <section
           className="space-y-2"
@@ -212,7 +265,7 @@ export function NativeTurnActivity({
           {timeline.unplaced.map((event) => (
             <SubagentEventRow
               key={event.eventId}
-              event={event}
+              events={[event]}
               onOpen={onOpenSubagent}
             />
           ))}
@@ -299,45 +352,151 @@ function modelLabel(id: string): string {
   return models.text.modelSpecById(id)?.label ?? id;
 }
 
-function SubagentEventRow({
-  event,
+const subagentRowClass =
+  "flex w-full items-center gap-2 text-left text-xs text-muted-foreground";
+const subagentNames = new Intl.ListFormat("en", { type: "conjunction" });
+
+function SubagentGroup({
+  group,
   onOpen,
+  reviewCounts,
 }: {
-  event: NativeSubagentLifecycleEvent;
+  group: Extract<turn_activity.TimelineItem, { kind: "subagent-group" }>;
   onOpen?: (childId: string, inputId: string) => void;
+  reviewCounts: ReadonlyMap<string, number>;
 }) {
-  const className =
-    "flex w-full items-center gap-2 rounded-md py-1 text-left text-xs text-[color-mix(in_oklab,var(--color-muted-foreground)_80%,var(--color-foreground))]";
+  const { agents } = group;
+  const names =
+    agents.length <= 3
+      ? subagentNames.format(agents.map(({ name }) => name))
+      : `${agents.length} subagents`;
+  const labels = agents.map(
+    ({ assignments }) =>
+      new Set(
+        assignments.flatMap(({ events }) => events.map(subagentEventLabel))
+      )
+  );
+  const kinds = new Set(labels.flatMap((labels) => [...labels]));
+  const positions = agents.flatMap(({ assignments }) =>
+    assignments.flatMap(({ events }) =>
+      events.map((event) => event.activityOrder!)
+    )
+  );
+  const interleaved = positions.some(
+    (position, index) => index > 0 && position < positions[index - 1]
+  );
+  const outcomes = ["failed", "stopped", "finished · result uncertain"].flatMap(
+    (label) => {
+      const count = labels.filter((labels) => labels.has(label)).length;
+      return count ? [`${count} ${label}`] : [];
+    }
+  );
+  const title =
+    kinds.size === 1
+      ? `${names} ${[...kinds][0]}`
+      : [`${names} worked`, ...outcomes].join(" · ");
+  return (
+    <ActivityGroupView
+      title={title}
+      leading={
+        <span aria-hidden className="flex shrink-0 items-center gap-0.5">
+          {agents.slice(0, 3).map(({ childId }) => (
+            <NativeSubagentIdentity
+              key={childId}
+              childId={childId}
+              className="size-3.5"
+            />
+          ))}
+        </span>
+      }
+    >
+      {agents.map(({ childId, name, assignments }) => {
+        const rows = assignments.map(({ inputId, events, spawn }, index) => (
+          <Fragment key={inputId}>
+            {spawn && (
+              <ToolCallGroupView
+                entries={[native_tool_parts.entry(spawn)]}
+                reviewCounts={reviewCounts}
+              />
+            )}
+            <SubagentEventRow
+              events={events}
+              onOpen={onOpen}
+              showPositions={interleaved}
+              assignmentNumber={assignments.length > 1 ? index + 1 : undefined}
+            />
+          </Fragment>
+        ));
+        return assignments.length === 1 ? (
+          <div key={childId} className="space-y-2">
+            {rows}
+          </div>
+        ) : (
+          <div key={childId} className="space-y-2">
+            <div className={subagentRowClass}>
+              <NativeSubagentIdentity childId={childId} className="size-3.5" />
+              <bdi>{name}</bdi>
+            </div>
+            <div className="space-y-2 pl-5">{rows}</div>
+          </div>
+        );
+      })}
+    </ActivityGroupView>
+  );
+}
+
+function SubagentEventRow({
+  events,
+  onOpen,
+  assignmentNumber,
+  showPositions = false,
+}: {
+  events: readonly NativeSubagentLifecycleEvent[];
+  onOpen?: (childId: string, inputId: string) => void;
+  assignmentNumber?: number;
+  showPositions?: boolean;
+}) {
+  const { childId, inputId, name } = events[0];
   const content = (
     <>
-      <NativeSubagentIdentity childId={event.childId} className="size-5" />
+      {assignmentNumber === undefined && (
+        <NativeSubagentIdentity childId={childId} className="size-3.5" />
+      )}
       <span className="min-w-0 flex-1">
-        <span className="font-medium transition-colors group-hover/subagent:text-foreground group-focus-visible/subagent:text-foreground">
-          {event.name}
-        </span>{" "}
-        {event.kind === "started"
-          ? "started working"
-          : event.status === "failed"
-            ? "failed"
-            : event.status === "cancelled"
-              ? "stopped"
-              : event.status === "uncertain"
-                ? "finished · result uncertain"
-                : "finished"}
+        <bdi>
+          {assignmentNumber === undefined
+            ? name
+            : `Assignment ${assignmentNumber}`}
+        </bdi>{" "}
+        {events
+          .map((event) =>
+            showPositions
+              ? `#${event.activityOrder} ${subagentEventLabel(event)}`
+              : subagentEventLabel(event)
+          )
+          .join(" · ")}
       </span>
     </>
   );
   return onOpen ? (
     <button
       type="button"
-      className={`group/subagent ${className}`}
-      onClick={() => onOpen(event.childId, event.inputId)}
+      className={`${subagentRowClass} cursor-pointer transition-colors hover:text-foreground focus-visible:text-foreground`}
+      onClick={() => onOpen(childId, inputId)}
     >
       {content}
     </button>
   ) : (
-    <div className={className}>{content}</div>
+    <div className={subagentRowClass}>{content}</div>
   );
+}
+
+function subagentEventLabel(event: NativeSubagentLifecycleEvent): string {
+  if (event.kind === "started") return "started working";
+  if (event.status === "failed") return "failed";
+  if (event.status === "cancelled") return "stopped";
+  if (event.status === "uncertain") return "finished · result uncertain";
+  return "finished";
 }
 
 const REVIEW_FAILURE = {

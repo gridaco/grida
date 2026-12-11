@@ -4258,6 +4258,51 @@ it("replaces a retry wait when the same turn's new observation clears it", async
   controller.disconnect();
 });
 
+it("keeps the latest provider retry progress through older observations and stream updates", async () => {
+  const { bridge, controller, running, updates } = fixture();
+  const chat = "retry-chat";
+  const turnId = `turn-${chat}`;
+  running.add(chat);
+  const observe = bridge.observe.bind(bridge);
+  const retry = { notBeforeMs: 1_800_000_000_000, attempt: 1, maxAttempts: 5 };
+  bridge.observe = async (id) => {
+    const result = await observe(id);
+    return {
+      ...result,
+      snapshot: {
+        ...result.snapshot,
+        latest: result.snapshot.current,
+        providerRetry: retry,
+      },
+    };
+  };
+  controller.connect(null);
+  try {
+    await controller.select(chat);
+    expect(controller.read().providerRetry).toEqual(retry);
+    const publish = (
+      journalPosition: number,
+      providerRetry: typeof retry | null
+    ) =>
+      updates.get(chat)!({
+        kind: "provider-retry",
+        turnId,
+        journalPosition,
+        providerRetry,
+      });
+    const replacement = { ...retry, attempt: 2 };
+    publish(2, replacement);
+    await controller.repair();
+    expect(controller.read().providerRetry).toEqual(replacement);
+    publish(3, null);
+    publish(2, replacement);
+    await controller.repair();
+    expect(controller.read().providerRetry).toBeNull();
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("revises the exact earlier message and keeps the same receipt request after a lost reply", async () => {
   const { bridge, controller, transcripts, running } = fixture();
   const source = "revision-chat";
@@ -10553,6 +10598,63 @@ it("retains catalog activity by chat and drops it when a later page omits the me
   expect(controller.read().runningSessionIds).toBeUndefined();
   expect(controller.read().inputNeededSessionIds).toBeUndefined();
   controller.disconnect();
+});
+
+it("keeps the workspace unread badge across chat switches", async () => {
+  const { bridge, controller } = fixture();
+  bridge.observeCatalog = async () => () => {};
+  controller.connect(null);
+  await controller.select("chat-a");
+  const close = controller.observeChatList(
+    () => false,
+    async () => true
+  );
+  try {
+    await vi.waitFor(() => expect(controller.read().hasUnreadChats).toBe(true));
+    await controller.select("chat-b");
+    expect(controller.read().hasUnreadChats).toBe(true);
+  } finally {
+    close();
+    controller.disconnect();
+  }
+});
+
+it("reads the workspace badge after retrying a displayed reply's acknowledgement", async () => {
+  const { bridge, controller } = fixture();
+  let unread = true;
+  bridge.observeCatalog = async () => () => {};
+  bridge.list = async () => ({
+    sessionIds: ["chat-a"],
+    nextCursor: null,
+    readStates: [
+      { sessionId: "chat-a", unread, replyId: "reply", revision: 1 },
+    ],
+  });
+  const acknowledge = vi.fn<NonNullable<typeof bridge.setReadState>>(
+    async () => {
+      unread = false;
+    }
+  );
+  acknowledge.mockRejectedValueOnce(new Error("temporarily disconnected"));
+  bridge.setReadState = acknowledge;
+  controller.connect(null);
+  await controller.select("chat-a");
+  await controller.listChats();
+  await controller.acknowledgeReply("chat-a", "reply", 1);
+  expect(unread).toBe(true);
+  const close = controller.observeChatList(
+    () => false,
+    async () => unread
+  );
+  try {
+    await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(controller.read().hasUnreadChats).toBe(false)
+    );
+  } finally {
+    close();
+    controller.disconnect();
+  }
 });
 
 it("refreshes a live picker after registration and a racing burst without idle polling", async () => {

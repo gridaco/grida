@@ -1,12 +1,14 @@
 use super::{RemoteCall, Replay, ReplayScope};
-use crate::wire::{Incoming, Usage, WireStream, classify_error, short_identity};
+use crate::wire::{
+    Incoming, Usage, WireStream, classify_stream_error, short_identity, stream_closed_failure,
+};
 use crate::{StreamLimits, StreamingTransport, TransportRequest};
 use agent_kit_core::inference::usage::{
     CACHED_INPUT_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, REASONING_OUTPUT_TOKENS, TOOL_INPUT_TOKENS,
 };
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceFailure, InferenceOutcome, InferenceStatus,
-    InferenceUpdate, ProviderEvent,
+    FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
+    InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, Message, Provenance, ProvenanceKind, Role, ToolArguments, ToolCall,
@@ -182,12 +184,24 @@ impl Response {
                         self.fail(code);
                     }
                 }
+                Incoming::End if self.stop.is_none() => self.finish(
+                    InferenceStatus::Interrupted,
+                    Some(stream_closed_failure("missing_finish_reason")),
+                    false,
+                ),
                 Incoming::End => {
                     if let Err(code) = self.finish_at_eof() {
                         self.fail(code);
                     }
                 }
-                Incoming::Failure(status, failure) => self.finish(status, Some(failure), false),
+                Incoming::Failure(status, mut failure) => {
+                    if self.stop.is_some()
+                        && failure.source == Some(InferenceFailureSource::StreamClosed)
+                    {
+                        failure.retry = None;
+                    }
+                    self.finish(status, Some(failure), false);
+                }
             }
         }
     }
@@ -196,9 +210,12 @@ impl Response {
         let frame: Frame =
             serde_json::from_slice(bytes).map_err(|_| "invalid_generate_content_event")?;
         if let Some(error) = frame.error {
+            let code = error.status.as_deref();
+            let sampling = (code == Some("UNAVAILABLE") && self.stop.is_none())
+                .then_some(RetryEligibility::Backoff);
             self.finish(
                 InferenceStatus::Interrupted,
-                Some(classify_error(200, error.status.as_deref(), None)),
+                Some(classify_stream_error(code, None, sampling)),
                 false,
             );
             return Ok(());
@@ -381,6 +398,8 @@ impl Response {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             }),
             false,
         );

@@ -4,6 +4,11 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 fn run() -> io::Result<u8> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // Private release proof. This route never opens provider credentials or dispatches media.
+    if argv.len() == 1 && argv[0] == "--verify-installed-fx" {
+        writeln!(io::stdout().lock(), "{}", runtime::verify_installed_fx()?)?;
+        return Ok(0);
+    }
     let json = argv.iter().any(|v| v == "--json");
     let argv: Result<Vec<_>, _> = argv.into_iter().map(|v| v.into_string()).collect();
     let invocation = argv

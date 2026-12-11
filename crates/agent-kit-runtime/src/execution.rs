@@ -94,11 +94,12 @@ impl Runtime {
         self.open_with_wait_deadline(lease, None).await
     }
 
-    /// Open a turn whose passive waits must fit within an outer host deadline.
+    /// Open a turn whose foreground inference and passive waits must fit
+    /// within an outer host deadline.
     pub async fn open_with_wait_deadline(
         &self,
         lease: TurnLease,
-        wait_deadline: Option<Instant>,
+        host_deadline: Option<Instant>,
     ) -> Result<OpenedTurn> {
         let state = lease.journal().load().await?;
         state.validate()?;
@@ -120,7 +121,7 @@ impl Runtime {
             inference_permits: Arc::clone(&self.inference_permits),
             tool_permits: Arc::clone(&self.tool_permits),
             wait_permits: Arc::clone(&self.wait_permits),
-            wait_deadline,
+            host_deadline,
             serial: AsyncMutex::new(()),
             attached: RwLock::new(()),
             active: Mutex::new(BTreeMap::new()),
@@ -157,10 +158,22 @@ pub struct Turn {
     monitor: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InferenceAdmission {
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) input_after: Option<JournalPosition>,
+}
+
 impl Turn {
     /// A copy of the latest view.
     pub fn view(&self) -> TurnView {
         self.inner.view.borrow().clone()
+    }
+
+    /// Reload the journal before selecting work that depends on the latest input.
+    pub async fn refresh_view(&self) -> Result<TurnView> {
+        self.inner.refresh().await?;
+        Ok(self.view())
     }
 
     /// The recorded state of the operation named by `key`, if any.
@@ -176,9 +189,17 @@ impl Turn {
         }
     }
 
-    /// Wait without claiming an executor. A changed control revision releases
-    /// the caller early so it can act on the new durable state. Returns true
-    /// only when the full delay elapsed under unchanged, admitting controls.
+    /// The operation-time ceiling for a retained wait, capped by the host's
+    /// earlier deadline when one is present.
+    pub fn admitted_wait_limit(&self) -> Duration {
+        let operation = self.inner.services.limits.operation_timeout;
+        self.inner.host_deadline.map_or(operation, |deadline| {
+            operation.min(deadline.saturating_duration_since(Instant::now()))
+        })
+    }
+
+    /// Wait within the operation and host budgets without claiming an executor.
+    /// Returns true only after the full delay under unchanged, admitting controls.
     pub async fn wait_while_admitted(
         &self,
         expected: ControlRevision,
@@ -190,6 +211,12 @@ impl Turn {
         if current.controls().revision != expected || !current.controls().admits_work() {
             return Ok(false);
         }
+        if delay > self.admitted_wait_limit() {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "admitted_wait_deadline",
+            ));
+        }
         let elapsed = tokio::select! {
             biased;
             _ = self.inner.cancellation.cancelled() => return Err(Error::new(ErrorKind::InvalidState, "admission_closed")),
@@ -198,7 +225,17 @@ impl Turn {
         };
         let current = self.inner.refresh().await?;
         self.inner.ensure_open()?;
-        Ok(elapsed && current.controls().revision == expected && current.controls().admits_work())
+        if !elapsed || current.controls().revision != expected || !current.controls().admits_work()
+        {
+            return Ok(false);
+        }
+        if self.admitted_wait_limit().is_zero() {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "admitted_wait_deadline",
+            ));
+        }
+        Ok(true)
     }
 
     /// Append history records. The key makes the append idempotent.
@@ -598,8 +635,15 @@ impl TurnOperations {
         request: PreparedRequest,
         grants: GrantSelection,
     ) -> Result<InferenceOutcome> {
-        self.infer_updates(key, request, grants, None, None, None)
-            .await
+        self.infer_updates(
+            key,
+            request,
+            grants,
+            None,
+            InferenceAdmission::default(),
+            None,
+        )
+        .await
     }
 
     /// Execute ordinary inference with a caller-selected earlier deadline.
@@ -611,8 +655,18 @@ impl TurnOperations {
         grants: GrantSelection,
         deadline: Instant,
     ) -> Result<InferenceOutcome> {
-        self.infer_updates(key, request, grants, None, Some(deadline), None)
-            .await
+        self.infer_updates(
+            key,
+            request,
+            grants,
+            None,
+            InferenceAdmission {
+                deadline: Some(deadline),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
     }
 
     /// Execute inference for a bounded caller that can disappear, while still
@@ -630,7 +684,10 @@ impl TurnOperations {
             request,
             grants,
             None,
-            Some(deadline),
+            InferenceAdmission {
+                deadline: Some(deadline),
+                ..Default::default()
+            },
             Some(cancellation),
         )
         .await
@@ -642,7 +699,7 @@ impl TurnOperations {
         request: PreparedRequest,
         grants: GrantSelection,
         updates: Option<mpsc::Sender<ToolCall>>,
-        deadline_cap: Option<Instant>,
+        basis: InferenceAdmission,
         cancellation: Option<&CancellationToken>,
     ) -> Result<InferenceOutcome> {
         let id = self.operation_id(&key)?;
@@ -657,6 +714,7 @@ impl TurnOperations {
                 return Ok(outcome.clone());
             }
         }
+        check_inference_input(&state, basis.input_after)?;
         if request.binding().authority != grants.authority {
             return Err(Error::new(
                 ErrorKind::Conflict,
@@ -677,7 +735,7 @@ impl TurnOperations {
             }
             Claim::Owner(owner) => owner,
         };
-        let run = self.run_inference(&owner, &record, request, updates, deadline_cap);
+        let run = self.run_inference(&owner, &record, request, updates, basis);
         tokio::pin!(run);
         if let Some(cancellation) = cancellation {
             tokio::select! {
@@ -695,7 +753,7 @@ impl TurnOperations {
         record: &OperationRecord,
         request: PreparedRequest,
         updates: Option<mpsc::Sender<ToolCall>>,
-        deadline_cap: Option<Instant>,
+        basis: InferenceAdmission,
     ) -> Result<InferenceOutcome> {
         let id = record.id.clone();
         let provider = match self
@@ -714,7 +772,7 @@ impl TurnOperations {
             }
         };
         let deadline = Instant::now() + self.inner.services.limits.operation_timeout;
-        let deadline = deadline_cap.map_or(deadline, |cap| cap.min(deadline));
+        let deadline = basis.deadline.map_or(deadline, |cap| cap.min(deadline));
         let permit = tokio::select! {
             _ = owner.admission.cancellation.cancelled() => {
                 return self.reject_inference(&id, owner.admission.cancellation_code(), FailureKind::Cancelled).await;
@@ -761,7 +819,7 @@ impl TurnOperations {
                 .reject_inference(&id, "deadline", FailureKind::Cancelled)
                 .await;
         }
-        let attempt = match self.inner.start_attempt(owner).await {
+        let attempt = match self.inner.start_attempt(owner, basis.input_after).await {
             Ok(attempt) => attempt,
             Err(error) if error.kind == ErrorKind::InvalidState => {
                 return self
@@ -854,6 +912,7 @@ impl TurnOperations {
                 failure.kind = FailureKind::Cancelled;
                 failure.code = "deadline".into();
                 failure.retry_after_ms = None;
+                failure.retry = None;
             }
         }
         retain_calls(&id, &mut outcome, calls.into_values().collect())?;
@@ -1022,7 +1081,7 @@ impl TurnOperations {
             }
         }
         let wait_timeout = prepared.wait_timeout();
-        let headless_wait = wait_timeout.zip(self.inner.wait_deadline);
+        let headless_wait = wait_timeout.zip(self.inner.host_deadline);
         let mut admission_deadline = deadline;
         let mut deadline_code = "deadline";
         if let Some((timeout, outer)) = headless_wait {
@@ -1063,7 +1122,7 @@ impl TurnOperations {
             drop(permit);
             return self.reject_tool(&owner, deadline_code).await;
         }
-        let attempt = match self.inner.start_attempt(&owner).await {
+        let attempt = match self.inner.start_attempt(&owner, None).await {
             Ok(attempt) => attempt,
             Err(error) if error.kind == ErrorKind::InvalidState => {
                 return self.reject_tool(&owner, &error.code).await;
@@ -1498,6 +1557,13 @@ async fn settle_executor(
         .unwrap_or_else(|_| unanswered())
 }
 
+fn check_inference_input(state: &TurnState, input_after: Option<JournalPosition>) -> Result<()> {
+    if input_after.is_some_and(|after| state.input_activity() > after) {
+        return Err(Error::new(ErrorKind::Conflict, "stale_inference_input"));
+    }
+    Ok(())
+}
+
 fn inference_failure(code: &str, kind: FailureKind) -> InferenceOutcome {
     failed_inference(admission_failure(code, kind))
 }
@@ -1508,6 +1574,8 @@ fn admission_failure(code: &str, kind: FailureKind) -> InferenceFailure {
         code: code.into(),
         retry_after_ms: None,
         dispatch: None,
+        source: None,
+        retry: None,
     }
 }
 
@@ -1535,12 +1603,19 @@ async fn check_input_limit(
         cancellation,
         deadline: Some(deadline),
     };
-    let measurement = tokio::select! {
+    let measured = tokio::select! {
         biased;
         _ = admission.cancellation.cancelled() => return Err(admission_failure(admission.cancellation_code(), FailureKind::Cancelled)),
         _ = tokio::time::sleep_until(deadline.into()) => return Err(admission_failure("deadline", FailureKind::Cancelled)),
-        result = provider.measure_input_async(request, control) => result?,
+        result = provider.measure_input_async(request, control) => result,
     };
+    let measurement = measured.map_err(|mut failure| {
+        // A counting request has its own dispatch and retry disposition.
+        // Preserve the failure details without making generation retryable.
+        failure.dispatch = None;
+        failure.retry = None;
+        failure
+    })?;
     if measurement.kind == MeasurementKind::Estimate {
         return Err(admission_failure(
             "input_bound_unavailable",
@@ -1604,7 +1679,7 @@ pub(crate) struct Inner {
     inference_permits: Arc<Semaphore>,
     tool_permits: Arc<Semaphore>,
     wait_permits: Arc<Semaphore>,
-    wait_deadline: Option<Instant>,
+    pub(crate) host_deadline: Option<Instant>,
     serial: AsyncMutex<()>,
     attached: RwLock<()>,
     active: Mutex<BTreeMap<OperationId, Active>>,
@@ -1716,7 +1791,7 @@ enum Claim {
 enum CommitBasis<'a> {
     Completion(ControlRevision, HistoryPosition),
     Checkpoint(ControlRevision, HistoryPosition),
-    Admission(&'a Admission),
+    Admission(&'a Admission, Option<JournalPosition>),
     ToolRejection {
         admission: &'a Admission,
         reports_stop: bool,
@@ -1989,7 +2064,10 @@ impl Inner {
                 {
                     return Err(Error::new(ErrorKind::Conflict, "stale_checkpoint_basis"));
                 }
-                Some(CommitBasis::Admission(admission)) => admission.check(state.controls())?,
+                Some(CommitBasis::Admission(admission, input_after)) => {
+                    admission.check(state.controls())?;
+                    check_inference_input(&state, *input_after)?;
+                }
                 Some(CommitBasis::ToolRejection {
                     admission,
                     reports_stop,
@@ -2080,7 +2158,11 @@ impl Inner {
         self.ensure_open()
     }
 
-    async fn start_attempt(&self, owner: &Owner) -> Result<AttemptId> {
+    async fn start_attempt(
+        &self,
+        owner: &Owner,
+        input_after: Option<JournalPosition>,
+    ) -> Result<AttemptId> {
         let _serial = self.serial.lock().await;
         self.ensure_open()?;
         let id = &owner.id;
@@ -2091,7 +2173,7 @@ impl Inner {
                 operation: id.clone(),
                 attempt: attempt.clone(),
             }],
-            Some(CommitBasis::Admission(&owner.admission)),
+            Some(CommitBasis::Admission(&owner.admission, input_after)),
         )
         .await?;
         Ok(attempt)

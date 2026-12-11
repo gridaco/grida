@@ -3,10 +3,12 @@
 use agent_kit_core::inference::InputFormat;
 use agent_kit_core::messages::{OutcomeStatus, ToolArguments};
 use agent_kit_core::tools::{
-    Invocation, InvocationContext, RecoveryKind, Tool, ToolDefinition, ToolOutcome,
+    Invocation, InvocationContext, InvocationRecovery, RecoveryKind, Tool, ToolDefinition,
+    ToolOutcome,
 };
 use agent_kit_core::{
-    BindingId, BoxFuture, CancellationToken, Envelope, Error, ErrorKind, Result, SchemaId, ToolId,
+    BindingId, BoxFuture, CancellationToken, Envelope, Error, ErrorKind, OperationId, Result,
+    SchemaId, ToolId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +46,8 @@ pub struct CallBinding {
 
 pub struct CapabilityCall {
     pub binding: CallBinding,
+    /// The original native journal operation, distinct from this exchange's nonce.
+    pub operation: Option<OperationId>,
     pub capability: ToolId,
     pub version: u32,
     pub arguments: Value,
@@ -91,6 +95,17 @@ fn verified_call_evidence(outcome: &ToolOutcome) -> Option<CallEvidence> {
 pub trait CapabilityExecutor: Send + Sync {
     fn validate(&self, arguments: &Value) -> Result<()>;
     fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply>;
+    fn recovery_kind(&self) -> RecoveryKind {
+        RecoveryKind::Unavailable
+    }
+    fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
+        Box::pin(async move {
+            CapabilityReply {
+                binding: call.binding,
+                outcome: ToolOutcome::uncertain(),
+            }
+        })
+    }
 }
 
 struct Capability {
@@ -116,7 +131,11 @@ impl ToolHost {
             definition.tool.validate()?;
             if !matches!(&definition.tool.input, InputFormat::Json(schema) if schema.is_object())
                 || !definition.output_schema.is_object()
-                || definition.tool.recovery != RecoveryKind::Unavailable
+                || definition.tool.recovery != executor.recovery_kind()
+                || !matches!(
+                    definition.tool.recovery,
+                    RecoveryKind::Unavailable | RecoveryKind::Reconcile
+                )
                 || definition.tool.max_input_bytes > MAX_CAPABILITY_BYTES
                 || definition.tool.max_output_bytes > MAX_CAPABILITY_BYTES
             {
@@ -145,6 +164,10 @@ impl ToolHost {
             lifetime: CancellationToken::new(),
             concurrency: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CALLS)),
         })
+    }
+
+    pub(crate) fn offered_ids(&self) -> Vec<ToolId> {
+        self.capabilities.keys().cloned().collect()
     }
 
     pub fn endpoint(&self) -> &BindingId {
@@ -185,6 +208,11 @@ pub struct CapabilityGrant {
     concurrency: Arc<tokio::sync::Semaphore>,
 }
 
+struct JournalCall {
+    operation: OperationId,
+    reconcile: bool,
+}
+
 impl CapabilityGrant {
     pub fn describe(&self) -> Result<&CapabilityDefinition> {
         if self.lifetime.is_cancelled() {
@@ -207,9 +235,38 @@ impl CapabilityGrant {
         deadline: Instant,
         max_output_bytes: usize,
     ) -> Result<ToolOutcome> {
+        self.dispatch(
+            version,
+            arguments,
+            cancellation,
+            deadline,
+            max_output_bytes,
+            None,
+        )
+        .await
+    }
+
+    async fn dispatch(
+        &self,
+        version: u32,
+        arguments: Value,
+        cancellation: CancellationToken,
+        deadline: Instant,
+        max_output_bytes: usize,
+        journal: Option<JournalCall>,
+    ) -> Result<ToolOutcome> {
         let definition = self.describe()?;
         if definition.tool.version != version {
             return Err(Error::new(ErrorKind::Conflict, "host_capability_changed"));
+        }
+        let reconcile = journal.as_ref().is_some_and(|journal| journal.reconcile);
+        if (definition.tool.recovery == RecoveryKind::Reconcile && journal.is_none())
+            || (definition.tool.recovery != RecoveryKind::Reconcile && reconcile)
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "host_capability_journal_required",
+            ));
         }
         if serde_json::to_vec(&arguments).map_or(usize::MAX, |bytes| bytes.len())
             > definition.tool.max_input_bytes
@@ -228,7 +285,11 @@ impl CapabilityGrant {
         })?;
         let deadline = deadline.min(Instant::now() + MAX_CALL_DURATION);
         if cancellation.is_cancelled() || deadline <= Instant::now() {
-            return Ok(cancelled());
+            return Ok(if reconcile {
+                ToolOutcome::uncertain()
+            } else {
+                cancelled()
+            });
         }
         self.describe()?;
         let binding = CallBinding {
@@ -240,6 +301,7 @@ impl CapabilityGrant {
         let max_output_bytes = max_output_bytes.min(definition.tool.max_output_bytes);
         let request = CapabilityCall {
             binding: binding.clone(),
+            operation: journal.map(|journal| journal.operation),
             capability: definition.tool.id.clone(),
             version,
             arguments,
@@ -247,11 +309,16 @@ impl CapabilityGrant {
             deadline,
             max_output_bytes,
         };
+        let execution = if reconcile {
+            self.capability.executor.recover(request)
+        } else {
+            self.capability.executor.invoke(request)
+        };
         let reply = tokio::select! {
             biased;
             () = self.lifetime.cancelled() => None,
             () = tokio::time::sleep_until(deadline.into()) => None,
-            reply = self.capability.executor.invoke(request) => Some(reply),
+            reply = execution => Some(reply),
         };
         let reply = reply.filter(|reply| reply.binding == binding);
         let reply_verified = reply.is_some();
@@ -297,30 +364,52 @@ impl Tool for CapabilityGrant {
         invocation: Invocation,
         context: InvocationContext,
     ) -> BoxFuture<'_, ToolOutcome> {
-        Box::pin(async move {
-            if invocation.definition() != self.definition() {
-                return ToolOutcome::failed("host_capability_changed");
-            }
-            let Ok(arguments) = json_arguments(invocation.arguments()) else {
-                return ToolOutcome::failed("host_capability_requires_json");
-            };
-            match self
-                .invoke(
-                    invocation.definition().version,
-                    arguments.clone(),
-                    context.cancellation,
-                    context
-                        .deadline
-                        .unwrap_or_else(|| Instant::now() + MAX_CALL_DURATION),
-                    context.max_output_bytes,
-                )
-                .await
-            {
-                Ok(outcome) => outcome,
-                Err(error) if error.kind == ErrorKind::Uncertain => ToolOutcome::uncertain(),
-                Err(error) => ToolOutcome::failed(&error.code),
-            }
-        })
+        Box::pin(self.execute_invocation(invocation, context, false))
+    }
+
+    fn recover(
+        &self,
+        recovery: InvocationRecovery,
+        context: InvocationContext,
+    ) -> BoxFuture<'_, ToolOutcome> {
+        Box::pin(self.execute_invocation(recovery.invocation, context, true))
+    }
+}
+
+impl CapabilityGrant {
+    async fn execute_invocation(
+        &self,
+        invocation: Invocation,
+        context: InvocationContext,
+        reconcile: bool,
+    ) -> ToolOutcome {
+        if invocation.definition() != self.definition() {
+            return ToolOutcome::failed("host_capability_changed");
+        }
+        let Ok(arguments) = json_arguments(invocation.arguments()) else {
+            return ToolOutcome::failed("host_capability_requires_json");
+        };
+        match self
+            .dispatch(
+                invocation.definition().version,
+                arguments.clone(),
+                context.cancellation,
+                context
+                    .deadline
+                    .unwrap_or_else(|| Instant::now() + MAX_CALL_DURATION),
+                context.max_output_bytes,
+                Some(JournalCall {
+                    operation: invocation.id().clone(),
+                    reconcile,
+                }),
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(_) if reconcile => ToolOutcome::uncertain(),
+            Err(error) if error.kind == ErrorKind::Uncertain => ToolOutcome::uncertain(),
+            Err(error) => ToolOutcome::failed(&error.code),
+        }
     }
 }
 

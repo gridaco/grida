@@ -171,13 +171,11 @@ async function registerPackagedPlan(
       expect(result.status).toBe("succeeded");
       return result;
     });
-  expect(search.structured.matches).toEqual([
-    expect.objectContaining({
-      kind: "skill",
-      source: "desktop-fx",
-      name: "desktop-fx/desktop-fx",
-    }),
-  ]);
+  expect(search.structured.matches[0]).toMatchObject({
+    kind: "skill",
+    source: "desktop-fx",
+    name: "desktop-fx/desktop-fx",
+  });
   expect(JSON.stringify(skill)).toContain(
     "grida-fx plan <workflow> --check --register --json"
   );

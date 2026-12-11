@@ -385,68 +385,78 @@ async fn control(store: &SqliteStore, directive: ControlDirective, request: &str
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_due_wakeup_resumes_the_same_task_once_after_restart() {
+#[test]
+fn a_due_wakeup_resumes_the_same_task_once_after_restart() {
     let fixture = Fixture::new();
-    let id = {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    };
+    // A restart ends the old runtime, including SQLite reads that were already
+    // running in its blocking pool when the turn suspended.
+    let id = runtime().block_on(async {
         let store = fixture.store();
         fixture.start(&store).await
-    };
-    let store = fixture.store();
-    let state = recorded(&store).await;
-    assert_eq!(
-        prepare_delivery(&state, &id, WakeupDisposition::Due, DUE - 1).unwrap(),
-        Delivery::NotDue
-    );
-    let Delivery::Resolve(ready) =
-        prepare_delivery(&state, &id, WakeupDisposition::Due, DUE).unwrap()
-    else {
-        panic!("due wake-up must be deliverable");
-    };
-    let raced = delivery(&store, ready).await;
-    control(&store, ControlDirective::Pause, "pause").await;
-    assert!(store.control(raced).await.is_err());
-    assert_eq!(
-        prepare_delivery(&recorded(&store).await, &id, WakeupDisposition::Due, DUE).unwrap(),
-        Delivery::Paused
-    );
+    });
+    runtime().block_on(async {
+        let store = fixture.store();
+        let state = recorded(&store).await;
+        assert_eq!(
+            prepare_delivery(&state, &id, WakeupDisposition::Due, DUE - 1).unwrap(),
+            Delivery::NotDue
+        );
+        let Delivery::Resolve(ready) =
+            prepare_delivery(&state, &id, WakeupDisposition::Due, DUE).unwrap()
+        else {
+            panic!("due wake-up must be deliverable");
+        };
+        let raced = delivery(&store, ready).await;
+        control(&store, ControlDirective::Pause, "pause").await;
+        assert!(store.control(raced).await.is_err());
+        assert_eq!(
+            prepare_delivery(&recorded(&store).await, &id, WakeupDisposition::Due, DUE).unwrap(),
+            Delivery::Paused
+        );
 
-    fixture.clock.store(DUE + 500, Ordering::SeqCst);
-    assert!(matches!(
-        fixture.resume(&store, "explicit-unpause").await,
-        MasterOutcome::Suspended(_)
-    ));
-    let state = recorded(&store).await;
-    assert_eq!(read_wakeup(&state.waits()[&id]).unwrap().due_at_ms, DUE);
-    assert_eq!(fixture.provider.requests.lock().unwrap().len(), 1);
-    let Delivery::Resolve(ready) =
-        prepare_delivery(&state, &id, WakeupDisposition::Due, DUE + 500).unwrap()
-    else {
-        panic!("expected one delivery");
-    };
-    assert!(ready.can_wake);
-    let request = delivery(&store, ready).await;
-    assert_eq!(
-        store.control(request.clone()).await.unwrap(),
-        store.control(request).await.unwrap()
-    );
-    assert!(
-        matches!(fixture.resume(&store, "timer-resume").await, MasterOutcome::Settled(receipt) if receipt.outcome.status == OutcomeStatus::Succeeded)
-    );
-    let state = recorded(&store).await;
-    let wake = read_wakeup(&state.waits()[&id]).unwrap();
-    assert_eq!(state.operations()[&wake.operation].attempts.len(), 1);
-    assert_eq!(
-        prepare_delivery(&state, &id, WakeupDisposition::Due, DUE + 10_000).unwrap(),
-        Delivery::AlreadyResolved
-    );
-    assert_eq!(fixture.provider.requests.lock().unwrap().len(), 2);
-    let Some(OperationOutcome::Tool(outcome)) = state.operations()[&wake.operation].outcome()
-    else {
-        panic!("expected a wake-up result");
-    };
-    assert_eq!(outcome.receipt, state.waits()[&id].answer);
-    assert!(format!("{:?}", outcome.content).contains(CONTINUATION));
+        fixture.clock.store(DUE + 500, Ordering::SeqCst);
+        assert!(matches!(
+            fixture.resume(&store, "explicit-unpause").await,
+            MasterOutcome::Suspended(_)
+        ));
+        let state = recorded(&store).await;
+        assert_eq!(read_wakeup(&state.waits()[&id]).unwrap().due_at_ms, DUE);
+        assert_eq!(fixture.provider.requests.lock().unwrap().len(), 1);
+        let Delivery::Resolve(ready) =
+            prepare_delivery(&state, &id, WakeupDisposition::Due, DUE + 500).unwrap()
+        else {
+            panic!("expected one delivery");
+        };
+        assert!(ready.can_wake);
+        let request = delivery(&store, ready).await;
+        assert_eq!(
+            store.control(request.clone()).await.unwrap(),
+            store.control(request).await.unwrap()
+        );
+        assert!(
+            matches!(fixture.resume(&store, "timer-resume").await, MasterOutcome::Settled(receipt) if receipt.outcome.status == OutcomeStatus::Succeeded)
+        );
+        let state = recorded(&store).await;
+        let wake = read_wakeup(&state.waits()[&id]).unwrap();
+        assert_eq!(state.operations()[&wake.operation].attempts.len(), 1);
+        assert_eq!(
+            prepare_delivery(&state, &id, WakeupDisposition::Due, DUE + 10_000).unwrap(),
+            Delivery::AlreadyResolved
+        );
+        assert_eq!(fixture.provider.requests.lock().unwrap().len(), 2);
+        let Some(OperationOutcome::Tool(outcome)) = state.operations()[&wake.operation].outcome()
+        else {
+            panic!("expected a wake-up result");
+        };
+        assert_eq!(outcome.receipt, state.waits()[&id].answer);
+        assert!(format!("{:?}", outcome.content).contains(CONTINUATION));
+    });
 }
 
 #[tokio::test]

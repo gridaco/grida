@@ -1,7 +1,7 @@
 import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import type {
   NativeChatMessage,
   NativeSubagentLifecycleEvent,
@@ -14,6 +14,9 @@ import "@/app/ui.css";
 type Fixture = Awaited<ReturnType<typeof NativeActivityFixtures.create>>;
 let fixture: Fixture | undefined;
 let root: Root | undefined;
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
   act(() => root?.unmount());
   fixture?.dispose();
@@ -124,10 +127,12 @@ function Transcript({
   fixture,
   ordered,
   finished,
+  parentMessages = messages(ordered),
 }: {
   fixture: Fixture;
   ordered: boolean;
   finished: boolean;
+  parentMessages?: NativeChatMessage[];
 }) {
   const view = useSyncExternalStore(
     fixture.controller.subscribe,
@@ -135,7 +140,7 @@ function Transcript({
     fixture.controller.read
   );
   const block = turn_activity.group(
-    messages(ordered),
+    parentMessages,
     [
       {
         turnId: "parent-turn",
@@ -159,9 +164,6 @@ function Transcript({
 }
 
 it("interleaves live child facts, opens their exact child, and replays/reopens without duplicates in Chromium", async () => {
-  (
-    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
-  ).IS_REACT_ACT_ENVIRONMENT = true;
   await page.viewport(420, 900);
   fixture = await NativeActivityFixtures.create();
   fixture.data.activity = {
@@ -199,10 +201,9 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
     expect(text[4]).toContain("Reviewer started working");
     // The two adjacent calls remain grouped; the earlier call is separate.
     expect(text[5]).not.toContain("first.ts");
-    expect(text[6]).toContain("Researcher finished");
-    expect(text[7]).toContain("Reviewer finished");
-    expect(text[8]).toContain("Both children finished");
-    expect(text[9]).toBe("Final parent answer.");
+    expect(text[6]).toContain("Researcher and Reviewer finished");
+    expect(text[7]).toContain("Both children finished");
+    expect(text[8]).toBe("Final parent answer.");
     expect(container.querySelectorAll("[data-child-identity]")).toHaveLength(4);
     expect(container.textContent).not.toContain("relative order unavailable");
   };
@@ -214,8 +215,12 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
     await fixture!.controller.list();
   });
   check();
+  const finishes = page.getByRole("button", {
+    name: "Researcher and Reviewer finished",
+  });
+  await act(async () => finishes.click());
   await act(async () =>
-    page.getByRole("button", { name: /^Reviewer finished/ }).click()
+    page.getByRole("button", { name: "Reviewer finished", exact: true }).click()
   );
   await vi.waitFor(() =>
     expect(fixture!.controller.read().selected).toBe("done-child")
@@ -227,6 +232,12 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
   });
   await act(async () => fixture!.controller.back());
   await act(async () => fixture!.controller.list());
+  await act(async () => finishes.click());
+  await expect
+    .element(
+      page.getByRole("button", { name: "Reviewer finished", exact: true })
+    )
+    .not.toBeInTheDocument();
   check();
   await render(true, true);
   expect(container.textContent).not.toContain("Before delegation");
@@ -254,4 +265,198 @@ it("interleaves live child facts, opens their exact child, and replays/reopens w
     "Subagent events — relative order unavailable"
   );
   expect(container.querySelectorAll("[data-child-identity]")).toHaveLength(4);
+});
+
+it("discloses a live group by keyboard and opens the exact child after replay", async () => {
+  fixture = await NativeActivityFixtures.create();
+  const [first, second, ...finishes] = events();
+  const starts = [
+    { ...first, activityOrder: 3 },
+    { ...second, activityOrder: 5 },
+  ];
+  const parentMessages = messages(true).map(
+    (message): NativeChatMessage =>
+      message.messageId !== "tools"
+        ? message
+        : {
+            ...message,
+            activity: starts.map((start) => ({
+              callId: `spawn-${start.childId}`,
+              title: "spawn_agent",
+              kind: "delegate",
+              outcome: "succeeded",
+              activityOrder: start.activityOrder - 1,
+              output: {
+                text: "Worker started",
+                truncated: false,
+                structured: {
+                  assignment: {
+                    child: start.childId,
+                    input: start.inputId,
+                    turn: start.childTurnId,
+                  },
+                },
+              },
+            })),
+          }
+  );
+  const refresh = async (events: NativeSubagentLifecycleEvent[]) => {
+    await act(async () => {
+      fixture!.data.activity = {
+        ...fixture!.data.activity,
+        events,
+        orderComplete: true,
+      };
+      await fixture!.controller.list();
+    });
+  };
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  const render = (finished = false) =>
+    act(async () =>
+      root!.render(
+        <Transcript
+          fixture={fixture!}
+          ordered
+          finished={finished}
+          parentMessages={parentMessages}
+        />
+      )
+    );
+  await refresh(starts.slice(0, 1));
+  await render();
+  const researcher = page.getByRole("button", {
+    name: "Researcher started working",
+    exact: true,
+  });
+  const reviewer = page.getByRole("button", {
+    name: "Reviewer started working",
+    exact: true,
+  });
+  const group = page.getByRole("button", {
+    name: "Researcher and Reviewer started working",
+  });
+  await expect.element(researcher).toBeVisible();
+
+  await refresh([...starts].reverse());
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  await expect.element(researcher).not.toBeInTheDocument();
+  await page.getByText("Before delegation.", { exact: true }).hover();
+  const caretOpacity = () =>
+    getComputedStyle(group.element().querySelector(".lucide-chevron-right")!)
+      .opacity;
+  await expect.poll(caretOpacity).toBe("0");
+  await group.hover();
+  await expect.poll(caretOpacity).toBe("0.5");
+  act(() => (group.element() as HTMLButtonElement).focus());
+  await act(async () => userEvent.keyboard("{Enter}"));
+  await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  await expect.element(researcher).toBeVisible();
+  await expect.element(reviewer).toBeVisible();
+
+  await refresh([
+    finishes[0],
+    { ...finishes[1], activityOrder: 6 },
+    ...starts,
+    starts[0],
+  ]);
+  const mixedGroup = page.getByRole("button", {
+    name: "Researcher and Reviewer worked",
+  });
+  const reviewed = page.getByRole("button", {
+    name: "Reviewer #5 started working · #6 finished",
+    exact: true,
+  });
+  await expect
+    .element(
+      page.getByRole("button", {
+        name: "Researcher #3 started working · #7 finished",
+      })
+    )
+    .toBeVisible();
+  await expect.element(mixedGroup).toHaveAttribute("aria-expanded", "true");
+  await expect.element(reviewed).toBeVisible();
+  await expect.element(reviewer).not.toBeInTheDocument();
+  act(() => root!.unmount());
+  root = createRoot(container);
+  await render(true);
+  await expect.element(mixedGroup).not.toBeInTheDocument();
+  await act(async () =>
+    page.getByRole("button", { name: "Worked", exact: true }).click()
+  );
+  await expect.element(mixedGroup).toHaveAttribute("aria-expanded", "false");
+  await act(async () => mixedGroup.click());
+  await act(async () => reviewed.click());
+  await vi.waitFor(() =>
+    expect(fixture!.controller.read().input).toBe(second.inputId)
+  );
+  expect(fixture.calls.conversations.at(-1)?.childId).toBe(second.childId);
+});
+
+it("keeps one agent wait row through live settlement and replay while hiding clock sleeps", async () => {
+  fixture = await NativeActivityFixtures.create();
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  const render = (wait: "running" | "succeeded", finished = false) =>
+    act(async () => {
+      root!.render(
+        <Transcript
+          fixture={fixture!}
+          ordered
+          finished={finished}
+          parentMessages={[
+            ...messages(true).filter(({ messageId }) => messageId !== "tools"),
+            {
+              messageId: "waits",
+              turnId: "parent-turn",
+              role: "assistant",
+              text: "",
+              activity: [
+                {
+                  callId: "sleep",
+                  title: "clock_sleep",
+                  kind: "other",
+                  outcome: wait,
+                  activityOrder: 2,
+                },
+                {
+                  callId: "wait",
+                  title: "wait_agent",
+                  kind: "delegate",
+                  outcome: wait,
+                  activityOrder: 3,
+                },
+              ],
+            },
+          ]}
+        />
+      );
+    });
+  const waiting = page.getByRole("button", {
+    name: "Waiting for agents",
+    exact: true,
+  });
+  const settled = page.getByRole("button", {
+    name: "Finished waiting",
+    exact: true,
+  });
+  await render("running");
+  await expect.element(waiting).toBeVisible();
+  const row = waiting.element();
+  expect(container.textContent).not.toContain("clock_sleep");
+  await render("succeeded");
+  await expect.element(settled).toBeVisible();
+  expect(settled.element()).toBe(row);
+  await expect.element(waiting).not.toBeInTheDocument();
+
+  act(() => root!.unmount());
+  root = createRoot(container);
+  await render("succeeded", true);
+  await act(async () =>
+    page.getByRole("button", { name: "Worked", exact: true }).click()
+  );
+  await expect.element(settled).toBeVisible();
+  expect(container.textContent).not.toContain("clock_sleep");
 });

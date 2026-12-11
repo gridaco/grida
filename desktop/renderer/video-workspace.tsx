@@ -7,19 +7,22 @@ import {
   useSyncExternalStore,
 } from "react";
 import { FilmIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
 import {
-  ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@app/ui/components/resizable";
 import type { Workspace } from "@/lib/desktop/bridge";
-import {
-  DESKTOP_WINDOW_CONTROLS_RIGHT_INSET,
-  TitleBar,
-} from "@/scaffolds/desktop/chrome/title-bar";
+import { DESKTOP_WINDOW_CONTROLS_RIGHT_INSET } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
 import { inlineSubagentPlacement } from "@/scaffolds/desktop/workbench/native-agent-activity";
 import { useNativeChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
+import {
+  ChatPaneResizeHandle,
+  WORKBENCH_CHAT_PANEL_SIZE,
+  WorkbenchTitleBar,
+} from "@/scaffolds/desktop/workbench/workbench-layout";
+import workbenchStyles from "@/scaffolds/desktop/workbench/workspace-workbench.module.css";
 import { PanelIsPresented } from "@/scaffolds/desktop/workbench/workbench-panel-content";
 import {
   SideChatInlinePlacement,
@@ -30,7 +33,6 @@ import {
   type VideoHostBridge,
 } from "../src/bridge/video-comment";
 import {
-  videoChatPanelSize,
   videoEditorFrameClassName,
   VideoEditorSkeleton,
 } from "./video-editor/editor-skeleton";
@@ -55,6 +57,7 @@ export default function VideoWorkspace({
 }: {
   bridge: VideoHostBridge;
 }) {
+  const router = useRouter();
   const [host] = useState(() => new VideoWorkspaceController(bridge));
   const state = useSyncExternalStore(host.subscribe, host.read, host.read);
   const [readyProject, setReadyProject] = useState<string>();
@@ -64,7 +67,14 @@ export default function VideoWorkspace({
   const canComment =
     state.chatOpen && state.workspace && state.chatScope && !state.error;
   const navigation = (
-    <TitleBar className="border-b-0" reserveRightWindowControls={false} />
+    <WorkbenchTitleBar
+      className={
+        state.projectId && (!showChat || poppedOut) ? "max-w-[45%]" : undefined
+      }
+      navigationScope="window"
+      onHome={() => router.push("/desktop/welcome")}
+      reserveRightWindowControls={state.loaded && !state.projectId}
+    />
   );
   useEffect(() => host.mount(), [host]);
   useLayoutEffect(() => {
@@ -73,7 +83,7 @@ export default function VideoWorkspace({
 
   return (
     <main
-      className="flex h-svh min-h-0 flex-col overflow-hidden bg-background"
+      className={`flex h-svh min-h-0 flex-col overflow-hidden bg-background ${workbenchStyles.workbench}`}
       aria-label="Videos"
     >
       {state.loaded && !state.projectId ? (
@@ -99,7 +109,7 @@ export default function VideoWorkspace({
               <>
                 <ResizablePanel
                   id="video-chat"
-                  {...videoChatPanelSize}
+                  {...WORKBENCH_CHAT_PANEL_SIZE}
                   hidden={poppedOut}
                   inert={poppedOut}
                   className="flex min-h-0 flex-col"
@@ -108,7 +118,7 @@ export default function VideoWorkspace({
                   <aside
                     aria-label="Video chat"
                     data-testid="video-chat"
-                    className="flex min-h-0 min-w-0 flex-1 flex-col"
+                    className={`flex min-h-0 min-w-0 flex-1 flex-col ${workbenchStyles.chatPane}`}
                   >
                     {state.error && (
                       <p
@@ -143,16 +153,9 @@ export default function VideoWorkspace({
                     )}
                   </aside>
                 </ResizablePanel>
-                <ResizableHandle
-                  aria-label="Resize chat and video"
+                <ChatPaneResizeHandle
+                  label="Resize chat and video"
                   hidden={poppedOut}
-                  disabled={poppedOut}
-                  className="desktop-no-drag w-2.5 shrink-0 cursor-col-resize bg-transparent after:pointer-events-none after:w-px after:bg-linear-to-b after:from-transparent after:via-muted-foreground/55 after:to-transparent after:opacity-0 after:transition-opacity hover:after:opacity-100 focus-visible:after:opacity-100 data-[separator=active]:after:opacity-100"
-                  onPointerDown={(event) => {
-                    if (event.isPrimary && event.button === 0) {
-                      event.currentTarget.setPointerCapture(event.pointerId);
-                    }
-                  }}
                 />
               </>
             )}
@@ -163,7 +166,7 @@ export default function VideoWorkspace({
               className="flex min-h-0 min-w-0 flex-col"
             >
               <header
-                className="desktop-drag-area desktop-title-bar-height relative flex shrink-0 items-center"
+                className={`desktop-drag-area desktop-title-bar-height relative flex shrink-0 items-center${poppedOut ? ` ${workbenchStyles.titleBarDivider}` : ""}`}
                 style={{ paddingRight: DESKTOP_WINDOW_CONTROLS_RIGHT_INSET }}
               >
                 {(!showChat || poppedOut) && navigation}
@@ -171,7 +174,7 @@ export default function VideoWorkspace({
                   <div
                     role="tablist"
                     aria-label="Open editors"
-                    className="flex min-w-0 items-center pl-1.5"
+                    className="flex min-w-0 items-center"
                   >
                     <div
                       id="video-project-tab"

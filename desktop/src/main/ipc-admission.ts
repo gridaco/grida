@@ -153,6 +153,8 @@ export namespace ipc_admission {
             !selectedDocument
           );
         if (
+          channel === IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET ||
+          channel === IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET ||
           channel === IPC_CHANNELS.COMPOSER_PREDICTIONS_SET ||
           channel === IPC_CHANNELS.PERSONALIZATION_SET
         )

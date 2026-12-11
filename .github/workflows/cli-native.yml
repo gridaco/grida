@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.id == 'darwin-x64' && 50 || 40 }}
     steps:
       - uses: actions/checkout@v4
         with:

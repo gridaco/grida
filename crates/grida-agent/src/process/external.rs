@@ -395,6 +395,7 @@ fn load_driver(
                         access: DeniedAccess::ReadWrite,
                     })
                     .collect(),
+                scoped_read: None,
                 temporary_parent: profile.temporary_parent,
                 termination: if cfg!(target_os = "linux") {
                     Termination::AllDescendants

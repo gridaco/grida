@@ -41,6 +41,7 @@ import type {
   NativeChatOperatingRegime,
   NativeChatPermissionMode,
   NativeChatPermissionState,
+  NativeChatProviderRetry,
   NativeChatPage,
   NativeChatReadState,
   NativeChatQuestion,
@@ -85,6 +86,7 @@ import {
 import { readCommandActions } from "./native-command-actions";
 import { NativeInputImages } from "./native-input-images";
 import { NativeToolImages } from "./native-tool-images";
+import { NativeGeneratedMedia } from "./native-generated-media";
 import { NativeQueuedMessages } from "./native-queued-messages";
 import { NativeSelectedImages } from "./native-selected-images";
 import { NativeLibraryReferences } from "./native-library-references";
@@ -351,6 +353,12 @@ type TranscriptCapture = {
   requestId?: string;
   result?: Promise<readonly NativeChatMessage[]>;
 };
+type PreviewProjection = {
+  sessionId: string;
+  tool?: NativeToolImages;
+  generated: NativeGeneratedMedia;
+  fxActivity?: NativeAgentProcess["fxActivity"];
+};
 
 export class NativeAgentChat {
   private readonly attachmentBatch = new NativeAttachmentBatch();
@@ -386,6 +394,14 @@ export class NativeAgentChat {
   private readonly transcripts = new Map<string, TranscriptCapture>();
   private readonly inputImages = new NativeInputImages();
   private readonly toolImages = new NativeToolImages();
+  private readonly generatedMedia = new NativeGeneratedMedia();
+  private readonly commandRows = new Map<
+    string,
+    {
+      sessionId: string;
+      update: Extract<NativeChatStreamUpdate, { kind: "activity" }>;
+    }
+  >();
   private readonly queuedMessages = new NativeQueuedMessages();
   private readonly unverifiedTranscripts = new Set<string>();
   private readonly questionReviews = new WeakSet<NativeQuestionReview>();
@@ -630,10 +646,11 @@ export class NativeAgentChat {
     const process = await NativeAgentProcess.start(
       {
         ...launch,
-        capabilities: onLifecycle
-          ? { ...CAPABILITIES, [LIFECYCLE]: 1 }
-          : CAPABILITIES,
+        // Retry progress is observable even in chats that suppress Desktop alerts.
+        capabilities: { ...CAPABILITIES, [LIFECYCLE]: 1 },
         onSessionUpdate: (params) => client?.publish(params),
+        onFxActivity: (sessionId, turnId, callId) =>
+          client?.publishCommandActivity(sessionId, turnId, callId),
       },
       library
     );
@@ -997,6 +1014,12 @@ export class NativeAgentChat {
       expectedCatalogRevision: revision(catalogRevision),
       ...(expectedOwnedChildren && { expectedOwnedChildren }),
     });
+    try {
+      await this.process.forgetFxActivity?.(sessionId);
+    } catch (cause) {
+      // Replaying the same confirmed deletion retries Main's local cleanup.
+      throw new Error("native_chat_deletion_unverified", { cause });
+    }
     // The host discards the deleted chat's side chats with it.
     this.sideChats.forgetParent(sessionId);
     if (!this.ownsSession(session)) return;
@@ -1009,6 +1032,9 @@ export class NativeAgentChat {
     this.transcripts.delete(sessionId);
     this.unverifiedTranscripts.delete(sessionId);
     this.listeners.delete(sessionId);
+    this.generatedMedia.forget(sessionId);
+    for (const [key, row] of this.commandRows)
+      if (row.sessionId === sessionId) this.commandRows.delete(key);
   }
 
   async previewSavedChatDeletion(session: NativeChatSession) {
@@ -1887,6 +1913,11 @@ export class NativeAgentChat {
       result.idleQueueResumeAvailable === undefined ||
       flag(result.idleQueueResumeAvailable);
     const retryAt = result.retryNotBeforeMs;
+    const running =
+      current?.disposition === "running" &&
+      !current.paused &&
+      !current.cancelled;
+    const retry = running ? providerRetry(result.providerRetry) : undefined;
     const snapshot = Object.freeze({
       sessionId,
       sessionRevision: revision(result.sessionRevision),
@@ -1940,12 +1971,11 @@ export class NativeAgentChat {
       ...(this.process.acceptsGoalManualContinuation && {
         goalManualContinuationAvailable: true as const,
       }),
-      ...(current?.disposition === "running" &&
-        !current.paused &&
-        !current.cancelled &&
+      ...(running &&
         typeof retryAt === "number" &&
         Number.isSafeInteger(retryAt) &&
         retryAt > 0 && { retryNotBeforeMs: retryAt }),
+      ...(retry && { providerRetry: retry }),
       admissionPaused,
       ...(canResumeIdleQueue &&
         !admissionPaused &&
@@ -3252,6 +3282,81 @@ export class NativeAgentChat {
     });
   }
 
+  requireGeneratedImage(session: NativeChatSession, previewId: string) {
+    return this.generatedMedia.requireImage(
+      this.requireAttached(session),
+      previewId
+    );
+  }
+
+  fxActivity(session: NativeChatSession, turnId: string, callId: string) {
+    return this.process.fxActivity(
+      this.requireAttached(session),
+      turnId,
+      callId
+    );
+  }
+
+  async collectFxResult(
+    session: NativeChatSession,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    const sessionId = this.requireAttached(session);
+    await this.process.collectFxResult(
+      sessionId,
+      turnId,
+      callId,
+      operationId,
+      signal
+    );
+    this.requireAttached(session);
+    const result = commandOperations(
+      this.previewProjection(sessionId),
+      turnId,
+      callId
+    )?.find((operation) => operation.id === operationId);
+    if (!result) throw new Error("fx_chat_collection_unavailable");
+    return result;
+  }
+
+  async openFxWorkflow(
+    session: NativeChatSession,
+    turnId: string,
+    callId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    const id = this.requireAttached(session);
+    const viewer = await this.process.openFxWorkflow(
+      id,
+      turnId,
+      callId,
+      operationId,
+      signal
+    );
+    if (!viewer) throw new Error("fx_chat_viewer_unavailable");
+    return viewer;
+  }
+
+  requireGeneratedVideo(session: NativeChatSession, previewId: string) {
+    return this.generatedMedia.requireVideo(
+      this.requireAttached(session),
+      previewId
+    );
+  }
+
+  private previewProjection(sessionId: string): PreviewProjection {
+    return {
+      sessionId,
+      tool: this.process.acceptsToolImages ? this.toolImages : undefined,
+      generated: this.generatedMedia,
+      fxActivity: this.process.fxActivity?.bind(this.process),
+    };
+  }
+
   close(): Promise<void> {
     this.closed = true;
     this.sideChats.clear();
@@ -3260,6 +3365,8 @@ export class NativeAgentChat {
     this.lifecycleSeen.clear();
     this.inputImages.clear();
     this.toolImages.clear();
+    this.generatedMedia.clear();
+    this.commandRows.clear();
     this.queuedMessages.clear();
     return this.process.close();
   }
@@ -3282,6 +3389,35 @@ export class NativeAgentChat {
     };
   }
 
+  private publishCommandActivity(
+    sessionId: string,
+    turnId: string,
+    callId: string
+  ) {
+    const row = this.commandRows.get(
+      JSON.stringify([sessionId, turnId, callId])
+    );
+    const listeners = this.listeners.get(sessionId);
+    if (!row || !listeners?.size) return;
+    const fxOperations = commandOperations(
+      this.previewProjection(sessionId),
+      turnId,
+      callId
+    );
+    if (!fxOperations?.length) return;
+    const update = {
+      ...row.update,
+      activity: { ...row.update.activity, fxOperations },
+    };
+    for (const listener of listeners) {
+      try {
+        listener(update);
+      } catch {
+        /* Observers have independent lifetimes. */
+      }
+    }
+  }
+
   private publish(params: unknown): void {
     let orderedCapture: TranscriptCapture | undefined;
     let orderedListeners:
@@ -3293,14 +3429,26 @@ export class NativeAgentChat {
       const metadata = notification._meta
         ? object(notification._meta)
         : undefined;
+      const listeners = this.listeners.get(sessionId);
       const lifecycle = metadata?.[LIFECYCLE];
       if (lifecycle !== undefined) {
         const session = this.attached.get(sessionId);
-        if (!this.closed && this.onLifecycle && session)
+        if (this.closed || !session) return;
+        if (listeners && object(lifecycle).kind === "provider_retry") {
+          const retry = providerRetryUpdate(lifecycle, notification.update);
+          if (!retry) return;
+          for (const listener of listeners) {
+            try {
+              listener(retry);
+            } catch {
+              /* Observers have independent lifetimes. */
+            }
+          }
+        } else if (this.onLifecycle) {
           this.publishLifecycle(session, lifecycle, notification.update);
+        }
         return;
       }
-      const listeners = this.listeners.get(sessionId);
       const compaction = metadata?.[COMPACTION_ITEMS];
       if (compaction !== undefined) {
         if (
@@ -3371,9 +3519,7 @@ export class NativeAgentChat {
           captureTranscriptUpdate(capture, update, metadata, attribution, {
             order: this.process.acceptsActivityOrder,
             displayParts: this.process.acceptsMessageContext,
-            toolImages: this.process.acceptsToolImages
-              ? { images: this.toolImages, sessionId }
-              : undefined,
+            previews: this.previewProjection(sessionId),
             inputPreview: (messageId, content, entry) => {
               if (
                 (this.process.acceptsInputImageChunks &&
@@ -3413,11 +3559,23 @@ export class NativeAgentChat {
             attribution,
             metadata,
             this.process.acceptsActivityOrder,
-            this.process.acceptsToolImages
-              ? { images: this.toolImages, sessionId }
-              : undefined
+            this.previewProjection(sessionId)
           ),
         });
+        if (
+          projected.activity.title === "exec_command" &&
+          projected.activity.kind === "execute"
+        ) {
+          const key = JSON.stringify([
+            sessionId,
+            projected.turnId,
+            projected.activity.callId,
+          ]);
+          this.commandRows.delete(key);
+          if (this.commandRows.size >= MAX_MESSAGE_ACTIVITY)
+            this.commandRows.delete(this.commandRows.keys().next().value!);
+          this.commandRows.set(key, { sessionId, update: projected });
+        }
         for (const listener of listeners) {
           try {
             listener(projected);
@@ -3851,7 +4009,7 @@ function captureTranscriptUpdate(
   options: {
     order: boolean;
     displayParts: boolean;
-    toolImages?: { images: NativeToolImages; sessionId: string };
+    previews?: PreviewProjection;
     inputPreview?: (
       messageId: string,
       content: Record<string, unknown>,
@@ -3864,7 +4022,7 @@ function captureTranscriptUpdate(
       capture,
       identity(attribution.messageId),
       optionalIdentity(attribution.turnId),
-      activity(update, attribution, metadata, options.order, options.toolImages)
+      activity(update, attribution, metadata, options.order, options.previews)
     );
     return;
   }
@@ -4156,13 +4314,46 @@ function captureActivity(
   });
 }
 
+/** Join trusted operation receipts even if a shell backgrounds its FX invocation. */
+function commandOperations(
+  previews: PreviewProjection,
+  turnId: string,
+  callId: string
+) {
+  const sessionId = previews.sessionId;
+  return previews
+    .fxActivity?.(sessionId, turnId, callId)
+    .map(({ id, kind, status, capability, prompt, placement, outputs }) => ({
+      id,
+      kind,
+      status,
+      ...(placement && { placement }),
+      ...(capability && { capability }),
+      ...(prompt && { prompt }),
+      ...(outputs?.length && {
+        outputs: outputs.map((file) => ({
+          name: file.name,
+          path: file.path,
+          mediaType: file.mediaType,
+          ...previews.generated.projectFile(
+            sessionId,
+            turnId,
+            callId,
+            id,
+            file
+          ),
+        })),
+      }),
+    }));
+}
+
 /** Validate one projected tool call. Unknown host values are refused. */
 function activity(
   update: Record<string, unknown>,
   attribution: Record<string, unknown>,
   metadata: Record<string, unknown> | undefined,
   orderAvailable: boolean,
-  toolImages?: { images: NativeToolImages; sessionId: string }
+  previews?: PreviewProjection
 ): NativeChatActivity {
   const kind = attribution.activity;
   const outcome = attribution.outcome;
@@ -4190,13 +4381,33 @@ function activity(
   const commandActions = readCommandActions(title, attribution.commandActions);
   const callId = identity(update.toolCallId);
   const turnId = optionalIdentity(attribution.turnId);
+  const imageContext = outcome === "succeeded" && turnId ? previews : undefined;
+  const toolImages = imageContext?.tool;
   const output = toolOutput(
     update.rawOutput,
-    toolImages && turnId && outcome === "succeeded"
+    imageContext && toolImages && turnId
       ? (value) =>
-          toolImages.images.project(toolImages.sessionId, turnId, callId, value)
+          toolImages.project(imageContext.sessionId, turnId, callId, value)
       : undefined
   );
+  const fxOperations =
+    title === "exec_command" &&
+    kind === "execute" &&
+    source === undefined &&
+    turnId &&
+    previews
+      ? commandOperations(previews, turnId, callId)
+      : undefined;
+  const generated =
+    imageContext && turnId && kind === "generate" && source === undefined
+      ? imageContext.generated.project(
+          imageContext.sessionId,
+          turnId,
+          callId,
+          title,
+          output?.structured
+        )
+      : undefined;
   return Object.freeze({
     callId,
     title,
@@ -4204,6 +4415,7 @@ function activity(
     ...(source !== undefined && { source }),
     outcome: outcome as NativeChatActivity["outcome"],
     ...(commandActions !== undefined && { commandActions }),
+    ...(fxOperations?.length && { fxOperations }),
     ...NativeActivityOrder.read(
       NativeActivityOrder.notification(
         metadata,
@@ -4215,7 +4427,16 @@ function activity(
       true
     ),
     ...(input !== undefined && { input }),
-    ...(output !== undefined && { output }),
+    ...(output !== undefined && {
+      output: generated
+        ? Object.freeze({
+            ...output,
+            ...(title === "generate_video"
+              ? { generatedVideo: generated }
+              : { generatedImage: generated }),
+          })
+        : output,
+    }),
   });
 }
 
@@ -4518,6 +4739,49 @@ function turn(value: unknown): NativeChatTurn {
     }),
     status:
       result.status === null ? null : choice(result.status, TURN_STATUSES),
+  });
+}
+
+function providerRetry(value: unknown): NativeChatProviderRetry | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { notBeforeMs, attempt, maxAttempts } = object(value);
+  if (
+    typeof notBeforeMs !== "number" ||
+    !Number.isSafeInteger(notBeforeMs) ||
+    notBeforeMs <= 0 ||
+    typeof attempt !== "number" ||
+    !Number.isInteger(attempt) ||
+    attempt <= 0 ||
+    typeof maxAttempts !== "number" ||
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < attempt ||
+    maxAttempts > 0xffffffff
+  )
+    return;
+  return Object.freeze({ notBeforeMs, attempt, maxAttempts });
+}
+
+function providerRetryUpdate(
+  value: unknown,
+  projection: unknown
+): NativeChatStreamUpdate | undefined {
+  const update = object(projection);
+  const content = object(update.content);
+  if (
+    update.sessionUpdate !== "agent_message_chunk" ||
+    content.type !== "text" ||
+    content.text !== ""
+  )
+    return;
+  const record = object(value);
+  const retry =
+    record.providerRetry === null ? null : providerRetry(record.providerRetry);
+  if (retry === undefined) return;
+  return Object.freeze({
+    kind: "provider-retry",
+    turnId: identity(record.turnId),
+    journalPosition: revision(record.journalPosition),
+    providerRetry: retry,
   });
 }
 
@@ -4943,6 +5207,9 @@ export function readNativeSessionList(
     meta["co.grida/inputNeededSessionIds"],
     listed
   );
+  const unread = meta["co.grida/hasUnreadChats"];
+  const hasUnreadChats =
+    typeof cwd === "string" && unread !== undefined ? flag(unread) : undefined;
   const nextCursor = result.nextCursor ?? null;
   if (
     (typeof cwd === "string"
@@ -4960,6 +5227,7 @@ export function readNativeSessionList(
     nextCursor,
     ...(runningSessionIds !== undefined && { runningSessionIds }),
     ...(inputNeededSessionIds !== undefined && { inputNeededSessionIds }),
+    ...(hasUnreadChats !== undefined && { hasUnreadChats }),
   };
 }
 

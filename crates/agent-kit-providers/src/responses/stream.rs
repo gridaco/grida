@@ -3,16 +3,16 @@ use super::{
     ItemStatus, ReplayScope, ResponsesEndpoint, Summary, WireContent, WireItem, WirePhase,
 };
 use crate::wire::{
-    Incoming, RateRejectionEvidence, Usage, WireError, WireStream, classify_error, json_arguments,
-    short_identity,
+    Incoming, RateRejectionEvidence, Usage, WireError, WireStream, classify_stream_error,
+    json_arguments, short_identity, stream_closed_failure,
 };
 use crate::{StreamLimits, StreamingTransport, TransportRequest};
 use agent_kit_core::inference::usage::{
     CACHED_INPUT_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, REASONING_OUTPUT_TOKENS,
 };
 use agent_kit_core::inference::{
-    FailureKind, InferenceControl, InferenceFailure, InferenceOutcome, InferenceStatus,
-    InferenceUpdate, ProviderEvent,
+    FailureKind, InferenceControl, InferenceFailure, InferenceFailureSource, InferenceOutcome,
+    InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, Message, Provenance, ProvenanceKind, ProviderEvidence, Role, ToolCall,
@@ -154,6 +154,7 @@ enum Event {
     Error {
         error: Option<WireError>,
         code: Option<Value>,
+        message: Option<Value>,
     },
     #[serde(other)]
     Other,
@@ -212,7 +213,11 @@ impl Response {
                         self.protocol_failure(code);
                     }
                 }
-                Incoming::End => self.protocol_failure("missing_terminal_event"),
+                Incoming::End => self.finish(
+                    InferenceStatus::Interrupted,
+                    Some(stream_closed_failure("missing_terminal_event")),
+                    None,
+                ),
                 Incoming::Failure(status, error) => self.finish(status, Some(error), None),
             }
         }
@@ -303,7 +308,7 @@ impl Response {
                     .incomplete_details
                     .as_ref()
                     .and_then(|details| details.reason.as_deref());
-                let (status, failure) = match details {
+                let (status, mut failure) = match details {
                     Some("max_output_tokens") => (
                         InferenceStatus::Limited,
                         Some(failure(FailureKind::OutputLimit, "output_limit")),
@@ -314,6 +319,9 @@ impl Response {
                         Some(failure(FailureKind::Transient, "response_incomplete")),
                     ),
                 };
+                if let Some(failure) = &mut failure {
+                    failure.source = Some(InferenceFailureSource::StreamError);
+                }
                 self.terminal_metadata(response.id, response.usage)?;
                 if let Some(output) = response.output.as_deref() {
                     self.terminal_search_evidence(output)?;
@@ -328,8 +336,7 @@ impl Response {
                 {
                     return Err("inconsistent_terminal_status");
                 }
-                let (status, failure) =
-                    provider_error(response.error.as_ref().and_then(WireError::code));
+                let (status, failure) = provider_error(None, response.error.as_ref(), None);
                 self.terminal_metadata(response.id, response.usage)?;
                 if let Some(output) = response.output.as_deref() {
                     self.terminal_search_evidence(output)?;
@@ -341,12 +348,16 @@ impl Response {
                 };
                 self.finish(status, failure, None);
             }
-            Event::Error { error, code } => {
-                let code = code
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .or_else(|| error.as_ref().and_then(WireError::code));
-                let (status, failure) = provider_error(code);
+            Event::Error {
+                error,
+                code,
+                message,
+            } => {
+                let (status, failure) = provider_error(
+                    code.as_ref().and_then(Value::as_str),
+                    error.as_ref(),
+                    message.as_ref().and_then(Value::as_str),
+                );
                 // A stream-level error does not establish a failed response's
                 // identity or final usage.
                 let status = if status == InferenceStatus::Refused {
@@ -809,11 +820,19 @@ impl Response {
     fn finish(
         &mut self,
         status: InferenceStatus,
-        failure: Option<InferenceFailure>,
+        mut failure: Option<InferenceFailure>,
         messages: Option<Vec<Message>>,
     ) {
         self.finished = true;
         self.wire.close();
+        if let Some(failure) = &mut failure
+            && self
+                .partial
+                .values()
+                .any(|item| !item.visible.refusal.is_empty())
+        {
+            failure.retry = None;
+        }
         let messages = messages.unwrap_or_else(|| {
             let mut partial: Vec<_> = std::mem::take(&mut self.partial).into_values().collect();
             partial.sort_by_key(|item| item.ordinal);
@@ -853,20 +872,86 @@ fn failure(kind: FailureKind, code: &str) -> InferenceFailure {
         code: code.into(),
         retry_after_ms: None,
         dispatch: None,
+        source: None,
+        retry: None,
     }
 }
 
-fn provider_error(code: Option<&str>) -> (InferenceStatus, Option<InferenceFailure>) {
-    let failure = match code {
-        Some("content_filter" | "cyber_policy" | "bio_policy") => {
-            return (InferenceStatus::Refused, None);
+fn provider_error(
+    event_code: Option<&str>,
+    error: Option<&WireError>,
+    message: Option<&str>,
+) -> (InferenceStatus, Option<InferenceFailure>) {
+    let explicit_code = error
+        .and_then(WireError::normalized_code)
+        .or_else(|| error.and_then(WireError::explicit_code))
+        .or(event_code);
+    let code = explicit_code.or_else(|| error.and_then(WireError::code));
+    if matches!(
+        code,
+        Some(
+            "content_filter"
+                | "cyber_policy"
+                | "bio_policy"
+                | "refusal"
+                | "content_policy_violation"
+                | "image_content_policy_violation"
+        )
+    ) {
+        return (InferenceStatus::Refused, None);
+    }
+    let rate_limited = matches!(explicit_code, Some("rate_limit_exceeded" | "slow_down"));
+    let advice = error.and_then(WireError::retry_after_ms).or_else(|| {
+        if rate_limited {
+            parse_rate_limit_delay(error.and_then(WireError::message).or(message)?)
+        } else {
+            None
         }
-        _ => classify_error(200, code, None),
+    });
+    let sampling = match explicit_code {
+        Some("server_is_overloaded" | "policy_capacity_unavailable") => {
+            Some(RetryEligibility::ServerDirected)
+        }
+        Some("rate_limit_exceeded" | "slow_down" | "server_error") => {
+            Some(RetryEligibility::Backoff)
+        }
+        _ => None,
     };
+    let mut failure = classify_stream_error(code, advice, sampling);
+    if rate_limited {
+        failure.code = "provider_stream_rate_limit".into();
+    }
     let status = if failure.kind == FailureKind::ContextLimit {
         InferenceStatus::Limited
     } else {
         InferenceStatus::Failed
     };
     (status, Some(failure))
+}
+
+/// Responses rate-limit diagnostics sometimes include a delay without headers.
+/// Accept only a short, explicit numeric value and units after the provider's
+/// fixed phrase; do not retain the surrounding message.
+fn parse_rate_limit_delay(message: &str) -> Option<u64> {
+    if message.len() > 4096 {
+        return None;
+    }
+    let message = message.to_ascii_lowercase();
+    let value = message.split_once("try again in")?.1.trim_start();
+    let end = value.find(|character: char| !character.is_ascii_digit() && character != '.')?;
+    let (number, rest) = value.split_at(end);
+    if !number.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let suffix = rest.trim_start();
+    let unit = suffix
+        .split(|character: char| !character.is_ascii_alphabetic())
+        .next()?;
+    let number = number.parse::<f64>().ok()?;
+    let millis = match unit {
+        "ms" => number,
+        "s" | "second" | "seconds" => number * 1000.0,
+        _ => return None,
+    };
+    Some(millis.ceil() as u64)
 }

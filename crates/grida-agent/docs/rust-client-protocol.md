@@ -166,6 +166,13 @@ the read.
 
 ### Shared reply read state
 
+For a workspace-scoped `session/list` on the dedicated catalog, the response
+may include `_meta["co.grida/hasUnreadChats"]`. This boolean reports whether
+any unarchived public chat in that workspace is unread. The value and the
+page come from the same store snapshot, including when the unread chat falls
+outside the page. An admitted workspace with no store reports `false`.
+Global listings omit the field.
+
 A public catalog row carries `_meta["co.grida/readState"]`, with `unread`,
 `revision`, and `replyId`. For an attached chat, the existing `catalog-entry`
 request returns the same object in `readState` even when the row falls outside
@@ -882,6 +889,16 @@ question styles can raise it. Consumers deduplicate the identity and read the
 current question through the authorized questions operation. An empty or
 expired result needs no attention. Older consumers ignore unknown fact kinds.
 
+A `provider_retry` fact carries `turnId`, `journalPosition`, and `providerRetry`.
+The progress record has the same shape as in the session snapshot. A null
+record clears the live progress for that turn. Apply facts only to the
+addressed current turn and use the journal position to order them against
+snapshots. Reattachment reads current progress from the snapshot.
+After the connection misses live events, an empty-chunk `resyncRequired`
+notice asks it to read a fresh session snapshot. The notice uses
+`co.grida/session/updates` when negotiated and `co.grida/session/lifecycle`
+otherwise.
+
 A `settled` fact carries `turnId` and `status` for an ordinary turn or a
 manual compaction that ran as a standalone task. An
 `automatic_compaction_settled` fact carries the same fields for host-triggered
@@ -1351,8 +1368,17 @@ An attached snapshot can include `retryNotBeforeMs`, a Unix time in
 milliseconds for the current turn's retained provider retry. It is the earliest
 dispatch time, subject to the same authority and task controls as the original
 request. Pause holds the retry and Stop closes it. The value is absent when
-there is no current retry. An eligible pre-execution failure can reserve this
+there is no current retry. An eligible pre-execution failure can reserve a
 retry, including a connection refusal verified by the direct HTTP host.
+
+During provider recovery the snapshot also includes `providerRetry` with
+`notBeforeMs`, the one-based retry `attempt`, and `maxAttempts` for its current
+request or sampling retry budget. Progress
+can extend through the replacement request, so its earliest dispatch time
+can be in the past. Show the active state only while the turn is running.
+Pause retains the reservation for Resume. A settled turn summary describes
+the final cause and retains the accounting for any attempt with unreported
+usage.
 
 ### Questions and answers
 
@@ -1982,12 +2008,21 @@ message retains its associated observations, including when the authored input
 contains only display parts.
 
 The private Desktop supervisor can negotiate `co.grida/media/generate-image`
-version 1 for a captured saved BYOK image route. Ordinary Act work can offer
-`generate_image` with a bounded text prompt and optional background intent.
-The reverse request carries the session and call identities and an ephemeral
-credential proof. Main uses the captured provider, model, and catalog binding.
-The retained media service verifies the exact key it will use for the request.
-It returns a bounded Recents receipt without bytes or a workspace path.
+and `co.grida/media/image-route` version 1. For ordinary Act work, admission
+resolves the selected image route with `{sessionId}`. The supervisor returns
+`{binding, references}` or `null`. An available route enables `generate_image`
+with a bounded text prompt and optional background intent. The accepted input
+retains the image binding. Queued or resumed work asks for that exact binding
+with `{sessionId, binding}`. The generation request carries `imageBinding` with the
+session and call identities. Main uses the captured provider, model, and
+catalog binding. The retained media service verifies the exact key it will use.
+Existing input captured through the inference route can still use its original
+generation request and ephemeral credential proof.
+When the accepted input captures a command-readable chat output scope, the
+generation request sends `chatOutput: true`. Main returns a receipt for the
+published image, including its absolute path and digest. The native host
+checks the path against the session's read scope before reporting it to the
+model. Requests without `chatOutput` use the legacy Recents receipt.
 Cancellation aborts the matching request and preserves uncertainty about any
 completed provider work. Confirmed generation without retention ends the turn
 with a factual summary before another inference can repeat the request.
@@ -2037,8 +2072,9 @@ The private Desktop supervisor can negotiate `co.grida/media/place-image`
 version 1 alongside generation for an admitted workbench. The host captures
 the binding for ordinary Act work. A retained generation on that binding
 journals a verified owner receipt containing the media identity, MIME type,
-length, and SHA-256. Provider history receives the opaque media and source
-turn identities. It never receives the receipt digest.
+length, and SHA-256. Provider history receives the media and source turn
+identities and the readable path when available. The receipt also identifies
+the storage owner for placement.
 
 `place_generated_image` takes a retained `media_id`, a relative `path`,
 and the exact `source_turn_id` when reusing an image from an earlier turn in
@@ -2287,8 +2323,13 @@ prepared provider request to it over the private pipe.
 
 Replies report `accepted` for an open or append, `ready` with `httpStatus`,
 optional `requestId`, and optional `retryAfterMs` after dispatch, `chunk` with
-base64 `data` of at most 32 KiB decoded, `end`, `unavailable`, or
-`interrupted`. Request bodies are at most 8 MiB, uploaded in 64 KiB chunks;
+base64 `data` of at most 32 KiB decoded, `end`, `stream_disconnected`,
+`unavailable`, or `interrupted`. A `stream_disconnected` read reports a failed
+response body after a successful HTTP status while the exchange was still
+authorized. It supplies evidence of a closed stream and leaves dispatch and
+usage accounting intact. Cancellation, revocation, local limits, and a lost
+supervisor reply use the existing interruption path. Request bodies are at
+most 8 MiB, uploaded in 64 KiB chunks;
 responses are at most 4 MiB within the caller's limit, and an exchange lasts at
 most 120 seconds. A stored credential is revalidated after upload and before
 dispatch. The client authorizes the exact route before dispatching. Any failure

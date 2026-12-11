@@ -1,7 +1,7 @@
 //! GRIDA-SEC-004 — paid image generation stays with the captured Desktop owner.
 
 use super::{
-    Credential, Execution, Host, PromptPart, host_tools::HostTools, problem,
+    Credential, Execution, Host, PromptPart, StoredPrompt, host_tools::HostTools, problem,
     questions::QuestionAccess, retained_inputs::RetainedInputs,
 };
 use crate::http::HttpTransport;
@@ -15,35 +15,43 @@ use agent_client_protocol::{Client, JsonRpcRequest, JsonRpcResponse};
 use agent_kit_core::authority::GrantSelection;
 use agent_kit_core::inference::InputFormat;
 use agent_kit_core::messages::{OutcomeStatus, ResultContent};
-use agent_kit_core::tools::{RecoveryKind, ToolDefinition, ToolOutcome};
+use agent_kit_core::tools::{InventorySnapshot, RecoveryKind, ToolDefinition, ToolOutcome};
 use agent_kit_core::turn::{
     OperationInput, OperationOutcome, OperationState, TurnBinding, TurnState,
 };
-use agent_kit_core::{BindingId, BoxFuture, ErrorKind, Result, SessionId, ToolId, TurnId};
+use agent_kit_core::{
+    BindingId, BoxFuture, ErrorKind, OperationId, Result, SessionId, ToolId, TurnId,
+};
+use agent_kit_runtime::TurnOperations;
 use agent_kit_store_sqlite::SqliteStore;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+mod hosted;
 mod placement;
 mod workspace_reference;
 pub(crate) use placement::CAPABILITY as PLACE_CAPABILITY;
-pub(super) use placement::TOOL as PLACE_TOOL;
 pub(crate) use workspace_reference::CAPABILITY as WORKSPACE_CAPABILITY;
 pub(super) use workspace_reference::{
     TOOL as WORKSPACE_TOOL, unavailable as workspace_reference_unavailable,
 };
 
 pub(crate) const CAPABILITY: &str = "co.grida/media/generate-image";
+pub(crate) const ROUTE_CAPABILITY: &str = "co.grida/media/image-route";
+pub(crate) const HOSTED_CALLS_CAPABILITY: &str = "co.grida/media/hosted-calls";
 pub(crate) const REFERENCE_CAPABILITY: &str = "co.grida/media/image-reference";
 pub(crate) const ATTACHMENT_CAPABILITY: &str = "co.grida/media/attachment-reference";
 pub(super) const TOOL: &str = "generate_image";
 pub(super) const PRINCIPAL: &str = "desktop-image-generation";
 const MAX_PROMPT_BYTES: usize = 8 * 1024;
 const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_OUTPUT_PATH_BYTES: usize = 4096;
+const CHAT_OUTPUT_RESULT_BYTES: usize = MAX_OUTPUT_PATH_BYTES * 6 + 4096;
 const TEXT_VERSION: u32 = 1;
 const REFERENCE_VERSION: u32 = 2;
 const PLACEABLE_TEXT_VERSION: u32 = 3;
@@ -52,6 +60,30 @@ const ATTACHMENT_VERSION: u32 = 5;
 const BOTH_REFERENCES_VERSION: u32 = 6;
 const PLACEABLE_ATTACHMENT_VERSION: u32 = 7;
 const PLACEABLE_BOTH_REFERENCES_VERSION: u32 = 8;
+const CHAT_OUTPUT_VERSION_OFFSET: u32 = 8;
+const HOSTED_VERSION_OFFSET: u32 = 16;
+const COMMAND_REFERENCE_VERSION_OFFSET: u32 = 32;
+
+use hosted::VIDEO_TOOL;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum Capture {
+    Legacy(BindingId),
+    Hosted(HostedCapture),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HostedCapture {
+    binding: BindingId,
+    references: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<bool>,
+    video: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    command_host: bool,
+}
 
 pub(super) fn attached_image<'a>(
     parts: &'a [PromptPart],
@@ -104,7 +136,19 @@ fn generation_operation(
     {
         return None;
     }
-    match (tool, invocation.definition().version) {
+    let version = invocation.definition().version;
+    let version = match tool {
+        TOOL if (33..=40).contains(&version) => version - COMMAND_REFERENCE_VERSION_OFFSET,
+        TOOL if (25..=32).contains(&version) => {
+            version - CHAT_OUTPUT_VERSION_OFFSET - HOSTED_VERSION_OFFSET
+        }
+        TOOL if (9..=16).contains(&version) => version - CHAT_OUTPUT_VERSION_OFFSET,
+        WORKSPACE_TOOL if (3..=4).contains(&version) => {
+            version - workspace_reference::CHAT_OUTPUT_VERSION_OFFSET
+        }
+        _ => version,
+    };
+    match (tool, version) {
         (TOOL, TEXT_VERSION | REFERENCE_VERSION | ATTACHMENT_VERSION | BOTH_REFERENCES_VERSION)
         | (WORKSPACE_TOOL, workspace_reference::VERSION) => Some(GenerationReceipt::Retained),
         (
@@ -123,6 +167,7 @@ fn generation_operation(
 
 pub(super) fn summary_note(state: &TurnState) -> Option<&'static str> {
     let mut retained = false;
+    let mut chat_output = false;
     let mut unretained = false;
     for operation in state.operations().values() {
         if generation_operation(state, operation).is_none() {
@@ -144,13 +189,23 @@ pub(super) fn summary_note(state: &TurnState) -> Option<&'static str> {
                 .and_then(|details| details.get("status"))
                 .and_then(Value::as_str);
             match (outcome.status, status) {
-                (OutcomeStatus::Succeeded, Some("retained")) => retained = true,
+                (OutcomeStatus::Succeeded, Some("retained")) => {
+                    retained = true;
+                    chat_output |= outcome
+                        .structured
+                        .as_ref()
+                        .is_some_and(|details| details["path"].is_string());
+                }
                 (OutcomeStatus::Uncertain, Some("generated_unretained")) => unretained = true,
                 _ => {}
             }
         }
     }
     match (retained, unretained) {
+        (true, true) if chat_output => Some(
+            "Desktop saved a generated image with this chat. The provider also generated an image that Desktop could not retain.",
+        ),
+        (true, false) if chat_output => Some("Desktop saved a generated image with this chat."),
         (true, true) => Some(
             "Desktop retained a generated image in Recents. The provider also generated an image that Desktop could not retain.",
         ),
@@ -162,34 +217,126 @@ pub(super) fn summary_note(state: &TurnState) -> Option<&'static str> {
     }
 }
 
+pub(super) async fn reconcile(
+    operations: &TurnOperations,
+    tools: &InventorySnapshot,
+) -> Result<()> {
+    let view = operations.view();
+    if !view.state.controls().admits_work() {
+        return Ok(());
+    }
+    for operation in view.state.operations().values() {
+        let OperationInput::Tool(invocation) = &operation.record.input else {
+            continue;
+        };
+        if operation.record.grants.authority.principal.as_str() != PRINCIPAL
+            || !matches!(invocation.definition().id.as_str(), TOOL | VIDEO_TOOL)
+            || invocation.definition().recovery != RecoveryKind::Reconcile
+            || !(operation.is_running() || operation.is_uncertain())
+            || tools.restore(invocation.clone()).is_err()
+        {
+            continue;
+        }
+        if let Err(error) = operations
+            .reconcile_tool(operation.record.id.clone(), tools.clone())
+            .await
+        {
+            if !operations.view().state.controls().admits_work() {
+                return Ok(());
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct DesktopImageGeneration {
-    route_id: Option<Uuid>,
     binding: BindingId,
     pub(super) connection: ImageConnection,
-    transport: Arc<HttpTransport>,
+    source: ImageSource,
+}
+
+#[derive(Clone)]
+enum ImageSource {
+    Legacy {
+        route_id: Option<Uuid>,
+        transport: Arc<HttpTransport>,
+    },
+    Independent {
+        references: bool,
+        hosted: Option<HostedMedia>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HostedMedia {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<bool>,
+    video: bool,
+    #[serde(skip)]
+    command_host: bool,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct ImageConnection(Arc<Mutex<Option<DesktopConnection>>>);
 
-struct DesktopConnection {
-    client: ConnectionTo<Client>,
-    references: bool,
-    placement: bool,
-    attachment_references: bool,
-    workspace_references: bool,
+pub(crate) struct DesktopConnection {
+    pub(crate) client: ConnectionTo<Client>,
+    pub(crate) references: bool,
+    pub(crate) placement: bool,
+    pub(crate) attachment_references: bool,
+    pub(crate) workspace_references: bool,
+    pub(crate) hosted_calls: bool,
+    pub(crate) command_host: bool,
 }
 
 pub(super) struct Prepared {
+    pub(super) use_command: bool,
     owner: DesktopImageGeneration,
     references: bool,
     placement: bool,
     attachment: Option<AssetRef>,
     workspace_reference: bool,
+    output_directory: Option<PathBuf>,
 }
 
 impl Prepared {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn command_host(
+        &self,
+        turn: &TurnBinding,
+    ) -> Result<Option<(crate::fx_command::CommandHost, &'static str)>> {
+        let Some(media) = self
+            .owner
+            .hosted_media()
+            .filter(|media| media.command_host && self.output_directory.is_some())
+        else {
+            return Ok(None);
+        };
+        let requests = match (media.image != Some(false), media.video) {
+            (true, true) => "an image or video",
+            (true, false) => "an image",
+            (false, true) => "a video",
+            (false, false) => return Ok(None),
+        };
+        let connection = self.owner.connection.0.lock().unwrap();
+        let desktop = connection
+            .as_ref()
+            .filter(|desktop| desktop.command_host)
+            .ok_or_else(|| problem(ErrorKind::Unavailable, "fx_command_host_unavailable"))?;
+        Ok(Some((
+            crate::fx_command::CommandHost::new(
+                desktop.client.clone(),
+                self.owner.binding.clone(),
+                turn.session.clone(),
+                turn.turn.clone(),
+            ),
+            requests,
+        )))
+    }
+
     pub(super) fn has_attachment(&self) -> bool {
         self.attachment.is_some()
     }
@@ -200,12 +347,14 @@ impl Prepared {
 
     pub(super) fn bind(
         self,
-        store: Arc<SqliteStore>,
+        host: &Host,
         execution: &Execution,
         turn: &TurnBinding,
         workspace_capture: Option<&GrantSelection>,
         library_scope: Option<super::library::Scope>,
     ) -> Result<Arc<HostTools>> {
+        let store = host.store.clone();
+        let dispatch = self.dispatch(host, turn);
         let reference = if self.references {
             Some(ReferenceScope {
                 store: store.clone(),
@@ -256,31 +405,129 @@ impl Prepared {
             attachment,
             workspace,
             self.placement.then_some(store),
+            dispatch,
         )?;
         Ok(Arc::new(HostTools::image_generation(
             tool,
             self.owner.binding,
-            self.placement,
-            self.workspace_reference,
         )?))
+    }
+
+    fn dispatch(&self, host: &Host, turn: &TurnBinding) -> DispatchImage {
+        let hosted = self.owner.hosted_media().is_some() && self.output_directory.is_some();
+        DispatchImage {
+            use_command: self.use_command,
+            session: turn.session.clone(),
+            owner: self.owner.clone(),
+            placement_turn: self.placement.then(|| turn.turn.clone()),
+            output_directory: self.output_directory.clone(),
+            hosted: hosted.then(|| HostedTurn {
+                host: host.clone(),
+                turn: turn.turn.clone(),
+            }),
+        }
+    }
+}
+
+impl StoredPrompt {
+    pub(super) fn clear_image_generation(&mut self) {
+        self.desktop_image_generation = None;
+        self.chat_image_output = false;
+        self.allow_image_reference = false;
+        self.allow_attachment_reference = false;
+        self.allow_workspace_reference = false;
+        self.allow_image_placement = false;
     }
 }
 
 impl Host {
+    pub(super) fn generated_output_directory(&self, session: &SessionId) -> Option<PathBuf> {
+        self.permissions
+            .as_ref()?
+            .generated_output_directory(session)
+    }
+
+    pub(super) fn command_readable_generated_output_directory(
+        &self,
+        session: &SessionId,
+    ) -> Option<PathBuf> {
+        self.permissions
+            .as_ref()
+            .filter(|profile| profile.supports_generated_output_paths())?
+            .generated_output_directory(session)
+    }
+
     pub(crate) fn supports_attachment_reference(&self) -> bool {
-        self.execution()
-            .ok()
-            .zip(self.desktop_image_generation.as_ref())
-            .is_some_and(|(execution, owner)| {
-                owner
-                    .transport
-                    .accepts_compatible_png(&execution.config.model)
-            })
+        self.desktop_image_generation
+            .as_ref()
+            .is_some_and(|owner| owner.supports_attachment(self))
     }
 
     pub(crate) fn supports_workspace_image_reference(&self) -> bool {
-        self.supports_attachment_reference()
-            && self.accepts_files()
+        self.desktop_image_generation
+            .as_ref()
+            .is_some_and(|owner| owner.supports_workspace(self))
+    }
+
+    pub(super) fn image_owner(&self, capture: &Capture) -> Option<&DesktopImageGeneration> {
+        [
+            self.desktop_image_generation.as_ref(),
+            self.active_image_generation.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|owner| owner.capture().as_ref() == Some(capture))
+    }
+
+    pub(super) async fn for_fresh_image(
+        mut self,
+        request: &super::PromptRequest,
+        allow_wakeups: bool,
+    ) -> Self {
+        self.active_image_generation = None;
+        if self.has_image_routes()
+            && !self.inference_only
+            && !allow_wakeups
+            && request
+                .operating_regime
+                .unwrap_or(self.operating_regime)
+                .is_act()
+            && let Some(connection) = self.image_connection()
+        {
+            self.active_image_generation = connection.resolve(&request.session, None).await;
+        }
+        self
+    }
+
+    pub(super) async fn load_retained_image(
+        &mut self,
+        session: &SessionId,
+        input: &agent_kit_sessions::Submission,
+    ) -> Result<()> {
+        self.active_image_generation = None;
+        if self.has_image_routes()
+            && super::is_stored_input(&input.payload)
+            && let Some(connection) = self.image_connection()
+        {
+            #[derive(Deserialize)]
+            struct InputCapture {
+                desktop_image_generation: Option<Capture>,
+            }
+            if let Some(capture) =
+                super::decode_input::<InputCapture>(input)?.desktop_image_generation
+                && self.image_owner(&capture).is_none()
+            {
+                self.active_image_generation = match capture {
+                    Capture::Hosted(capture) => connection.restore(capture),
+                    Capture::Legacy(binding) => connection.resolve(session, Some(&binding)).await,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn permits_workspace_image_reference(&self) -> bool {
+        self.accepts_files()
             && self
                 .permissions
                 .as_ref()
@@ -312,26 +559,92 @@ impl Host {
 }
 
 impl ImageConnection {
-    pub(crate) fn attach(
-        &self,
-        client: ConnectionTo<Client>,
-        references: bool,
-        placement: bool,
-        attachment_references: bool,
-        workspace_references: bool,
-    ) {
-        *self.0.lock().unwrap() = Some(DesktopConnection {
-            client,
-            references,
-            placement,
-            attachment_references,
-            workspace_references,
-        });
+    pub(crate) fn attach(&self, connection: DesktopConnection) {
+        *self.0.lock().unwrap() = Some(connection);
     }
 
     pub(crate) fn detach(&self) {
         self.0.lock().unwrap().take();
     }
+
+    async fn resolve(
+        &self,
+        session: &SessionId,
+        binding: Option<&BindingId>,
+    ) -> Option<DesktopImageGeneration> {
+        let (client, hosted_calls, command_host) = {
+            let guard = self.0.lock().unwrap();
+            let connection = guard.as_ref()?;
+            (
+                connection.client.clone(),
+                connection.hosted_calls,
+                connection.command_host,
+            )
+        };
+        let reply = tokio::time::timeout(
+            Duration::from_secs(15),
+            client
+                .send_request(ResolveImageRoute {
+                    session_id: session.clone(),
+                    binding: binding.cloned(),
+                })
+                .block_task(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .0?;
+        if !valid_binding(reply.binding.as_str())
+            || binding.is_some_and(|binding| *binding != reply.binding)
+            || reply.media.is_some_and(|media| {
+                media.image == Some(false)
+                    && (!hosted_calls || binding.is_some() || !media.video || reply.references)
+            })
+        {
+            return None;
+        }
+        Some(DesktopImageGeneration {
+            binding: reply.binding,
+            connection: self.clone(),
+            source: ImageSource::Independent {
+                references: reply.references,
+                hosted: reply
+                    .media
+                    .filter(|_| hosted_calls && binding.is_none())
+                    .map(|mut media| {
+                        media.command_host = command_host;
+                        media
+                    }),
+            },
+        })
+    }
+
+    fn restore(&self, capture: HostedCapture) -> Option<DesktopImageGeneration> {
+        let live = self.0.lock().unwrap();
+        let connection = live.as_ref()?;
+        if !valid_binding(capture.binding.as_str()) || !connection.hosted_calls {
+            return None;
+        }
+        Some(DesktopImageGeneration {
+            binding: capture.binding,
+            connection: self.clone(),
+            source: ImageSource::Independent {
+                references: capture.references,
+                hosted: Some(HostedMedia {
+                    image: capture.image,
+                    video: capture.video,
+                    command_host: capture.command_host,
+                }),
+            },
+        })
+    }
+}
+
+fn valid_binding(binding: &str) -> bool {
+    binding.len() == 64
+        && binding
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl DesktopImageGeneration {
@@ -341,36 +654,78 @@ impl DesktopImageGeneration {
         transport: Arc<HttpTransport>,
         connection: ImageConnection,
     ) -> Result<Self> {
-        if binding.len() != 64
-            || !binding
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !valid_binding(binding) {
             return Err(problem(
                 ErrorKind::InvalidInput,
                 "desktop_image_generation_binding_invalid",
             ));
         }
         Ok(Self {
-            route_id,
             binding: BindingId::new(binding)?,
             connection,
-            transport,
+            source: ImageSource::Legacy {
+                route_id,
+                transport,
+            },
         })
     }
 
-    pub(super) fn capture(&self) -> Option<BindingId> {
+    pub(super) fn supports_attachment(&self, host: &Host) -> bool {
+        match &self.source {
+            ImageSource::Legacy { transport, .. } => host
+                .execution()
+                .is_ok_and(|execution| transport.accepts_compatible_png(&execution.config.model)),
+            ImageSource::Independent { references, .. } => *references && host.accepts_images(),
+        }
+    }
+
+    pub(super) fn supports_workspace(&self, host: &Host) -> bool {
+        self.supports_attachment(host) && host.permits_workspace_image_reference()
+    }
+
+    fn reference_route(&self) -> bool {
+        !matches!(
+            self.source,
+            ImageSource::Independent {
+                references: false,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn capture(&self) -> Option<Capture> {
         self.connection.0.lock().unwrap().as_ref()?;
-        Some(self.binding.clone())
+        Some(match self.source {
+            ImageSource::Independent {
+                references,
+                hosted: Some(media),
+            } => Capture::Hosted(HostedCapture {
+                binding: self.binding.clone(),
+                references,
+                image: media.image,
+                video: media.video,
+                command_host: media.command_host,
+            }),
+            _ => Capture::Legacy(self.binding.clone()),
+        })
+    }
+
+    fn hosted_media(&self) -> Option<HostedMedia> {
+        match self.source {
+            ImageSource::Independent { hosted, .. } => hosted,
+            ImageSource::Legacy { .. } => None,
+        }
     }
 
     pub(super) fn references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.references)
     }
 
     pub(super) fn placement(&self) -> bool {
@@ -383,21 +738,25 @@ impl DesktopImageGeneration {
     }
 
     pub(super) fn attachment_references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.attachment_references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.attachment_references)
     }
 
     pub(super) fn workspace_references(&self) -> bool {
-        self.connection
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|connection| connection.workspace_references)
+        self.reference_route()
+            && self
+                .connection
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|connection| connection.workspace_references)
     }
 
     pub(super) fn prepare(
@@ -406,6 +765,7 @@ impl DesktopImageGeneration {
         placement: bool,
         attachment: Option<AssetRef>,
         workspace_reference: bool,
+        output_directory: Option<PathBuf>,
     ) -> Result<Prepared> {
         if references && !self.references() {
             return Err(reference_unavailable());
@@ -423,11 +783,13 @@ impl DesktopImageGeneration {
             return Err(workspace_reference_unavailable());
         }
         Ok(Prepared {
+            use_command: false,
             owner: self.clone(),
             references,
             placement,
             attachment,
             workspace_reference,
+            output_directory,
         })
     }
 
@@ -438,14 +800,27 @@ impl DesktopImageGeneration {
         attachment: Option<AttachmentScope>,
         workspace: Option<workspace_reference::Scope>,
         placement_store: Option<Arc<SqliteStore>>,
+        dispatch: DispatchImage,
     ) -> Result<ToolHost> {
         let mut properties = json!({
             "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES},
             "background": {"enum": ["auto", "opaque", "transparent"]}
         });
-        let mut description = String::from(
-            "Generate one image from a text prompt using the saved Desktop image connection. Optional background intent is auto, opaque or transparent. A retained result is available in Desktop Recents. Do not repeat a request whose generation or retention is unconfirmed.",
-        );
+        let reference_only = dispatch.use_command;
+        let mut description = if reference_only {
+            "Generate one image using a captured reference and the saved Desktop image connection."
+                .to_owned()
+        } else {
+            "Generate one image from a text prompt using the saved Desktop image connection. Optional background intent is auto, opaque or transparent.".to_owned()
+        };
+        let chat_output = dispatch.output_directory.is_some();
+        let hosted = self.hosted_media().filter(|_| chat_output);
+        description.push_str(result_description(chat_output));
+        if hosted.is_some() && !reference_only {
+            properties["model"] = hosted::model_property();
+            properties["output_format"] = json!({"enum":["png", "gif"], "description":"Requested image format for this call. Choose GIF only on a route that supports it."});
+            description.push_str(" When asked for a specific model or GIF, use list_media_routes to check the authorized routes. Model and format apply only to this request.");
+        }
         if reference.is_some() {
             properties["library_reference_id"] = json!({"type":"string", "format":"uuid", "description":"The catalog ID of one Library image the user selected earlier in this turn."});
             description.push_str(" Use library_reference_id only for a Library image the user selected in this turn.");
@@ -467,9 +842,24 @@ impl DesktopImageGeneration {
             "required": ["prompt"],
             "additionalProperties": false
         });
-        if reference.is_some() && attachment.is_some() {
+        if reference_only {
+            match (reference.is_some(), attachment.is_some()) {
+                (true, true) => {
+                    input_schema["oneOf"] = json!([{"required":["attached_image"]},{"required":["library_reference_id"]}])
+                }
+                (true, false) => {
+                    input_schema["required"] = json!(["prompt", "library_reference_id"])
+                }
+                (false, true) => input_schema["required"] = json!(["prompt", "attached_image"]),
+                (false, false) => {}
+            }
+        } else if reference.is_some() && attachment.is_some() {
             input_schema["not"] = json!({"required":["attached_image", "library_reference_id"]});
         }
+        let offer_image = self
+            .hosted_media()
+            .is_none_or(|media| media.image != Some(false))
+            && (!reference_only || reference.is_some() || attachment.is_some());
         let definition = CapabilityDefinition {
             tool: ToolDefinition {
                 id: ToolId::new(TOOL)?,
@@ -482,28 +872,41 @@ impl DesktopImageGeneration {
                     (true, false, true) => BOTH_REFERENCES_VERSION,
                     (false, true, true) => PLACEABLE_ATTACHMENT_VERSION,
                     (true, true, true) => PLACEABLE_BOTH_REFERENCES_VERSION,
+                } + if reference_only {
+                    COMMAND_REFERENCE_VERSION_OFFSET
+                } else if hosted.is_some() {
+                    CHAT_OUTPUT_VERSION_OFFSET + HOSTED_VERSION_OFFSET
+                } else if chat_output {
+                    CHAT_OUTPUT_VERSION_OFFSET
+                } else {
+                    0
                 },
                 description,
                 input: InputFormat::Json(input_schema),
                 max_input_bytes: MAX_PROMPT_BYTES * 6
-                    + if attachment.is_some() { 256 } else { 128 },
-                max_output_bytes: if placement { 4096 } else { 1024 },
-                recovery: RecoveryKind::Unavailable,
+                    + if attachment.is_some() { 256 } else { 128 }
+                    + if hosted.is_some() { 2048 } else { 0 },
+                max_output_bytes: generation_result_limit(chat_output, placement),
+                recovery: dispatch.image_recovery(),
             },
-            output_schema: generation_output_schema(attachment.is_some()),
+            output_schema: generation_output_schema(attachment.is_some(), chat_output, placement),
             effect: CapabilityEffect::Mutation,
-        };
-        let dispatch = DispatchImage {
-            session: turn.session.clone(),
-            owner: self.clone(),
-            placement_turn: placement.then(|| turn.turn.clone()),
         };
         let executor = Arc::new(GenerateImage {
             dispatch: dispatch.clone(),
             reference,
             attachment,
         }) as Arc<dyn CapabilityExecutor>;
-        let mut tools = vec![(definition, executor)];
+        let mut tools = Vec::new();
+        if offer_image {
+            tools.push((definition, executor));
+        }
+        if let Some(media) = hosted.filter(|_| !reference_only) {
+            tools.push(hosted::routes_tool(dispatch.clone())?);
+            if media.video {
+                tools.push(hosted::video_tool(dispatch.clone())?);
+            }
+        }
         if let Some(workspace) = workspace {
             tools.push(workspace_reference::tool(workspace, dispatch)?);
         }
@@ -514,19 +917,45 @@ impl DesktopImageGeneration {
     }
 }
 
-fn generation_output_schema(can_decline: bool) -> Value {
+fn result_description(chat_output: bool) -> &'static str {
+    if chat_output {
+        " Desktop saves the image with this chat and returns a path readable by workspace commands. Do not repeat a request whose generation or save is unconfirmed."
+    } else {
+        " A retained result is available in Desktop Recents. Do not repeat a request whose generation or retention is unconfirmed."
+    }
+}
+
+fn generation_result_limit(chat_output: bool, placement: bool) -> usize {
+    if chat_output {
+        CHAT_OUTPUT_RESULT_BYTES
+    } else if placement {
+        4096
+    } else {
+        1024
+    }
+}
+
+fn generation_output_schema(can_decline: bool, chat_output: bool, placement: bool) -> Value {
     let mut statuses = vec!["retained", "generated_unretained"];
     if can_decline {
         statuses.push("reference_declined");
     }
+    let mut properties = json!({
+        "status": {"enum": statuses},
+        "id": {"type": "string"},
+        "media_type": {"type": "string"},
+        "bytes": {"type": "integer"}
+    });
+    if chat_output {
+        properties["path"] = json!({"type": "string", "maxLength": MAX_OUTPUT_PATH_BYTES});
+        properties["sha256"] = json!({"type": "string", "minLength": 64, "maxLength": 64});
+        if placement {
+            properties["source_turn_id"] = json!({"type": "string"});
+        }
+    }
     json!({
         "type": "object",
-        "properties": {
-            "status": {"enum": statuses},
-            "id": {"type": "string"},
-            "media_type": {"type": "string"},
-            "bytes": {"type": "integer"}
-        },
+        "properties": properties,
         "required": ["status"],
         "additionalProperties": false
     })
@@ -544,6 +973,19 @@ enum Background {
     Transparent,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ImageFormat {
+    Png,
+    Gif,
+}
+
+#[derive(Default)]
+struct ImageOverrides {
+    model: Option<String>,
+    format: Option<ImageFormat>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
@@ -551,10 +993,22 @@ struct Arguments {
     background: Option<Background>,
     library_reference_id: Option<String>,
     attached_image: Option<bool>,
+    model: Option<String>,
+    output_format: Option<ImageFormat>,
 }
 
 impl Arguments {
-    fn parse(value: &Value, references: bool, attachment: bool) -> Result<Self> {
+    fn require_reference(self) -> Result<Self> {
+        if self.attached_image.is_none() && self.library_reference_id.is_none() {
+            return Err(problem(
+                ErrorKind::InvalidInput,
+                "image_generation_reference_required",
+            ));
+        }
+        Ok(self)
+    }
+
+    fn parse(value: &Value, references: bool, attachment: bool, hosted: bool) -> Result<Self> {
         let invalid = || {
             problem(
                 ErrorKind::InvalidInput,
@@ -563,6 +1017,11 @@ impl Arguments {
         };
         let args: Self = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
         if !valid_prompt(&args.prompt)
+            || (value.get("model").is_some()
+                && (!hosted || !args.model.as_deref().is_some_and(hosted::valid_model)))
+            || (value.get("output_format").is_some() && (!hosted || args.output_format.is_none()))
+            || ((args.model.is_some() || args.output_format.is_some())
+                && (args.attached_image.is_some() || args.library_reference_id.is_some()))
             || (value.get("library_reference_id").is_some()
                 && (!references
                     || !args.library_reference_id.as_ref().is_some_and(|id| {
@@ -579,18 +1038,51 @@ impl Arguments {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_co.grida/media/image-route", response = ResolvedImageRoute)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResolveImageRoute {
+    session_id: SessionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<BindingId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(transparent)]
+struct ResolvedImageRoute(Option<ImageRoute>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageRoute {
+    binding: BindingId,
+    references: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media: Option<HostedMedia>,
+}
+
 #[derive(Clone, Deserialize, Serialize, JsonRpcRequest)]
 #[request(method = "_co.grida/media/generate-image", response = Reply)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     route_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_binding: Option<BindingId>,
     session_id: SessionId,
     call_id: BindingId,
     prompt: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hosted_call: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_format: Option<ImageFormat>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chat_output: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<Background>,
-    credential: CredentialWitness,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<CredentialWitness>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_png: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -639,10 +1131,20 @@ enum Reply {
         bytes: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     Unavailable,
+    ChatOutputUnavailable,
     GeneratedUnretained,
     ReferenceDeclined,
+    Failed {
+        reason: String,
+    },
+    Pending {
+        #[serde(default)]
+        reason: Option<String>,
+    },
     Uncertain,
 }
 
@@ -651,23 +1153,56 @@ impl Reply {
         self,
         placement_turn: Option<&TurnId>,
         reference: Option<ReferenceOrigin>,
+        output_directory: Option<&Path>,
     ) -> ToolOutcome {
+        self.outcome_for(
+            placement_turn,
+            reference,
+            output_directory,
+            hosted::MediaCapability::Image,
+        )
+    }
+
+    fn outcome_for(
+        self,
+        placement_turn: Option<&TurnId>,
+        reference: Option<ReferenceOrigin>,
+        output_directory: Option<&Path>,
+        capability: hosted::MediaCapability,
+    ) -> ToolOutcome {
+        let noun = capability.noun();
         match self {
             Self::Retained {
                 id,
                 media_type,
                 bytes,
                 sha256,
+                path,
             } if Uuid::parse_str(&id).is_ok_and(|parsed| parsed.to_string() == id)
-                && matches!(
-                    media_type.as_str(),
-                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                )
+                && capability.extension(&media_type).is_some()
                 && (1..=MAX_MEDIA_BYTES).contains(&bytes) =>
             {
                 let mut structured = json!({"status":"retained", "id":id, "media_type":media_type, "bytes":bytes});
+                let (source, message) = match (output_directory, path.as_deref()) {
+                    (None, None) if capability == hosted::MediaCapability::Image => (
+                        placement::ArtifactSource::Recents,
+                        format!("Generated an image and retained it in Desktop Recents (media item {id})."),
+                    ),
+                    (Some(directory), Some(path))
+                        if output_path(directory, path, &id, capability.extension(&media_type))
+                            && sha256.as_deref().is_some_and(placement::valid_digest) =>
+                    {
+                        structured["path"] = json!(path);
+                        structured["sha256"] = json!(sha256);
+                        (
+                            placement::ArtifactSource::Chat,
+                            format!("Generated {} {noun} at {path:?} (media item {id}).", capability.article()),
+                        )
+                    }
+                    _ => return ToolOutcome::uncertain(),
+                };
                 let receipt = if let Some(turn) = placement_turn {
-                    let Some(receipt) = sha256.and_then(|sha256| placement::Artifact::new(id.clone(), media_type.clone(), bytes, sha256).and_then(|artifact| artifact.receipt()).ok()) else {
+                    let Some(receipt) = sha256.and_then(|sha256| placement::Artifact::new(id, media_type, bytes, sha256, source).and_then(|artifact| artifact.receipt()).ok()) else {
                         return ToolOutcome::uncertain();
                     };
                     structured["source_turn_id"] = json!(turn);
@@ -677,9 +1212,7 @@ impl Reply {
                 };
                 ToolOutcome {
                     status: OutcomeStatus::Succeeded,
-                    content: vec![ResultContent::Text(format!(
-                        "Generated an image and retained it in Desktop Recents (media item {id})."
-                    ))],
+                    content: vec![ResultContent::Text(message)],
                     structured: Some(structured),
                     receipt,
                     truncated: false,
@@ -687,7 +1220,7 @@ impl Reply {
             }
             Self::GeneratedUnretained => ToolOutcome {
                 status: OutcomeStatus::Uncertain,
-                content: vec![ResultContent::Text("The provider generated an image, but Desktop could not retain a usable copy. Do not repeat this generation automatically.".into())],
+                content: vec![ResultContent::Text(format!("The provider generated {} {noun}, but Desktop could not retain a usable copy. Do not repeat this generation automatically.", capability.article()))],
                 structured: Some(json!({"status":"generated_unretained"})),
                 receipt: None,
                 truncated: false,
@@ -701,10 +1234,45 @@ impl Reply {
                 outcome.structured = Some(json!({"status":"reference_declined"}));
                 outcome
             }
-            Self::Unavailable => ToolOutcome::failed("desktop_image_generation_unavailable"),
-            Self::Uncertain | Self::ReferenceDeclined | Self::Retained { .. } => ToolOutcome::uncertain(),
+            Self::Unavailable => ToolOutcome::failed(capability.unavailable()),
+            Self::ChatOutputUnavailable => ToolOutcome::failed("Desktop could not reserve space for the generated file in this chat. No generation was submitted. Check chat storage before trying again."),
+            Self::Failed { reason } if !reason.is_empty() && reason.len() <= 512 && !reason.chars().any(char::is_control) => ToolOutcome::failed(&reason),
+            Self::Pending { reason } => ToolOutcome {
+                status: OutcomeStatus::Uncertain,
+                content: vec![ResultContent::Text(match reason.filter(|reason| !reason.is_empty() && reason.len() <= 512 && !reason.chars().any(char::is_control)) {
+                    Some(reason) => format!("{reason} Continue the original work to check it. Do not submit a duplicate generation."),
+                    None => "The provider accepted the generation and the result is pending. Continue the original work to check it. Do not submit a duplicate generation.".into(),
+                })],
+                structured: None,
+                receipt: None,
+                truncated: false,
+            },
+            Self::Uncertain | Self::ReferenceDeclined | Self::Failed { .. } | Self::Retained { .. } => ToolOutcome::uncertain(),
         }
     }
+}
+
+fn image_extension(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn output_path(directory: &Path, path: &str, id: &str, extension: Option<&str>) -> bool {
+    directory.is_absolute()
+        && path.len() <= MAX_OUTPUT_PATH_BYTES
+        && !path.chars().any(char::is_control)
+        && extension.is_some_and(|extension| {
+            Path::new(path).as_os_str() == directory.join(format!("{id}.{extension}")).as_os_str()
+        })
+}
+
+pub(super) fn output_unavailable() -> agent_kit_core::Error {
+    problem(ErrorKind::Unavailable, "generated_output_unavailable")
 }
 
 struct GenerateImage {
@@ -715,9 +1283,18 @@ struct GenerateImage {
 
 #[derive(Clone)]
 struct DispatchImage {
+    use_command: bool,
     session: SessionId,
     owner: DesktopImageGeneration,
     placement_turn: Option<TurnId>,
+    output_directory: Option<PathBuf>,
+    hosted: Option<HostedTurn>,
+}
+
+#[derive(Clone)]
+struct HostedTurn {
+    host: Host,
+    turn: TurnId,
 }
 
 struct ReferenceScope {
@@ -796,23 +1373,38 @@ impl ReferenceScope {
 
 impl CapabilityExecutor for GenerateImage {
     fn validate(&self, arguments: &Value) -> Result<()> {
-        Arguments::parse(
-            arguments,
-            self.reference.is_some(),
-            self.attachment.is_some(),
-        )
-        .map(|_| ())
+        self.parse(arguments).map(|_| ())
+    }
+
+    fn recovery_kind(&self) -> RecoveryKind {
+        self.dispatch.image_recovery()
     }
 
     fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
         Box::pin(async move {
-            let outcome = match Arguments::parse(
-                &call.arguments,
-                self.reference.is_some(),
-                self.attachment.is_some(),
-            ) {
+            let outcome = match self.parse(&call.arguments) {
                 Ok(arguments) => self.generate(&call, arguments).await,
                 Err(error) => ToolOutcome::failed(&error.code),
+            };
+            CapabilityReply {
+                binding: call.binding,
+                outcome,
+            }
+        })
+    }
+
+    fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
+        Box::pin(async move {
+            let outcome = match self.parse(&call.arguments) {
+                Ok(arguments)
+                    if arguments.attached_image.is_none()
+                        && arguments.library_reference_id.is_none() =>
+                {
+                    self.dispatch
+                        .recover(&call, hosted::MediaCapability::Image)
+                        .await
+                }
+                _ => ToolOutcome::uncertain(),
             };
             CapabilityReply {
                 binding: call.binding,
@@ -823,6 +1415,20 @@ impl CapabilityExecutor for GenerateImage {
 }
 
 impl GenerateImage {
+    fn parse(&self, value: &Value) -> Result<Arguments> {
+        let args = Arguments::parse(
+            value,
+            self.reference.is_some(),
+            self.attachment.is_some(),
+            self.dispatch.hosted.is_some() && !self.dispatch.use_command,
+        )?;
+        if self.dispatch.use_command {
+            args.require_reference()
+        } else {
+            Ok(args)
+        }
+    }
+
     async fn generate(&self, call: &CapabilityCall, arguments: Arguments) -> ToolOutcome {
         let reference = if arguments.attached_image == Some(true) {
             let Some(scope) = &self.attachment else {
@@ -857,28 +1463,56 @@ impl GenerateImage {
             None
         };
         self.dispatch
-            .generate(call, arguments.prompt, arguments.background, reference)
+            .generate(
+                call,
+                arguments.prompt,
+                arguments.background,
+                reference,
+                ImageOverrides {
+                    model: arguments.model,
+                    format: arguments.output_format,
+                },
+            )
             .await
     }
 }
 
 impl DispatchImage {
+    fn image_recovery(&self) -> RecoveryKind {
+        if self.hosted.is_some() && !self.use_command {
+            RecoveryKind::Reconcile
+        } else {
+            RecoveryKind::Unavailable
+        }
+    }
+
     async fn generate(
         &self,
         call: &CapabilityCall,
         prompt: String,
         background: Option<Background>,
         reference: Option<ImageReference>,
+        overrides: ImageOverrides,
     ) -> ToolOutcome {
-        let nonce = Uuid::new_v4().simple().to_string();
-        let proof = tokio::select! {
-            biased;
-            () = call.cancellation.cancelled() => None,
-            result = self.owner.transport.desktop_image_credential_proof(&nonce) => result.ok(),
+        let (route_id, image_binding, credential) = match &self.owner.source {
+            ImageSource::Independent { .. } => (None, Some(self.owner.binding.clone()), None),
+            ImageSource::Legacy {
+                route_id,
+                transport,
+            } => {
+                let nonce = Uuid::new_v4().simple().to_string();
+                let proof = tokio::select! {
+                    biased;
+                    () = call.cancellation.cancelled() => None,
+                    result = transport.desktop_image_credential_proof(&nonce) => result.ok(),
+                };
+                let Some(proof) = proof else {
+                    return ToolOutcome::failed("desktop_image_generation_unavailable");
+                };
+                (*route_id, None, Some(CredentialWitness { nonce, proof }))
+            }
         };
-        let Some(proof) =
-            proof.filter(|_| !call.cancellation.is_cancelled() && call.deadline > Instant::now())
-        else {
+        if call.cancellation.is_cancelled() || call.deadline <= Instant::now() {
             return ToolOutcome::failed("desktop_image_generation_unavailable");
         };
         let client = self
@@ -911,24 +1545,49 @@ impl DispatchImage {
             }
             None => (None, None, None),
         };
+        let hosted_call = self.hosted.is_some() && reference_png.is_none();
+        let call_id = if hosted_call {
+            let Some(operation) = &call.operation else {
+                return ToolOutcome::failed("desktop_image_generation_unavailable");
+            };
+            let Ok(id) = BindingId::new(operation.as_str()) else {
+                return ToolOutcome::failed("desktop_image_generation_unavailable");
+            };
+            id
+        } else {
+            call.binding.id.clone()
+        };
         let request = Request {
-            route_id: self.owner.route_id,
+            route_id,
+            image_binding,
             session_id: self.session.clone(),
-            call_id: call.binding.id.clone(),
+            call_id,
             prompt,
+            hosted_call,
+            model: overrides.model,
+            output_format: overrides.format,
+            chat_output: self.output_directory.is_some(),
             background,
-            credential: CredentialWitness { nonce, proof },
+            credential,
             reference_png,
             reference_origin,
             reference_path,
         };
-        tokio::select! {
+        let dispatch = async { connection.send_request(request).block_task().await };
+        let reply = if hosted_call {
+            self.hosted_reply(call, false, dispatch).await
+        } else {
+            tokio::select! {
             biased;
-            () = call.cancellation.cancelled() => ToolOutcome::uncertain(),
-            reply = connection.send_request(request).block_task() => {
-                reply.map_or_else(|_| ToolOutcome::uncertain(), |reply| reply.outcome(self.placement_turn.as_ref(), reference_origin))
+                () = call.cancellation.cancelled() => Reply::Uncertain,
+                reply = dispatch => reply.unwrap_or(Reply::Uncertain),
             }
-        }
+        };
+        reply.outcome(
+            self.placement_turn.as_ref(),
+            reference_origin,
+            self.output_directory.as_deref(),
+        )
     }
 }
 
@@ -936,24 +1595,288 @@ impl DispatchImage {
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn accepted_images_keep_their_legacy_offer_when_chat_outputs_are_configured() {
+        use crate::{
+            ProviderOptions, ProviderProtocol, launch_permissions::load_permission_profile,
+        };
+        use agent_client_protocol::{Agent, Channel};
+        use agent_kit_core::{ChangeId, ModelId};
+        use agent_kit_sessions::{SessionStore, Submission};
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        async fn capture(host: &Host, session: &SessionId, id: &str) -> Submission {
+            let request = super::super::PromptRequest {
+                id: ChangeId::new(id).unwrap(),
+                session: session.clone(),
+                parts: vec![PromptPart::Text {
+                    text: "Generate an image.".into(),
+                }],
+                questions: false,
+                question_batches: false,
+                operating_regime: None,
+                effort: None,
+                reasoning: None,
+            };
+            let view = host.store.inspect(session.clone()).await.unwrap();
+            let policy = host.submission_policy(&request, false).unwrap();
+            host.capture_input(&view, request.id, request.parts, policy)
+                .await
+                .unwrap()
+        }
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let cwd = root.join("project");
+        let state = root.join("state");
+        let temporary = root.join("commands");
+        let outputs = root.join("outputs");
+        let private = root.join("private");
+        for path in [&cwd, &state, &temporary, &outputs, &private] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        let executable = Path::new("/usr/bin/true").canonicalize().unwrap();
+        let launcher = json!({"path": executable, "sha256": Sha256::digest(fs::read(&executable).unwrap()).as_slice()});
+        let mut command =
+            json!({"helper": launcher, "runtimePaths": [], "temporaryParent": temporary});
+        if cfg!(target_os = "linux") {
+            command["bubblewrap"] = launcher;
+        }
+        let profile_file = private.join("profile.json");
+        fs::write(
+            &profile_file,
+            json!({
+                "version": 1, "workspace": "work", "revision": "selected", "primary": "project",
+                "directories": [{"id": "project", "name": "Project", "path": cwd,
+                    "generation": "original", "read": "allow", "commandRead": "allow"}],
+                "command": command,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&profile_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let profile = load_permission_profile(&profile_file, &state, None).unwrap();
+        let (transport, _peer) = Channel::duplex();
+        Agent
+            .v1()
+            .connect_with(transport, async |client| {
+                let mut host = Host::open(
+                    &state,
+                    Some(ProviderOptions {
+                        endpoint: "http://127.0.0.1:9/v1".into(),
+                        protocol: ProviderProtocol::OpenAiCompatible,
+                        model: ModelId::new("fixture-text").unwrap(),
+                        credential_env: None,
+                        credential_home: None,
+                        max_output_tokens: 1024,
+                        compatible_output_limit_field: None,
+                        llama_cpp_input_count: false,
+                        reasoning: false,
+                    }),
+                )
+                .unwrap()
+                .with_permission_profile(profile.clone());
+                let owner = DesktopImageGeneration {
+                    binding: BindingId::new("original-image-route").unwrap(),
+                    connection: ImageConnection::default(),
+                    source: ImageSource::Independent {
+                        references: false,
+                        hosted: None,
+                    },
+                };
+                owner.connection.attach(DesktopConnection {
+                    client,
+                    references: false,
+                    placement: false,
+                    attachment_references: false,
+                    workspace_references: false,
+                    hosted_calls: false,
+                    command_host: false,
+                });
+                host.desktop_image_generation = Some(owner);
+                let session = host.new_session(cwd.clone()).await.unwrap();
+                let legacy = capture(&host, &session, "legacy").await;
+                assert!(
+                    serde_json::from_slice::<Value>(legacy.payload.bytes())
+                        .unwrap()
+                        .get("chat_image_output")
+                        .is_none()
+                );
+                let binding = TurnBinding {
+                    session: session.clone(),
+                    turn: TurnId::new("fixture-turn").unwrap(),
+                    epoch: 1,
+                };
+                let prepare = |host: &Host, input: &Submission| -> Result<Prepared> {
+                    Ok(host
+                        .prepare_input(
+                            host.execution().unwrap(),
+                            &session,
+                            &cwd,
+                            input,
+                            None,
+                            false,
+                            super::super::InputAuthority::RequireCaptured,
+                        )?
+                        .image_generation
+                        .unwrap())
+                };
+                let offer = |host: &Host, input: &Submission| {
+                    let prepared = prepare(host, input)?;
+                    let image = prepared.owner.tool_host(
+                        &binding,
+                        None,
+                        None,
+                        None,
+                        None,
+                        prepared.dispatch(host, &binding),
+                    )?;
+                    image.grant(&ToolId::new(TOOL)?)?.describe()?.tool.offer()
+                };
+                let old_offer = offer(&host, &legacy).unwrap();
+                assert_eq!(old_offer.version, TEXT_VERSION);
+                let upgraded = host.clone().with_permission_profile(Arc::new(
+                    (*profile)
+                        .clone()
+                        .with_generated_output_root(outputs)
+                        .unwrap(),
+                ));
+                assert_eq!(offer(&upgraded, &legacy).unwrap(), old_offer);
+                let current = capture(&upgraded, &session, "current").await;
+                assert_eq!(
+                    offer(&upgraded, &current).unwrap().version,
+                    TEXT_VERSION + CHAT_OUTPUT_VERSION_OFFSET
+                );
+                let mut prepared = prepare(&upgraded, &current).unwrap();
+                prepared.owner.source = ImageSource::Independent {
+                    references: true,
+                    hosted: Some(HostedMedia {
+                        image: None,
+                        video: false,
+                        command_host: true,
+                    }),
+                };
+                assert_eq!(
+                    prepared.command_host(&binding).err().unwrap().code,
+                    "fx_command_host_unavailable"
+                );
+                for (command, recovery) in [
+                    (false, RecoveryKind::Reconcile),
+                    (true, RecoveryKind::Unavailable),
+                ] {
+                    prepared.use_command = command;
+                    let reference = ReferenceScope {
+                        store: upgraded.store.clone(),
+                        turn: binding.clone(),
+                        storage: Arc::new(RetainedInputs::open(&state).unwrap()),
+                        access: upgraded.execution().unwrap().questions.clone(),
+                        library_scope: None,
+                    };
+                    let tools = prepared
+                        .owner
+                        .tool_host(
+                            &binding,
+                            Some(reference),
+                            None,
+                            None,
+                            None,
+                            prepared.dispatch(&upgraded, &binding),
+                        )
+                        .unwrap();
+                    let grant = tools.grant(&ToolId::new(TOOL).unwrap()).unwrap();
+                    assert_eq!(grant.describe().unwrap().tool.recovery, recovery);
+                }
+                assert_eq!(
+                    offer(&host, &current).unwrap_err().code,
+                    "generated_output_unavailable"
+                );
+
+                let mut editing = upgraded.clone();
+                editing.desktop_image_generation = None;
+                for (input, expected) in [(legacy, false), (current, true)] {
+                    upgraded
+                        .store
+                        .submit(session.clone(), input.clone())
+                        .await
+                        .unwrap();
+                    let view = editing.store.inspect(session.clone()).await.unwrap();
+                    let old =
+                        super::super::decode_input::<super::super::StoredPrompt>(&input).unwrap();
+                    let replacement = ChangeId::new(format!("edited-{}", input.id)).unwrap();
+                    editing
+                        .edit_queue(
+                            session.clone(),
+                            ChangeId::new(format!("replace-{}", input.id)).unwrap(),
+                            view.revision,
+                            super::super::QueueEdit::Replace {
+                                input: input.id,
+                                replacement: replacement.clone(),
+                                parts: vec![PromptPart::Text {
+                                    text: "Generate another image.".into(),
+                                }],
+                                questions: false,
+                                question_batches: false,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let edited = upgraded
+                        .store
+                        .input(session.clone(), replacement)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let captured =
+                        super::super::decode_input::<super::super::StoredPrompt>(&edited.input)
+                            .unwrap();
+                    assert_eq!(
+                        captured.desktop_image_generation,
+                        old.desktop_image_generation
+                    );
+                    assert_eq!(captured.chat_image_output, expected);
+                    assert_eq!(
+                        offer(&upgraded, &edited.input).unwrap().version,
+                        TEXT_VERSION
+                            + if expected {
+                                CHAT_OUTPUT_VERSION_OFFSET
+                            } else {
+                                0
+                            }
+                    );
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn accepts_only_bounded_prompt_and_background_intent() {
         let accepted = Arguments::parse(
             &json!({"prompt":"Build a tile", "background":"transparent"}),
             false,
             false,
+            false,
         )
         .unwrap();
         let request = Request {
             route_id: None,
+            image_binding: None,
             session_id: SessionId::new("fixture-session").unwrap(),
             call_id: BindingId::new("fixture-call").unwrap(),
             prompt: accepted.prompt,
+            hosted_call: false,
+            model: None,
+            output_format: None,
+            chat_output: false,
             background: accepted.background,
-            credential: CredentialWitness {
+            credential: Some(CredentialWitness {
                 nonce: "a".repeat(32),
                 proof: "b".repeat(64),
-            },
+            }),
             reference_png: None,
             reference_origin: None,
             reference_path: None,
@@ -969,17 +1892,34 @@ mod tests {
             json!({"prompt":"Build a tile", "model":"other"}),
             json!({"prompt":"Build a tile", "references":["/tmp/reference.png"]}),
         ] {
-            assert!(Arguments::parse(&input, false, false).is_err());
+            assert!(Arguments::parse(&input, false, false, false).is_err());
         }
+    }
+
+    #[test]
+    fn command_hosted_reference_tool_requires_exactly_one_available_reference() {
+        let parse = |value: Value| Arguments::parse(&value, true, true, false)?.require_reference();
+        let text = json!({"prompt":"Draw a map"});
+        assert!(parse(text.clone()).is_err());
+        let mut attached = text.clone();
+        attached["attached_image"] = true.into();
+        assert!(parse(attached.clone()).is_ok());
+        let mut selected = text;
+        selected["library_reference_id"] = json!("d365c5fb-5833-48e9-a081-ae6d52c9b49c");
+        assert!(parse(selected.clone()).is_ok());
+        attached["library_reference_id"] = selected["library_reference_id"].clone();
+        assert!(parse(attached).is_err());
+        selected["model"] = "another-model".into();
+        assert!(parse(selected).is_err());
     }
 
     #[test]
     fn reference_requires_negotiated_authority_and_a_canonical_catalog_id() {
         let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
         let args = json!({"prompt":"Use this selected image", "library_reference_id":id});
-        assert!(Arguments::parse(&args, false, false).is_err());
+        assert!(Arguments::parse(&args, false, false, false).is_err());
         assert_eq!(
-            Arguments::parse(&args, true, false)
+            Arguments::parse(&args, true, false, false)
                 .unwrap()
                 .library_reference_id
                 .as_deref(),
@@ -992,7 +1932,7 @@ mod tests {
             json!("/workspace/image.png"),
         ] {
             let args = json!({"prompt":"Use this selected image", "library_reference_id":invalid});
-            assert!(Arguments::parse(&args, true, false).is_err());
+            assert!(Arguments::parse(&args, true, false, false).is_err());
         }
     }
 
@@ -1011,8 +1951,8 @@ mod tests {
         assert!(attached_image(&[part(), part()], &session).is_none());
         assert!(attached_image(&[part()], &SessionId::new("foreign").unwrap()).is_none());
         let use_attachment = json!({"prompt":"Use this attached image", "attached_image":true});
-        assert!(Arguments::parse(&use_attachment, false, true).is_ok());
-        assert!(Arguments::parse(&use_attachment, true, false).is_err());
+        assert!(Arguments::parse(&use_attachment, false, true, false).is_ok());
+        assert!(Arguments::parse(&use_attachment, true, false, false).is_err());
         for extra in [
             json!({"attached_image":false}),
             json!({"attached_image":null}),
@@ -1022,16 +1962,17 @@ mod tests {
             args.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            assert!(Arguments::parse(&args, true, true).is_err());
+            assert!(Arguments::parse(&args, true, true, false).is_err());
         }
-        let denial = Reply::ReferenceDeclined.outcome(None, Some(ReferenceOrigin::Attachment));
+        let denial =
+            Reply::ReferenceDeclined.outcome(None, Some(ReferenceOrigin::Attachment), None);
         assert_eq!(denial.status, OutcomeStatus::Failed);
         assert_eq!(
             denial.structured,
             Some(json!({"status":"reference_declined"}))
         );
         assert_eq!(
-            Reply::ReferenceDeclined.outcome(None, None).status,
+            Reply::ReferenceDeclined.outcome(None, None, None).status,
             OutcomeStatus::Uncertain
         );
     }
@@ -1043,7 +1984,7 @@ mod tests {
             json!({"kind":"retained", "id":id, "mediaType":"image/png", "bytes":128}),
         )
         .unwrap()
-        .outcome(None, None);
+        .outcome(None, None, None);
         assert_eq!(accepted.status, OutcomeStatus::Succeeded);
         assert_eq!(
             accepted.structured,
@@ -1051,7 +1992,7 @@ mod tests {
         );
         let unretained = serde_json::from_value::<Reply>(json!({"kind":"generated_unretained"}))
             .unwrap()
-            .outcome(None, None);
+            .outcome(None, None, None);
         assert_eq!(unretained.status, OutcomeStatus::Uncertain);
         assert_eq!(
             unretained.structured,
@@ -1066,10 +2007,62 @@ mod tests {
             assert_eq!(
                 serde_json::from_value::<Reply>(reply)
                     .unwrap()
-                    .outcome(None, None)
+                    .outcome(None, None, None)
                     .status,
                 OutcomeStatus::Uncertain
             );
         }
+    }
+
+    #[test]
+    fn returns_only_the_verified_chat_output_path_to_the_model() {
+        let id = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
+        let root = std::env::temp_dir().join("chat-outputs");
+        let directory = root.join("owner");
+        let file_name = format!("{id}.png");
+        let path = directory.join(&file_name);
+        let separator = std::path::MAIN_SEPARATOR;
+        let dotted_path = format!("{}{separator}.{separator}{file_name}", directory.display());
+        let digest = "1".repeat(64);
+        let receipt = |path: Option<&Path>, digest: Option<&str>| Reply::Retained {
+            id: id.to_owned(),
+            media_type: "image/png".to_owned(),
+            bytes: 128,
+            sha256: digest.map(str::to_owned),
+            path: path.map(|path| path.to_str().unwrap().to_owned()),
+        };
+
+        let outcome = receipt(Some(&path), Some(&digest)).outcome(None, None, Some(&directory));
+        assert_eq!(outcome.status, OutcomeStatus::Succeeded);
+        assert_eq!(
+            outcome.structured,
+            Some(json!({
+                "status": "retained", "id": id, "media_type": "image/png", "bytes": 128,
+                "path": path, "sha256": digest,
+            }))
+        );
+        let quoted_path = format!("{:?}", path.to_str().unwrap());
+        assert!(
+            matches!(&outcome.content[..], [ResultContent::Text(text)] if text.contains(&quoted_path))
+        );
+
+        for reply in [
+            receipt(None, Some(&digest)),
+            receipt(Some(&path), None),
+            receipt(Some(&path), Some("bad digest")),
+            receipt(Some(&root.join("other").join(&file_name)), Some(&digest)),
+            receipt(Some(Path::new(&dotted_path)), Some(&digest)),
+            receipt(Some(&directory.join(format!("{id}.jpg"))), Some(&digest)),
+        ] {
+            let rejected = reply.outcome(None, None, Some(&directory));
+            assert_eq!(rejected.status, OutcomeStatus::Uncertain);
+            assert!(rejected.structured.is_none());
+        }
+        assert_eq!(
+            receipt(Some(&path), Some(&digest))
+                .outcome(None, None, None)
+                .status,
+            OutcomeStatus::Uncertain
+        );
     }
 }

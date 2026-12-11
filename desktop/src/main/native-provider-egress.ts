@@ -15,7 +15,14 @@ type Protocol =
   | "gemini"
   | "chatgpt-subscription";
 type Reply =
-  | { status: "accepted" | "unavailable" | "interrupted" | "end" }
+  | {
+      status:
+        | "accepted"
+        | "unavailable"
+        | "interrupted"
+        | "stream_disconnected"
+        | "end";
+    }
   | { status: "chunk"; data: string }
   | {
       status: "ready";
@@ -42,6 +49,12 @@ export type NativeProviderNetwork = {
     headers: Headers,
     signal: AbortSignal
   ): Promise<Response | null>;
+  /** Main-only status and content GETs for an accepted OpenRouter video job. */
+  getOpenRouterVideo?(
+    target: string,
+    headers: Headers,
+    signal: AbortSignal
+  ): Promise<Response | null>;
 };
 
 type Exchange = {
@@ -50,10 +63,12 @@ type Exchange = {
   phase: "upload" | "dispatch" | "stream";
   controller: AbortController;
   timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
   uploaded: Buffer[];
   requestBytes: number;
   maxResponseBytes: number;
   reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  successfulResponse: boolean;
   remainder: Uint8Array;
   responseBytes: number;
   reading: boolean;
@@ -166,10 +181,12 @@ export class NativeProviderEgress {
       phase: "upload",
       controller: new AbortController(),
       timer: setTimeout(() => this.end(id, exchange), timeoutMs),
+      expiresAt: performance.now() + timeoutMs,
       uploaded: [initial],
       requestBytes: initial.length,
       maxResponseBytes,
       reader: undefined,
+      successfulResponse: false,
       remainder: new Uint8Array(),
       responseBytes: 0,
       reading: false,
@@ -185,7 +202,7 @@ export class NativeProviderEgress {
     let dispatch: Dispatch | null;
     try {
       dispatch =
-        this.permission?.aborted ||
+        !this.isLive(id, exchange) ||
         (this.wireModel &&
           JSON.parse(body.toString("utf8"))?.model !== this.wireModel)
           ? null
@@ -206,21 +223,18 @@ export class NativeProviderEgress {
         this.end(id, exchange);
         return { status: "unavailable" };
       }
-      if (this.exchanges.get(id) !== exchange) {
+      if (!this.isLive(id, exchange)) {
+        this.end(id, exchange);
         await response.body?.cancel().catch(() => {});
         return { status: "interrupted" };
       }
       // Manual redirects return their status. No second request is issued.
       exchange.reader = response.body?.getReader();
+      exchange.successfulResponse = response.ok;
       exchange.phase = "stream";
       const requestId = response.headers.get(
         this.protocol === "anthropic" ? "request-id" : "x-request-id"
       );
-      const retryAfter = response.headers.get("retry-after");
-      const retryAfterMs =
-        retryAfter && /^\d{1,12}$/.test(retryAfter)
-          ? Number(retryAfter) * 1000
-          : null;
       return {
         status: "ready",
         httpStatus: response.status,
@@ -228,7 +242,7 @@ export class NativeProviderEgress {
           requestId && /^[a-z0-9_.:-]{1,128}$/i.test(requestId)
             ? requestId
             : null,
-        retryAfterMs,
+        retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
       };
     } catch {
       this.end(id, exchange);
@@ -239,10 +253,33 @@ export class NativeProviderEgress {
   private async read(id: string, exchange: Exchange): Promise<Reply> {
     exchange.reading = true;
     try {
+      if (!this.isLive(id, exchange)) {
+        this.end(id, exchange);
+        return { status: "interrupted" };
+      }
       while (exchange.remainder.length === 0) {
-        const next = await exchange.reader?.read();
-        if (this.exchanges.get(id) !== exchange)
+        let next;
+        try {
+          next = await exchange.reader?.read();
+        } catch (error) {
+          // Network authorities may also stop a response through their own
+          // lifetime signal, independently of this exchange's controller.
+          const stopped =
+            error instanceof DOMException &&
+            (error.name === "AbortError" || error.name === "TimeoutError");
+          const disconnected =
+            exchange.successfulResponse &&
+            !stopped &&
+            this.isLive(id, exchange);
+          this.end(id, exchange);
+          return {
+            status: disconnected ? "stream_disconnected" : "interrupted",
+          };
+        }
+        if (!this.isLive(id, exchange)) {
+          this.end(id, exchange);
           return { status: "interrupted" };
+        }
         if (!next || next.done) {
           this.end(id, exchange);
           return { status: "end" };
@@ -265,6 +302,15 @@ export class NativeProviderEgress {
     }
   }
 
+  private isLive(id: string, exchange: Exchange): boolean {
+    return (
+      this.exchanges.get(id) === exchange &&
+      !exchange.controller.signal.aborted &&
+      !this.permission?.aborted &&
+      performance.now() < exchange.expiresAt
+    );
+  }
+
   private end(id: string, exchange: Exchange): void {
     if (this.exchanges.get(id) !== exchange) return;
     this.exchanges.delete(id);
@@ -272,6 +318,42 @@ export class NativeProviderEgress {
     exchange.controller.abort();
     void exchange.reader?.cancel().catch(() => {});
   }
+}
+
+function retryAfterMs(value: string | null): number | null {
+  if (!value || value.length > 64) return null;
+  if (/^\d+$/.test(value)) {
+    const milliseconds = Number(value) * 1000;
+    // Keep advice beyond any permitted wait distinct from missing advice.
+    return Number.isSafeInteger(milliseconds)
+      ? milliseconds
+      : Number.MAX_SAFE_INTEGER;
+  }
+  // Normalize the two older HTTP date forms accepted by the direct transport.
+  const rfc850 =
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/.exec(
+      value
+    );
+  const asctime =
+    /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( \d|\d{2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(
+      value
+    );
+  let canonical = value;
+  if (rfc850) {
+    const [, weekday, day, month, year, time] = rfc850;
+    const century = Number(year) < 70 ? "20" : "19";
+    canonical = `${weekday.slice(0, 3)}, ${day} ${month} ${century}${year} ${time} GMT`;
+  } else if (asctime) {
+    const [, weekday, month, day, time, year] = asctime;
+    canonical = `${weekday}, ${day.trim().padStart(2, "0")} ${month} ${year} ${time} GMT`;
+  }
+  if (canonical.length !== 29 || Number(canonical.slice(12, 16)) < 1970)
+    return null;
+  const deadline = Date.parse(canonical);
+  return Number.isFinite(deadline) &&
+    new Date(deadline).toUTCString() === canonical
+    ? Math.max(0, deadline - Date.now())
+    : null;
 }
 
 function providerTarget(

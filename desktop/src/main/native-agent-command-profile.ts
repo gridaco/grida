@@ -18,6 +18,7 @@ type Pin = Readonly<{ path: string; sha256: number[] }>;
 /** The command block of a native launch profile under the Default preset. */
 export type NativeCommandProfile = Readonly<{
   helper: Pin;
+  bundledRuntime?: NativeCommandRuntime.BundledRuntime;
   bubblewrap?: Pin;
   runtimePaths: readonly string[];
   temporaryParent: string;
@@ -83,6 +84,9 @@ export namespace NativeCommandProfiles {
     const programPaths = programs?.runtimePaths ?? [];
     const bundledSkills = programs?.bundledSkills;
     const skills = bundledSkills?.length ? { bundledSkills } : {};
+    const projected = tools.bundledRuntime
+      ? { bundledRuntime: tools.bundledRuntime }
+      : {};
     if (hooks) {
       const { hooksOnly: _hooksOnly, ...command } = hooks.command;
       return {
@@ -90,6 +94,7 @@ export namespace NativeCommandProfiles {
         helper: tools.helper,
         runtimePaths: [...command.runtimePaths, ...programPaths],
         ...skills,
+        ...projected,
         diskRead: true,
         environment,
       };
@@ -127,6 +132,7 @@ export namespace NativeCommandProfiles {
         : {}),
       runtimePaths: [...runtimePaths, ...programPaths],
       ...skills,
+      ...projected,
       temporaryParent,
       diskRead: true,
       environment,

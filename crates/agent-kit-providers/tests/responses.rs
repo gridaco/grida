@@ -2,9 +2,9 @@ mod support;
 
 use agent_kit_core::authority::AuthorityBinding;
 use agent_kit_core::inference::{
-    DispatchEvidence, FailureKind, InferenceOutcome, InferenceRequest, InferenceStatus,
-    InferenceUpdate, InputMeasurement, MeasurementKind, Modality, ModelCapabilities,
-    PreparedRequest, Provider, ProviderBinding,
+    DispatchEvidence, FailureKind, InferenceFailureSource, InferenceOutcome, InferenceRequest,
+    InferenceRetry, InferenceStatus, InferenceUpdate, InputMeasurement, MeasurementKind, Modality,
+    ModelCapabilities, PreparedRequest, Provider, ProviderBinding, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, MediaRef, Message, MessagePhase, OutcomeStatus, ResultContent, Retention, Role,
@@ -821,6 +821,10 @@ async fn incomplete_and_failed_streams_preserve_prefix_usage_and_classify_safe_c
             outcome.failure.as_ref().map(|failure| failure.kind),
             failure_kind
         );
+        assert_eq!(
+            outcome.failure.as_ref().and_then(|failure| failure.source),
+            failure_kind.map(|_| InferenceFailureSource::StreamError)
+        );
         assert_eq!(outcome.usage.len(), 1);
         assert_eq!(outcome.usage[0].quantity, 7);
         assert!(outcome.usage[0].final_value);
@@ -834,7 +838,7 @@ async fn responses_stream_errors_without_verified_terminal_keep_the_attempt_inte
     let cases = [
         (
             json!({"type":"error","code":"rate_limit_exceeded","message":private}),
-            "rate_limit",
+            "provider_stream_rate_limit",
         ),
         (
             json!({"type":"response.failed","response":{"error":{"code":"server_error","message":private}}}),
@@ -893,9 +897,27 @@ async fn responses_generation_preserves_http_rejection_and_dispatch_uncertainty(
         ),
         (
             503,
-            "server_overloaded",
+            "server_is_overloaded",
             InferenceStatus::Interrupted,
             FailureKind::Transient,
+        ),
+        (
+            429,
+            "slow_down",
+            InferenceStatus::Failed,
+            FailureKind::RateLimit,
+        ),
+        (
+            504,
+            "unknown",
+            InferenceStatus::Interrupted,
+            FailureKind::Transient,
+        ),
+        (
+            503,
+            "invalid_prompt",
+            InferenceStatus::Interrupted,
+            FailureKind::Configuration,
         ),
     ] {
         let mut reply = response(
@@ -911,9 +933,280 @@ async fn responses_generation_preserves_http_rejection_and_dispatch_uncertainty(
         let error = outcome.failure.unwrap();
         assert_eq!(error.kind, failure);
         assert_eq!(error.retry_after_ms, Some(500));
+        assert_eq!(error.source, Some(InferenceFailureSource::Http { status }));
+        assert_eq!(error.dispatch, None);
+        use RetryEligibility::{Backoff, ServerDirected};
+        assert_eq!(
+            error.retry,
+            match code {
+                "server_is_overloaded" => Some(InferenceRetry {
+                    request: Some(Backoff),
+                    sampling: Some(ServerDirected)
+                }),
+                "slow_down" => Some(InferenceRetry {
+                    request: None,
+                    sampling: Some(ServerDirected)
+                }),
+                "unknown" => Some(InferenceRetry {
+                    request: Some(Backoff),
+                    sampling: Some(Backoff)
+                }),
+                _ => None,
+            }
+        );
         let requests = transport.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].0.operation, TransportOperation::OpenAiResponses);
+    }
+}
+
+#[tokio::test]
+async fn redacted_rate_response_does_not_prove_eligibility_even_with_retry_advice() {
+    for retry_after_ms in [None, Some(500)] {
+        let mut reply = response([], false);
+        reply.status = 429;
+        reply.retry_after_ms = retry_after_ms;
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(
+            transport.clone(),
+            ResponsesEndpoint::RestrictedImages,
+            "lineage",
+            "live",
+        );
+        let mut input = request();
+        input.max_output_tokens = None;
+        let outcome = run(&provider, input, "redacted-rate").await;
+        assert_eq!(outcome.status, InferenceStatus::Failed);
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.kind, FailureKind::RateLimit);
+        assert_eq!(
+            failure.source,
+            Some(InferenceFailureSource::Http { status: 429 })
+        );
+        assert_eq!(failure.retry_after_ms, retry_after_ms);
+        assert!(failure.dispatch.is_none());
+        assert!(failure.retry.is_none());
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn streamed_overload_uses_only_retry_advice_from_the_declared_failure() {
+    let cases = [
+        (json!({}), None),
+        (json!({"rEtRy-AfTeR": "2"}), Some(2000)),
+        (
+            json!({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}),
+            Some(0),
+        ),
+        (json!({"Retry-After": "-1"}), None),
+        (
+            json!({"Retry-After": "18446744073709551615"}),
+            Some(u64::MAX),
+        ),
+        (json!({"Retry-After": "1", "retry-after": "2"}), None),
+    ];
+    for (headers, expected_advice) in cases {
+        let error = json!({
+            "code": "server_is_overloaded",
+            "headers": headers,
+            "message": "Private details. Please try again in 10 seconds."
+        });
+        let mut reply = response(
+            [frame(json!({
+                "type": "response.failed",
+                "response": {"id": "failed", "status": "failed", "error": error}
+            }))],
+            true,
+        );
+        reply.retry_after_ms = Some(9000);
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(
+            transport.clone(),
+            ResponsesEndpoint::RestrictedImages,
+            "lineage",
+            "live",
+        );
+        let mut input = request();
+        input.max_output_tokens = None;
+        let outcome = run(&provider, input, "attempt").await;
+        assert_eq!(outcome.status, InferenceStatus::Failed);
+        assert!(outcome.usage.is_empty());
+        assert!(
+            !serde_json::to_string(&outcome)
+                .unwrap()
+                .contains("Private details")
+        );
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.kind, FailureKind::Transient);
+        assert_eq!(failure.code, "provider_overloaded");
+        assert_eq!(failure.retry_after_ms, expected_advice);
+        assert_eq!(failure.source, Some(InferenceFailureSource::StreamError));
+        assert_eq!(
+            failure.retry,
+            Some(InferenceRetry {
+                request: None,
+                sampling: Some(RetryEligibility::ServerDirected)
+            })
+        );
+        assert_eq!(failure.dispatch, None);
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn responses_identifies_a_declared_stream_rate_limit() {
+    for (error, expected_code, expected_advice) in [
+        (
+            json!({"code": "rate_limit_exceeded", "message": "Please try again in 1.250s."}),
+            "provider_stream_rate_limit",
+            Some(1250),
+        ),
+        (
+            json!({"code": "slow_down", "headers": {"Retry-After": "1"}, "message": "Please try again in 3 seconds."}),
+            "provider_stream_rate_limit",
+            Some(1000),
+        ),
+        (
+            json!({"code": "slow_down", "message": "Please try again in 850 ms."}),
+            "provider_stream_rate_limit",
+            Some(850),
+        ),
+        (
+            json!({"code": "slow_down", "message": "Please try again in 2 secondsomething."}),
+            "provider_stream_rate_limit",
+            None,
+        ),
+        (json!({"type": "rate_limit_error"}), "rate_limit", None),
+    ] {
+        let reply = response(
+            [frame(json!({"type": "response.failed", "response": {
+                "id": "failed", "status": "failed", "error": error
+            }}))],
+            true,
+        );
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(transport, ResponsesEndpoint::Api, "lineage", "live");
+        let outcome = run(&provider, request(), "attempt").await;
+        assert_eq!(outcome.status, InferenceStatus::Failed);
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.kind, FailureKind::RateLimit);
+        assert_eq!(failure.code, expected_code);
+        assert_eq!(failure.retry_after_ms, expected_advice);
+        assert_eq!(failure.source, Some(InferenceFailureSource::StreamError));
+        assert_eq!(
+            failure.retry,
+            (expected_code == "provider_stream_rate_limit").then_some(InferenceRetry {
+                request: None,
+                sampling: Some(RetryEligibility::Backoff)
+            })
+        );
+        assert_eq!(failure.dispatch, None);
+    }
+}
+
+#[tokio::test]
+async fn premature_responses_body_end_preserves_only_the_published_prefix() {
+    let prefix = frame(text_delta("Visible prefix"));
+    let tool = frame(call(1, "fc_1", "{}"));
+    let incomplete = b"data: {\"type\": \"response.complete".to_vec();
+    let cases = [
+        (
+            vec![],
+            None,
+            false,
+            "missing_terminal_event",
+            InferenceFailureSource::StreamClosed,
+        ),
+        (
+            vec![prefix.clone(), tool.clone()],
+            None,
+            true,
+            "missing_terminal_event",
+            InferenceFailureSource::StreamClosed,
+        ),
+        (
+            vec![prefix.clone(), tool.clone(), incomplete],
+            None,
+            true,
+            "incomplete_event",
+            InferenceFailureSource::StreamClosed,
+        ),
+        (
+            vec![prefix.clone(), tool.clone()],
+            Some(TransportFailure::ResponseBodyDisconnected),
+            true,
+            "provider_stream_disconnected",
+            InferenceFailureSource::StreamClosed,
+        ),
+        (
+            vec![prefix, tool],
+            Some(TransportFailure::Interrupted),
+            true,
+            "transport_interrupted",
+            InferenceFailureSource::Transport,
+        ),
+    ];
+    for (chunks, body_error, visible, code, source) in cases {
+        let mut reply = response([], false);
+        reply.body = Box::pin(futures_util::stream::iter(
+            chunks.into_iter().map(Ok).chain(body_error.map(Err)),
+        ));
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(
+            transport.clone(),
+            ResponsesEndpoint::RestrictedImages,
+            "lineage",
+            "live",
+        );
+        let mut input = tool_request();
+        input.max_output_tokens = None;
+        let outcome = run(&provider, input, "attempt").await;
+        assert_eq!(outcome.status, InferenceStatus::Interrupted);
+        assert!(outcome.usage.is_empty());
+        assert!(outcome.terminal_receipt.is_none());
+        assert_eq!(outcome.messages.len(), usize::from(visible));
+        if visible {
+            assert_eq!(
+                outcome.messages[0].content,
+                [Content::Text("Visible prefix".into())]
+            );
+        }
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.code, code);
+        assert_eq!(failure.source, Some(source));
+        assert_eq!(
+            failure.retry,
+            (source == InferenceFailureSource::StreamClosed).then_some(InferenceRetry {
+                request: None,
+                sampling: Some(RetryEligibility::Backoff)
+            })
+        );
+        assert_eq!(failure.dispatch, None);
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_responses_refusal_before_body_end_is_retained_without_retry() {
+    for disconnected in [false, true] {
+        let refusal = frame(json!({
+            "type": "response.refusal.delta", "item_id": "refusal", "delta": "I declined the request."
+        }));
+        let mut reply = response([], false);
+        reply.body = Box::pin(futures_util::stream::iter(
+            std::iter::once(Ok(refusal))
+                .chain(disconnected.then_some(Err(TransportFailure::ResponseBodyDisconnected))),
+        ));
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let provider = adapter(transport, ResponsesEndpoint::Api, "lineage", "live");
+        let outcome = run(&provider, request(), "refusal").await;
+        assert_eq!(outcome.status, InferenceStatus::Interrupted);
+        assert_eq!(
+            outcome.messages[0].content,
+            [Content::Text("I declined the request.".into())]
+        );
+        assert!(outcome.failure.unwrap().retry.is_none());
     }
 }
 

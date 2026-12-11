@@ -13,6 +13,9 @@ export const preferences =
       default_id: "openai/gpt-image-2.5-flare",
       order: ["openai/gpt-image-2.5-sunburst"],
     },
+    "desktop_chat.image": {
+      default_id: "openai/gpt-image-2.6-sunburst",
+    },
     video: {
       default_id: "google/veo-3.1",
     },
@@ -41,6 +44,7 @@ export const preferences =
   } /* generated:service:preferences:end */ as const satisfies {
     text: catalog.policy.Preferences<models.text.CatalogId>;
     image: catalog.policy.Preferences<models.image.ImageModelId>;
+    "desktop_chat.image": { readonly default_id: string };
     video: catalog.policy.Preferences<models.video.VideoModelId>;
     "audio.music": catalog.policy.Preferences<models.audio.music.ModelId>;
     "audio.sound_effects": catalog.policy.Preferences<models.audio.sound_effects.ModelId>;

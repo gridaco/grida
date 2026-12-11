@@ -9,6 +9,7 @@ const frames: readonly ServicesSidecarChannel.Frame[] = [
     password: "spawn-secret",
     daemonPort: 43123,
     revision: 0,
+    retainedImages: true,
     grants: [
       {
         id: "openrouter",
@@ -21,6 +22,19 @@ const frames: readonly ServicesSidecarChannel.Frame[] = [
         origins: ["https://fal.media", "https://*.fal.media"],
       },
     ],
+  },
+  {
+    v: 1,
+    type: "image.generate",
+    requestId: "image_1",
+    image: {
+      operationId: "ca22db2f6b6f4167a1c4465893de271a",
+      modelId: "openai/gpt-image-2.5-sunburst",
+      bindingId: "openai/gpt-image-2.5-sunburst",
+      provider: "openrouter",
+      credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+      prompt: "A blue compass",
+    },
   },
   { v: 1, type: "grant.applied", revision: 1 },
   { v: 1, type: "ready", port: 43210 },
@@ -92,6 +106,54 @@ const frames: readonly ServicesSidecarChannel.Frame[] = [
 ];
 
 describe("ServicesSidecarChannel.parse", () => {
+  it("refuses retained image requests carrying credentials or an ambiguous funding selection", () => {
+    const frame = frames.find((frame) => frame.type === "image.generate")!;
+    expect(() =>
+      ServicesSidecarChannel.parse({
+        ...frame,
+        image: { ...frame.image, token: "synthetic" },
+      })
+    ).toThrow("unknown frame field");
+    expect(() =>
+      ServicesSidecarChannel.parse({
+        ...frame,
+        image: { ...frame.image, provider: "gg" },
+      })
+    ).toThrow("invalid retained image provider");
+  });
+
+  it("admits Vercel only as a witnessed retained chat request and requires its credential proof", () => {
+    const template = frames.find((frame) => frame.type === "image.generate")!;
+    const chat = {
+      operationId: template.image.operationId,
+      modelId: "openai/gpt-image-2.6-sunburst",
+      bindingId: "openai/gpt-image-2.6-sunburst",
+      provider: "vercel",
+      chat: true,
+      prompt: "A blue compass",
+      background: "auto",
+      credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+    };
+    expect(ServicesSidecarChannel.parse({ ...template, image: chat })).toEqual({
+      ...template,
+      image: chat,
+    });
+    const { chat: _chat, ...panel } = chat;
+    expect(() =>
+      ServicesSidecarChannel.parse({ ...template, image: panel })
+    ).toThrow("invalid retained image provider");
+    const { credential: _credential, ...unwitnessed } = chat;
+    expect(() =>
+      ServicesSidecarChannel.parse({ ...template, image: unwitnessed })
+    ).toThrow("missing frame field: credential");
+    expect(() =>
+      ServicesSidecarChannel.parse({
+        ...template,
+        image: { ...chat, chat: false },
+      })
+    ).toThrow("invalid retained image provider");
+  });
+
   it("accepts the complete v1 frame vocabulary and preserves header pairs", () => {
     for (const frame of frames) {
       expect(ServicesSidecarChannel.parse(frame)).toEqual(frame);

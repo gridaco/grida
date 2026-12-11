@@ -1245,6 +1245,8 @@ mod tests {
             code: "deadline".into(),
             retry_after_ms: None,
             dispatch: None,
+            source: None,
+            retry: None,
         });
         assert_eq!(decide(&response), Decision::Ask(AskReason::TimedOut));
         response.failure.as_mut().unwrap().code = "transport_interrupted".into();
@@ -1539,6 +1541,8 @@ mod tests {
                 code: code.into(),
                 retry_after_ms: None,
                 dispatch: None,
+                source: None,
+                retry: None,
             });
             review.attempts[0].outcome = Some(OperationOutcome::Inference(failed));
             assert_eq!(failure_reason(&review), Some(reason));

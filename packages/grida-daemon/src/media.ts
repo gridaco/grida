@@ -41,7 +41,8 @@ type ResolvedMediaItem = {
  * receive their opaque descriptor.
  */
 export interface MediaPersistence {
-  save(input: MediaSaveInput): Promise<MediaItem>;
+  /** An optional host-owned operation ID makes publication safe to repeat. */
+  save(input: MediaSaveInput, operationId?: string): Promise<MediaItem>;
 }
 
 const ITEMS_DIRECTORY = "items";
@@ -83,11 +84,14 @@ export class MediaStore implements MediaPersistence {
    * Save one complete binary. The returned item is the durable, path-free
    * record; callers do not need to list again after a successful save.
    */
-  save(input: MediaSaveInput): Promise<MediaItem> {
-    return this.serializeSave(() => this.saveExclusive(input));
+  save(input: MediaSaveInput, operationId?: string): Promise<MediaItem> {
+    return this.serializeSave(() => this.saveExclusive(input, operationId));
   }
 
-  private async saveExclusive(input: MediaSaveInput): Promise<MediaItem> {
+  private async saveExclusive(
+    input: MediaSaveInput,
+    operationId: string | undefined
+  ): Promise<MediaItem> {
     const fileName = validateFileName(input.file_name);
     const mediaType = validateMediaType(input.media_type);
     if (!(input.bytes instanceof Uint8Array)) {
@@ -101,20 +105,52 @@ export class MediaStore implements MediaPersistence {
     }
 
     const realItemsRoot = await this.ensureLayout();
-    const committed = await this.scanValidItems(realItemsRoot);
-    if (committed.length >= MediaStore.MAX_ITEMS) {
-      throw new RangeError("media-item-limit-reached");
+    const operationItemId =
+      operationId === undefined ? undefined : mediaOperationItemId(operationId);
+    const content = {
+      file_name: fileName,
+      media_type: mediaType,
+      bytes: input.bytes,
+    };
+    if (operationItemId) {
+      const existing = await this.publishedOperation(
+        realItemsRoot,
+        operationItemId,
+        content
+      );
+      if (existing) return existing;
     }
+    const committed = await this.scanValidItems(realItemsRoot);
     const committedBytes = committed.reduce(
       (total, item) => total + item.byte_size,
       0
     );
-    if (input.bytes.byteLength > MediaStore.MAX_TOTAL_BYTES - committedBytes) {
-      throw new RangeError("media-total-bytes-limit-reached");
+    const limit =
+      committed.length >= MediaStore.MAX_ITEMS
+        ? "media-item-limit-reached"
+        : input.bytes.byteLength > MediaStore.MAX_TOTAL_BYTES - committedBytes
+          ? "media-total-bytes-limit-reached"
+          : undefined;
+    if (limit) {
+      if (operationItemId) {
+        const existing = await this.publishedOperation(
+          realItemsRoot,
+          operationItemId,
+          content
+        );
+        if (existing) return existing;
+      }
+      throw new RangeError(limit);
     }
 
-    const id = await this.mintEntryDirectory(realItemsRoot);
-    const entryDirectory = path.join(realItemsRoot, id);
+    const id =
+      operationItemId ?? (await this.mintEntryDirectory(realItemsRoot));
+    const destination = path.join(realItemsRoot, id);
+    // A recoverable operation's UUID becomes visible only when the whole
+    // directory is complete. An interrupted writer leaves no partial UUID.
+    const entryDirectory = operationItemId
+      ? await fs.mkdtemp(path.join(realItemsRoot, ".publishing-"))
+      : destination;
 
     try {
       const contentDirectory = path.join(entryDirectory, CONTENT_DIRECTORY);
@@ -144,16 +180,45 @@ export class MediaStore implements MediaPersistence {
         JSON.stringify(stored),
         { mode: 0o600 }
       );
+      if (operationItemId) await fs.rename(entryDirectory, destination);
       return item;
     } catch (error) {
-      // This UUID directory was minted by this invocation and is still
-      // uncommitted when an error escapes, so removing it cannot touch a
-      // previously published item.
+      // This invocation owns the incomplete directory or its unpublished
+      // staging path. A concurrent invocation may own the final UUID.
       await fs
         .rm(entryDirectory, { recursive: true, force: true })
         .catch(() => {});
+      if (operationItemId) {
+        const existing = await this.publishedOperation(
+          realItemsRoot,
+          id,
+          content
+        );
+        if (existing) return existing;
+      }
       throw error;
     }
+  }
+
+  private async publishedOperation(
+    itemsRoot: string,
+    id: string,
+    input: MediaSaveInput
+  ): Promise<MediaItem | undefined> {
+    try {
+      await fs.lstat(path.join(itemsRoot, id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const { item, bytes } = await this.read(id);
+    if (
+      item.file_name !== input.file_name ||
+      item.media_type !== input.media_type ||
+      !Buffer.from(bytes).equals(input.bytes)
+    )
+      throw new Error("media-operation-conflict");
+    return item;
   }
 
   /**
@@ -350,6 +415,18 @@ export class MediaStore implements MediaPersistence {
 
     return { item, native_path: nativePath };
   }
+}
+
+function mediaOperationItemId(operationId: string): string {
+  if (!/^[0-9a-f]{32}$/.test(operationId))
+    throw new Error("media-operation-id-invalid");
+  const hex = crypto
+    .createHash("sha256")
+    .update("grida-media-operation-v1\0")
+    .update(operationId)
+    .digest("hex");
+  const variant = (Number.parseInt(hex[16]!, 16) & 3) | 8;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant.toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function isCandidateEntry(entry: Dirent): boolean {

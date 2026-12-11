@@ -82,6 +82,36 @@ describe("DesktopMediaHost", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("reads only the retained generated image with the matching receipt", async () => {
+    const bytes = Uint8Array.from({ length: 20 }, (_, index) => index);
+    const item = await new MediaStore(mediaRoot).save({
+      file_name: "image.png",
+      media_type: "image/png",
+      bytes,
+    });
+    const host = createHost();
+    const receipt = {
+      id: item.id,
+      mimeType: "image/png",
+      bytes: bytes.length,
+    } as const;
+    const storeRead = vi.spyOn(MediaStore.prototype, "read");
+    await expect(
+      host.readGeneratedImage({ ...receipt, bytes: 20 * 1024 * 1024 + 1 })
+    ).rejects.toThrow("generated_image_unavailable");
+    expect(storeRead).not.toHaveBeenCalled();
+    await expect(host.readGeneratedImage(receipt)).resolves.toEqual({
+      bytes: bytes.buffer,
+      mimeType: receipt.mimeType,
+    });
+    await expect(
+      host.readGeneratedImage({ ...receipt, mimeType: "image/jpeg" })
+    ).rejects.toThrow("generated_image_unavailable");
+    await expect(
+      host.readGeneratedImage({ ...receipt, bytes: bytes.length + 1 })
+    ).rejects.toThrow("generated_image_unavailable");
+  });
+
   it("resolves native paths only for the injected Finder action", async () => {
     const item = await new MediaStore(mediaRoot).save({
       file_name: "model.glb",

@@ -306,6 +306,32 @@ workspace reads, media persistence, and optional chat lifecycle. The SDK does no
 a route or create a daemon. Extracting an operation grants no additional network
 or filesystem authority.
 
+The retained image route can delegate an eligible operation over private
+stdio. [Desktop Main](desktop/src/main/fx-byok-image.ts) checks the
+exact model, options and selected key before admission. Main uses the staged
+FX engine for planning and recovery and sends the approved provider request
+through its existing authorized Chromium transport. The FX process receives
+no provider key. Main protects the run directory from the sidecar and
+restricted agent commands. The sidecar keeps custody of Tools Recents and
+falls back only when Main declines before dispatch.
+
+Main resolves chat image funding through the [private image capability](desktop/src/main/native-image-routes.ts).
+The native worker receives a chat-scoped opaque binding. Main verifies the
+captured image key after reference approval and produces the sidecar witness.
+Restoring a call requires its original binding and operation identity.
+The [hosted media executor](desktop/src/main/fx-chat-media.ts) records the FX
+request before it starts. Recovery uses that chat, binding and invocation and
+only reattaches the original funding. [Main's adapters](desktop/src/main/fx-chat-provider.ts)
+use credential admission for provider requests and fixed OpenRouter job
+endpoints for collection. The FX process receives the adapter and opaque
+funding identifier with its own HTTP disabled. A funded command gets one connected
+socket through the [Desktop handoff](desktop/src/main/native-fx-command-host.ts)
+and [native worker](crates/grida-agent/src/fx_command.rs). The helper checks the
+worker PID and the worker verifies the command nonce before passing the socket
+through the sandbox. [Command receipts](desktop/src/main/fx-chat-command.ts)
+bind spend, verified files and the read-only workflow viewer to the original
+chat and invocation. Plan and offline commands receive no broker.
+
 **Vulnerable scenario (prevented).** A stored XSS lands on a marketing
 page or blog post served from `grida.co`. The user has the desktop app
 open. Without the boundary, the XSS calls
@@ -971,6 +997,20 @@ validates the echoed chunk identity and raster framing. Tool-image tokens are
 not user-attachment or crop capabilities. The renderer receives only captured
 pixels through this reader, with no additional filesystem or model grant.
 
+Generated-media previews use a separate token for a successful generation
+receipt. Main pins the destination to the chat before publishing the result.
+For a named FX artifact it reads a bounded regular file, verifies its type,
+byte count, and SHA-256 against the original request, and commits one file
+using the [chat output store](desktop/src/main/native-chat-outputs.ts). The command sandbox
+grants a read-only view of the owning chat's output directory and masks the
+shared parent. Command approval captures the directory before its first image
+can change the scope. Permanent deletion pins the original output location
+and its directory identity in private state until cleanup is confirmed.
+Preview reads check the receipt against the attached chat before and after
+reading, and send only the bytes and media type.
+The Tools window owns the media library's general listing, reads, and Finder
+actions.
+
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
 - The packaged renderer binds the [local renderer authority](desktop/src/main/bundled-renderer-origin.ts)
@@ -1086,8 +1126,10 @@ pixels through this reader, with no additional filesystem or model grant.
   checks the copy against the app resource, places it outside the installation
   and command write grants, and keeps the installation exclusion in effect.
   The command profile exposes the fixed program directory and verifies the
-  projected launcher helper. The bundled FX skill is enabled with the verified
-  command projection.
+  projected launcher helper. Continuing a paused turn binds the verified
+  inventory revision. Live sandbox paths still point to the current process’s
+  private copy. The bundled FX skill is enabled with the verified command
+  projection.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
   supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)
@@ -2304,8 +2346,9 @@ Today:
 - The negotiated Library reference path records an ordered catalog selection before resolving a wait. [Native authorization](crates/grida-agent/src/host/library/open.rs) checks that the exact reference belongs to the admitted turn, checks the captured digest when one is available, and rechecks the turn after the read. [Main](desktop/src/main/native-library-references.ts) resolves only catalog UUIDs through the fixed Library service under the worker’s account scope. Raster originals cross through private selected-image custody. Catalog links and preview metadata carry no filesystem or network authority. The preview bridge reads a bounded Library-generated thumbnail by UUID and delivers it to the requesting Desktop frame.
 - The native host enables compatible PNG tool results only for the [OpenRouter PNG profile](crates/grida-agent/src/http.rs). The [adapter](crates/agent-kit-providers/src/openai.rs) validates the tool reply sequence, resolves retained bytes within its request bounds, and correlates the image to its reply in the same provider request. The [built child and Main egress fixture](desktop/src/main/native-desktop-agent.test.ts) verifies the saved key, exact route and one copy of the selected image in the continued request.
 - [Desktop IPC](desktop/src/main/native-chat-ipc.ts) admits the Library interaction only from the exact workbench route and its attached frame. Main maps an opaque review ID to the captured session, turn, wait and revision basis. The renderer passes catalog references, a legacy catalog ID with bounded PNG bytes, or a skip. Main canonicalizes reference metadata and rechecks the frame on return. [IPC fixtures](desktop/src/main/native-chat-ipc.test.ts) cover navigation and attempts to use another attachment's review.
-- [Native image generation](crates/grida-agent/src/host/image_generation.rs) requires the negotiated private Desktop supervisor and a saved OpenRouter or Vercel connection. [Main](desktop/src/main/native-image-generation.ts) captures the curated model, provider variant, and background capability. Each call supplies a fresh proof from the worker's current captured key. The [retained service](packages/grida-ai-host/src/http/routes/images.ts) checks that proof against the key it returns to the image operation, including at dispatch. The proof stays outside the model request and the journal. Replies carry only a bounded receipt, a known generation without retention, or a failure disposition. Cancellation addresses the exact reverse request. The host ends the turn after an unverified delivery and keeps any established generation facts in the summary. [Built worker fixture](desktop/src/main/native-media-generation.integration.test.ts) exercises the captured route, restart, and Stop.
+- [Native image generation](crates/grida-agent/src/host/image_generation.rs) requires the negotiated private Desktop supervisor and a saved OpenRouter or Vercel connection. [Main](desktop/src/main/native-image-generation.ts) captures the curated model, provider variant, and background capability. On the retained service path, each call supplies a fresh proof from the worker's current captured key. The [retained service](packages/grida-ai-host/src/http/routes/images.ts) checks that proof against the key it returns to the image operation, including at dispatch. The proof stays outside the model request and the journal. Replies carry only a bounded receipt, a known generation without retention, or a failure disposition. Cancellation addresses the exact reverse request. The host ends the turn after an unverified delivery and keeps any established generation facts in the summary. [Built worker fixture](desktop/src/main/native-media-generation.integration.test.ts) exercises the captured route, restart, and Stop.
 - A negotiated generation reference is available for a Library-enabled Act input on the OpenRouter PNG profile. The [selection owner](crates/grida-agent/src/host/library.rs) verifies the exact current turn's successful Library operation, answer, and retained digest. Main accepts one bounded PNG under the existing private capability, and the [retained service](packages/grida-ai-host/src/http/routes/images.ts) verifies the captured provider variant and constructs the inline image input. The tool grants no path or URL access. [Built worker fixture](desktop/src/main/native-media-generation.integration.test.ts) covers pause, reopen, and prior-turn refusal.
+- [Hosted media](crates/grida-agent/src/host/image_generation/hosted.rs) uses a durable native invocation ID and the chat’s captured binding. Its recovery request can observe and collect that invocation. It cannot start a new submission.
 - A separately negotiated attachment reference binds one exact PNG from the current Act submission to the OpenRouter image route. The [native host](crates/grida-agent/src/host/image_generation.rs) verifies the retained source and bytes before the reverse request. [Main](desktop/src/main/native-image-generation.ts) requires a [focused workbench confirmation](desktop/src/main/native-workspace-review.ts) before dispatch. Declining or revoking a review before dispatch sends no image request. Previous turn context and generic file attachments supply no generation reference authority. [Built worker fixture](desktop/src/main/native-media-generation.integration.test.ts) covers decline, exact transfer, and prior-turn refusal after reopen.
 - A separately negotiated workspace reference starts with a [native file capture](crates/grida-agent/src/file_tools/native.rs) under the primary workspace's read grant. The capture refuses aliased paths and retains the exact PNG. The [generation owner](crates/grida-agent/src/host/image_generation/workspace_reference.rs) verifies the active turn, read grant, capture operation, typed receipt, and retained bytes. [Main](desktop/src/main/native-image-generation.ts) reviews the captured source in the focused workbench and keeps its path out of the image service request. [Built worker fixture](desktop/src/main/native-workspace-image-reference.integration.test.ts) verifies source replacement while paused, exact transfer after reopen, and prior-turn refusal.
 - [Generated image placement](crates/grida-agent/src/host/image_generation/placement.rs) requires an ordinary Act turn and a verified generation receipt from the same chat. [Main](desktop/src/main/native-image-placement.ts) binds the requested relative path to the selected workspace and existing parent identity, checks the retained bytes against the receipt, and calls the [scoped file worker](crates/grida-agent/src/workspace_file/write.rs) after a native confirmation on the focused workbench. Navigation, teardown, or exact request cancellation revokes the approval. Publication creates one new file atomically. An existing identical regular file can satisfy a retry, while a different file or an aliased destination stays untouched. The artifact stays in Recents after placement fails. [Built worker fixture](desktop/src/main/native-image-placement.integration.test.ts) covers a conflicting destination and reuse of the retained bytes after reopen.
@@ -2631,10 +2674,11 @@ Goal ceilings to the existing supervised Gateway principal. The
 [Gateway adapter](editor/lib/ai/gateway-product.ts) require the fixed capped
 request contract before dispatch. An older server refuses that route; there is
 no uncapped retry. Exact retained allocations cover parent and funded child
-inference, including compaction. Unknown outcomes keep their holds. Paid or
-unknown external tool lanes are withheld from capped Goals. Rejected input
-preflight publishes no allocation; accepted retries cannot recreate missing
-authority. Desktop displays this evidence through its
+inference, including compaction. Unknown outcomes keep their holds after an
+execution retry. Chat deletion checks that the owning spending ledger has
+settled before retiring it. Paid or unknown external tool lanes are withheld
+from capped Goals. Rejected input preflight publishes no allocation; accepted
+retries cannot recreate missing authority. Desktop displays this evidence through its
 [Goal owner](desktop/src/main/native-agent-goals.ts) and
 [exact amount parser](editor/lib/agent-chat/goal-spending.ts).
 
@@ -4229,8 +4273,14 @@ generation receipts without a fixed projection.
    checks. Future custom endpoints require their own credential/destination policy.
 7. **Launcher scope.** The npm launcher holds no credential. It hands `fx` and
    the arguments after it unchanged to the exactly pinned `@grida/fx`, a separate
-   product with its own key loader; FX receives no CLI credential, custody path or
-   GG grant. Its update check is one credential-free GET of npm's public `grida`
+   product with its own key loader. For native hosted image calls the launcher
+   supplies an installed executable locator. The CLI stages a copy and verifies
+   the exact released bytes before executing it. FX receives no CLI
+   credential, custody path or GG grant. Its private hosted adapter validates
+   the captured image operation before the existing native HTTP transport sends
+   it once. Planning has no provider dispatch. Once execution is requested,
+   reconciliation only reads the original FX request ID. The launcher's update
+   check is one credential-free GET of npm's public `grida`
    dist-tags, at most daily, from a detached process with an empty environment. It
    sends no identifier, writes only its own record under the Grida home, and never
    changes a command's input, output or exit status.
@@ -4254,6 +4304,12 @@ those services or replace GRIDA-SEC-011's real local OAuth proof.
 - npm [launcher](packages/grida-cli/native/bin.mjs), [update notice](packages/grida-cli/native/update.mjs)
   and [launcher tests](scripts/cli-release/native.test.mjs) — executable selection, the `fx`
   handoff to the pinned `@grida/fx`, and the credential-free update check.
+- [Hosted FX executable admission](crates/grida-cli/src/runtime/fx/installed.rs),
+  [one-shot runner](crates/grida-cli/src/runtime/fx.rs),
+  [private provider adapter](crates/grida-cli/src/runtime/fx/adapter.rs),
+  [native proof](crates/grida-cli/src/runtime/fx/tests.rs) and
+  [installed launcher proof](scripts/cli-release/native-proof.mjs) — pinned engine,
+  exact operation, retained native egress, and lookup of the same accepted request.
 - Native CLI [grammar](crates/grida-cli/src/grammar.rs),
   [safe failure types](crates/grida-cli/src/lib.rs),
   [entry](crates/grida-cli/src/main.rs) and
@@ -4592,6 +4648,10 @@ TypeScript custody owner, protocol fixtures and cross-language tests remain.
 - [Documentation checker](scripts/cli-docs/check.mjs) and
   [feature-only validation driver](crates/grida-cli/src/bin/conformance.rs) —
   parse configuration examples without opening or mutating provider custody.
+
+- [Hosted FX CLI handoff](crates/grida-cli/src/runtime/fx.rs) and its
+  [provider adapter](crates/grida-cli/src/runtime/fx/adapter.rs) keep the selected
+  provider key in Grida's native HTTP exchange.
 
 - Native implementation and synthetic cross-language verification: [crates/grida-auth/README.md](crates/grida-auth/README.md),
   [crates/grida-auth/src/conformance.rs](crates/grida-auth/src/conformance.rs),

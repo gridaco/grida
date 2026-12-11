@@ -6,6 +6,7 @@ import { TooltipProvider } from "@app/ui/components/tooltip";
 import type {
   DesktopNativeChat,
   NativeChatMessage,
+  NativeChatProviderRetry,
   NativeChatQueueItem,
   NativeChatTurn,
   NativeChatTurnRecord,
@@ -30,10 +31,17 @@ afterEach(() => {
 });
 
 // Keep retained state across mounts while giving each observer a new attachment.
-async function setup(
-  predictPrompt?: DesktopNativeChat["predictPrompt"],
-  refreshAfterCheckout?: Promise<void>
-) {
+async function setup({
+  predictPrompt,
+  refreshAfterCheckout,
+  submitGate,
+  runningReply,
+}: {
+  predictPrompt?: DesktopNativeChat["predictPrompt"];
+  refreshAfterCheckout?: Promise<void>;
+  submitGate?: Promise<void>;
+  runningReply?: string;
+} = {}) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +53,8 @@ async function setup(
   const waiting: NativeChatQueueItem[] = [];
   let current: NativeChatTurn | null = null;
   let latest: NativeChatTurn | null = null;
+  let providerRetry: NativeChatProviderRetry | undefined;
+  let terminalReason: string | undefined;
   let revision = 0;
   let admissionPaused = false;
   let hostAvailable = true;
@@ -54,8 +64,9 @@ async function setup(
     for (const receive of subscribers.values()) receive(update);
   };
   const settle = (
-    status: "uncertain" | "succeeded" | "cancelled",
-    text?: string
+    status: "uncertain" | "succeeded" | "cancelled" | "failed",
+    text?: string,
+    reason?: string
   ) => {
     if (!current) throw new Error("fixture_turn_missing");
     const { turnId } = current;
@@ -77,6 +88,8 @@ async function setup(
       journalPosition: 2,
     };
     current = null;
+    providerRetry = undefined;
+    terminalReason = reason;
     revision++;
     publish({ kind: "resync" });
     return latest;
@@ -101,8 +114,24 @@ async function setup(
     messages.push({ messageId: inputId, turnId, role: "user", text });
     return turnId;
   };
+  if (runningReply) {
+    startTurn("earlier", "Review the presentation.", 1);
+    settle(
+      "succeeded",
+      Array.from({ length: 40 }, (_, i) => `Review note ${i + 1}.`).join("\n\n")
+    );
+    const turnId = startTurn("active", "Continue the review.", 3);
+    messages.push({
+      messageId: "retained-progress",
+      turnId,
+      role: "assistant",
+      phase: "progress",
+      text: runningReply,
+    });
+  }
   const submit = vi.fn<NonNullable<DesktopNativeChat["submitInRegime"]>>(
     async (action, _attachment, inputId, text) => {
+      if (submitGate) await submitGate;
       revision++;
       const inputPosition = messages.length + waiting.length + 1;
       if (action === "enqueue") {
@@ -177,6 +206,7 @@ async function setup(
           queuedInputs: waiting.length,
           ...(waiting.length > 0 && { queuePreview: queuePage() }),
           ...(queueCheckout && { queueCheckout }),
+          ...(providerRetry && { providerRetry }),
           admissionPaused,
           current,
           latest,
@@ -190,6 +220,20 @@ async function setup(
       turns: [...turns],
       older: null,
     }),
+    turnSummary: async () => {
+      if (!latest?.status || !terminalReason)
+        throw new Error("fixture_summary_unavailable");
+      return {
+        turnId: latest.turnId,
+        status: latest.status,
+        text: terminalReason,
+        textTruncated: false,
+        steps: 2,
+        unresolvedOperations: 0,
+        toolActivity: null,
+        checks: [],
+      };
+    },
     control,
     queue: async () => queuePage(),
     queuedText: async (_, __, inputId) => {
@@ -298,8 +342,39 @@ async function setup(
     loseHost,
     mount,
     partial,
+    retryProvider(retry: NativeChatProviderRetry) {
+      if (!current) throw new Error("fixture_turn_missing");
+      current = { ...current, journalPosition: current.journalPosition + 1 };
+      providerRetry = retry;
+      publish({
+        kind: "provider-retry",
+        turnId: current.turnId,
+        journalPosition: current.journalPosition,
+        providerRetry,
+      });
+    },
+    pauseRetry() {
+      if (!current) throw new Error("fixture_turn_missing");
+      current = { ...current, disposition: "suspended", paused: true };
+      publish({ kind: "resync" });
+    },
     restoreHost: () => {
       hostAvailable = true;
+    },
+    async send(text?: string) {
+      const requestCount = submit.mock.calls.length + 1;
+      if (text !== undefined) await writeDraft(text);
+      await act(async () =>
+        page.getByRole("button", { name: "Send", exact: true }).click()
+      );
+      // The composer can clear before the native host accepts the message.
+      await expect.poll(() => submit.mock.calls.length).toBe(requestCount);
+      await expect.poll(() => composer()?.textContent).toBe("");
+      const accepted = await submit.mock.results[requestCount - 1].value;
+      if (accepted.disposition === "claimed")
+        await expect
+          .element(page.getByRole("button", { name: "Pause", exact: true }))
+          .toBeVisible();
     },
     settle,
     submit,
@@ -319,13 +394,72 @@ async function writeDraft(text: string) {
   });
 }
 
-async function send(text: string) {
+it("preserves user message formatting through send confirmation", async () => {
+  const pending = Promise.withResolvers<void>();
+  const f = await setup({ submitGate: pending.promise });
+  const text = "Please **review this**";
+  const formatted = page.getByText("review this", { exact: true });
   await writeDraft(text);
   await act(async () =>
     page.getByRole("button", { name: "Send", exact: true }).click()
   );
-  await expect.poll(() => composer()?.textContent).toBe("");
-}
+  await expect.poll(() => f.submit.mock.calls[0]?.[3]).toBe(text);
+  await expect.element(formatted).toBeVisible();
+
+  await act(async () => {
+    pending.resolve();
+    await f.submit.mock.results[0].value;
+    f.settle("succeeded");
+  });
+  await expect
+    .element(
+      page
+        .getByRole("group", { name: "Message text" })
+        .getByText("review this", { exact: true })
+    )
+    .toBeVisible();
+});
+
+it("holds the bottom still when Thinking appears after opening a running chat", async () => {
+  const runningReply = "I am checking the last slide.";
+  const f = await setup({ runningReply });
+  await expect.poll(composer).not.toBeNull();
+  const viewport = document.querySelector<HTMLElement>(
+    '[role="log"] [data-slot="scroll-area-viewport"]'
+  )!;
+  const bottomGap = () =>
+    viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+  const thinking = page.getByText("Thinking", { exact: true });
+
+  await expect
+    .element(page.getByText(runningReply, { exact: true }))
+    .toBeVisible();
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(100);
+  await expect.poll(bottomGap).toBeLessThanOrEqual(16);
+  let lastScrollTop = viewport.scrollTop;
+  let lastMovement = performance.now();
+  await expect
+    .poll(() => {
+      if (viewport.scrollTop !== lastScrollTop) {
+        lastScrollTop = viewport.scrollTop;
+        lastMovement = performance.now();
+      }
+      return performance.now() - lastMovement;
+    })
+    .toBeGreaterThan(150);
+  await expect.element(thinking).not.toBeInTheDocument();
+  const { scrollTop, scrollHeight } = viewport;
+
+  await expect.element(thinking).toBeVisible();
+  expect(viewport.scrollHeight).toBe(scrollHeight);
+  expect(Math.abs(viewport.scrollTop - scrollTop)).toBeLessThanOrEqual(2);
+
+  const progress = "I found a spacing issue.";
+  await act(async () => f.partial(progress));
+  await expect.element(page.getByText(progress, { exact: true })).toBeVisible();
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(scrollTop);
+  await expect.poll(bottomGap).toBeLessThanOrEqual(2);
+});
 
 it("shows an inline prediction after a reply, then Tab makes it an editable draft until Send", async () => {
   vi.stubGlobal("grida", {
@@ -340,10 +474,10 @@ it("shows an inline prediction after a reply, then Tab makes it an editable draf
   const predict = vi.fn<NonNullable<DesktopNativeChat["predictPrompt"]>>(
     () => pending.promise
   );
-  const f = await setup(predict);
+  const f = await setup({ predictPrompt: predict });
   const suggestion = "Compare the two <drafts>.";
   const hint = () => document.querySelector("[data-composer-suggestion] kbd");
-  await send("Review the two slides.");
+  await f.send("Review the two slides.");
   await act(async () =>
     f.settle("succeeded", "The second draft has tighter margins.")
   );
@@ -406,8 +540,8 @@ it("keeps a draft editable while predicting and discards a reply after typing th
   const predict = vi.fn<NonNullable<DesktopNativeChat["predictPrompt"]>>(
     () => pending.promise
   );
-  const f = await setup(predict);
-  await send("Review the cover.");
+  const f = await setup({ predictPrompt: predict });
+  await f.send("Review the cover.");
   await act(async () => f.settle("succeeded", "Ready for review."));
   await expect.poll(() => predict.mock.calls.length).toBe(1);
   await writeDraft("x");
@@ -421,7 +555,7 @@ it("keeps a draft editable while predicting and discards a reply after typing th
 
 it("shows a waiting input through automatic handoff while its queue details are delayed", async () => {
   const f = await setup();
-  await send("Review the cover.");
+  await f.send("Review the cover.");
   const detail = Promise.withResolvers<void>();
   const readPage = f.bridge.queue!;
   vi.spyOn(f.bridge, "queue").mockImplementation(async (...args) => {
@@ -435,7 +569,7 @@ it("shows a waiting input through automatic handoff while its queue details are 
   const log = page.getByRole("log");
   const message = log.getByText(text, { exact: true });
   try {
-    await send(text);
+    await f.send(text);
     await expect.element(row, { timeout: 3000 }).toBeVisible();
     await act(async () => f.settle("succeeded", "Cover reviewed."));
     await expect.element(log.getByText("Cover reviewed.")).toBeVisible();
@@ -460,7 +594,7 @@ it("shows a waiting input through automatic handoff while its queue details are 
 
 it("lets the person reopen an uncertain turn and send one successful follow-up in the same chat", async () => {
   const f = await setup();
-  await send("Compare the layouts.");
+  await f.send("Compare the layouts.");
   await expect
     .element(page.getByText("Compare the layouts.", { exact: true }))
     .toBeVisible();
@@ -485,7 +619,7 @@ it("lets the person reopen an uncertain turn and send one successful follow-up i
   expect(f.load.mock.calls).toEqual([[f.chat], [f.chat]]);
   expect(f.submit).toHaveBeenCalledTimes(1);
 
-  await send("Use the two-column layout.");
+  await f.send("Use the two-column layout.");
   await expect
     .element(page.getByText("Use the two-column layout.", { exact: true }))
     .toBeVisible();
@@ -506,9 +640,41 @@ it("lets the person reopen an uncertain turn and send one successful follow-up i
   expect(f.bridge.control).not.toHaveBeenCalled();
 });
 
+it("shows provider attempt progress in the same chat and the final cause after reopening", async () => {
+  const f = await setup();
+  await f.send("Review the cover.");
+  await expect.element(page.getByText("Review the cover.")).toBeVisible();
+  await act(async () => f.partial("I checked the typography."));
+  const label = page.getByText("Reconnecting to the provider… 2/5", {
+    exact: true,
+  });
+  await act(async () =>
+    f.retryProvider({ notBeforeMs: Date.now(), attempt: 2, maxAttempts: 5 })
+  );
+  await expect.element(label).toBeVisible();
+  expect(label.elements()).toHaveLength(1);
+  await expect
+    .element(page.getByText("Reconnecting to this chat…", { exact: true }))
+    .not.toBeInTheDocument();
+  await f.mount();
+  await expect.element(label).toBeVisible();
+
+  await act(async () => f.pauseRetry());
+  await expect.element(label).not.toBeInTheDocument();
+  const reason = "The provider closed the response stream before it finished.";
+  await act(async () =>
+    f.settle("uncertain", "I checked the typography.", reason)
+  );
+  await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+  await f.mount();
+  await expect.element(label).not.toBeInTheDocument();
+  await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+  expect(f.submit).toHaveBeenCalledTimes(1);
+});
+
 it("reconnects the mounted chat after the host returns and keeps its saved history and draft", async () => {
   const f = await setup();
-  await send("Compare the layouts.");
+  await f.send("Compare the layouts.");
   await expect
     .element(page.getByText("Compare the layouts.", { exact: true }))
     .toBeVisible();
@@ -542,8 +708,7 @@ it("reconnects the mounted chat after the host returns and keeps its saved histo
   expect(f.submit).toHaveBeenCalledTimes(1);
   expect(f.control).not.toHaveBeenCalled();
 
-  await act(async () => sendButton.click());
-  await expect.poll(() => composer()?.textContent).toBe("");
+  await f.send();
   await expect
     .element(page.getByText("Keep the margins.", { exact: true }))
     .toBeVisible();
@@ -559,11 +724,11 @@ it("reconnects the mounted chat after the host returns and keeps its saved histo
 
 it("offers an explicit way to end interrupted work while keeping its queue held", async () => {
   const f = await setup();
-  await send("Compare the layouts.");
+  await f.send("Compare the layouts.");
   await expect
     .element(page.getByText("Compare the layouts.", { exact: true }))
     .toBeVisible();
-  await send("Check the spacing.");
+  await f.send("Check the spacing.");
   await expect
     .element(page.getByText("Check the spacing.", { exact: true }))
     .toBeVisible();
@@ -590,7 +755,7 @@ it("offers an explicit way to end interrupted work while keeping its queue held"
   expect(f.submit).toHaveBeenCalledTimes(2);
   expect(f.bridge.editQueue).not.toHaveBeenCalled();
 
-  await send("Keep the margins.");
+  await f.send("Keep the margins.");
   await expect
     .element(page.getByText("Keep the margins.", { exact: true }))
     .toBeVisible();
@@ -605,10 +770,10 @@ it("offers an explicit way to end interrupted work while keeping its queue held"
 
 it("returns focus to a recalled queue edit once checkout refresh finishes", async () => {
   const refresh = Promise.withResolvers<void>();
-  const f = await setup(undefined, refresh.promise);
+  const f = await setup({ refreshAfterCheckout: refresh.promise });
   const text = "Check the spacing.";
-  await send("Compare the layouts.");
-  await send(text);
+  await f.send("Compare the layouts.");
+  await f.send(text);
   await expect
     .element(page.getByTestId("native-composer-queue").getByText(text))
     .toBeVisible();
@@ -636,8 +801,8 @@ it("keeps typed queue edits through reconnect and saves them only when asked", a
   const original = "Check the spacing.";
   const edited = `${original} Keep the margins.`;
   const draft = "Later, summarize the changes.";
-  await send("Compare the layouts.");
-  await send(original);
+  await f.send("Compare the layouts.");
+  await f.send(original);
   await act(async () => f.interrupt());
   const end = page.getByRole("button", { name: "End interrupted turn" });
   await expect.element(end).toBeVisible();

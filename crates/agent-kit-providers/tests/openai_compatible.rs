@@ -1,8 +1,9 @@
 mod support;
 use agent_kit_core::authority::AuthorityBinding;
 use agent_kit_core::inference::{
-    DispatchEvidence, FailureKind, InferenceRequest, InferenceStatus, InferenceUpdate, InputFormat,
-    Modality, ModelCapabilities, Provider, ProviderBinding,
+    DispatchEvidence, FailureKind, InferenceFailureSource, InferenceRequest, InferenceRetry,
+    InferenceStatus, InferenceUpdate, InputFormat, Modality, ModelCapabilities, Provider,
+    ProviderBinding, RetryEligibility,
 };
 use agent_kit_core::messages::{
     Content, MediaRef, OutcomeStatus, ResultContent, Retention, Role, ToolArguments, ToolCall,
@@ -1501,6 +1502,11 @@ async fn only_a_trusted_complete_code_and_type_prove_compatible_admission_reject
         assert_eq!(failure.kind, FailureKind::RateLimit);
         assert_eq!(failure.retry_after_ms, Some(1000));
         assert_eq!(failure.dispatch, evidence);
+        let retry = InferenceRetry {
+            request: None,
+            sampling: Some(RetryEligibility::ServerDirected),
+        };
+        assert_eq!(failure.retry, (!body_interrupted).then_some(retry));
         assert!(result.messages.is_empty());
         assert!(result.usage.is_empty());
         assert_eq!(transport.requests.lock().unwrap().len(), 1);
@@ -1532,6 +1538,13 @@ async fn transport_failure_retains_dispatch_certainty() {
         assert_eq!(failure.code, code);
         assert_eq!(failure.kind, FailureKind::Transient);
         assert_eq!(failure.dispatch, dispatch);
+        assert_eq!(
+            failure.retry,
+            dispatch.is_some().then_some(InferenceRetry {
+                request: Some(RetryEligibility::Backoff),
+                sampling: None
+            })
+        );
     }
 }
 
@@ -1692,6 +1705,113 @@ async fn streamed_error_preserves_partial_text_and_only_previously_completed_cal
 }
 
 #[tokio::test]
+async fn openrouter_stream_errors_retain_the_typed_cause_and_published_prefix() {
+    // OpenRouter's documented Chat Completions mid-stream error chunk arrives
+    // under HTTP 200 with the failure in error.metadata.error_type.
+    for (kind, wire_status, expected, retry) in [
+        ("rate_limit_exceeded", 429, FailureKind::RateLimit, true),
+        ("provider_overloaded", 503, FailureKind::Transient, true),
+        ("provider_unavailable", 502, FailureKind::Transient, true),
+        ("timeout", 504, FailureKind::Transient, true),
+        ("payment_required", 503, FailureKind::Quota, false),
+        ("authentication", 503, FailureKind::Authentication, false),
+        ("unmapped", 500, FailureKind::Protocol, false),
+    ] {
+        let frames = [
+            choice(json!({"content":"Published prefix"}), None),
+            frame(
+                json!({"id":"response-local","object":"chat.completion.chunk","created":1,"model":"wire-model","error": {
+                "code":wire_status,"message":"private provider payload","metadata":{"error_type":kind}
+            },"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}),
+            ),
+        ];
+        let mut reply = response(frames, true);
+        reply.retry_after_ms = Some(800);
+        let transport = FixtureTransport::new([Ok(reply)]);
+        let outcome = execute(&adapter(transport.clone()), request(), "openrouter-stream").await;
+        assert_eq!(outcome.status, InferenceStatus::Interrupted);
+        assert_eq!(
+            outcome.messages[0].content,
+            [Content::Text("Published prefix".into())]
+        );
+        assert!(outcome.usage.is_empty());
+        assert!(
+            !serde_json::to_string(&outcome)
+                .unwrap()
+                .contains("private provider payload")
+        );
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.kind, expected);
+        assert_eq!(failure.source, Some(InferenceFailureSource::StreamError));
+        assert_eq!(failure.retry_after_ms, None);
+        assert_eq!(failure.dispatch, None);
+        assert_eq!(
+            failure.retry,
+            retry.then_some(InferenceRetry {
+                request: None,
+                sampling: Some(RetryEligibility::Backoff)
+            })
+        );
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_error_chunk_neither_adds_content_nor_enables_retry() {
+    let frames = [
+        choice(json!({"content":"Published prefix"}), None),
+        frame(json!({"id":"response-local","error": {
+            "code":503,"metadata":{"error_type":"provider_overloaded"}
+        },"choices":[{"index":0,"delta":{"content":"Inconsistent output"},"finish_reason":"error"}]})),
+    ];
+    let provider = adapter(FixtureTransport::new([Ok(response(frames, true))]));
+    let outcome = execute(&provider, request(), "invalid-error").await;
+    assert_eq!(outcome.status, InferenceStatus::Interrupted);
+    assert_eq!(
+        outcome.messages[0].content,
+        [Content::Text("Published prefix".into())]
+    );
+    let failure = outcome.failure.unwrap();
+    assert_eq!(failure.code, "invalid_completion_error");
+    assert!(failure.retry.is_none());
+}
+
+#[tokio::test]
+async fn unclosed_compatible_stream_retains_an_already_emitted_tool_call() {
+    let mut frames = function_response([r#"{"value":"#, "1}"]);
+    frames.pop().unwrap(); // Omit [DONE] after the complete tool call.
+    let provider = adapter(FixtureTransport::new([Ok(response(frames, false))]));
+    let mut run = provider
+        .start(
+            provider.prepare(tool_request()).unwrap(),
+            control("late-eof"),
+        )
+        .unwrap();
+    let mut calls = Vec::new();
+    while let Some(update) = run.next().await {
+        if let InferenceUpdate::ToolCall(call) = update {
+            calls.push(call);
+        }
+    }
+    let outcome = run.finish().await;
+    assert_eq!(outcome.status, InferenceStatus::Interrupted);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        outcome.messages[0].content,
+        [Content::ToolCall(calls.remove(0))]
+    );
+    let failure = outcome.failure.unwrap();
+    assert_eq!(failure.source, Some(InferenceFailureSource::StreamClosed));
+    assert_eq!(
+        failure.retry,
+        Some(InferenceRetry {
+            request: None,
+            sampling: Some(RetryEligibility::Backoff)
+        })
+    );
+}
+
+#[tokio::test]
 async fn event_limit_preserves_valid_prefix_even_within_one_chunk() {
     let mut body = choice(json!({ "content": "prefix" }), None);
     body.extend_from_slice(b"data: ");
@@ -1706,7 +1826,9 @@ async fn event_limit_preserves_valid_prefix_even_within_one_chunk() {
     );
     let result = execute(&provider, request(), "oversized-event").await;
     assert_eq!(result.status, InferenceStatus::Limited);
-    assert_eq!(result.failure.unwrap().code, "event_byte_limit");
+    let failure = result.failure.unwrap();
+    assert_eq!(failure.code, "event_byte_limit");
+    assert!(failure.retry.is_none());
     assert_eq!(
         result.messages[0].content,
         vec![Content::Text("prefix".into())]
@@ -1730,7 +1852,9 @@ async fn response_byte_limit_caps_data_across_events() {
     );
     let result = execute(&provider, request(), "oversized-response").await;
     assert_eq!(result.status, InferenceStatus::Limited);
-    assert_eq!(result.failure.unwrap().code, "response_byte_limit");
+    let failure = result.failure.unwrap();
+    assert_eq!(failure.code, "response_byte_limit");
+    assert!(failure.retry.is_none());
 }
 
 #[tokio::test]

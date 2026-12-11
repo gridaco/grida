@@ -1,7 +1,6 @@
 //! GRIDA-SEC-004 — Account only the exact sponsored review's recorded attempts.
 
 use super::{collection::CollectReview, delegation_definition, delegation_grant};
-use agent_kit_core::messages::OutcomeStatus;
 use agent_kit_core::turn::{OperationInput, TurnState};
 use agent_kit_core::{BoxFuture, Result};
 use agent_kit_store_sqlite::SqliteStore;
@@ -34,13 +33,7 @@ impl GoalChildWork {
         self.0
             .inspect_turn_with(child.binding.session, child.binding.turn, |state| {
                 let observed_steps = inference_attempts(state)?;
-                let settled = state
-                    .outcome()
-                    .is_some_and(|outcome| outcome.status != OutcomeStatus::Uncertain)
-                    && state.operations().values().all(|operation| {
-                        operation.outcome().is_some() && !operation.is_uncertain()
-                    });
-                Ok(if settled {
+                Ok(if grida_agent_master::turn_work_is_settled(state)? {
                     ChildWork::Settled { observed_steps }
                 } else {
                     ChildWork::Unsettled { observed_steps }

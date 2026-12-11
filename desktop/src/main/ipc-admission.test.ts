@@ -92,6 +92,7 @@ describe("ipc_admission", () => {
           !channel.startsWith("grida:browser:") &&
           !channel.startsWith("grida:provider:endpoint:") &&
           !channel.startsWith("grida:hooks:") &&
+          !channel.startsWith("grida:chat-image-generation:") &&
           !channel.startsWith("grida:composer-predictions:") &&
           !channel.startsWith("grida:personalization:") &&
           !channel.startsWith("grida:voice:") &&
@@ -569,6 +570,8 @@ describe("ipc_admission", () => {
     for (const pathname of [
       "/desktop/settings",
       "/desktop/welcome",
+      "/desktop/workspace",
+      "/desktop/file",
       "/desktop/tools/history",
       "/desktop/onboarding",
       "/desktop/auth/sign-in",
@@ -578,6 +581,22 @@ describe("ipc_admission", () => {
         expect(allowed).not.toContain(channel);
       }
     }
+  });
+
+  it.each([
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
+    IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_FX_RESULT,
+    IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_VIDEO,
+  ])("limits %s to attached chat surfaces", (channel) => {
+    expect(allowedFor("main", "/desktop/workspace")).toContain(channel);
+    expect(allowedFor("main", "/desktop/file")).toContain(channel);
+    for (const pathname of [
+      "/desktop/tools",
+      "/desktop/settings",
+      "/desktop/welcome",
+    ])
+      expect(allowedFor("main", pathname)).not.toContain(channel);
   });
 
   it("rejects auth-control and onboarding paths even before main observes navigation", () => {

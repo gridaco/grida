@@ -29,9 +29,16 @@ pub(super) fn capabilities() -> Value {
 }
 
 async fn start(state: &Path, endpoint: &str) -> Client {
+    start_with_profile(state, endpoint, None).await
+}
+
+async fn start_with_profile(state: &Path, endpoint: &str, profile: Option<&Path>) -> Client {
     let mut command = executable();
     command.args(["serve", "--stdio", "--subagents"]);
     configured(&mut command, state, endpoint);
+    if let Some(profile) = profile {
+        command.arg("--permission-profile").arg(profile);
+    }
     let mut client = Client::from_child(
         command
             .stdin(Stdio::piped())
@@ -83,6 +90,150 @@ async fn prompt(client: &mut Client, session: &str, text: &str) {
 
 fn refused(reply: &Value, reason: &str) {
     assert_eq!(reply["error"]["data"], reason, "{reply}");
+}
+
+#[tokio::test]
+async fn recovered_inference_does_not_block_deleting_an_idle_chat() {
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let cwd = workspace.path();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::RawHttp("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 0\r\nConnection: close\r\n\r\n".into()),
+        Reply::Finished("Recovered on the configured endpoint."),
+    ]).await;
+    let mut client = start(&state, &endpoint.url).await;
+    let session = created(&mut client, cwd).await;
+    prompt(&mut client, &session, "Recover this turn").await;
+    let original = endpoint.request().await;
+    assert_eq!(endpoint.request().await, original);
+    let params = deletion(&mut client, &session, cwd).await;
+    let deleted = client.request(DELETE, params).await;
+    assert_eq!(deleted["result"]["sessionId"], session, "{deleted}");
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+async fn generated_output_retirement_survives_a_pending_cleanup_and_restart() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temporary = TempDir::new().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state = root.join("state");
+    let workspace = root.join("workspace");
+    let outputs = root.join("chat-outputs");
+    let next_outputs = root.join("new-chat-outputs");
+    let create_private = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    create_private(&workspace);
+    create_private(&outputs);
+    create_private(&next_outputs);
+    let profile = root.join("permissions.json");
+    let mut selection = json!({
+        "version":1,"workspace":"workspace","revision":"initial","primary":"primary",
+        "directories":[{"id":"primary","name":"Workspace","path":workspace,"generation":"initial"}],
+        "generatedOutputRoot":outputs,
+    });
+    std::fs::write(&profile, serde_json::to_vec(&selection).unwrap()).unwrap();
+    std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let endpoint = Endpoint::start(vec![]).await;
+    let mut client = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
+    let retired = created(&mut client, &workspace).await;
+    let live = created(&mut client, &workspace).await;
+    let output = |session: &str| {
+        outputs.join(Fingerprint::from_bytes(Sha256::digest(session.as_bytes()).into()).to_hex())
+    };
+    let retired_output = output(&retired);
+    let live_output = output(&live);
+    let image = "d365c5fb-5833-48e9-a081-ae6d52c9b49c.png";
+    let video = "1df94d1b-7f05-4b42-a979-df1f7dfa5e19.mp4";
+    for directory in [&retired_output, &live_output] {
+        create_private(directory);
+        std::fs::write(directory.join(image), b"retained bytes").unwrap();
+        std::fs::write(directory.join(video), b"retained video").unwrap();
+    }
+    for sequence in 0..510 {
+        let name = format!("{}.png", uuid::Uuid::from_u128(sequence));
+        std::fs::write(retired_output.join(name), b"retained bytes").unwrap();
+    }
+    std::fs::hard_link(
+        retired_output.join(image),
+        retired_output.join(".grida-export-d365c5fb-5833-48e9-a081-ae6d52c9b49c.tmp"),
+    )
+    .unwrap();
+    let before_archive = deletion(&mut client, &retired, &workspace).await;
+    let archive = client
+        .request(
+            "_co.grida/session/organize",
+            json!({
+                "sessionId":retired,"revision":before_archive["expectedCatalogRevision"],
+                "title":"Archived generated output","archived":true,
+            }),
+        )
+        .await;
+    assert_eq!(archive["result"]["archived"], true, "{archive}");
+    assert_eq!(
+        std::fs::read(retired_output.join(image)).unwrap(),
+        b"retained bytes"
+    );
+    assert_eq!(
+        std::fs::read(retired_output.join(video)).unwrap(),
+        b"retained video"
+    );
+
+    let interrupted = retired_output.join("unexpected-file");
+    std::fs::write(&interrupted, b"interrupt retirement").unwrap();
+    let request = deletion(&mut client, &retired, &workspace).await;
+    refused(
+        &client.request(DELETE, request.clone()).await,
+        "session_deletion_unverified",
+    );
+    client.close().await;
+    std::fs::remove_file(interrupted).unwrap();
+
+    // A changed launch root must never be mistaken for the admitted cleanup
+    // location, even if it has a child with the same name.
+    selection["generatedOutputRoot"] = json!(next_outputs);
+    std::fs::write(&profile, serde_json::to_vec(&selection).unwrap()).unwrap();
+    let unchanged = next_outputs.join(retired_output.file_name().unwrap());
+    create_private(&unchanged);
+    std::fs::write(unchanged.join(image), b"new root bytes").unwrap();
+    let detached = root.join("detached-outputs");
+    std::fs::rename(&outputs, &detached).unwrap();
+    let mut unavailable = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
+    refused(
+        &unavailable.request(DELETE, request.clone()).await,
+        "session_deletion_unverified",
+    );
+    unavailable.close().await;
+    std::fs::rename(&detached, &outputs).unwrap();
+
+    let mut reopened = start_with_profile(&state, &endpoint.url, Some(&profile)).await;
+    timeout(WAIT, async {
+        while retired_output.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(live_output.join(image)).unwrap(),
+        b"retained bytes"
+    );
+    assert_eq!(
+        std::fs::read(live_output.join(video)).unwrap(),
+        b"retained video"
+    );
+    assert_eq!(
+        std::fs::read(unchanged.join(image)).unwrap(),
+        b"new root bytes"
+    );
+    let receipt = reopened.request(DELETE, request).await;
+    assert_eq!(receipt["result"]["sessionId"], retired, "{receipt}");
+    reopened.close().await;
+    endpoint.done().await;
 }
 
 #[tokio::test]

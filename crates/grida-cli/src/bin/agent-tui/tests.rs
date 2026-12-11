@@ -30,6 +30,74 @@ fn live(id: &str, chunk: &str, offset: usize) -> SessionNotification {
 }
 
 #[test]
+fn agent_wait_replaces_its_live_row_and_replays_without_clock_sleep() {
+    let tool = |name, status, key, order| {
+        notification(
+            SessionUpdate::ToolCall(ToolCall::new(name, name).status(status)),
+            key,
+            json!({"requestId":"read","turnId":"active","activityOrder":order}),
+        )
+    };
+    let mut history = Transcript::default();
+    history.note(&tool(
+        "clock_sleep",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        1,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        2,
+    ));
+    assert_eq!(history.lines(), ["Waiting for agents"]);
+
+    history.begin("read".into());
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::WINDOW,
+        2,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::Completed,
+        protocol::LIVE,
+        2,
+    ));
+    history.note(&tool(
+        "wait_agent",
+        ToolCallStatus::InProgress,
+        protocol::LIVE,
+        2,
+    ));
+    assert!(!history.finish(&json!({
+        "requestId":"read","turns":[{"turnId":"active","status":null}],
+    })));
+    assert_eq!(history.lines(), ["Finished waiting"]);
+
+    let mut reopened = Transcript::default();
+    reopened.begin("read".into());
+    reopened.note(&tool(
+        "clock_sleep",
+        ToolCallStatus::Completed,
+        protocol::WINDOW,
+        1,
+    ));
+    reopened.note(&tool(
+        "wait_agent",
+        ToolCallStatus::Completed,
+        protocol::WINDOW,
+        2,
+    ));
+    assert!(!reopened.finish(&json!({
+        "requestId":"read","turns":[{"turnId":"active","status":"succeeded"}],
+    })));
+    assert_eq!(reopened.lines(), history.lines());
+}
+
+#[test]
 fn replay_keeps_compatible_live_text_and_deduplicates_compaction_in_order() {
     let mut history = Transcript::default();
     assert!(!history.note(&live("answer", "Long answ", 0)));
@@ -60,6 +128,109 @@ fn replay_keeps_compatible_live_text_and_deduplicates_compaction_in_order() {
         history.lines(),
         ["Agent: Checking", "Context compacted", "Agent: Long answer"]
     );
+}
+
+#[test]
+fn provider_retry_progress_and_failure_are_scoped_to_the_current_observation() {
+    let mut app = App::default();
+    let progress = json!({"notBeforeMs":1800000000000_u64,"attempt":1,"maxAttempts":5});
+    let observing = || {
+        let mut observed = seen(1, json!([]), Value::Null, Value::Null);
+        observed.snapshot.provider_retry = serde_json::from_value(progress.clone()).unwrap();
+        observed.snapshot.latest = serde_json::from_value(json!({
+            "turnId":"active","status":null
+        }))
+        .unwrap();
+        observed
+    };
+    let retry_update = |journal_position, retry| {
+        notification(
+            SessionUpdate::AgentMessageChunk(ContentChunk::new("".into())),
+            protocol::LIFECYCLE,
+            json!({
+                "kind":"provider_retry","turnId":"active","journalPosition":journal_position,
+                "providerRetry":retry,
+            }),
+        )
+    };
+    let snapshot_label = "Reconnecting to the provider… 1/5";
+    let live_label = "Reconnecting to the provider… 2/5";
+    app.state.observe(observing());
+    assert!(terminal_rows(&app).join("\n").contains(snapshot_label));
+
+    let mut live = progress.clone();
+    live["attempt"] = json!(2);
+    app.note(retry_update(2, live.clone()));
+    app.state.observe(observing());
+    assert!(terminal_rows(&app).join("\n").contains(live_label));
+
+    app.note(retry_update(3, Value::Null));
+    app.note(retry_update(2, live));
+    let rows = terminal_rows(&app).join("\n");
+    assert!(!rows.contains("Reconnecting"));
+    assert!(rows.contains("Working"));
+
+    let mut paused = observing();
+    let current = paused.snapshot.current.as_mut().unwrap();
+    current.disposition = "suspended".into();
+    current.paused = true;
+    current.journal_position = 4;
+    app.state.observe(paused);
+    assert!(!terminal_rows(&app).join("\n").contains("Reconnecting"));
+
+    let mut settled = idle(2);
+    let reason = "The provider closed the response stream before it finished.";
+    let note = "Desktop retained a generated image in Recents.";
+    settled.snapshot.latest = serde_json::from_value(json!({
+        "turnId":"active","status":"uncertain"
+    }))
+    .unwrap();
+    let summary = serde_json::from_value(json!({
+        "turnId":"active","status":"uncertain","text":format!("{note}\n\n{reason}")
+    }))
+    .unwrap();
+    let receipt_status = "Recovered submit for fixture-input";
+    app.status = receipt_status.into();
+    app.state.observe(settled);
+    app.state.note_terminal_summary(summary);
+    let rows = terminal_rows(&app);
+    let cause_row = matching_row(&rows, reason);
+    assert!(matching_row(&rows, note) < cause_row);
+    assert!(cause_row < matching_row(&rows, "Message"));
+    assert!(cause_row < matching_row(&rows, receipt_status));
+    assert!(!rows.join("\n").contains("Reconnecting"));
+}
+
+#[tokio::test]
+async fn retries_a_failed_terminal_summary_once() {
+    let reason = "The provider refused the request.";
+    let mut calls = 0;
+    let summary = read_terminal_summary(async || {
+        calls += 1;
+        if calls == 1 {
+            return Err(failure("Temporary read failure"));
+        }
+        Ok(Some(
+            serde_json::from_value(json!({
+                "turnId":"active","status":"failed","text":reason
+            }))
+            .unwrap(),
+        ))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(summary.text, reason);
+
+    let mut calls = 0;
+    let result = read_terminal_summary(async || {
+        calls += 1;
+        Err(failure("Read unavailable"))
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(calls, 2);
 }
 
 #[test]
@@ -104,7 +275,7 @@ fn reviewing_keeps_tool_rows_and_clears_identical_reviews_independently() {
         observed.snapshot.current.as_mut().unwrap().journal_position = position;
         app.completed(Completed::Observe {
             after_compaction: false,
-            result: Ok(observed),
+            result: Ok(Box::new(observed)),
         });
     };
     let first = json!({"toolCallId":"first","decision":"reviewing","action":"git status --short"});
@@ -646,7 +817,7 @@ fn admitted_compaction_releases_the_send_lock_after_a_fresh_snapshot() {
 
         app.completed(Completed::Observe {
             after_compaction: false,
-            result: Ok(idle(4)),
+            result: Ok(Box::new(idle(4))),
         });
         assert!(app.awaiting_compaction_snapshot);
         let fresh = if active {
@@ -656,7 +827,7 @@ fn admitted_compaction_releases_the_send_lock_after_a_fresh_snapshot() {
         };
         app.completed(Completed::Observe {
             after_compaction: true,
-            result: Ok(fresh),
+            result: Ok(Box::new(fresh)),
         });
         assert!(!app.awaiting_compaction_snapshot);
         let follow_up = app.state.enter("example").unwrap();

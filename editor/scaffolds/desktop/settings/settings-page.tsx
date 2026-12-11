@@ -79,6 +79,7 @@ import { ConfigurationSettings } from "./configuration-settings";
 import { HooksSettings } from "./hooks-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { BrowserSettings } from "./browser-settings";
+import { ChatImageGenerationSettings } from "./chat-image-generation-settings";
 import { ArchivedChatsSettings } from "./archived-chats-settings";
 import { CreditsSection } from "./credits-section";
 import { MediaModelReadiness } from "./media-model-readiness";
@@ -937,11 +938,18 @@ function MediaProviderSettings({
 }) {
   const visual = useVisualModels();
   const openAiImages = providers.supportsOpenAiImages();
+  const chatImageGeneration = getDesktopBridge()?.chatImageGeneration;
   return (
     <SettingsSection
       title="Media Providers"
       description="Generation providers for image, video, 3D, and audio workflows."
     >
+      {chatImageGeneration && (
+        <ChatImageGenerationSettings
+          api={chatImageGeneration}
+          providerKeysRevision={providerKeysRevision}
+        />
+      )}
       <ProviderList
         title="Media Provider Keys"
         description="Provider keys for image, video, 3D, and audio workflows. Providers that also serve LLMs may appear in both sections."

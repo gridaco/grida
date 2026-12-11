@@ -1038,6 +1038,8 @@ impl Host {
                             code: error.code,
                             retry_after_ms: None,
                             dispatch: None,
+                            source: None,
+                            retry: None,
                         });
                         account
                     }

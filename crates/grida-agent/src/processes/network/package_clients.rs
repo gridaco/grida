@@ -184,6 +184,7 @@ async fn install(registry: &Registry, installer: Installer, allow_artifact: bool
             path: state.clone(),
             access: DeniedAccess::ReadWrite,
         }],
+        scoped_read: None,
         temporary_parent: temporary,
         termination: Termination::ProcessGroup,
         disk_read: true,

@@ -101,6 +101,7 @@ impl Fixture {
                 path: outside,
                 access: DeniedAccess::ReadWrite,
             }],
+            scoped_read: None,
             temporary_parent: temporary.clone(),
             termination: Termination::ProcessGroup,
             disk_read: false,

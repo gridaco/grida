@@ -35,6 +35,7 @@ struct Worker {
     streams: BTreeMap<String, Stream>,
     dispatches: Vec<Value>,
     hold: bool,
+    fail_funded_child_once: bool,
     rotate: Option<(grida_auth::ProviderStore, &'static str)>,
     rotated: bool,
     parent: String,
@@ -92,6 +93,7 @@ impl Worker {
             streams: BTreeMap::new(),
             dispatches: Vec::new(),
             hold: false,
+            fail_funded_child_once: false,
             rotate: None,
             rotated: false,
             parent: String::new(),
@@ -105,6 +107,8 @@ impl Worker {
             "session/effort",
             "session/initial-title",
             "session/organize",
+            "session/delete",
+            "session/delete-preview",
             "goal/start",
             "goal/inspect",
             "goal/control",
@@ -305,6 +309,15 @@ impl Worker {
             Some("dispatch") => {
                 let stream = self.streams.get_mut(&id).unwrap();
                 let parent = offers(&stream.request, "goal_report");
+                if !parent && std::mem::take(&mut self.fail_funded_child_once) {
+                    assert_eq!(self.endpoint, GATEWAY);
+                    let request_id = format!("req_budget_{}", self.dispatches.len());
+                    self.dispatches.push(stream.request.clone());
+                    self.client.respond(&frame["id"], json!({
+                        "status":"ready", "httpStatus":503, "requestId":request_id, "retryAfterMs":0
+                    })).await;
+                    return;
+                }
                 let messages = stream.request["messages"].to_string();
                 let reply = if !parent {
                     if self.hold {
@@ -445,6 +458,79 @@ impl Worker {
         assert_eq!(accepted["inputId"], "funded-goal");
         (session, request, child)
     }
+}
+
+#[tokio::test]
+async fn funded_review_recovers_with_a_fresh_attempt_and_keeps_the_previous_hold() {
+    let root = TempDir::new().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let state = directory.join("state");
+    let workspace = directory.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut worker = Worker::open(&state, &directory, GATEWAY).await;
+    worker.fail_funded_child_once = true;
+    let (session, _, _) = worker.start(&workspace, false, "act").await;
+    let target = json!({"sessionId":session});
+    let ended = worker
+        .wait("_co.grida/session/snapshot", target.clone(), |view| {
+            view["current"].is_null() && view["latest"].is_object()
+        })
+        .await;
+    assert_eq!(ended["latest"]["status"], "succeeded", "{ended}");
+    assert_eq!(worker.dispatches.len(), 6);
+    let child_requests: Vec<_> = worker
+        .dispatches
+        .iter()
+        .filter(|request| !offers(request, "goal_report"))
+        .collect();
+    assert_eq!(child_requests.len(), 2);
+    assert_eq!(child_requests[0], child_requests[1]);
+    let budget = json!({
+        "maxCostMills":"7", "perRequestMaxCostMills":"1", "chargedMills":"1.25",
+        "heldMills":"1", "remainingMills":"4.75", "unsettledAttempts":1,
+    });
+    let observed = worker
+        .request("_co.grida/goal/inspect", target.clone())
+        .await;
+    assert_eq!(
+        observed["goal"]["spent"]["inference_steps"], 6,
+        "{observed}"
+    );
+    assert_eq!(observed["goal"]["spending"], budget, "{observed}");
+    worker.client.close().await;
+
+    let mut reopened = Worker::open(&state, &directory, GATEWAY).await;
+    reopened
+        .request(
+            "session/load",
+            json!({"sessionId":session,"cwd":workspace,"mcpServers":[]}),
+        )
+        .await;
+    let retained = reopened.request("_co.grida/goal/inspect", target).await;
+    assert_eq!(retained["goal"]["spending"], budget, "{retained}");
+    assert!(reopened.dispatches.is_empty());
+
+    let preview = reopened
+        .request(
+            "_co.grida/session/delete-preview",
+            json!({"sessionId":session,"cwd":workspace}),
+        )
+        .await;
+    let mut deletion = crate::deletion::deletion(&mut reopened.client, &session, &workspace).await;
+    deletion["expectedOwnedChildren"] = preview["ownedChildrenBasis"].clone();
+    let rejected = reopened
+        .client
+        .request("_co.grida/session/delete", deletion)
+        .await;
+    assert_eq!(
+        rejected["error"]["data"], "session_deletion_work_unresolved",
+        "{rejected}"
+    );
+    let retained = reopened
+        .request("_co.grida/goal/inspect", json!({"sessionId":session}))
+        .await;
+    assert_eq!(retained["goal"]["spending"], budget, "{retained}");
+    reopened.client.close().await;
 }
 
 #[tokio::test]

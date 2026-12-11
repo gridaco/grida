@@ -1009,7 +1009,7 @@ mod tests {
         );
         let a_pair = pair("model-a", SelectionEffort::Low);
         let b_pair = pair("model-b", SelectionEffort::High);
-        host.attach_routes(Default::default(), true, false, false)
+        host.attach_routes(Default::default(), true, false, false, false)
             .unwrap();
         let (_, revision) = host.for_derived_session(&a).await.unwrap();
         let revision = revision.expect("routed derivation must recheck the first selection");

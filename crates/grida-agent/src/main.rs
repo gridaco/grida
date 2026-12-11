@@ -21,6 +21,15 @@ const MAX_RUN_TIMEOUT_MS: u64 = grida_agent::process::MAX_RUN_TIMEOUT.as_secs() 
 
 fn main() -> ExitCode {
     let matches = command().get_matches();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if matches.subcommand_matches("fx-broker-handoff").is_some() {
+        return if grida_agent::fx_command::handoff().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("grida-agent: fx_broker_handoff_failed");
+            ExitCode::FAILURE
+        };
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -394,6 +403,7 @@ fn command() -> Command {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let command = command
         .subcommand(Command::new("workspace-file").hide(true))
+        .subcommand(Command::new("fx-broker-handoff").hide(true))
         .subcommand(
             Command::new("inspect-external")
                 .hide(true)

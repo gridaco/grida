@@ -88,17 +88,17 @@ importers:
         specifier: link:../packages/grida-desktop-bridge
         version: link:../packages/grida-desktop-bridge
       '@grida/fx':
-        specifier: 0.13.0
-        version: 0.13.0
+        specifier: 0.15.0
+        version: 0.15.0
       '@grida/home':
         specifier: link:../packages/grida-home
         version: link:../packages/grida-home
       '@nothing-sdk/n4':
-        specifier: 0.9.6
-        version: 0.9.6
+        specifier: 0.9.7
+        version: 0.9.7
       '@nothing-sdk/n4-editor':
-        specifier: 0.9.6
-        version: 0.9.6(electron@45.5.0)
+        specifier: 0.9.7
+        version: 0.9.7(electron@45.5.0)
       '@tailwindcss/vite':
         specifier: ^4.2.2
         version: 4.3.0(vite@8.0.13(@types/node@24.12.2)(jiti@2.6.1)(terser@5.46.1))
@@ -329,30 +329,30 @@ packages:
   '@gar/promisify@1.1.3':
     resolution: {integrity: sha512-k2Ty1JcVojjJFwrg/ThKi2ujJ7XNLYaFGNB/bWT9wGR+oSMJHMa5w+CUq6p/pVrKeNNgA7pCqEcjSnHVoqJQFw==}
 
-  '@grida/fx-darwin-arm64@0.13.0':
-    resolution: {integrity: sha512-q1zwjF7pjahtPc6jkRk8rO+02wbxzHYhZT59g0p37NvlfrleGkRrCJHddiSt3phS8Ni24ylGIrE+xQVRRCLrLg==}
+  '@grida/fx-darwin-arm64@0.15.0':
+    resolution: {integrity: sha512-TqsAxoUNK7XUShRpfbwGgw2gwwFAk7oxteNvgJH+NOKd/kNSEMT6JwIXKFWeWYCONeDXpf+JtSN+bYQzphD0Fg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@grida/fx-darwin-x64@0.13.0':
-    resolution: {integrity: sha512-EsL1pt7XIe/Mm6GNS7Vsz42qsnZAaY3AeP9ukXLgqQPmBjt8hombcpsp7HyPeRB8pzvWs+CM2b99hvrjBeO74w==}
+  '@grida/fx-darwin-x64@0.15.0':
+    resolution: {integrity: sha512-BsyMRIlpV7Syf2mCLwSuyAmeq2pf/mzIrsROGW6hnN5xATUFolBkS/fcfQXZ2Dun44ZvaSyKVosI3XMjDqpW9Q==}
     cpu: [x64]
     os: [darwin]
 
-  '@grida/fx-linux-arm64-gnu@0.13.0':
-    resolution: {integrity: sha512-eC8G4L5HHdUKKUTQOY9BZPlCsO1EjC8eA+NHZjnR9e7tt/5ETMpgjI5WgwUVnEEZgL9p1IVEhM/wffsubBoc9w==}
+  '@grida/fx-linux-arm64-gnu@0.15.0':
+    resolution: {integrity: sha512-IM/AGq+m66A+NbiHdFPvhk5Ava67XjZ1tV1RV0i6aLVKswBRiAJW8qZZQ3lOUK22EIWRiaBlFPOM8SXGw1wa8Q==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@grida/fx-linux-x64-gnu@0.13.0':
-    resolution: {integrity: sha512-jiFnLL2NyCsB2a9tq5UmiNfxe1fN05wTRPC6AcKmKrpG7G99ONEb7sz9o+GHy1QH18/6ghjusyI5XXDCZ+guRw==}
+  '@grida/fx-linux-x64-gnu@0.15.0':
+    resolution: {integrity: sha512-2SgaZivtqafLSIDdXxA8zlvL6CwEVf41KcHl0k41m/Cd/uBWZYgIpeR3F0xS5EW4r5sCNAqNJpOFKxWQdcBs+Q==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@grida/fx@0.13.0':
-    resolution: {integrity: sha512-Ulakzp5HhBXawkqztQlau0ySzGhb2a8TZYP8f1mWLvZhfG8yBTE4x8RoUKBjkp8vU//IetECALM+SrqRe0/xSw==}
+  '@grida/fx@0.15.0':
+    resolution: {integrity: sha512-8+X/2UX1Lww1M4iromgRS8mwgXk3z+kEMQyCRi3zaIgDrKnZJxmbTWxc3DYB5rzMih8JMgCEZbC3509tdGPdQw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -484,13 +484,13 @@ packages:
     resolution: {integrity: sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg==}
     engines: {node: '>= 8'}
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.6':
-    resolution: {integrity: sha512-/48RPyg4JnhyHVmfiFNNc2CxJzIuKNCTCucP4ptWgOEKQiv90NdNsQQuGD/Sh/KwTvrXr/3fpQnIQgmVm5RdHA==}
+  '@nothing-sdk/n4-darwin-arm64@0.9.7':
+    resolution: {integrity: sha512-wkVrEX5QFni7qZqKrTizuTmcDv7Z6Frt4OaEcgvPJagXBSKA648DZA/BmePSdFRpDQI0Myi4ERn7FKvUTmjm/Q==}
     cpu: [arm64]
     os: [darwin]
 
-  '@nothing-sdk/n4-editor@0.9.6':
-    resolution: {integrity: sha512-yEX6TBzqvg6YKkgPXZIewJglsQSBqmDcsomNpZBVv716vH+wrLLKAlhiwgWzwUDYMx1+c34VTB2OmJY33xSiEA==}
+  '@nothing-sdk/n4-editor@0.9.7':
+    resolution: {integrity: sha512-BP83fG7A5Jopw4xLFgygbGTnOUJiUecVH8Fo9eFpuGyM6jMxJy022HIrigZx595l2k6SLZpXu7x8qVhCjGRctA==}
     engines: {node: '>=24'}
     peerDependencies:
       electron: ^45.5.0
@@ -498,19 +498,19 @@ packages:
       electron:
         optional: true
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.6':
-    resolution: {integrity: sha512-sevqUxVl5lGtfJL8kE2AlmbRrD5jHonazAsIu6yUZLhNi5kIohGQbak3Qx1jXA9ysc5pGBbetuodmcKRTxhImQ==}
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.7':
+    resolution: {integrity: sha512-r+hqV0i7L/f0xHHtdZxFiDOjQItrq9zNdEJb567cxPEh+5W4PVi+rk28DCkGu8sfOvQRrwzr6sxPK/gIqObb5g==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@nothing-sdk/n4-win32-x64@0.9.6':
-    resolution: {integrity: sha512-lr2wwHyEskn0lj+FQl2PPP8dV2/ZWHAY4UTzumpMocHafi5/zQUrWfKAzglidUa38WAnMVfiJUVB+eLpvsE7Qw==}
+  '@nothing-sdk/n4-win32-x64@0.9.7':
+    resolution: {integrity: sha512-/pAqGsytn4/qJWLyrotkaZIw6P76uqK5Jtp27BF5fKTmRk5+8SSq0aCeknmcsfYY3rNw11Ui/PyBX85LDNQ36Q==}
     cpu: [x64]
     os: [win32]
 
-  '@nothing-sdk/n4@0.9.6':
-    resolution: {integrity: sha512-yguCotRwYRUtoBSiG7EADykDKH5fwyCFYmcCvZStYFGl0c53J70P7H3v+cR2vMu2+xKtteGWsoWEUiLPpzayUQ==}
+  '@nothing-sdk/n4@0.9.7':
+    resolution: {integrity: sha512-9KiYkHHT+BsZBH0fMfj8K3E90LYATcv/X3mL5OfqIl9wRnRkCVrutmXVdfG5OHHq5SLwTFvzPRQG/ou1R5ofhg==}
     engines: {node: '>=24'}
 
   '@npmcli/fs@2.1.2':
@@ -3487,24 +3487,24 @@ snapshots:
 
   '@gar/promisify@1.1.3': {}
 
-  '@grida/fx-darwin-arm64@0.13.0':
+  '@grida/fx-darwin-arm64@0.15.0':
     optional: true
 
-  '@grida/fx-darwin-x64@0.13.0':
+  '@grida/fx-darwin-x64@0.15.0':
     optional: true
 
-  '@grida/fx-linux-arm64-gnu@0.13.0':
+  '@grida/fx-linux-arm64-gnu@0.15.0':
     optional: true
 
-  '@grida/fx-linux-x64-gnu@0.13.0':
+  '@grida/fx-linux-x64-gnu@0.15.0':
     optional: true
 
-  '@grida/fx@0.13.0':
+  '@grida/fx@0.15.0':
     optionalDependencies:
-      '@grida/fx-darwin-arm64': 0.13.0
-      '@grida/fx-darwin-x64': 0.13.0
-      '@grida/fx-linux-arm64-gnu': 0.13.0
-      '@grida/fx-linux-x64-gnu': 0.13.0
+      '@grida/fx-darwin-arm64': 0.15.0
+      '@grida/fx-darwin-x64': 0.15.0
+      '@grida/fx-linux-arm64-gnu': 0.15.0
+      '@grida/fx-linux-x64-gnu': 0.15.0
 
   '@hono/node-server@2.1.11(hono@4.12.23)':
     dependencies:
@@ -3677,24 +3677,24 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.19.1
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.6':
+  '@nothing-sdk/n4-darwin-arm64@0.9.7':
     optional: true
 
-  '@nothing-sdk/n4-editor@0.9.6(electron@45.5.0)':
+  '@nothing-sdk/n4-editor@0.9.7(electron@45.5.0)':
     optionalDependencies:
       electron: 45.5.0
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.6':
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.7':
     optional: true
 
-  '@nothing-sdk/n4-win32-x64@0.9.6':
+  '@nothing-sdk/n4-win32-x64@0.9.7':
     optional: true
 
-  '@nothing-sdk/n4@0.9.6':
+  '@nothing-sdk/n4@0.9.7':
     optionalDependencies:
-      '@nothing-sdk/n4-darwin-arm64': 0.9.6
-      '@nothing-sdk/n4-linux-x64-gnu': 0.9.6
-      '@nothing-sdk/n4-win32-x64': 0.9.6
+      '@nothing-sdk/n4-darwin-arm64': 0.9.7
+      '@nothing-sdk/n4-linux-x64-gnu': 0.9.7
+      '@nothing-sdk/n4-win32-x64': 0.9.7
 
   '@npmcli/fs@2.1.2':
     dependencies:

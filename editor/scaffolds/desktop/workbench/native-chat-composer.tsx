@@ -211,7 +211,17 @@ export function NativeChatComposerPane({
   const contextUsage = computeContextUsage(
     state.messages.map((message) => ({
       role: message.role,
-      parts: [{ type: "text", text: message.text }],
+      parts: [
+        { type: "text", text: message.text },
+        ...(message.activity ?? []).map((call) => ({
+          type: "dynamic-tool",
+          input: { name: call.title, arguments: call.input },
+          output: call.output && {
+            text: call.output.text,
+            structured: call.output.structured,
+          },
+        })),
+      ],
     })),
     recordedContext?.window,
     recordedContext?.tokens

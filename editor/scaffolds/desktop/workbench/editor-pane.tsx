@@ -53,6 +53,7 @@ import { BrowserPane } from "./browser-pane";
 import { BrowserTabIcon } from "./browser-tab-icon";
 import type { WorkspaceBrowserTabs } from "./workspace-browser-tabs";
 import { WorkspaceExplorerToggle } from "./workspace-explorer-toggle";
+import styles from "./workspace-workbench.module.css";
 import { EditorTabPreview } from "./editor-tab-preview";
 import { TabNativeDragRegion } from "./tab-native-drag-region";
 import { TabPreviewController } from "./tab-preview-controller";
@@ -334,6 +335,7 @@ export function EditorPane({
         utilitiesVisible={utilitiesVisible}
         onToggleUtilities={onToggleUtilities}
         leading={titleBarLeading}
+        showDivider={edgeToEdge}
         onFileTrashed={onFileTrashed}
       />
       <div className="min-h-0 flex-1">
@@ -454,6 +456,7 @@ export function EditorTitleBar({
   utilitiesVisible,
   onToggleUtilities,
   leading,
+  showDivider,
   onFileTrashed,
 }: {
   workspace: Workspace;
@@ -474,6 +477,7 @@ export function EditorTitleBar({
   utilitiesVisible: boolean;
   onToggleUtilities?: () => void;
   leading?: ReactNode;
+  showDivider?: boolean;
   onFileTrashed?: (relPath: string) => void;
 }) {
   const onlyQuickStart =
@@ -558,7 +562,10 @@ export function EditorTitleBar({
 
   return (
     <div
-      className="desktop-drag-area relative flex h-11 shrink-0 items-center"
+      className={cn(
+        "desktop-drag-area relative flex h-11 shrink-0 items-center",
+        showDivider && styles.titleBarDivider
+      )}
       style={{
         // While the file tree is closed, this is the rightmost title bar and
         // must keep its toggle/tabs out from under Windows/Linux controls. When

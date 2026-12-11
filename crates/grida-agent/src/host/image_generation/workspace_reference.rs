@@ -12,6 +12,7 @@ pub(crate) const CAPABILITY: &str = "co.grida/media/workspace-reference";
 pub(in crate::host) const TOOL: &str = "generate_image_from_workspace_reference";
 pub(super) const VERSION: u32 = 1;
 pub(super) const PLACEABLE_VERSION: u32 = 2;
+pub(super) const CHAT_OUTPUT_VERSION_OFFSET: u32 = 2;
 
 pub(in crate::host) fn unavailable() -> agent_kit_core::Error {
     problem(
@@ -150,19 +151,25 @@ pub(super) fn tool(
     dispatch: DispatchImage,
 ) -> Result<(CapabilityDefinition, Arc<dyn CapabilityExecutor>)> {
     let placement = dispatch.placement_turn.is_some();
+    let chat_output = dispatch.output_directory.is_some();
     let mut description = String::from(
-        "Generate one image using a workspace PNG captured earlier in this turn with capture_image_reference. Use its reference_id as workspace_reference_id. Desktop asks before sending the captured PNG to the image provider. If the user declines, ask before another attempt or generating without it. A retained result is available in Desktop Recents. Do not repeat a request whose generation or retention is unconfirmed.",
+        "Generate one image using a workspace PNG captured earlier in this turn with capture_image_reference. Use its reference_id as workspace_reference_id. Desktop asks before sending the captured PNG to the image provider. If the user declines, ask before another attempt or generating without it.",
     );
+    description.push_str(result_description(chat_output));
     if placement {
         description.push_str(" To place a retained image in the workspace, use place_generated_image with its media ID and source turn.");
     }
     let definition = CapabilityDefinition {
         tool: ToolDefinition {
             id: ToolId::new(TOOL)?,
-            version: if placement {
+            version: (if placement {
                 PLACEABLE_VERSION
             } else {
                 VERSION
+            }) + if chat_output {
+                CHAT_OUTPUT_VERSION_OFFSET
+            } else {
+                0
             },
             description,
             input: InputFormat::Json(json!({
@@ -176,10 +183,10 @@ pub(super) fn tool(
                 "additionalProperties": false
             })),
             max_input_bytes: MAX_PROMPT_BYTES * 6 + 1024,
-            max_output_bytes: if placement { 4096 } else { 1024 },
+            max_output_bytes: generation_result_limit(chat_output, placement),
             recovery: RecoveryKind::Unavailable,
         },
-        output_schema: generation_output_schema(true),
+        output_schema: generation_output_schema(true, chat_output, placement),
         effect: CapabilityEffect::Mutation,
     };
     Ok((definition, Arc::new(Generate { source, dispatch })))
@@ -207,6 +214,7 @@ impl CapabilityExecutor for Generate {
                                     arguments.prompt,
                                     arguments.background,
                                     Some(reference),
+                                    ImageOverrides::default(),
                                 )
                                 .await
                         }
@@ -310,23 +318,30 @@ mod tests {
         assert!(Arguments::parse(&json!({"prompt":"Create a variant", "workspace_reference_id":"capture", "attached_image":true})).is_err());
         let request = Request {
             route_id: None,
+            image_binding: None,
             session_id: SessionId::new("session").unwrap(),
             call_id: BindingId::new("generate").unwrap(),
             prompt: "Create a variant".into(),
+            hosted_call: false,
+            model: None,
+            output_format: None,
+            chat_output: true,
             background: None,
-            credential: CredentialWitness {
+            credential: Some(CredentialWitness {
                 nonce: "fixture".into(),
                 proof: "fixture".into(),
-            },
+            }),
             reference_png: Some("encoded".into()),
             reference_origin: Some(ReferenceOrigin::Workspace),
             reference_path: Some("assets/ref.png".into()),
         };
         let wire = serde_json::to_value(request).unwrap();
+        assert_eq!(wire["chatOutput"], true);
         assert_eq!(wire["referenceOrigin"], "workspace");
         assert_eq!(wire["referencePath"], "assets/ref.png");
         assert_eq!(wire["referencePng"], "encoded");
-        let decline = Reply::ReferenceDeclined.outcome(None, Some(ReferenceOrigin::Workspace));
+        let decline =
+            Reply::ReferenceDeclined.outcome(None, Some(ReferenceOrigin::Workspace), None);
         assert_eq!(decline.status, OutcomeStatus::Failed);
         assert_eq!(
             decline.structured,

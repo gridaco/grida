@@ -659,6 +659,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_capture_requires_complete_decodable_jpeg_pixels() {
         let call = CapabilityCall {
+            operation: None,
             binding: CallBinding {
                 id: BindingId::new("verified-call").unwrap(),
                 endpoint: BindingId::new("desktop").unwrap(),

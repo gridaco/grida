@@ -53,6 +53,8 @@ final reply is waiting or you marked the chat unread yourself. Viewing the
 reply in a focused conversation clears the indicator across connected clients.
 A reply that arrives while you are viewing an earlier one stays unread. Choose
 **Mark unread** to return to the conversation later. This keeps its place in Recents.
+On compatible Desktop builds, a dot on **Open chat list** stays visible while
+any unarchived chat in the workspace is unread, even with the list closed.
 
 The chat picker groups chats under **Today**, **Yesterday**, **Earlier**, and
 **Undated** by the local date of the latest user message or final agent reply.

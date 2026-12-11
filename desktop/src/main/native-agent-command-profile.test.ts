@@ -105,6 +105,10 @@ exec /bin/sh -c "$2"
         protectedPaths
       );
       expect(withoutFx?.bundledSkills).toBeUndefined();
+      expect(withoutFx?.bundledRuntime).toEqual({
+        directory: path.dirname(withoutFx!.helper.path),
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
       expect(withoutFx?.environment.PATH).toBe(`${shellBin}:/usr/bin:/bin`);
 
       const carrier = path.join(resources, "bundled-programs");
@@ -124,6 +128,9 @@ exec /bin/sh -c "$2"
         path.delimiter
       )[0]!;
       expect(withFx?.runtimePaths).toContain(commandDirectory);
+      expect(withFx?.bundledRuntime?.directory).toBe(
+        path.dirname(commandDirectory)
+      );
       expect(await fs.readdir(commandDirectory)).toEqual(["grida-fx"]);
 
       const { NativeCommandRuntime } = await import("./native-command-runtime");

@@ -183,6 +183,40 @@ it("preserves unknown archive state from older workers and validates correlated 
   ).toThrow("native_chat_invalid_protocol_value");
 });
 
+it("preserves the workspace unread flag independently of the catalog rows", async () => {
+  const { catalog, peers, a, revokeA } = await fixture();
+  const query = { workspaceId: a.id, limit: 1 };
+  const list = () => catalog.list(query, () => {});
+  const original = await list();
+  expect(original).not.toHaveProperty("hasUnreadChats");
+  const native = peers[0].request;
+  native.mockResolvedValueOnce({
+    sessions: [],
+    _meta: { "co.grida/hasUnreadChats": true },
+  });
+  await expect(list()).resolves.toEqual({
+    entries: [],
+    nextCursor: null,
+    hasUnreadChats: true,
+  });
+  native.mockResolvedValueOnce({
+    sessions: [],
+    _meta: { "co.grida/hasUnreadChats": false },
+  });
+  await expect(list()).resolves.toHaveProperty("hasUnreadChats", false);
+  native.mockResolvedValueOnce({
+    sessions: [],
+    _meta: { "co.grida/hasUnreadChats": "false" },
+  });
+  await expect(list()).rejects.toThrow("native_chat_invalid_protocol_value");
+  native.mockImplementationOnce(async () => {
+    revokeA();
+    return { sessions: [], _meta: { "co.grida/hasUnreadChats": true } };
+  });
+  await expect(list()).rejects.toThrow("revoked");
+  await catalog.reset(true);
+});
+
 it("shares native observation, filters changes and revalidates the registered roots", async () => {
   const { catalog, peers, a, b, directory, revokeA } = await fixture();
   const global = vi.fn<() => void>(),

@@ -1,9 +1,9 @@
 /**
- * Desktop context meter — a ring estimating how much of the model's context
- * window the visible transcript occupies. Click for the breakdown.
+ * Desktop context meter — the reported or estimated context occupancy and an
+ * estimated breakdown of the visible conversation.
  *
  * Renders nothing until the model's window is known and the visible transcript
- * has something estimateable.
+ * has a reported or estimated context size.
  */
 
 "use client";
@@ -129,6 +129,9 @@ export function ContextMeter({
         </div>
 
         <div className="space-y-1 border-t p-3">
+          <div className="text-[11px] font-medium text-muted-foreground">
+            Estimated breakdown
+          </div>
           {rows.map((r) => (
             <div key={r.key} className="flex items-center gap-2 text-[11px]">
               <span

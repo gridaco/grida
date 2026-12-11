@@ -255,6 +255,7 @@ it.skipIf(!resourcesPath)(
       { request_id: "req_other", status: "settled", charged_mills: "7" },
       { request_id: "req_zero", status: "settled", charged_mills: "0" },
       { request_id: "req_interrupted", status: "pending", charged_mills: null },
+      { request_id: "req_recovered", status: "settled", charged_mills: "0.5" },
       { request_id: "req_generic", status: "settled", charged_mills: "9" },
     ];
     const requestIds = [
@@ -263,6 +264,7 @@ it.skipIf(!resourcesPath)(
       "req_mismatch",
       "req_zero",
       "req_interrupted",
+      "req_recovered",
       "req_generic",
     ];
     let calls = 0;
@@ -296,7 +298,7 @@ it.skipIf(!resourcesPath)(
         resourcesPath: resourcesPath!,
         stateDirectory: directory,
       });
-    const retainedTurns = (directory: string, session: string) => {
+    const retainedAttempts = (directory: string, session: string) => {
       const db = new DatabaseSync(path.join(directory, "agent.sqlite"), {
         readOnly: true,
       });
@@ -310,7 +312,7 @@ it.skipIf(!resourcesPath)(
         const parts = db.prepare(
           "SELECT CAST(body AS TEXT) AS body FROM turn_parts WHERE session = ? AND turn = ? AND key LIKE 'o/%' ORDER BY key"
         );
-        return rows.map(({ id, head }) => {
+        return rows.flatMap(({ id, head }) => {
           const turn = JSON.parse(String(head));
           // Envelope payloads are stored as padded standard base64.
           type Receipt = { schema: string; bytes: string };
@@ -325,39 +327,44 @@ it.skipIf(!resourcesPath)(
               };
             }>;
           }>;
-          const { receipt, terminal_receipt } =
-            operations[0].attempts[0].outcome.value;
-          expect(receipt.schema).toBe("http.request-id");
-          if (
-            terminal_receipt &&
-            terminal_receipt.schema !== "grida.gateway.billing-receipt"
-          )
-            throw new Error("unexpected terminal receipt schema");
-          return {
-            attempt: {
-              sessionId: session,
-              turnId: String(turn.binding.turn),
-              operationId: operations[0].record.id,
-              attemptId: operations[0].attempts[0].id,
-            },
-            receipt: [
-              Buffer.from(receipt.bytes, "base64").toString("utf8"),
-              terminal_receipt
-                ? JSON.parse(
-                    Buffer.from(terminal_receipt.bytes, "base64").toString(
-                      "utf8"
+          return operations.flatMap(({ record, attempts }) =>
+            attempts.map(({ id, outcome }) => {
+              const { receipt, terminal_receipt } = outcome.value;
+              expect(receipt.schema).toBe("http.request-id");
+              if (
+                terminal_receipt &&
+                terminal_receipt.schema !== "grida.gateway.billing-receipt"
+              )
+                throw new Error("unexpected terminal receipt schema");
+              return {
+                attempt: {
+                  sessionId: session,
+                  turnId: String(turn.binding.turn),
+                  operationId: record.id,
+                  attemptId: id,
+                },
+                requestId: Buffer.from(receipt.bytes, "base64").toString(
+                  "utf8"
+                ),
+                billing: terminal_receipt
+                  ? JSON.parse(
+                      Buffer.from(terminal_receipt.bytes, "base64").toString(
+                        "utf8"
+                      )
                     )
-                  )
-                : null,
-            ],
-          };
+                  : null,
+              };
+            })
+          );
         });
       } finally {
         db.close();
       }
     };
     const receipts = (directory: string, session: string) =>
-      retainedTurns(directory, session).map(({ receipt }) => receipt);
+      retainedAttempts(directory, session)
+        .sort((a, b) => a.requestId.localeCompare(b.requestId))
+        .map(({ requestId, billing }) => [requestId, billing]);
     const start = async (agent: NativeAgentProcess) =>
       (await agent.request("session/new", {
         cwd,
@@ -373,49 +380,58 @@ it.skipIf(!resourcesPath)(
     try {
       agent = await open(stateDirectory, true);
       const { sessionId } = await start(agent);
-      for (let index = 0; index < 4; index++) {
+      for (let index = 0; index < 5; index++) {
         await expect(prompt(agent, sessionId)).resolves.toMatchObject({
           stopReason: "end_turn",
         });
       }
-      await expect(prompt(agent, sessionId)).rejects.toThrow(
-        "agent_turn_uncertain"
+      // A missing terminator can restart sampling within the same turn.
+      // The failed and successful requests still have distinct receipts.
+      const attempts = new Map(
+        retainedAttempts(stateDirectory, sessionId).map(
+          ({ requestId, attempt }) => [requestId, attempt]
+        )
       );
-      const [first, pending, , , interrupted] = retainedTurns(
-        stateDirectory,
-        sessionId
-      );
+      const first = attempts.get("req_settled")!;
+      const pending = attempts.get("req_pending")!;
+      const interrupted = attempts.get("req_interrupted")!;
+      const recovered = attempts.get("req_recovered")!;
+      expect(recovered.turnId).toBe(interrupted.turnId);
+      expect(recovered.attemptId).not.toBe(interrupted.attemptId);
+      await expect(agent.gatewayBillingStatus(pending)).resolves.toEqual({
+        kind: "pending",
+      });
       await expect(
-        agent.gatewayBillingStatus(pending.attempt)
-      ).resolves.toEqual({ kind: "pending" });
-      await expect(
-        agent.gatewayBillingStatus({ ...pending.attempt, attemptId: "stale" })
+        agent.gatewayBillingStatus({ ...pending, attemptId: "stale" })
       ).resolves.toEqual({ kind: "unavailable" });
       await expect(
         agent.gatewayBillingStatus({
-          ...pending.attempt,
-          turnId: first.attempt.turnId,
+          ...pending,
+          turnId: first.turnId,
         })
       ).resolves.toEqual({ kind: "unavailable" });
       expect(jobNetwork).toHaveBeenCalledTimes(1);
       await agent.close();
       const expected = [
-        ["req_settled", { ...observations[0], scope }],
-        ["req_pending", { ...observations[1], scope }],
-        ["req_mismatch", null],
-        ["req_zero", { ...observations[3], scope }],
         ["req_interrupted", null],
+        ["req_mismatch", null],
+        ["req_pending", { ...observations[1], scope }],
+        ["req_recovered", { ...observations[5], scope }],
+        ["req_settled", { ...observations[0], scope }],
+        ["req_zero", { ...observations[3], scope }],
       ];
       expect(receipts(stateDirectory, sessionId)).toEqual(expected);
       billing = { status: "settled", charged_mills: "0.125" };
       agent = await open(stateDirectory, true);
       await agent.request("session/load", { sessionId, cwd, mcpServers: [] });
-      await expect(
-        agent.gatewayBillingStatus(pending.attempt)
-      ).resolves.toEqual({ kind: "settled", chargedMills: "0.125" });
-      await expect(
-        agent.gatewayBillingStatus(interrupted.attempt)
-      ).resolves.toEqual({ kind: "settled", chargedMills: "0.125" });
+      await expect(agent.gatewayBillingStatus(pending)).resolves.toEqual({
+        kind: "settled",
+        chargedMills: "0.125",
+      });
+      await expect(agent.gatewayBillingStatus(interrupted)).resolves.toEqual({
+        kind: "settled",
+        chargedMills: "0.125",
+      });
       expect(jobNetwork.mock.calls.map(([id]) => id)).toEqual([
         "req_pending",
         "req_pending",
@@ -423,7 +439,7 @@ it.skipIf(!resourcesPath)(
       ]);
       await agent.close();
       expect(receipts(stateDirectory, sessionId)).toEqual(expected);
-      expect(calls).toBe(5);
+      expect(calls).toBe(6);
 
       foreign = await NativeGatewayConnection.open({
         ...fixture({ organizationId: 13 }).options,
@@ -435,9 +451,9 @@ it.skipIf(!resourcesPath)(
         stateDirectory,
       });
       await agent.request("session/load", { sessionId, cwd, mcpServers: [] });
-      await expect(
-        agent.gatewayBillingStatus(pending.attempt)
-      ).resolves.toEqual({ kind: "unavailable" });
+      await expect(agent.gatewayBillingStatus(pending)).resolves.toEqual({
+        kind: "unavailable",
+      });
       expect(jobNetwork).toHaveBeenCalledTimes(3);
       await agent.close();
 
@@ -450,7 +466,7 @@ it.skipIf(!resourcesPath)(
       expect(receipts(genericDirectory, genericSession.sessionId)).toEqual([
         ["req_generic", null],
       ]);
-      expect(calls).toBe(6);
+      expect(calls).toBe(7);
     } finally {
       try {
         await agent?.close();
@@ -783,10 +799,13 @@ it.skipIf(!resourcesPath)(
     const owner = fixture();
     const connection = await NativeGatewayConnection.open(owner.options);
     const times: number[] = [];
-    const rateLimit = (type: string, retryAfter: string) =>
+    const rateLimit = (type: string, retryAfter?: string) =>
       Response.json(
         { error: { code: "rate_limit_exceeded", type } },
-        { status: 429, headers: { "retry-after": retryAfter } }
+        {
+          status: 429,
+          headers: retryAfter ? { "retry-after": retryAfter } : undefined,
+        }
       );
     owner.dispatch.mockImplementation(async () => {
       times.push(performance.now());
@@ -799,7 +818,9 @@ it.skipIf(!resourcesPath)(
             { headers: { "content-type": "text/event-stream" } }
           );
         case 3:
-          return rateLimit("server_error", "1");
+          // A downstream 429 offers no admission proof, and a server-directed
+          // sampling retry requires advice from that server.
+          return rateLimit("server_error");
         case 4:
           return rateLimit("rate_limit_error", "5");
         default:

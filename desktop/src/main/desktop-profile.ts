@@ -26,6 +26,14 @@ export type DesktopProfile = Readonly<
 >;
 
 export namespace DesktopProfile {
+  export function fxImageDirectory(browserData: string): string {
+    return path.join(browserData, "fx-image-calls");
+  }
+
+  export function generatedOutputsDirectory(userHome: string): string {
+    return path.join(userHome, ".grida-chat-outputs");
+  }
+
   export type Launch = Readonly<{
     isPackaged: boolean;
     isInsiders: boolean;

@@ -150,6 +150,11 @@ fn launch(
         status_read.set_nonblocking(true).map_err(|_| channel())?;
         let status_read = tokio::net::UnixStream::from_std(status_read).map_err(|_| channel())?;
         let mut command = command(&prepared, status_write.as_raw_fd());
+        let fx_broker = prepared.fx_broker.take();
+        let fx_fd = fx_broker.as_ref().map(AsRawFd::as_raw_fd);
+        if let Some(fd) = fx_fd {
+            command.arg(fd.to_string());
+        }
         command
             .env_clear()
             .current_dir("/")
@@ -157,7 +162,7 @@ fn launch(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        configure_spawn(&mut command, status_write.as_raw_fd())?;
+        configure_spawn(&mut command, status_write.as_raw_fd(), fx_fd)?;
         if prepared.valid_until <= Instant::now() || cancellation.is_cancelled() {
             return Err(refused(ErrorKind::InvalidState, "sandbox_admission_closed"));
         }
@@ -422,6 +427,15 @@ fn confined_command(prepared: &Prepared, status: i32) -> Command {
             .arg("-D")
             .arg(format!("{name}={}", bound.path().display()));
     }
+    if let Some(scoped) = &prepared.scoped_read {
+        command
+            .arg("-D")
+            .arg(format!("SCOPED_READ={}", scoped.directory.path().display()));
+        profile.push_str(
+            "(allow file-read* file-test-existence (subpath (param \"SCOPED_READ\")))\n\
+             (allow file-read-metadata file-test-existence (path-ancestors (param \"SCOPED_READ\")))\n",
+        );
+    }
     // Apply prefixes to platform-default reads too and keep a writable
     // ancestor from being moved out of a pathname-based denial.
     profile.push_str(&prefix_denials);
@@ -497,11 +511,18 @@ fn confined_command(prepared: &Prepared, status: i32) -> Command {
         };
         match (access, metadata.is_dir()) {
             (crate::DeniedAccess::ReadWrite, true) => {
-                command
-                    .arg("--tmpfs")
-                    .arg(path)
-                    .arg("--remount-ro")
-                    .arg(path);
+                command.arg("--tmpfs").arg(path);
+                if let Some(scoped) = prepared
+                    .scoped_read
+                    .as_ref()
+                    .filter(|scope| scope.parent.path() == path)
+                {
+                    // Sources come from the host mount tree. Reintroduce just
+                    // the pinned directory inside the masked parent.
+                    let directory = scoped.directory.path();
+                    command.arg("--ro-bind").arg(directory).arg(directory);
+                }
+                command.arg("--remount-ro").arg(path);
             }
             (crate::DeniedAccess::ReadWrite, false) => {
                 command.arg("--ro-bind").arg("/dev/null").arg(path);
@@ -547,7 +568,7 @@ fn command(prepared: &Prepared, status: i32) -> Command {
 }
 
 #[allow(unsafe_code)]
-fn configure_spawn(command: &mut Command, preserve: i32) -> Result<()> {
+fn configure_spawn(command: &mut Command, status: i32, fx_broker: Option<i32>) -> Result<()> {
     #[cfg(target_os = "macos")]
     let high_descriptor = fs::read_dir("/dev/fd")
         .map_err(|_| refused(ErrorKind::Unavailable, "sandbox_descriptor_scan_failed"))?
@@ -560,8 +581,9 @@ fn configure_spawn(command: &mut Command, preserve: i32) -> Result<()> {
                 .ok()
         })
         .max()
-        .unwrap_or(preserve)
-        .max(preserve);
+        .unwrap_or(status)
+        .max(status)
+        .max(fx_broker.unwrap_or(0));
     // The child is between fork and exec here. Only async-signal-safe
     // system calls run, and the standard library's exec error pipe remains
     // open until exec because all other descriptors become close-on-exec.
@@ -598,8 +620,10 @@ fn configure_spawn(command: &mut Command, preserve: i32) -> Result<()> {
                     }
                 }
             }
-            if libc::fcntl(preserve, libc::F_SETFD, 0) < 0 {
-                return Err(io::Error::last_os_error());
+            for fd in std::iter::once(status).chain(fx_broker) {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
             }
             Ok(())
         });

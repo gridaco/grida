@@ -67,7 +67,7 @@ export function mountVideoComments({
   session: CommentSession;
   projectEntry?: string;
   inspect: EditorViewInspection;
-  timeline: Pick<TimelineController, "describeTarget">;
+  timeline: Pick<TimelineController, "describeTarget" | "rowLayout">;
   media?: Pick<
     ReturnType<typeof mountVideoMediaPane>,
     "contextFor" | "clearSkim"
@@ -160,7 +160,9 @@ export function mountVideoComments({
     if (
       surface === "timeline" &&
       target instanceof Element &&
-      target.closest('.timeline-transport, [data-role="timeline-track-toggle"]')
+      target.closest(
+        '.timeline-toolbar, [data-role="timeline-transport"], [data-role="timeline-track-toggle"], [data-role="timeline-row-disclosure"]'
+      )
     )
       return;
     if (
@@ -342,12 +344,21 @@ export function mountVideoComments({
     const [surface, pane] = entry;
     if (!pane) return;
     const timelineSidebar =
-      surface === "timeline" &&
-      target instanceof Element &&
-      !!target.closest('[data-role="timeline-sidebar"]');
+      surface === "timeline" && target instanceof Element
+        ? target.closest('[data-role="timeline-sidebar"]')
+        : null;
+    const rowId =
+      timelineSidebar && target instanceof Element
+        ? target.closest<HTMLElement>("[data-timeline-row]")?.dataset
+            .timelineRow
+        : undefined;
+    const row =
+      rowId === undefined
+        ? undefined
+        : timeline.rowLayout().rows.find((candidate) => candidate.id === rowId);
     const timelineTarget =
       surface === "timeline"
-        ? timelineCommentAt(inspect, start, timelineSidebar)
+        ? timelineCommentAt(inspect, start, !!timelineSidebar, row)
         : undefined;
     if (surface === "timeline" && !timelineTarget) return;
     return {

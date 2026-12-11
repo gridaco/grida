@@ -111,7 +111,7 @@ must be listed explicitly and never authorize a production dependency.
 | `agent-kit-core`         | R0   | `base64`, `futures-channel`, `futures-core`, `futures-util`, `serde`, `serde_json`, `sha2`, `tokio-util`                                                                          | none                                           |
 | `agent-kit-runtime`      | R1   | `agent-kit-core`, `futures-util`, `serde`, `tokio`                                                                                                                                | none                                           |
 | `agent-kit-sessions`     | R1   | `agent-kit-core`, `serde`                                                                                                                                                         | none                                           |
-| `agent-kit-providers`    | R1   | `agent-kit-core`, `base64`, `futures-core`, `futures-util`, `serde`, `serde_json`, `url`                                                                                          | none                                           |
+| `agent-kit-providers`    | R1   | `agent-kit-core`, `base64`, `futures-core`, `futures-util`, `httpdate`, `serde`, `serde_json`, `url`                                                                              | none                                           |
 | `agent-kit-sandbox`      | R1   | `agent-kit-core`, `libc`, `serde`, `serde_json`, `sha2`, `tempfile`, `tokio`                                                                                                      | none                                           |
 | `agent-kit-store-sqlite` | R1   | `agent-kit-core`, `agent-kit-sessions`, `rusqlite`, `serde`, `serde_json`, `sha2`, `tokio`                                                                                        | none                                           |
 | `grida-agent-master`     | R2   | `agent-kit-core`, `agent-kit-runtime`, `serde`, `serde_json`, `tree-sitter`, `tree-sitter-bash`                                                                                   | `agent-kit-sessions`, `agent-kit-store-sqlite` |
@@ -290,8 +290,13 @@ Successful transport completion, a complete model answer, output-limit truncatio
 refusal, and an interrupted stream have distinct classifications. Failure facts
 identify authentication/configuration problems, quota exhaustion, context limits,
 rate limiting, transient availability, and invalid protocol data, with provider
-code and retry-delay advice when available. They describe evidence, while the
-master decides whether and when another attempt is justified.
+code and retry-delay advice when available. An adapter can indicate that a
+failure supports retrying the prepared request or rebuilding the sampling
+request from the turn. Either scope may use ordinary backoff or require server
+advice. An HTTP 429 requires a recognized rate-limit code for recovery. A
+failed input measurement reports its cause before generation and does not
+confer generation retry eligibility. The master applies the remaining time,
+attempt, and execution limits.
 
 Positive pre-execution evidence is distinct from a missing dispatch receipt.
 The direct HTTP host can establish a connection refusal when the connection
@@ -301,11 +306,16 @@ ambiguous dispatch separately, and its generic unavailability report does not
 establish a transient connection refusal. The provider adapter preserves this
 distinction for the master and its retry policy.
 
-Retry count, total retry time, and fallback selection are bounded master policy.
-Runtime records attempts and cancelable backoff under the same turn and allowance.
-A rejected credential or exhausted quota cannot become an endless transient
-retry. Host-approved credential renewal keeps its principal binding. Hidden SDK
-retries must be disabled or bounded and observable as separate physical attempts.
+The master allows up to four retries of a prepared request per sampling cycle
+and up to five sampling retries. It uses exponential backoff with jitter or
+applicable server advice. A request retry reuses the prepared request under
+its captured authority while its history basis remains current. Sampling
+recovery rebuilds from committed history and settled tool evidence. Runtime
+admits and records each physical request under a fresh attempt identity and
+waits without holding inference capacity. The turn's deadline, admitted
+inference steps, and any funding limits bound both scopes. Recovery preserves
+the interrupted attempt's dispatch and usage evidence, including any unknown
+provider charges. Host-approved credential renewal keeps its principal binding.
 
 Output items preserve semantic kind so a client adapter can apply the master's
 visibility policy before public serialization. Provider reasoning or continuation

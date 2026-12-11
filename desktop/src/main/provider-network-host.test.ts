@@ -2,6 +2,10 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { net, session } from "electron";
+import type {
+  RetainedImageExecution,
+  RetainedImageResult,
+} from "@grida/ai-host/media-server";
 
 vi.mock("electron", () => ({
   app: { getVersion: () => "0.0.25" },
@@ -111,6 +115,44 @@ describe("ProviderNetworkHost", () => {
     );
     expect(builtIn.getOpenAiModels).toBeUndefined();
     expect(project.getSubscriptionModels).toBeUndefined();
+  });
+
+  it("uses the OpenRouter key only on fixed video status and content paths", async () => {
+    const authority = new ProviderNetworkAuthority("https://gg.example.test");
+    vi.mocked(session.fromPartition).mockReturnValue({
+      setProxy: vi.fn<() => Promise<void>>(async () => {}),
+      setUserAgent: vi.fn<(value: string) => void>(),
+    } as never);
+    const builtIn = await ProviderNetworkHost.nativeProviderNetwork(
+      authority,
+      ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID
+    );
+    const headers = new Headers({ authorization: "Bearer fixture" });
+    const signal = new AbortController().signal;
+    const base = "https://openrouter.ai/api/v1/videos/";
+    for (const target of [
+      "https://other.openrouter.ai/api/v1/videos/job-1",
+      `${base}job-1%2Fcontent`,
+      `${base}job-1/content?index=1`,
+      `${base}models?model=x`,
+    ]) {
+      expect(
+        await builtIn.getOpenRouterVideo!(target, headers, signal)
+      ).toBeNull();
+    }
+    expect(net.request).not.toHaveBeenCalled();
+    for (const target of [`${base}job-1`, `${base}job-1/content?index=0`]) {
+      mockEmptyProviderResponse();
+      await builtIn.getOpenRouterVideo!(target, headers, signal);
+      expect(net.request).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          url: target,
+          method: "GET",
+          redirect: "manual",
+          credentials: "omit",
+        })
+      );
+    }
   });
 
   it.each(["openai", "openrouter"] as const)(
@@ -957,6 +999,76 @@ describe("ProviderNetworkHost", () => {
     harness.host.close();
   });
 
+  it("counts cancelled image execution until its reconciliation finishes", async () => {
+    const executions = new Map<
+      string,
+      { signal: AbortSignal; settle: (result: RetainedImageResult) => void }
+    >();
+    const harness = createHarness(
+      { fetch: vi.fn<() => Promise<Response>>() },
+      {
+        generate: ({ operationId, signal }) =>
+          new Promise((settle) => {
+            executions.set(operationId, { signal, settle });
+          }),
+        allowsFallback: async () => false,
+      }
+    );
+    const operationId = (attempt: number) =>
+      attempt.toString(16).padStart(32, "0");
+    const requestId = (attempt: number) => `image_${attempt}`;
+    const submit = (attempt: number) =>
+      harness.sidecar.write({
+        v: 1,
+        type: "image.generate",
+        requestId: requestId(attempt),
+        image: {
+          operationId: operationId(attempt),
+          modelId: "openai/gpt-image-2.6-sunburst",
+          bindingId: "openai/gpt-image-2.6-sunburst",
+          provider: "vercel",
+          chat: true,
+          prompt: "A blue square",
+          credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
+        },
+      });
+    try {
+      await harness.start();
+      for (let attempt = 0; attempt < 32; attempt++) await submit(attempt);
+      expect(executions.size).toBe(32);
+      await harness.sidecar.write({
+        v: 1,
+        type: "request.abort",
+        requestId: requestId(0),
+      });
+      const cancelled = executions.get(operationId(0))!;
+      expect(cancelled.signal.aborted).toBe(true);
+
+      await submit(32);
+      expect(await harness.untilFrame("response.error")).toMatchObject({
+        requestId: requestId(32),
+        code: "overloaded",
+      });
+      expect(executions.has(operationId(32))).toBe(false);
+
+      cancelled.settle({ kind: "uncertain" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await submit(33);
+      const accepted = executions.get(operationId(33))!;
+      expect(accepted.signal.aborted).toBe(false);
+      accepted.settle({ kind: "unsupported" });
+      expect(await harness.untilFrame("response.start")).toMatchObject({
+        requestId: requestId(33),
+        status: 204,
+      });
+      expect(harness.fatal).not.toHaveBeenCalled();
+    } finally {
+      harness.host.close();
+      for (const execution of executions.values())
+        execution.settle({ kind: "uncertain" });
+    }
+  });
+
   it("carries a full bounded Tripo mesh upload through main without widening other requests", async () => {
     const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
       async (_url, init) => {
@@ -1232,10 +1344,13 @@ describe("ProviderNetworkHost", () => {
   });
 });
 
-function createHarness(adapter: {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
-  maxBufferedRequestBodyBytes?: number;
-}) {
+function createHarness(
+  adapter: {
+    fetch: (url: string, init: RequestInit) => Promise<Response>;
+    maxBufferedRequestBodyBytes?: number;
+  },
+  retainedImages?: RetainedImageExecution
+) {
   const sidecarOutput = new PassThrough();
   const sidecarInput = new PassThrough();
   const authority = new ProviderNetworkAuthority("https://grida.co");
@@ -1246,7 +1361,8 @@ function createHarness(adapter: {
     authority,
     adapter,
     fatal,
-    adapter.maxBufferedRequestBodyBytes
+    adapter.maxBufferedRequestBodyBytes,
+    retainedImages
   );
   return observeHarness(host, sidecarOutput, sidecarInput, authority, fatal);
 }

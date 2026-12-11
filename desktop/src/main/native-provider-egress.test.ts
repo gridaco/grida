@@ -366,6 +366,170 @@ it("cancels a held network exchange on pipe shutdown", async () => {
 
 const resourcesPath = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
 const subscriptionBase = CHATGPT_RESPONSES_URL.slice(0, -"/responses".length);
+const recoveryRoutes = [
+  ["chatgpt-subscription", subscriptionBase, CHATGPT_RESPONSES_URL],
+  ["openai-compatible", endpoint, target],
+] as const;
+
+it.each(recoveryRoutes)(
+  "projects valid %s retry advice without issuing a second request",
+  async (protocol, base, target) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const fetch = vi.fn<() => Promise<Response>>();
+    const egress = new NativeProviderEgress(
+      { prepare: () => fetch },
+      protocol,
+      base,
+      "openai/gpt-5.6-terra"
+    );
+    try {
+      const adviceExamples = [
+        ["4", 4000],
+        ["0000000000000004", 4000],
+        ["1000000000000000000000", Number.MAX_SAFE_INTEGER],
+        [new Date(Date.now() + 4000).toUTCString(), 4000],
+        [new Date(Date.now() - 4000).toUTCString(), 0],
+        ["Friday, 15-Jan-27 08:00:04 GMT", 4000],
+        ["Fri Jan 15 08:00:04 2027", 4000],
+        ["Sun Nov  6 08:49:37 1994", 0],
+        ["Sunday, 15-Jan-27 08:00:04 GMT", null],
+        ["4, 5", null],
+        ["invalid", null],
+      ] as const;
+      for (const [advice, delay] of adviceExamples) {
+        fetch.mockResolvedValueOnce(
+          new Response(null, {
+            status: 503,
+            headers: { "retry-after": advice },
+          })
+        );
+        await egress.exchange(open({ target }));
+        expect(await egress.exchange({ id, action: "dispatch" })).toEqual({
+          status: "ready",
+          httpStatus: 503,
+          requestId: null,
+          retryAfterMs: delay,
+        });
+        egress.cancel({ id });
+      }
+      expect(fetch).toHaveBeenCalledTimes(adviceExamples.length);
+    } finally {
+      egress.close();
+      now.mockRestore();
+    }
+  }
+);
+
+it.each(recoveryRoutes)(
+  "distinguishes a %s body disconnect from other interrupted reads",
+  async (protocol, base, target) => {
+    const fetch = vi.fn<() => Promise<Response>>();
+    const egress = new NativeProviderEgress(
+      { prepare: () => fetch },
+      protocol,
+      base,
+      "openai/gpt-5.6-terra"
+    );
+    try {
+      const disconnected = new Error("private provider transport detail");
+      for (const [status, error, expected] of [
+        [200, disconnected, "stream_disconnected"],
+        [200, null, "interrupted"],
+        [
+          200,
+          new DOMException("Provider authority closed", "AbortError"),
+          "interrupted",
+        ],
+        [
+          200,
+          new DOMException("Provider authority timed out", "TimeoutError"),
+          "interrupted",
+        ],
+        [503, disconnected, "interrupted"],
+      ] as const) {
+        fetch.mockResolvedValueOnce(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                if (error) {
+                  controller.error(error);
+                } else {
+                  controller.enqueue(new Uint8Array(80_001));
+                  controller.close();
+                }
+              },
+            }),
+            { status }
+          )
+        );
+        await egress.exchange(open({ target }));
+        expect(await egress.exchange({ id, action: "dispatch" })).toMatchObject(
+          {
+            status: "ready",
+            httpStatus: status,
+          }
+        );
+        expect(await egress.exchange({ id, action: "read" })).toEqual({
+          status: expected,
+        });
+        expect(egress.openExchangeCount).toBe(0);
+      }
+      expect(fetch).toHaveBeenCalledTimes(5);
+    } finally {
+      egress.close();
+    }
+  }
+);
+
+it.each(["cancel", "revoke", "timeout"] as const)(
+  "keeps a local %s of an active response out of disconnect recovery",
+  async (action) => {
+    const permission = new AbortController();
+    if (action === "timeout") vi.useFakeTimers();
+    const fetch = vi.fn<
+      NonNullable<ReturnType<NativeProviderNetwork["prepare"]>>
+    >(
+      async (_, signal) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              signal.addEventListener("abort", () => controller.close(), {
+                once: true,
+              });
+            },
+          })
+        )
+    );
+    const egress = new NativeProviderEgress(
+      { prepare: () => fetch },
+      "openai-compatible",
+      endpoint,
+      "fixture",
+      undefined,
+      undefined,
+      permission.signal
+    );
+    try {
+      await egress.exchange(
+        open(action === "timeout" ? { timeoutMs: 50 } : {})
+      );
+      expect(await egress.exchange({ id, action: "dispatch" })).toMatchObject({
+        status: "ready",
+        httpStatus: 200,
+      });
+      const pending = egress.exchange({ id, action: "read" });
+      if (action === "revoke") permission.abort();
+      else if (action === "timeout") await vi.advanceTimersByTimeAsync(50);
+      else egress.cancel({ id });
+      expect(await pending).toEqual({ status: "interrupted" });
+      expect(egress.openExchangeCount).toBe(0);
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      egress.close();
+      if (action === "timeout") vi.useRealTimers();
+    }
+  }
+);
 
 it("restricts subscription egress to credential-free requests for the exact generation route", async () => {
   const prepare = vi.fn<NativeProviderNetwork["prepare"]>();
@@ -454,6 +618,24 @@ it.skipIf(!resourcesPath)(
           { headers: { "content-type": "text/event-stream" } }
         )
     );
+    dispatch
+      .mockImplementationOnce(
+        async () =>
+          new Response("private upstream failure", {
+            status: 503,
+            headers: { "retry-after": "0" },
+          })
+      )
+      .mockImplementationOnce(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error("private socket failure"));
+              },
+            })
+          )
+      );
     const exchangeToken = vi.fn<(body: Buffer) => Promise<Response>>(async () =>
       Response.json({
         access_token: "fixture-access-token",
@@ -526,26 +708,31 @@ it.skipIf(!resourcesPath)(
         include: ["reasoning.encrypted_content"],
       });
       expect(first).not.toHaveProperty("max_output_tokens");
+      expect(dispatch).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(dispatch.mock.calls[1][0].toString())).toEqual(first);
+      expect(JSON.parse(dispatch.mock.calls[2][0].toString())).toEqual(first);
       expect(JSON.stringify(updates)).toContain(reply);
       expect(JSON.stringify(updates)).not.toContain(encrypted);
       expect(JSON.stringify(updates)).not.toContain("fixture-access-token");
+      expect(JSON.stringify(updates)).not.toContain("private upstream failure");
+      expect(JSON.stringify(updates)).not.toContain("private socket failure");
       await agent.close();
 
       host = owner();
       agent = await start();
       await agent.request("session/load", { sessionId, cwd, mcpServers: [] });
       await expect(prompt()).resolves.toMatchObject({ stopReason: "end_turn" });
-      expect(dispatch.mock.calls[1][0].toString()).toContain(encrypted);
+      expect(dispatch.mock.calls[3][0].toString()).toContain(encrypted);
       await agent.close();
 
       await host.signOut();
       await connect();
       agent = await start();
       await agent.request("session/load", { sessionId, cwd, mcpServers: [] });
-      expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(dispatch).toHaveBeenCalledTimes(4);
       await expect(prompt()).resolves.toMatchObject({ stopReason: "end_turn" });
-      expect(dispatch).toHaveBeenCalledTimes(3);
-      const portable = JSON.parse(dispatch.mock.calls[2][0].toString());
+      expect(dispatch).toHaveBeenCalledTimes(5);
+      const portable = JSON.parse(dispatch.mock.calls[4][0].toString());
       expect(JSON.stringify(portable.input)).toContain("A fixture question");
       expect(JSON.stringify(portable.input)).toContain(reply);
       expect(JSON.stringify(portable.input)).not.toContain(encrypted);

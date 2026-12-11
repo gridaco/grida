@@ -271,18 +271,23 @@ async fn serve_connection(
                     let predictions = reviewer && offered(prediction_route);
                     let turn_capabilities =
                         routed && offered(crate::supervised_provider::TURN_CAPABILITIES);
+                    let image_route = crate::host::image_generation::ROUTE_CAPABILITY;
+                    let image_capability = crate::host::image_generation::CAPABILITY;
+                    let image_routes =
+                        reviewer && files && offered(image_capability) && offered(image_route);
                     if turn_capabilities {
                         advertised.insert(
                             crate::supervised_provider::TURN_CAPABILITIES.into(),
                             1.into(),
                         );
                     }
-                    if (routed || predictions)
+                    if (routed || predictions || image_routes)
                         && let Err(error) = initialized_host.attach_routes(
                             provider.clone(),
                             routed,
                             predictions,
                             turn_capabilities,
+                            image_routes,
                         )
                     {
                         return responder.respond_with_error(host_error(error));
@@ -304,32 +309,51 @@ async fn serve_connection(
                             advertised.insert(children.into(), 1.into());
                         }
                     }
-                    let capability = crate::host::image_generation::CAPABILITY;
                     if reviewer
                         && let Some(generation) = initialized_host.image_connection()
-                        && offered(capability)
+                        && offered(image_capability)
                     {
                         let reference = crate::host::image_generation::REFERENCE_CAPABILITY;
                         let references = library_negotiated && offered(reference);
                         let placement = crate::host::image_generation::PLACE_CAPABILITY;
                         let place = offered(placement);
                         let attachment = crate::host::image_generation::ATTACHMENT_CAPABILITY;
-                        let attachments = (routed
+                        let attachments = (image_routes
+                            || routed
                             || initialized_host.supports_attachment_reference())
                             && offered(attachment);
                         let workspace_reference =
                             crate::host::image_generation::WORKSPACE_CAPABILITY;
-                        let workspace_references = (routed
+                        let workspace_references = (image_routes
+                            || routed
                             || initialized_host.supports_workspace_image_reference())
                             && offered(workspace_reference);
-                        generation.attach(
-                            connection.clone(),
+                        let hosted_calls = crate::host::image_generation::HOSTED_CALLS_CAPABILITY;
+                        let hosted = image_routes && offered(hosted_calls);
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let command_host = hosted && offered(crate::fx_command::CAPABILITY);
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                        let command_host = false;
+                        generation.attach(crate::host::image_generation::DesktopConnection {
+                            client: connection.clone(),
                             references,
-                            place,
-                            attachments,
+                            placement: place,
+                            attachment_references: attachments,
                             workspace_references,
-                        );
-                        advertised.insert(capability.into(), 1.into());
+                            hosted_calls: hosted,
+                            command_host,
+                        });
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if command_host {
+                            advertised.insert(crate::fx_command::CAPABILITY.into(), 1.into());
+                        }
+                        advertised.insert(image_capability.into(), 1.into());
+                        if image_routes {
+                            advertised.insert(image_route.into(), 1.into());
+                        }
+                        if hosted {
+                            advertised.insert(hosted_calls.into(), 1.into());
+                        }
                         if references {
                             advertised.insert(reference.into(), 1.into());
                         }

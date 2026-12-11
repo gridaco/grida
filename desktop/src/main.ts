@@ -10,6 +10,7 @@ import {
   session,
 } from "electron";
 import path from "node:path";
+import fs from "node:fs/promises";
 import started from "electron-squirrel-startup";
 import { MediaStore, ProtectedRoots, RecentStore } from "@grida/daemon/server";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
@@ -41,6 +42,7 @@ import {
   configureServicesSidecar,
   startServicesSidecar,
   getServicesSidecarInfo,
+  nativeAgentByokSettings,
   stopServicesSidecar,
   type ServicesSidecarInfo,
 } from "./main/services-sidecar-supervisor";
@@ -52,6 +54,7 @@ import { BrowserDownloads } from "./main/browser-downloads";
 import { disposeAllTerminals } from "./main/terminal-host";
 import { disposeAllWorkspaceWatches } from "./main/workspace-watcher-host";
 import { servicesSidecarClient } from "./main/services-sidecar-client";
+import { FxChatMedia } from "./main/fx-chat-media";
 import {
   registerWorkspaceMediaScheme,
   handleWorkspaceMediaProtocol,
@@ -78,6 +81,11 @@ import { DesktopAccountSession } from "./main/account-session";
 import { DesktopWorkbenchServices } from "./main/desktop-workbench-services";
 import { DesktopEntryWindow } from "./main/desktop-entry-window";
 import { DesktopPreferences } from "./main/desktop-preferences";
+import { NativeChatOutputs } from "./main/native-chat-outputs";
+import {
+  NativeImageRoutes,
+  type ImageRouteSettings,
+} from "./main/native-image-routes";
 import { VoiceService } from "./main/voice";
 import { installVoiceMicrophonePolicy } from "./main/voice-microphone";
 import { NativeChatSelections } from "./main/native-chat-selections";
@@ -198,6 +206,7 @@ const workspaceReview = new NativeWorkspaceReview(
   RENDERER_BASE_URL,
   (window) => entryWindow?.ipcRoleFor(window) === "main"
 );
+let chatMedia: FxChatMedia | undefined;
 let nativeDesktopAgent: NativeDesktopAgent | undefined;
 let nativeDocuments: NativeDocumentFiles | undefined;
 let nativeFileWorkspaces: NativeWorkspaceCatalog | undefined;
@@ -1034,11 +1043,55 @@ app.on("ready", async () => {
     );
   let workspaceCatalog: NativeWorkspaceCatalog | undefined;
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
+  let desktopPreferences: DesktopPreferences;
+  let chatOutputs: NativeChatOutputs | null = null;
+  const prepareChatOutputs = async () => {
+    try {
+      const home = await fs.realpath(profile.userHome);
+      const outputs = new NativeChatOutputs(
+        DesktopProfile.generatedOutputsDirectory(home)
+      );
+      await outputs.prepareRoot();
+      chatOutputs = outputs;
+    } catch {
+      console.warn("[grida] Chat image storage is unavailable");
+    }
+  };
+  const prepareChatMedia = async () => {
+    if (chatMedia || !chatOutputs) return;
+    try {
+      chatMedia = await FxChatMedia.open({
+        resourcesPath: profile.resourcesPath,
+        directory: DesktopProfile.fxImageDirectory(profile.userData),
+        providerHome: profile.providerHome,
+        catalogue: () => modelCatalogue.view(),
+        network: nativeAgentByokSettings().network,
+        outputs: chatOutputs,
+      });
+    } catch {
+      console.warn("[grida] Hosted FX chat media is unavailable");
+    }
+  };
+  const imageRouteSettings = (): ImageRouteSettings => ({
+    provider: () =>
+      desktopPreferences
+        ? desktopPreferences.getImageGenerationProvider()
+        : null,
+    catalogue: () => modelCatalogue.view(),
+    providerHome: profile.providerHome,
+    directory: DesktopProfile.fxImageDirectory(profile.userData),
+    request: servicesSidecarClient.generateRetainedImage,
+    chatOutputs,
+    media: chatMedia,
+    reviewCommand: workspaceReview.confirm.bind(workspaceReview),
+  });
   if (nativeProfile) {
     try {
       const provider = await NativeDesktopProfile.configure(app, profile);
       profile = await NativeDevelopmentResources.prepare(profile);
+      await prepareChatOutputs();
       configureServicesSidecar(profile);
+      await prepareChatMedia();
       const mcp = await NativeMcpLaunch.configure(
         process.argv,
         profile.userData,
@@ -1070,29 +1123,33 @@ app.on("ready", async () => {
                     catalog,
                     workers,
                     media,
+                    chatOutputs: chatOutputs ?? undefined,
                     review: ({ workspace, relative, signal }) =>
                       workspaceReview.confirm(workspace.workspaceId, signal, {
-                        message: "Place this generated image in the workspace?",
+                        message: "Place this generated file in the workspace?",
                         detail: path.join(workspace.root, relative),
-                        accept: "Place image",
+                        accept: "Place file",
                       }),
                   })
               : undefined,
           reviewImageReference:
             (workspace: { id: string; root: string }): ImageReferenceReview =>
-            ({ signal, model, source }) => {
+            ({ signal, model, provider, source }) => {
+              const destination =
+                provider === "openrouter" ? "OpenRouter" : "Vercel AI Gateway";
               const input =
                 source.kind === "workspace"
                   ? `the captured PNG from ${path.join(workspace.root, source.path)}`
                   : "the PNG attached to this turn";
               return workspaceReview.confirm(workspace.id, signal, {
-                message: "Send the reference PNG to OpenRouter?",
-                detail: `OpenRouter will receive ${input} to generate an image with ${model}.`,
+                message: `Send the reference PNG to ${destination}?`,
+                detail: `${destination} will receive ${input} to generate an image with ${model}.`,
                 accept: "Send PNG",
               });
             },
           chatTitles: true,
           modelCatalogue,
+          imageRouteSettings: imageRouteSettings(),
         };
         nativeDesktopAgent = await NativeDesktopAgent.prepareFresh(
           accountSession,
@@ -1172,6 +1229,8 @@ app.on("ready", async () => {
     nativeDocuments = ordinarySelectedSvgFiles(profile);
     if (ordinaryNativeChat) {
       try {
+        await prepareChatOutputs();
+        await prepareChatMedia();
         const protection = NativeDesktopProfile.ordinaryChatProtection(app);
         nativeDesktopAgent = await NativeDesktopAgent.prepareOrdinary(
           accountSession,
@@ -1184,6 +1243,7 @@ app.on("ready", async () => {
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             modelCatalogue,
+            imageRouteSettings: imageRouteSettings(),
           }
         );
         nativeDocuments = ordinarySelectedSvgFiles(
@@ -1202,7 +1262,6 @@ app.on("ready", async () => {
     }
   }
   await modelCatalogue.start();
-  let desktopPreferences: DesktopPreferences;
   let chatSelections: NativeChatSelections | undefined;
   try {
     desktopPreferences = await DesktopPreferences.open({
@@ -1359,6 +1418,7 @@ app.on("ready", async () => {
   });
   browserHost = registerIpcHandlers({
     profile,
+    chat_outputs: chatOutputs ?? undefined,
     workbench_services: workbenchServices,
     start_account_sign_in: async () => {
       const url = await accountSession.signInUrl();
@@ -1418,6 +1478,11 @@ app.on("ready", async () => {
       openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
+    chat_image_generation: native && {
+      preferences: desktopPreferences,
+      availableProviders: () =>
+        NativeImageRoutes.availableProviders(imageRouteSettings()),
+    },
     recent_files: recentFiles,
     native_chat_disabled: !native,
     native_chat_selections: chatSelections,
@@ -1611,6 +1676,7 @@ app.on("will-quit", (event) => {
     (!nativeDesktopAgent &&
       !nativeEditorMcp &&
       !nativeExternalRuns &&
+      !chatMedia &&
       !browserHistory) ||
     nativeQuitReady
   ) {
@@ -1629,6 +1695,7 @@ app.on("will-quit", (event) => {
       ?.flush()
       .catch(() => console.warn("[grida] browser history could not be saved")),
     nativeDesktopAgent?.close(),
+    chatMedia?.close(),
     nativeEditorMcp?.close(),
     nativeExternalRuns?.close(),
   ])

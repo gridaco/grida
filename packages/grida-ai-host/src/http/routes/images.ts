@@ -23,7 +23,7 @@ import type { GGDiscoveryStore } from "@grida/ai";
  * gates + meters there), never in this process.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { crc32 } from "node:zlib";
 import type { Hono } from "hono";
 import { ImageClient } from "@grida/ai";
@@ -38,6 +38,11 @@ import { body, v } from "@grida/daemon/server";
 import type { ProviderHttp } from "../../providers/http";
 import type { ImageGeneratedImage } from "../../protocol/images";
 import { OPENAI_PROJECT_PROVIDER_ID } from "../../protocol/provider-ids";
+import {
+  ChatImageOutput,
+  RetainedImageOperation,
+  type RetainedImageExecution,
+} from "../../providers/retained-image-execution";
 import { GeneratedMediaPersistence } from "./generated-media-persistence";
 
 const IMAGE_PROVIDERS = [
@@ -81,6 +86,7 @@ export type ImagesRoutesDeps = {
   gg?: import("../../providers/gg-session").GridaGatewaySessionStore;
   gg_base_url?: string;
   provider_http?: ProviderHttp;
+  retained_image_execution?: RetainedImageExecution;
 };
 
 export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
@@ -122,8 +128,11 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       quality,
       background,
     } = r.data;
-    const retainedOnly = c.req.header("accept") === RETAINED_IMAGE_TYPE;
+    const accept = c.req.header("accept");
+    const chatOutput = accept === ChatImageOutput.accept;
+    const retainedOnly = chatOutput || accept === RETAINED_IMAGE_TYPE;
     let imageKeys: Pick<SecretsStore, "_getKey"> = secrets;
+    let chatCredential: ReturnType<typeof retainedCredential>;
     let requiredBinding: string | undefined;
     let reference: string | undefined;
     let digestReceipt = false;
@@ -146,7 +155,9 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         Object.keys(request).some((field) => !RETAINED_IMAGE_FIELDS.has(field))
       )
         return c.json({ error: "invalid retained image request" }, 400);
+      chatCredential = credential;
       requiredBinding = request.binding_id;
+      const keyProof = Buffer.from(credential.proof, "hex");
       imageKeys = {
         async _getKey(id) {
           if (id !== provider) return null;
@@ -158,7 +169,7 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
             .update("\0")
             .update(key)
             .digest();
-          return timingSafeEqual(proof, credential.proof) ? key : null;
+          return timingSafeEqual(proof, keyProof) ? key : null;
         },
       };
     }
@@ -199,20 +210,88 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         ? (`${Math.round(width)}x${Math.round(height)}` as `${number}x${number}`)
         : undefined;
 
+    const execution = deps.retained_image_execution;
+    const requestedOperationId = c.req.header(RetainedImageOperation.header);
+    const operationId = execution ? requestedOperationId : undefined;
+    if (
+      (chatOutput || operationId !== undefined) &&
+      !RetainedImageOperation.isId(requestedOperationId)
+    )
+      return c.json({ error: "invalid image operation" }, 400);
+
     let generation;
+    let completedOperationId: string | undefined;
     try {
-      generation = await resolved.generate({
-        prompt,
-        n: n ?? 1,
-        ...(size ? { size } : {}),
-        ...(aspect_ratio
-          ? { aspect_ratio: aspect_ratio as `${number}:${number}` }
-          : {}),
-        ...(seed !== undefined ? { seed } : {}),
-        ...(quality ? { quality } : {}),
-        ...(reference && { references: [reference] }),
-        signal: c.req.raw.signal,
-      });
+      const provider = resolved.provider_id;
+      let delegated;
+      if (
+        operationId &&
+        execution &&
+        (provider === "openrouter" ||
+          (retainedOnly && provider === "vercel")) &&
+        !reference &&
+        (n ?? 1) === 1 &&
+        aspect_ratio === undefined &&
+        seed === undefined &&
+        ((width === undefined && height === undefined) ||
+          (size &&
+            /^[1-9][0-9]{0,7}x[1-9][0-9]{0,7}$/.test(size) &&
+            Number.isSafeInteger(width) &&
+            Number.isSafeInteger(height))) &&
+        (!quality || /^[a-z0-9_-]{1,32}$/.test(quality)) &&
+        prompt.trim() &&
+        Buffer.byteLength(prompt) <= RetainedImageOperation.maxPromptBytes
+      ) {
+        delegated = await execution.generate({
+          operationId,
+          modelId: resolved.model_id,
+          bindingId: resolved.binding_id,
+          provider,
+          ...(chatCredential && { chat: true as const }),
+          prompt,
+          ...(size && { size }),
+          ...(quality && { quality }),
+          ...(background && { background }),
+          credential:
+            chatCredential ?? (await captureCredential(imageKeys, provider)),
+          signal: c.req.raw.signal,
+        });
+      }
+      if (delegated?.kind === "refused")
+        throw new ImageClient.Failure(delegated.code);
+      if (delegated?.kind === "uncertain")
+        throw new ImageClient.Failure("generation_failed");
+      if (delegated?.kind === "complete") {
+        if (
+          !RETAINED_IMAGE_MIME_TYPES.has(delegated.image.media_type) ||
+          !delegated.image.data.byteLength ||
+          delegated.image.data.byteLength > RetainedImageOperation.maxImageBytes
+        )
+          throw new ImageClient.Failure("invalid_response");
+        completedOperationId = operationId;
+        generation = { images: [delegated.image] };
+      } else {
+        // Even an ineligible request may reuse an ID FX already accepted.
+        if (
+          operationId &&
+          !delegated &&
+          execution &&
+          !(await execution.allowsFallback(operationId, c.req.raw.signal))
+        )
+          throw new ImageClient.Failure("generation_failed");
+        generation = await resolved.generate({
+          prompt,
+          n: n ?? 1,
+          ...(size ? { size } : {}),
+          ...(aspect_ratio
+            ? { aspect_ratio: aspect_ratio as `${number}:${number}` }
+            : {}),
+          ...(seed !== undefined ? { seed } : {}),
+          ...(quality ? { quality } : {}),
+          ...(reference && { references: [reference] }),
+          signal: c.req.raw.signal,
+        });
+      }
     } catch (e) {
       if (
         retainedOnly &&
@@ -235,6 +314,27 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       });
     }
 
+    if (chatOutput) {
+      const [image] = generation.images;
+      if (
+        !image ||
+        generation.images.length !== 1 ||
+        !RETAINED_IMAGE_MIME_TYPES.has(image.media_type) ||
+        image.data.byteLength === 0 ||
+        image.data.byteLength > RetainedImageOperation.maxImageBytes
+      )
+        return c.json({ error: "image generation result unverified" }, 502);
+      return new Response(Uint8Array.from(image.data), {
+        headers: {
+          "content-type": image.media_type,
+          "content-length": String(image.data.byteLength),
+          [ChatImageOutput.modelHeader]: resolved.model_id,
+          [ChatImageOutput.providerHeader]: resolved.provider_id,
+          [RetainedImageOperation.header]: requestedOperationId!,
+        },
+      });
+    }
+
     if (retainedOnly) {
       const [image] = generation.images;
       if (!image || generation.images.length !== 1)
@@ -254,11 +354,14 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         try {
           if (digestReceipt)
             sha256 = createHash("sha256").update(image.data).digest("hex");
-          stored = await deps.media.save({
+          const input = {
             file_name: fileName,
             media_type: image.media_type,
             bytes: image.data,
-          });
+          };
+          stored = completedOperationId
+            ? await deps.media.save(input, completedOperationId)
+            : await deps.media.save(input);
         } catch {
           console.warn("[grida-agent] generated media could not be saved");
         }
@@ -283,10 +386,14 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         image.media_type
       );
       const storedMedia = fileName
-        ? await GeneratedMediaPersistence.save(deps.media, {
-            ...image,
-            file_name: fileName,
-          })
+        ? await GeneratedMediaPersistence.save(
+            deps.media,
+            {
+              ...image,
+              file_name: fileName,
+            },
+            completedOperationId
+          )
         : undefined;
       images.push({
         ...image,
@@ -300,6 +407,19 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       images,
     });
   });
+}
+
+async function captureCredential(
+  keys: Pick<SecretsStore, "_getKey">,
+  provider: "openrouter" | "vercel"
+) {
+  const key = (await keys._getKey(provider))?.trim();
+  if (!key) throw new ImageClient.Failure("provider_unavailable");
+  const nonce = randomBytes(16).toString("hex");
+  const proof = createHash("sha256")
+    .update(`grida-desktop-image-key-v1\0${nonce}\0${key}`)
+    .digest("hex");
+  return { nonce, proof };
 }
 
 function retainedReference(value: unknown): string | undefined {
@@ -361,5 +481,5 @@ function retainedCredential(value: unknown) {
     !/^[a-f0-9]{64}$/.test(proof)
   )
     return undefined;
-  return { nonce, proof: Buffer.from(proof, "hex") };
+  return { nonce, proof };
 }

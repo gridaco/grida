@@ -1,6 +1,7 @@
 //! GRIDA-SEC-004 — permanent removal of an admitted saved chat within its workspace.
 
 use super::*;
+use crate::scratch::GeneratedOutputRetirement;
 use agent_kit_core::messages::OutcomeStatus;
 use agent_kit_core::turn::TurnState;
 use agent_kit_store_sqlite::deletion::{DeleteDependents, DeleteSession, SessionDeleted};
@@ -133,25 +134,22 @@ impl Host {
                 }
                 work.retiring.extend(family.iter().cloned());
             }
-            // Running processes do not keep a chat from being deleted: they
-            // are stopped before its data is removed.
-            let mut result = Ok(());
-            for id in &family {
-                result = host
-                    .processes
-                    .retire(id, std::time::Instant::now() + PROCESS_STOP_WAIT)
-                    .await;
-                if result.is_err() {
-                    break;
+            let result = async {
+                // Check the fenced owner before interrupting its commands.
+                let spending = host.spending.clone();
+                let owner = request.session.clone();
+                tokio::task::spawn_blocking(move || spending.require_settled_for_deletion(&owner))
+                    .await
+                    .map_err(|_| problem(ErrorKind::Uncertain, "task_spending_unavailable"))??;
+                for id in &family {
+                    host.processes
+                        .retire(id, std::time::Instant::now() + PROCESS_STOP_WAIT)
+                        .await?;
                 }
+                host.delete_owned_chat(state_dir, cwd, request, family[1..].to_vec())
+                    .await
             }
-            let result = match result {
-                Ok(()) => {
-                    host.delete_owned_chat(state_dir, cwd, request, family[1..].to_vec())
-                        .await
-                }
-                Err(error) => Err(error),
-            };
+            .await;
             {
                 let mut work = host.work.lock().await;
                 for id in &family {
@@ -200,6 +198,9 @@ impl Host {
         .await
         .map_err(|_| problem(ErrorKind::Unavailable, "attachment_storage_unavailable"))?
         .map_err(|_| problem(ErrorKind::Conflict, "session_deletion_has_retained_inputs"))?;
+        let cleanup = self
+            .retirement_cleanup_token(&request.session, cleanup)
+            .await?;
         let receipt = self
             .store
             .delete_idle_with_dependents(
@@ -264,19 +265,75 @@ impl Host {
         session: SessionId,
         identity: [u8; 32],
     ) -> Result<()> {
+        let generated_output = GeneratedOutputRetirement::identifies(&identity);
+        if !generated_output && identity == legacy_generated_output_token(&session)? {
+            return Err(problem(
+                ErrorKind::Unavailable,
+                "generated_output_cleanup_unavailable",
+            ));
+        }
         let state_dir = self
             .state_dir
             .clone()
             .ok_or_else(|| problem(ErrorKind::Unavailable, "attachment_storage_unavailable"))?;
         let owner = session.clone();
+        let state = state_dir.clone();
         tokio::task::spawn_blocking(move || {
-            retained_inputs::RetainedInputs::retire(&state_dir, &owner, identity)
+            let input_identity = if generated_output {
+                GeneratedOutputRetirement::load_and_retire(&state, &owner, identity)?.input_identity
+            } else {
+                Some(identity)
+            };
+            if let Some(input_identity) = input_identity {
+                retained_inputs::RetainedInputs::retire(&state, &owner, input_identity)?;
+            }
+            Ok(())
         })
         .await
         .map_err(|_| problem(ErrorKind::Uncertain, "session_deletion_unverified"))??;
         self.store
             .finish_retirement_cleanup(session, identity)
-            .await
+            .await?;
+        if generated_output {
+            let _ = tokio::task::spawn_blocking(move || {
+                GeneratedOutputRetirement::forget(&state_dir, identity)
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn retirement_cleanup_token(
+        &self,
+        session: &SessionId,
+        input_storage_identity: Option<[u8; 32]>,
+    ) -> Result<Option<[u8; 32]>> {
+        let Some(directory) = self.generated_output_directory(session) else {
+            return Ok(input_storage_identity);
+        };
+        let state_dir = self.state_dir.clone().ok_or_else(|| {
+            problem(
+                ErrorKind::Unavailable,
+                "generated_output_cleanup_unavailable",
+            )
+        })?;
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || {
+            GeneratedOutputRetirement::capture(
+                &state_dir,
+                &session,
+                &directory,
+                input_storage_identity,
+            )
+        })
+        .await
+        .map_err(|_| {
+            problem(
+                ErrorKind::Unavailable,
+                "generated_output_cleanup_unavailable",
+            )
+        })?
+        .map(Some)
     }
 
     pub(crate) async fn recover_retired_chat_data(&self) {
@@ -317,6 +374,10 @@ impl Host {
     }
 }
 
+fn legacy_generated_output_token(session: &SessionId) -> Result<[u8; 32]> {
+    Ok(*Fingerprint::of(&("grida.generated-output-retirement-v1", session))?.bytes())
+}
+
 fn require_saved_workspace(configuration: &Envelope, cwd: &Path) -> Result<()> {
     let configuration = decode_session_configuration(configuration)?;
     if configuration.side.is_some() {
@@ -329,13 +390,15 @@ fn require_saved_workspace(configuration: &Envelope, cwd: &Path) -> Result<()> {
 }
 
 fn require_resolved_work(turn: &TurnState) -> Result<()> {
+    let recovered = grida_agent_master::recovered_provider_inferences(turn)?;
     if turn
         .outcome()
         .is_some_and(|outcome| outcome.status == OutcomeStatus::Uncertain)
         || turn.waits().values().any(|wait| wait.is_pending())
-        || turn.operations().values().any(|operation| {
+        || turn.operations().iter().any(|(id, operation)| {
             operation.outcome().is_none()
                 || (operation.is_uncertain()
+                    && !recovered.contains(id)
                     && !grida_agent_master::presentation::unconfirmed(
                         operation,
                         &turn.binding().turn,

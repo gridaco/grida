@@ -1,4 +1,5 @@
 import { isSameDay } from "date-fns";
+import { native_tool_parts } from "./native-tool-parts";
 import type {
   NativeChatActivity,
   NativeChatCompaction,
@@ -11,10 +12,10 @@ import type {
 /**
  * Groups a native transcript into per-turn presentation blocks.
  *
- * A finished turn collapses its commentary and tool activity beneath one
- * header and keeps its final answer visible. The host decides which message is
- * the final answer and how each tool is classified; this module only groups
- * recorded facts and words them. It performs no requests.
+ * A finished turn collapses its commentary and ordinary tool activity beneath
+ * one header and keeps generated images and the final answer visible. The
+ * host identifies the final answer and classifies each tool. This module only
+ * groups recorded facts and words them. It performs no requests.
  *
  * See docs/wg/ai/agent/experience.md#read-each-finished-turn.
  */
@@ -32,11 +33,35 @@ export namespace turn_activity {
 
   export type TimelineItem =
     | Item
+    | SubagentItem
     | Readonly<{
-        kind: "subagent";
+        kind: "subagent-group";
         key: string;
-        event: NativeSubagentLifecycleEvent;
+        agents: readonly SubagentActivity[];
       }>;
+
+  type SubagentItem = Readonly<{
+    kind: "subagent";
+    key: string;
+    event: NativeSubagentLifecycleEvent;
+  }>;
+
+  type SubagentAtom = Readonly<{
+    item: SubagentItem;
+    spawn?: NativeChatActivity;
+  }>;
+
+  type SubagentActivity = Readonly<{
+    childId: string;
+    name: string;
+    assignments: readonly SubagentAssignment[];
+  }>;
+
+  type SubagentAssignment = Readonly<{
+    inputId: string;
+    events: readonly NativeSubagentLifecycleEvent[];
+    spawn?: NativeChatActivity;
+  }>;
 
   export type Timeline = Readonly<{
     work: readonly TimelineItem[];
@@ -513,7 +538,7 @@ export namespace turn_activity {
       | Readonly<{
           key: string;
           order: number;
-          item: Extract<TimelineItem, { kind: "subagent" }>;
+          item: SubagentItem;
         }>
     )[] = [
       ...parentAtoms,
@@ -525,13 +550,21 @@ export namespace turn_activity {
     ];
     if (parentComplete) atoms.sort((a, b) => a.order! - b.order!);
     const result: TimelineItem[] = [];
-    for (const { item } of atoms) {
+    const push = (item: ParentAtom["item"] | SubagentItem) => {
       if (item.kind !== "call") {
         result.push(item);
-        continue;
+        return;
       }
       const last = result.at(-1);
-      if (last?.kind === "activity")
+      if (
+        last?.kind === "activity" &&
+        last.calls[0].title !== "wait_agent" &&
+        item.call.title !== "wait_agent" &&
+        !last.calls.some((call) => call.fxOperations?.length) &&
+        !item.call.fxOperations?.length &&
+        !native_tool_parts.isMediaGeneration(last.calls[0].title) &&
+        !native_tool_parts.isMediaGeneration(item.call.title)
+      )
         result[result.length - 1] = {
           ...last,
           calls: [...last.calls, item.call],
@@ -542,10 +575,119 @@ export namespace turn_activity {
           key: item.call.callId,
           calls: [item.call],
         });
+    };
+    let subagents: SubagentAtom[] = [];
+    const flushSubagents = () => {
+      if (subagents.length > 1)
+        result.push({
+          kind: "subagent-group",
+          key: subagents[0].item.key,
+          agents: groupSubagents(subagents),
+        });
+      else
+        for (const { item, spawn } of subagents) {
+          if (spawn) push({ kind: "call", call: spawn });
+          push(item);
+        }
+      subagents = [];
+    };
+    // Routine sleep positions are transparent. Failed or interrupted waits
+    // stay inspectable at their recorded position.
+    let hidden = 0;
+    const visible = atoms.flatMap(({ item, order }) => {
+      if (
+        item.kind === "call" &&
+        item.call.title === "clock_sleep" &&
+        (item.call.outcome === "succeeded" || item.call.outcome === "running")
+      ) {
+        if (order !== undefined) hidden++;
+        return [];
+      }
+      return [
+        { item, position: order === undefined ? undefined : order - hidden },
+      ];
+    });
+    let lastSubagentPosition: number | undefined;
+    for (let index = 0; index < visible.length; index++) {
+      const { item, position } = visible[index];
+      const next = visible[index + 1];
+      let subagent: SubagentAtom | undefined;
+      if (item.kind === "subagent") subagent = { item };
+      else if (
+        item.kind === "call" &&
+        position !== undefined &&
+        next?.position === position + 1 &&
+        next.item.kind === "subagent" &&
+        next.item.event.kind === "started" &&
+        matchesSpawn(item.call, next.item.event)
+      ) {
+        subagent = { item: next.item, spawn: item.call };
+        index++;
+      }
+      if (!subagent) {
+        flushSubagents();
+        lastSubagentPosition = undefined;
+        push(item);
+        continue;
+      }
+      if (
+        lastSubagentPosition !== undefined &&
+        position !== lastSubagentPosition + 1
+      )
+        flushSubagents();
+      subagents.push(subagent);
+      lastSubagentPosition = visible[index].position;
     }
+    flushSubagents();
     for (const [id, item] of unplacedCompactions)
       if (!parent.has(`compaction:${id}`)) result.push(item);
     return { work: result, unplaced };
+  }
+
+  function groupSubagents(atoms: readonly SubagentAtom[]): SubagentActivity[] {
+    const agents = new Map<
+      string,
+      { name: string; assignments: Map<string, SubagentAssignment> }
+    >();
+    for (const {
+      item: { event },
+      spawn,
+    } of atoms) {
+      const { childId, inputId, name } = event;
+      let agent = agents.get(childId);
+      if (!agent) {
+        agent = { name, assignments: new Map() };
+        agents.set(childId, agent);
+      }
+      const assignment = agent.assignments.get(inputId);
+      agent.assignments.set(inputId, {
+        inputId,
+        events: [...(assignment?.events ?? []), event],
+        spawn: assignment?.spawn ?? spawn,
+      });
+    }
+    return Array.from(agents, ([childId, { name, assignments }]) => ({
+      childId,
+      name,
+      assignments: [...assignments.values()],
+    }));
+  }
+
+  function matchesSpawn(
+    call: NativeChatActivity,
+    event: NativeSubagentLifecycleEvent
+  ): boolean {
+    if (call.title !== "spawn_agent" || call.outcome !== "succeeded")
+      return false;
+    const result = call.output?.structured as
+      | { assignment?: { child?: unknown; input?: unknown; turn?: unknown } }
+      | undefined;
+    const assignment = result?.assignment;
+    return (
+      assignment?.child === event.childId &&
+      assignment.input === event.inputId &&
+      assignment.turn === event.childTurnId
+    );
   }
 
   function order(value: {
@@ -600,10 +742,8 @@ export namespace turn_activity {
    * other than success, keeps it.
    */
   export function showsHeader(
-    block: Pick<
-      Extract<Block, { kind: "turn" }>,
-      "finished" | "work" | "outcome"
-    >
+    block: Pick<Extract<Block, { kind: "turn" }>, "finished" | "outcome"> &
+      Pick<Timeline, "work">
   ): boolean {
     return (
       block.finished &&

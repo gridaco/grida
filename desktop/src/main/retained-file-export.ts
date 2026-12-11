@@ -1,13 +1,59 @@
 // GRIDA-SEC-004 — export only retained bytes to a destination chosen in Main.
 import { randomUUID } from "node:crypto";
-import { linkSync, type BigIntStats } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { linkSync, lstatSync, unlinkSync, type BigIntStats } from "node:fs";
+import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 
+const STAGED_EXPORT =
+  /^\.grida-export-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+
 export class RetainedFileExport {
+  static isStagedName(name: string): boolean {
+    return STAGED_EXPORT.test(name);
+  }
+
   static extension(fileName: string): string | null {
     const extension = path.extname(fileName).toLowerCase();
     return /^\.[a-z0-9]{1,8}$/.test(extension) ? extension : null;
+  }
+
+  /** Remove the second name left by an interrupted publication in a private directory. */
+  static async finishInterruptedPublication(
+    destination: string,
+    published: BigIntStats,
+    requireCurrent: () => void
+  ): Promise<BigIntStats> {
+    if (published.nlink !== 2n) return published;
+    const directory = path.dirname(destination);
+    const entries = await opendir(directory);
+    for await (const entry of entries) {
+      if (!entry.isFile() || !this.isStagedName(entry.name)) continue;
+      const staged = path.join(directory, entry.name);
+      const stage = lstatSync(staged, { bigint: true, throwIfNoEntry: false });
+      if (!stage?.isFile() || !sameFile(published, stage)) continue;
+      requireCurrent();
+      const current = lstatSync(destination, { bigint: true });
+      if (
+        sameFile(published, current) &&
+        current.birthtimeNs === published.birthtimeNs &&
+        current.nlink === 2n
+      ) {
+        try {
+          unlinkSync(staged);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      break;
+    }
+    requireCurrent();
+    const current = lstatSync(destination, { bigint: true });
+    if (
+      !sameFile(published, current) ||
+      current.birthtimeNs !== published.birthtimeNs
+    )
+      throw new Error("retained_file_destination_changed");
+    return current;
   }
 
   static async publish(

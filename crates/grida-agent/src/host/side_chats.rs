@@ -350,6 +350,7 @@ impl Host {
             }
             None => None,
         };
+        let cleanup = self.retirement_cleanup_token(&session, cleanup).await?;
         self.store
             .discard(session.clone(), scope()?, cleanup)
             .await?;

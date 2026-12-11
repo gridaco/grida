@@ -250,6 +250,67 @@ struct ProcessBinding {
     cwd: Bound,
 }
 
+struct BoundScopedRead {
+    parent: Bound,
+    directory: Bound,
+}
+
+impl BoundScopedRead {
+    fn new(
+        scope: &ScopedReadDirectory,
+        protected: &[(PathBuf, DeniedAccess)],
+        process: Option<&ProcessBinding>,
+    ) -> Result<Self> {
+        let invalid = || refused(ErrorKind::InvalidInput, "sandbox_scoped_read_invalid");
+        let parent = Bound::new(&scope.parent)?;
+        let directory = Bound::new(&scope.directory)?;
+        let owns_private_directory = |bound: &Bound| {
+            bound.directory
+                && bound._pin.metadata().is_ok_and(|metadata| {
+                    // The process must be confined to this session's host-owned
+                    // data; it can never choose the directories itself.
+                    metadata.mode() & 0o077 == 0 && metadata.uid() == current_user_id()
+                })
+        };
+        if parent.path() != scope.parent
+            || directory.path() != scope.directory
+            || directory.path().parent() != Some(parent.path())
+            || !owns_private_directory(&parent)
+            || !owns_private_directory(&directory)
+            || !protected
+                .iter()
+                .any(|(path, access)| path == parent.path() && *access == DeniedAccess::ReadWrite)
+            || protected.iter().any(|(path, access)| match access {
+                #[cfg(target_os = "macos")]
+                DeniedAccess::ReadWritePrefix => {
+                    matches_protected_prefix(directory.path(), path)
+                        || path.starts_with(directory.path())
+                }
+                _ => {
+                    path != parent.path()
+                        && (path.starts_with(directory.path())
+                            || directory.path().starts_with(path))
+                }
+            })
+            || process.is_some_and(|process| {
+                process
+                    .bounds()
+                    .iter()
+                    .any(|bound| parent.includes(bound.path()))
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(Self { parent, directory })
+    }
+}
+
+#[allow(unsafe_code)]
+fn current_user_id() -> u32 {
+    // gets the host process identity without changing credentials.
+    unsafe { libc::geteuid() }
+}
+
 impl ProcessBinding {
     fn bounds(&self) -> [&Bound; 2] {
         [&self.executable, &self.cwd]
@@ -274,8 +335,10 @@ pub(super) struct Prepared {
     revision: BindingId,
     /// Canonical protected paths carved out of the granted locations.
     protected: Vec<(PathBuf, DeniedAccess)>,
+    scoped_read: Option<BoundScopedRead>,
     disk_read: bool,
     broker_socket: Option<PathBuf>,
+    fx_broker: Option<std::os::unix::net::UnixStream>,
     #[cfg(target_os = "macos")]
     http_proxy_port: Option<u16>,
     listen_port: Option<std::num::NonZeroU16>,
@@ -355,6 +418,10 @@ impl Installation {
                 location.bound.captured()?;
             }
         }
+        if let Some(scoped) = &prepared.scoped_read {
+            scoped.parent.captured()?;
+            scoped.directory.captured()?;
+        }
         let support = prepared.support;
         // The probe runs no payload, so a launcher that did not start is a
         // definite probe failure.
@@ -432,7 +499,11 @@ impl Installation {
         if scope.grants.grants.is_empty() {
             return Err(refused(ErrorKind::InvalidInput, "sandbox_scope_ungranted"));
         }
-        if scope.read.len() + scope.write.len() + scope.runtime.len() + scope.protected.len()
+        if scope.read.len()
+            + scope.write.len()
+            + scope.runtime.len()
+            + scope.protected.len()
+            + usize::from(scope.scoped_read.is_some())
             > MAX_PATHS
         {
             return Err(refused(ErrorKind::LimitExceeded, "sandbox_scope_limit"));
@@ -537,6 +608,11 @@ impl Installation {
         } else {
             self.check_locations(&locations, scope)?
         };
+        let scoped_read = scope
+            .scoped_read
+            .as_ref()
+            .map(|scope| BoundScopedRead::new(scope, &protected, process.as_ref()))
+            .transpose()?;
         let mut roots = Vec::new();
         for location in &locations {
             roots.push(location.bound.identity.clone());
@@ -550,6 +626,12 @@ impl Installation {
         }
         if let Some(process) = &process {
             roots.extend(process.bounds().map(|bound| bound.identity.clone()));
+        }
+        if let Some(scoped) = &scoped_read {
+            // The sandbox exposes the same pinned child on both platforms.
+            // Linux masks the parent with tmpfs, so its original identity is
+            // checked on the host at spawn instead of by the confined helper.
+            roots.push(scoped.directory.identity.clone());
         }
         let launch = Launch {
             enforcement: if unconfined {
@@ -585,8 +667,10 @@ impl Installation {
             grants: scope.grants.clone(),
             revision: scope.revision.clone(),
             protected,
+            scoped_read,
             disk_read: scope.disk_read,
             broker_socket: None,
+            fx_broker: None,
             #[cfg(target_os = "macos")]
             http_proxy_port: None,
             listen_port: scope.listen_port,
@@ -686,6 +770,7 @@ fn unconfined_scope(scope: &UnconfinedScope) -> ExecutionScope {
         write: vec![],
         runtime: vec![],
         protected: vec![],
+        scoped_read: None,
         temporary_parent: scope.temporary_parent.clone(),
         termination: scope.termination,
         disk_read: true,
@@ -803,6 +888,21 @@ pub(super) use process::Running;
 pub(super) use session::Session;
 
 impl Prepared {
+    pub(super) fn attach_fx_broker(
+        &mut self,
+        socket: std::os::unix::net::UnixStream,
+    ) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        if self.fx_broker.is_some() || socket.as_raw_fd() < 3 || socket.peer_addr().is_err() {
+            return Err(refused(
+                ErrorKind::InvalidInput,
+                "sandbox_fx_broker_invalid",
+            ));
+        }
+        self.fx_broker = Some(socket);
+        Ok(())
+    }
+
     pub(super) fn verify_executable(&self, executable: &TrustedExecutable) -> Result<()> {
         let changed = || refused(ErrorKind::Conflict, "reviewed_executable_changed");
         let bound = &self
@@ -857,6 +957,9 @@ impl Prepared {
             if bound != location.destination {
                 paths.push(location.destination.clone());
             }
+        }
+        if let Some(scoped) = &self.scoped_read {
+            grants.read_roots.push(scoped.directory.path().to_owned());
         }
         for paths in [
             &mut grants.read_roots,
@@ -959,6 +1062,16 @@ impl Prepared {
             &self.grants,
             &self.revision,
         ))?;
+        let capture = if let Some(scoped) = &self.scoped_read {
+            Fingerprint::of(&(
+                capture,
+                "scoped-read-directory",
+                scoped.parent.captured()?,
+                scoped.directory.captured()?,
+            ))?
+        } else {
+            capture
+        };
         match self.listen_port {
             Some(port) => Fingerprint::of(&(capture, "tcp-service-v1", port)),
             None => Ok(capture),
@@ -1130,6 +1243,7 @@ impl Prepared {
             || self.process.is_none()
             || self.disk_read
             || self.broker_socket.is_some()
+            || self.fx_broker.is_some()
             || !self.stdin.is_empty()
             || self.locations.iter().any(|location| {
                 location.access == Access::Write && location.bound.path() != self.temporary.path()
@@ -1217,6 +1331,11 @@ impl Prepared {
             .map(|location| &location.bound)
             .chain([&self.temporary_parent])
             .chain(self.process.iter().flat_map(ProcessBinding::bounds))
+            .chain(
+                self.scoped_read
+                    .iter()
+                    .flat_map(|scoped| [&scoped.parent, &scoped.directory]),
+            )
             .any(|bound| !bound.identity.matches())
         {
             return Err(refused(ErrorKind::Conflict, "sandbox_location_changed"));
@@ -1316,7 +1435,14 @@ impl Prepared {
             })
             .filter(|&(path, access)| match access {
                 DeniedAccess::Write => self.covering_mount(path) == Some(true),
-                DeniedAccess::ReadWrite => self.disk_read || self.covering_mount(path).is_some(),
+                DeniedAccess::ReadWrite => {
+                    self.disk_read
+                        || self.covering_mount(path).is_some()
+                        || self
+                            .scoped_read
+                            .as_ref()
+                            .is_some_and(|scope| scope.parent.path() == *path)
+                }
                 DeniedAccess::ReadWritePrefix => {
                     unreachable!("bubblewrap capture rejects prefixes")
                 }

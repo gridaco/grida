@@ -85,7 +85,9 @@ import type { ChatMessage, ToolCallEntry } from "@/lib/agent-chat/types";
 import { toolDisplay, type ToolDisplayDescription } from "./tool-display";
 import {
   formatElapsed,
-  isGenerateImageEntry,
+  fxGenerationTitle,
+  FxOperationContent,
+  isGenerationEntry,
   isMediaPending,
   isMediaToolEntry,
   MediaToolContent,
@@ -101,7 +103,7 @@ import { AnsweredQuestionSummary, isQuestionEntry } from "./question-card";
 import { workspace_links } from "./workspace-links";
 import { reply_images } from "./reply-images";
 import { FullscreenImagePreview } from "@/kits/image-preview";
-import { AttachmentImagePreview } from "./attachment-image-preview";
+import { AttachmentImagePreview } from "./retained-media-preview";
 import { EditorSelectionIndicator } from "./editor-selection-indicator";
 import { MessageContextParts } from "./message-context-parts";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
@@ -266,6 +268,7 @@ export function ChatMessageView({
   edit,
   loadAttachmentPreview,
   loadToolImage,
+  loadGeneratedMedia,
   responseFooter,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -279,6 +282,7 @@ export function ChatMessageView({
   loadAttachmentPreview?: AttachmentImagePreview.Loader;
   /** Captured tool-result images, with authority kept separate from user attachments. */
   loadToolImage?: AttachmentImagePreview.Loader;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   /** Client-supplied display after a final assistant response. */
   responseFooter?: ReactNode;
 }) {
@@ -468,6 +472,7 @@ export function ChatMessageView({
               key={group.key}
               entries={group.entries}
               loadToolImage={loadToolImage}
+              loadGeneratedMedia={loadGeneratedMedia}
             />
           );
         })}
@@ -920,12 +925,12 @@ export function PendingTurnIndicator({
     [indicator, progress, immediate]
   );
   // Hide in the same render as a new chunk, before the layout effect resets
-  // the timer. A still-visible snapshot always belongs to its exact progress.
-  if (!state.visible || !Object.is(state.progress, progress)) return null;
+  // the timer. Keep the line in the layout so its reveal cannot scroll the chat.
+  const visible = state.visible && Object.is(state.progress, progress);
   return (
     <Message from="assistant" className="w-full max-w-none">
-      <MessageContent className="w-full max-w-full">
-        <ShimmerWithElapsed label="Thinking" />
+      <MessageContent className="min-h-lh w-full max-w-full text-xs">
+        {visible && <ShimmerWithElapsed label="Thinking" />}
       </MessageContent>
     </Message>
   );
@@ -981,11 +986,23 @@ export function CompactionNotice({
 /** Tool calls as cards; consecutive calls collapse into one summary row. */
 export function ToolCallGroupView({
   entries,
+  turnFinished = false,
   loadToolImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
   reviewCounts,
 }: {
   entries: ToolCallEntry[];
+  turnFinished?: boolean;
   loadToolImage?: AttachmentImagePreview.Loader;
+  collectFxResult?: (callId: string, operationId: string) => Promise<void>;
+  openFxResult?: (
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   reviewCounts?: ReadonlyMap<string, number>;
 }) {
   const reviewCount = (entry: ToolCallEntry) =>
@@ -994,7 +1011,11 @@ export function ToolCallGroupView({
     return (
       <ToolCallView
         entry={entries[0]}
+        turnFinished={turnFinished}
         loadToolImage={loadToolImage}
+        loadGeneratedMedia={loadGeneratedMedia}
+        collectFxResult={collectFxResult}
+        openFxResult={openFxResult}
         reviewCount={reviewCount(entries[0])}
       />
     );
@@ -1006,29 +1027,52 @@ export function ToolCallGroupView({
     0
   );
   return (
+    <ActivityGroupView
+      icon={iconForAction(action)}
+      title={summary}
+      shimmer={entries.some(isToolRunning)}
+      status={
+        reviewing > 0 && <ReviewingToolStatus count={reviewing} collapsedOnly />
+      }
+    >
+      {entries.map((entry, index) => (
+        // The index disambiguates tool parts whose call IDs have not arrived.
+        <ToolCallView
+          key={`${entry.toolCallId ?? "tool"}-${index}`}
+          entry={entry}
+          turnFinished={turnFinished}
+          loadToolImage={loadToolImage}
+          loadGeneratedMedia={loadGeneratedMedia}
+          collectFxResult={collectFxResult}
+          openFxResult={openFxResult}
+          reviewCount={reviewCount(entry)}
+        />
+      ))}
+    </ActivityGroupView>
+  );
+}
+
+export function ActivityGroupView({
+  icon,
+  leading,
+  title,
+  shimmer,
+  status,
+  children,
+}: {
+  icon?: LucideIcon;
+  leading?: ReactNode;
+  title: string;
+  shimmer?: boolean;
+  status?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
     <Task defaultOpen={false} className="w-full">
-      <TaskTrigger title={summary}>
-        {triggerRow(iconForAction(action), summary, {
-          shimmer: entries.some(isToolRunning),
-          status: reviewing > 0 && (
-            <ReviewingToolStatus count={reviewing} collapsedOnly />
-          ),
-        })}
+      <TaskTrigger title={title}>
+        {triggerRow(icon, title, { leading, shimmer, status })}
       </TaskTrigger>
-      <TaskContent>
-        {entries.map((entry, index) => (
-          // `toolCallId` is the natural identity, but it can be absent mid-stream
-          // (a tool part before its id is assigned) — which made keys collide on
-          // `undefined`. The index disambiguates; the group is append-only so it
-          // stays stable for a given entry.
-          <ToolCallView
-            key={`${entry.toolCallId ?? "tool"}-${index}`}
-            entry={entry}
-            loadToolImage={loadToolImage}
-            reviewCount={reviewCount(entry)}
-          />
-        ))}
-      </TaskContent>
+      <TaskContent>{children}</TaskContent>
     </Task>
   );
 }
@@ -1055,11 +1099,23 @@ function isToolRunning(entry: ToolCallEntry): boolean {
 
 function ToolCallView({
   entry,
+  turnFinished,
   loadToolImage,
+  collectFxResult,
+  openFxResult,
+  loadGeneratedMedia,
   reviewCount = 0,
 }: {
   entry: ToolCallEntry;
+  turnFinished: boolean;
   loadToolImage?: AttachmentImagePreview.Loader;
+  collectFxResult?: (callId: string, operationId: string) => Promise<void>;
+  openFxResult?: (
+    callId: string,
+    operationId: string,
+    outputName?: string
+  ) => void;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
   reviewCount?: number;
 }) {
   // A tool records what was asked. The owning chat presents the answer form.
@@ -1069,9 +1125,15 @@ function ToolCallView({
 
   const status = reviewCount > 0 && <ReviewingToolStatus count={reviewCount} />;
   const description = toolDisplay.describe(entry);
-  const title = description.detail
-    ? `${description.title} · ${description.detail}`
-    : description.title;
+  const singleOperation =
+    entry.fxOperations?.length === 1 ? entry.fxOperations[0] : undefined;
+  const generationTitle =
+    singleOperation && fxGenerationTitle(singleOperation, turnFinished);
+  const title =
+    generationTitle ??
+    (description.detail
+      ? `${description.title} · ${description.detail}`
+      : description.title);
   // design_search renders its result as a thumbnail gallery (the gather step),
   // open by default — the point is to SEE the references, not unfold a JSON row.
   if (isDesignSearchEntry(entry)) {
@@ -1096,35 +1158,56 @@ function ToolCallView({
   // composer (instantly visible). Here we only echo the status passively so the
   // transcript shows which call is awaiting / was approved / was denied.
   const approval = approvalOf(entry);
-  const showTriggerSpinner =
-    isGenerateImageEntry(entry) && isMediaPending(entry);
+  const showTriggerSpinner = isGenerationEntry(entry) && isMediaPending(entry);
 
   return (
-    <Task
-      defaultOpen={mediaTool || humanReadableTool || hasOpenTabsResult(entry)}
-      className="w-full"
-    >
-      <TaskTrigger title={title}>
-        {triggerRow(iconForAction(description.action), title, {
-          busy: showTriggerSpinner,
-          shimmer: isToolRunning(entry),
-          status,
-        })}
-      </TaskTrigger>
-      {mediaTool ? (
-        <TaskContent>
-          <MediaToolContent entry={entry} loadToolImage={loadToolImage} />
-        </TaskContent>
-      ) : surfaceTool ? (
-        <TaskContent>
-          <SurfaceToolContent entry={entry} />
-        </TaskContent>
-      ) : (
-        <TaskContent>
-          <ToolCardContent entry={entry} approval={approval} />
-        </TaskContent>
-      )}
-    </Task>
+    <>
+      <Task
+        defaultOpen={mediaTool || humanReadableTool || hasOpenTabsResult(entry)}
+        className="w-full"
+      >
+        <TaskTrigger title={title}>
+          {triggerRow(
+            generationTitle ? SparklesIcon : iconForAction(description.action),
+            title,
+            {
+              busy: showTriggerSpinner,
+              shimmer: isToolRunning(entry),
+              status,
+            }
+          )}
+        </TaskTrigger>
+        {mediaTool ? (
+          <TaskContent>
+            <MediaToolContent
+              entry={entry}
+              loadToolImage={loadToolImage}
+              loadGeneratedMedia={loadGeneratedMedia}
+            />
+          </TaskContent>
+        ) : surfaceTool ? (
+          <TaskContent>
+            <SurfaceToolContent entry={entry} />
+          </TaskContent>
+        ) : (
+          <TaskContent>
+            <ToolCardContent entry={entry} approval={approval} />
+          </TaskContent>
+        )}
+      </Task>
+      {entry.fxOperations?.map((operation) => (
+        <FxOperationContent
+          key={operation.id}
+          operation={operation}
+          commandId={entry.toolCallId}
+          turnFinished={turnFinished}
+          showTitle={!generationTitle}
+          openFxResult={openFxResult}
+          collectFxResult={collectFxResult}
+          loadGeneratedMedia={loadGeneratedMedia}
+        />
+      ))}
+    </>
   );
 }
 
@@ -1198,12 +1281,17 @@ function ReviewingToolStatus({
 // child swaps the action-agnostic search glyph for a per-action icon. Must
 // be a single element (the trigger is `asChild`), not a component instance.
 function triggerRow(
-  Icon: LucideIcon,
+  Icon: LucideIcon | undefined,
   title: string,
   {
     status,
     ...options
-  }: { busy?: boolean; shimmer?: boolean; status?: ReactNode } = {}
+  }: {
+    busy?: boolean;
+    leading?: ReactNode;
+    shimmer?: boolean;
+    status?: ReactNode;
+  } = {}
 ) {
   return (
     <button
@@ -1225,11 +1313,13 @@ function triggerRow(
 
 function ActivityLabel({
   icon: Icon,
+  leading,
   title,
   busy,
   shimmer,
 }: {
-  icon: LucideIcon;
+  icon?: LucideIcon;
+  leading?: ReactNode;
   title: string;
   busy?: boolean;
   shimmer?: boolean;
@@ -1239,7 +1329,8 @@ function ActivityLabel({
       {busy ? (
         <ToolActivitySpinner className="size-3.5 shrink-0" />
       ) : (
-        <Icon aria-hidden className="size-3.5 shrink-0" />
+        (leading ??
+        (Icon && <Icon aria-hidden className="size-3.5 shrink-0" />))
       )}
       <span className="min-w-0 truncate">
         {shimmer ? (
@@ -1294,6 +1385,7 @@ function iconForAction(action: ToolDisplayDescription["action"]): LucideIcon {
     case "view_image":
       return ImageIcon;
     case "generate_image":
+    case "generate_video":
       return SparklesIcon;
     case "plan":
       return ListTodoIcon;

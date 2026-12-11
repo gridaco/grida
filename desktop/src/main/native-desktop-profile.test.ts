@@ -109,6 +109,10 @@ it.skipIf(process.platform === "win32")(
       });
       await fs.writeFile(path.join(programs, "fx-version"), "0.9.0\n");
       await fs.writeFile(path.join(programs, "FX-LICENSE"), "Test license.\n");
+      const sdk = path.join(programs, "fx-sdk");
+      await fs.mkdir(path.join(sdk, "dist"), { recursive: true });
+      await fs.writeFile(path.join(sdk, "package.json"), '{"type":"module"}');
+      await fs.writeFile(path.join(sdk, "dist", "index.js"), "export {};\n");
       const disposable = path.join(checkout, ".vite", "build");
       await fs.mkdir(disposable, { recursive: true });
       await fs.writeFile(path.join(disposable, "stale.js"), "stale");
@@ -162,6 +166,8 @@ it.skipIf(process.platform === "win32")(
         "bundled-programs/bin/grida-fx",
         "bundled-programs/fx-version",
         "bundled-programs/FX-LICENSE",
+        "bundled-programs/fx-sdk/package.json",
+        "bundled-programs/fx-sdk/dist/index.js",
       ]) {
         const source = path.join(resources, file);
         const destination = path.join(privateResources, file);

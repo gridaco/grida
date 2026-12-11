@@ -1,0 +1,487 @@
+// GRIDA-SEC-004 / GRIDA-SEC-014 — Desktop owns independent image funding.
+import { createHash, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { catalog, VisualModels } from "@grida/ai/catalogue";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+import { ProviderCredentialStore } from "@grida/auth/providers";
+import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
+import type {
+  FxCommandHooks,
+  FxCommandScope,
+  FxFunding,
+} from "./fx-chat-command";
+import { FxChatMedia } from "./fx-chat-media";
+import { FxChatProvider } from "./fx-chat-provider";
+import { requirePrivateDirectory } from "./native-agent-hooks";
+import type { NativeChatOutputs } from "./native-chat-outputs";
+import {
+  NativeImageGeneration,
+  type GenerationAuthority,
+  type ImageGenerationProvider,
+} from "./native-image-generation";
+
+const PROVIDERS = ["openrouter", "vercel"] as const;
+const MAX_ROUTES = 256;
+
+export type ImageRouteSettings = Readonly<{
+  provider: () => DesktopChatImageGenerationPreference;
+  catalogue: () => ModelCatalogueSnapshot;
+  providerHome: string;
+  directory: string;
+  request: (init: RequestInit) => Promise<Response>;
+  chatOutputs?: NativeChatOutputs | null;
+  media?: FxChatMedia;
+  reviewCommand?: import("./native-workspace-review").NativeWorkspaceReview["confirm"];
+}>;
+
+/** A native worker's image bindings are scoped to its chats, independent of inference. */
+export class NativeImageRoutes {
+  static readonly capability = "co.grida/media/image-route";
+  static readonly method = `_${this.capability}`;
+  private readonly store: ProviderCredentialStore;
+  private readonly routes = new Map<
+    string,
+    {
+      sessionId: string;
+      funding: FxFunding;
+      image?: NativeImageGeneration;
+      media?: { video: boolean; image?: false };
+    }
+  >();
+  private readonly hostedCalls = new Map<number | string, AbortController>();
+  private readonly resolving = new Map<number | string, symbol>();
+  private closed = false;
+  private salt?: Promise<Buffer>;
+
+  constructor(private readonly settings: ImageRouteSettings) {
+    this.store = new ProviderCredentialStore({ home: settings.providerHome });
+  }
+
+  static async availableProviders(settings: ImageRouteSettings) {
+    if (settings.chatOutputs === null) return [];
+    const snapshot = settings.catalogue();
+    const store = new ProviderCredentialStore({ home: settings.providerHome });
+    const ready: ImageGenerationProvider[] = [];
+    for (const provider of PROVIDERS) {
+      if (
+        (settings.media?.offer(provider, true) ||
+          VisualModels.image(
+            snapshot,
+            catalog.image.desktop_chat_default_id,
+            provider
+          )) &&
+        (await store.read(provider).catch(() => null))?.trim()
+      )
+        ready.push(provider);
+    }
+    return ready;
+  }
+
+  async resolve(
+    value: unknown,
+    hosted = false,
+    commandHost = false
+  ): Promise<{
+    binding: string;
+    references: boolean;
+    media?: { video: boolean; image?: false };
+  } | null> {
+    if (
+      this.closed ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      return null;
+    const { sessionId, binding } = value as Record<string, unknown>;
+    if (
+      typeof sessionId !== "string" ||
+      !/^[A-Za-z0-9_.:@/-]{1,256}$/.test(sessionId) ||
+      (binding !== undefined &&
+        (typeof binding !== "string" || !/^[0-9a-f]{64}$/.test(binding))) ||
+      Object.keys(value).length !== (binding === undefined ? 1 : 2)
+    )
+      return null;
+
+    const selected = this.settings.provider();
+    const candidates =
+      binding || selected === "auto" ? PROVIDERS : selected ? [selected] : [];
+    const snapshot = this.settings.catalogue();
+    for (const provider of candidates) {
+      const media =
+        hosted || commandHost
+          ? this.settings.media?.offer(provider, commandHost)
+          : undefined;
+      if (
+        !media &&
+        !VisualModels.image(
+          snapshot,
+          catalog.image.desktop_chat_default_id,
+          provider
+        )
+      )
+        continue;
+      const key = (await this.store.read(provider).catch(() => null))?.trim();
+      if (!key) continue;
+      const salt = await (this.salt ??= imageFundingSalt(
+        this.settings.directory
+      ).catch((error) => {
+        this.salt = undefined;
+        throw error;
+      }));
+      const identify = (key: string) =>
+        FxChatProvider.fundingId(salt, provider, key);
+      const fundingId = identify(key);
+      const owner = NativeImageGeneration.forByok(
+        provider,
+        undefined,
+        this.settings.request,
+        snapshot,
+        {
+          sessionId,
+          fundingId,
+          prove: async () => {
+            const current = (
+              await this.store.read(provider).catch(() => null)
+            )?.trim();
+            if (!current || identify(current) !== fundingId) return;
+            const nonce = randomBytes(16).toString("hex");
+            return {
+              nonce,
+              proof: createHash("sha256")
+                .update(`grida-desktop-image-key-v1\0${nonce}\0${current}`)
+                .digest("hex"),
+            };
+          },
+        }
+      );
+      // A command can be funded when only a different image model or video is available.
+      const commandBinding =
+        (commandHost || media?.image === false) && media
+          ? createHash("sha256")
+              .update(
+                JSON.stringify([
+                  "desktop-fx-command-funding-v1",
+                  sessionId,
+                  provider,
+                  fundingId,
+                ])
+              )
+              .digest("hex")
+          : undefined;
+      const commandOnly: boolean =
+        commandBinding !== undefined &&
+        (media?.image === false || binding === commandBinding);
+      const id: string | undefined = commandOnly
+        ? commandBinding
+        : owner?.binding;
+      if (!id || (binding && id !== binding)) continue;
+      if (this.closed || (!binding && this.settings.provider() !== selected))
+        return null;
+      const admitted =
+        commandOnly && media
+          ? { video: media.video, image: false as const }
+          : media;
+      if (!this.routes.has(id)) {
+        if (this.routes.size >= MAX_ROUTES) {
+          const unused = [...this.routes].find(
+            ([, route]) => !route.image || route.image.unused
+          );
+          if (!unused) return null;
+          this.routes.delete(unused[0]);
+          unused[1].image?.close();
+        }
+        this.routes.set(id, {
+          sessionId,
+          funding: { provider, fundingId },
+          image: commandOnly ? undefined : owner,
+          media: admitted,
+        });
+      } else if (admitted) this.routes.get(id)!.media = admitted;
+      return {
+        binding: id,
+        references: !commandOnly && owner?.supportsReference === true,
+        ...(admitted && { media: admitted }),
+      };
+    }
+    return null;
+  }
+
+  get commandAvailable() {
+    return !this.closed && this.settings.media?.commandAvailable === true;
+  }
+
+  async openCommand(
+    scope: FxCommandScope,
+    hooks: FxCommandHooks = {},
+    signal = new AbortController().signal
+  ) {
+    if (!this.commandAvailable || signal.aborted) return;
+    let captured = this.routes.get(scope.imageBinding);
+    if (!captured) {
+      await this.resolve(
+        { sessionId: scope.sessionId, binding: scope.imageBinding },
+        true,
+        true
+      );
+      captured = this.routes.get(scope.imageBinding);
+    }
+    if (
+      (captured && captured.sessionId !== scope.sessionId) ||
+      this.closed ||
+      signal.aborted
+    )
+      return;
+    return await this.settings.media?.openCommand(
+      scope,
+      captured?.funding,
+      hooks,
+      signal
+    );
+  }
+
+  callScope(
+    sessionId: string,
+    turnId: string,
+    toolCallId: string,
+    operationId: string
+  ) {
+    if (this.closed) return;
+    return this.settings.media?.callScope(
+      sessionId,
+      turnId,
+      toolCallId,
+      operationId
+    );
+  }
+
+  recoverCommand(
+    scope: FxCommandScope,
+    mode: "status" | "collect",
+    hooks?: FxCommandHooks,
+    signal?: AbortSignal,
+    operationId?: string
+  ) {
+    return (
+      this.settings.media?.recoverCommand(
+        scope,
+        mode,
+        hooks,
+        signal,
+        operationId
+      ) ?? Promise.resolve([])
+    );
+  }
+
+  async forgetCommandActivity(sessionId: string) {
+    await this.settings.media?.forgetCommandActivity(sessionId);
+  }
+
+  commandActivity(sessionId: string, turnId: string, toolCallId: string) {
+    return (
+      this.settings.media?.commandActivity(sessionId, turnId, toolCallId) ?? []
+    );
+  }
+
+  async openCommandViewer(
+    sessionId: string,
+    turnId: string,
+    toolCallId: string,
+    operationId: string,
+    signal: AbortSignal
+  ) {
+    if (this.closed) return;
+    return await this.settings.media?.openCommandViewer(
+      sessionId,
+      turnId,
+      toolCallId,
+      operationId,
+      signal
+    );
+  }
+
+  async hosted(
+    method: string,
+    id: number | string,
+    value: Record<string, unknown>
+  ) {
+    const { media } = this.settings;
+    const { imageBinding, sessionId, callId, capability } = value;
+    if (
+      !media ||
+      this.closed ||
+      this.hostedCalls.has(id) ||
+      this.hostedCalls.size >= 16 ||
+      typeof imageBinding !== "string" ||
+      typeof sessionId !== "string"
+    )
+      return { kind: "unavailable" };
+    const scope = { binding: imageBinding, sessionId };
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(90_000),
+    ]);
+    this.hostedCalls.set(id, controller);
+    try {
+      if (method === FxChatMedia.recoverMethod)
+        return await media.recover(scope, capability, callId, signal);
+      let captured = this.routes.get(imageBinding);
+      if (!captured || (captured.sessionId === sessionId && !captured.media)) {
+        await this.resolve({ sessionId, binding: imageBinding }, true);
+        captured = this.routes.get(imageBinding);
+      }
+      if (
+        !captured?.media ||
+        captured.sessionId !== sessionId ||
+        signal.aborted
+      )
+        return method === FxChatMedia.routesMethod
+          ? { routes: [] }
+          : { kind: "unavailable" };
+      const admitted = captured.media;
+      const permits = (capability: unknown) =>
+        capability === "image.generate"
+          ? admitted.image !== false
+          : capability === "video.generate" && admitted.video;
+      if (method === FxChatMedia.routesMethod) {
+        if (capability !== undefined && !permits(capability))
+          return { routes: [] };
+        const { routes } = await media.routes(
+          scope,
+          captured.funding,
+          capability
+        );
+        return { routes: routes.filter((route) => permits(route.capability)) };
+      }
+      const isImage = method === NativeImageGeneration.method;
+      if (!isImage && method !== FxChatMedia.videoMethod)
+        return { kind: "unavailable" };
+      if (!permits(isImage ? "image.generate" : "video.generate"))
+        return { kind: "unavailable" };
+      if (
+        isImage &&
+        (value.chatOutput !== true ||
+          value.referencePng !== undefined ||
+          value.referenceOrigin !== undefined ||
+          value.referencePath !== undefined)
+      )
+        return { kind: "unavailable" };
+      return await media.start(
+        scope,
+        captured.funding,
+        isImage ? "image.generate" : "video.generate",
+        value,
+        signal
+      );
+    } catch {
+      return method === FxChatMedia.routesMethod
+        ? { routes: [] }
+        : { kind: "uncertain" };
+    } finally {
+      this.hostedCalls.delete(id);
+    }
+  }
+
+  async generate(
+    binding: unknown,
+    id: number | string,
+    params: Record<string, unknown>,
+    authority: GenerationAuthority
+  ) {
+    if (
+      this.closed ||
+      typeof binding !== "string" ||
+      !/^[0-9a-f]{64}$/.test(binding)
+    )
+      return { kind: "unavailable" as const };
+    const retained = this.routes.get(binding)?.image;
+    if (retained) return await retained.generate(id, params, authority);
+    if (this.resolving.has(id) || this.resolving.size >= MAX_ROUTES)
+      return { kind: "unavailable" as const };
+    const lookup = Symbol();
+    this.resolving.set(id, lookup);
+    try {
+      const resolved = await this.resolve({
+        sessionId: params.sessionId,
+        binding,
+      }).catch(() => null);
+      if (!resolved || this.resolving.get(id) !== lookup)
+        return { kind: "unavailable" as const };
+      const route = this.routes.get(binding)?.image;
+      return route
+        ? await route.generate(id, params, authority)
+        : { kind: "unavailable" as const };
+    } finally {
+      if (this.resolving.get(id) === lookup) this.resolving.delete(id);
+    }
+  }
+
+  cancel(id: unknown) {
+    if (typeof id === "number" || typeof id === "string") {
+      this.resolving.delete(id);
+      this.hostedCalls.get(id)?.abort();
+    }
+    for (const route of this.routes.values()) route.image?.cancel(id);
+  }
+
+  close() {
+    this.closed = true;
+    this.resolving.clear();
+    for (const controller of this.hostedCalls.values()) controller.abort();
+    this.hostedCalls.clear();
+    for (const route of this.routes.values()) route.image?.close();
+    this.routes.clear();
+  }
+}
+
+/** The protected host salt makes retained funding bindings stable across restart. */
+export async function imageFundingSalt(directory: string): Promise<Buffer> {
+  await fs
+    .mkdir(directory, { mode: 0o700 })
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  await requirePrivateDirectory(directory);
+  const filename = path.join(directory, "funding-salt");
+  try {
+    await fs.lstat(filename);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // Sidecar startup and chat admission may race to create the first salt.
+    const staged = path.join(
+      directory,
+      `.funding-salt-${randomBytes(16).toString("hex")}`
+    );
+    await fs.writeFile(staged, randomBytes(32), { flag: "wx", mode: 0o600 });
+    try {
+      await fs.link(staged, filename).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    } finally {
+      await fs.unlink(staged);
+    }
+  }
+  const file = await fs.open(
+    filename,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const stat = await file.stat();
+    if (
+      !stat.isFile() ||
+      stat.uid !== process.geteuid?.() ||
+      (stat.mode & 0o7777) !== 0o600 ||
+      stat.size !== 32
+    )
+      throw new Error("native_image_funding_scope_invalid");
+    const salt = await file.readFile();
+    if (salt.length !== 32)
+      throw new Error("native_image_funding_scope_invalid");
+    return salt;
+  } finally {
+    await file.close();
+  }
+}

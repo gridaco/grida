@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 pub const TEXT_LIMIT: usize = 16 * 1024 * 1024;
 pub const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const ARTIFACT_LIMIT: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
     pub data: Vec<u8>,
@@ -441,7 +442,7 @@ impl Directory {
                     }
                 })
                 .ok_or_else(|| io::Error::other("bytes"))?;
-            if total > 64 * 1024 * 1024 {
+            if total > ARTIFACT_LIMIT {
                 return Err(io::Error::other("bytes"));
             }
             let created = crate::runtime::iso_ms(

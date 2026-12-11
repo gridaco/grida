@@ -162,10 +162,13 @@ charged; check your provider's billing record.
 
 ## When a turn ends on its own
 
+**Reconnecting** with a retry count means the active turn is recovering from
+a provider failure. You can Pause or Stop while it recovers. Completed tool
+work stays in the turn.
+
 A turn that fails shows **Failed after …**. A turn whose outcome Grida could
-not confirm shows **Worked for … · result uncertain**; this happens, for
-example, when the model sends a tool request Grida cannot read, and the turn
-ends instead of letting the model try again. Work already done stays in the
+not confirm shows **Worked for … · result uncertain**. When recovery ends,
+the turn shows the cause available to Grida. Work already done stays in the
 workspace. Review it, then send a new message to continue.
 
 ## Reconnect to a chat

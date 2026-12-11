@@ -291,6 +291,7 @@ export function ReturnChatToMainWindowButton() {
 export function NativeChatHeader({
   controller,
   state,
+  workspaceId,
   workingDirectory,
   disabled = false,
   onChatSelected,
@@ -299,12 +300,14 @@ export function NativeChatHeader({
 }: {
   controller: NativeChatController;
   state: NativeChatView;
+  workspaceId?: string;
   workingDirectory?: string;
   disabled?: boolean;
   onChatSelected?: () => void;
   onOpenWindow?: (attachmentId: string) => Promise<void>;
   onOpenDraftWindow?: () => Promise<void>;
 }) {
+  const catalog = useDesktopBridge()?.chatCatalog;
   const [presentation, setPresentation] = useState<
     "closed" | "preview" | "open" | "swipe"
   >("closed");
@@ -348,7 +351,13 @@ export function NativeChatHeader({
   useEffect(() => {
     if (disabled) return;
     const visible = () => pickerOpen.current && !document.hidden;
-    const release = controller.observeChatList(visible);
+    const release = controller.observeChatList(
+      visible,
+      workspaceId && catalog
+        ? async () =>
+            (await catalog.list({ workspaceId, limit: 1 })).hasUnreadChats
+        : undefined
+    );
     const restore = () => {
       if (visible()) void controller.listChats(controller.read().catalogCursor);
     };
@@ -357,7 +366,7 @@ export function NativeChatHeader({
       document.removeEventListener("visibilitychange", restore);
       release();
     };
-  }, [controller, disabled]);
+  }, [catalog, controller, disabled, workspaceId]);
   const closeChatList = useCallback(() => {
     pickerOpen.current = false;
     pickerPreview.current = false;
@@ -537,10 +546,18 @@ export function NativeChatHeader({
             variant="ghost"
             size="icon-xs"
             disabled={disabled}
+            className="relative"
             aria-label="Open chat list"
+            aria-description={state.hasUnreadChats ? "Unread chats" : undefined}
             title="Open chat list"
           >
             <ListIcon className="size-3.5" />
+            {state.hasUnreadChats && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute end-0.5 top-0.5 size-1.5 rounded-full bg-primary"
+              />
+            )}
           </Button>
         </DialogTrigger>
         <DialogPrimitive.Content
