@@ -47,6 +47,7 @@ export class NativeImageRoutes {
       sessionId: string;
       funding: FxFunding;
       image?: NativeImageGeneration;
+      media?: { video: boolean; image?: false };
     }
   >();
   private readonly hostedCalls = new Map<number | string, AbortController>();
@@ -158,7 +159,7 @@ export class NativeImageRoutes {
       );
       // A command can be funded when only a different image model or video is available.
       const commandBinding =
-        commandHost && media
+        (commandHost || media?.image === false) && media
           ? createHash("sha256")
               .update(
                 JSON.stringify([
@@ -179,6 +180,10 @@ export class NativeImageRoutes {
       if (!id || (binding && id !== binding)) continue;
       if (this.closed || (!binding && this.settings.provider() !== selected))
         return null;
+      const admitted =
+        commandOnly && media
+          ? { video: media.video, image: false as const }
+          : media;
       if (!this.routes.has(id)) {
         if (this.routes.size >= MAX_ROUTES) {
           const unused = [...this.routes].find(
@@ -192,14 +197,13 @@ export class NativeImageRoutes {
           sessionId,
           funding: { provider, fundingId },
           image: commandOnly ? undefined : owner,
+          media: admitted,
         });
-      }
+      } else if (admitted) this.routes.get(id)!.media = admitted;
       return {
         binding: id,
         references: !commandOnly && owner?.supportsReference === true,
-        ...(media && {
-          media: commandOnly ? { video: media.video, image: false } : media,
-        }),
+        ...(admitted && { media: admitted }),
       };
     }
     return null;
@@ -225,15 +229,14 @@ export class NativeImageRoutes {
       captured = this.routes.get(scope.imageBinding);
     }
     if (
-      !captured ||
-      captured.sessionId !== scope.sessionId ||
+      (captured && captured.sessionId !== scope.sessionId) ||
       this.closed ||
       signal.aborted
     )
       return;
     return await this.settings.media?.openCommand(
       scope,
-      captured.funding,
+      captured?.funding,
       hooks,
       signal
     );
@@ -319,7 +322,7 @@ export class NativeImageRoutes {
     const controller = new AbortController();
     const signal = AbortSignal.any([
       controller.signal,
-      AbortSignal.timeout(120_000),
+      AbortSignal.timeout(90_000),
     ]);
     this.hostedCalls.set(id, controller);
     try {
@@ -330,19 +333,34 @@ export class NativeImageRoutes {
         await this.resolve({ sessionId, binding: imageBinding }, true);
         captured = this.routes.get(imageBinding);
       }
-      if (method === FxChatMedia.routesMethod)
-        return captured?.image &&
-          captured.sessionId === sessionId &&
-          !signal.aborted
-          ? await media.routes(scope, captured.funding, capability)
-          : { routes: [] };
       if (
-        !captured?.image ||
+        !captured?.media ||
         captured.sessionId !== sessionId ||
         signal.aborted
       )
-        return { kind: "unavailable" };
+        return method === FxChatMedia.routesMethod
+          ? { routes: [] }
+          : { kind: "unavailable" };
+      const admitted = captured.media;
+      const permits = (capability: unknown) =>
+        capability === "image.generate"
+          ? admitted.image !== false
+          : capability === "video.generate" && admitted.video;
+      if (method === FxChatMedia.routesMethod) {
+        if (capability !== undefined && !permits(capability))
+          return { routes: [] };
+        const { routes } = await media.routes(
+          scope,
+          captured.funding,
+          capability
+        );
+        return { routes: routes.filter((route) => permits(route.capability)) };
+      }
       const isImage = method === NativeImageGeneration.method;
+      if (!isImage && method !== FxChatMedia.videoMethod)
+        return { kind: "unavailable" };
+      if (!permits(isImage ? "image.generate" : "video.generate"))
+        return { kind: "unavailable" };
       if (
         isImage &&
         (value.chatOutput !== true ||

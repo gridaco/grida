@@ -71,7 +71,42 @@ const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 
 /** A single private journal links native tool rows and FX receipts before spend. */
 export class FxChatJournal {
-  private constructor(readonly db: DatabaseSync) {}
+  // FX 0.15 does not expose cancellation for session status/collect/deliver.
+  // Keep each outstanding SDK subprocess accounted for even when its caller
+  // times out. A later caller can inspect the journal without starting another.
+  private static readonly running = new Set<string>();
+
+  private constructor(
+    readonly db: DatabaseSync,
+    private readonly file: string
+  ) {}
+
+  async operation(
+    session: FxHostSession,
+    verb: "status" | "collect" | "deliver",
+    id: string,
+    signal: AbortSignal
+  ) {
+    signal.throwIfAborted();
+    const key = this.file + ":" + id;
+    if (FxChatJournal.running.has(key) || FxChatJournal.running.size >= 32)
+      throw new Error("fx_chat_reconciliation_busy");
+    FxChatJournal.running.add(key);
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const pending = Promise.resolve()
+        .then(() => {
+          signal.throwIfAborted();
+          return session[verb](id);
+        })
+        .finally(() => FxChatJournal.running.delete(key));
+      return await Promise.race([pending, cancelled.promise]);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }
 
   static async open(root: string) {
     await requirePrivateDirectory(root);
@@ -112,6 +147,7 @@ export class FxChatJournal {
         PRAGMA trusted_schema=OFF;
         PRAGMA foreign_keys=ON;
         PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS direct_calls (id TEXT PRIMARY KEY, session TEXT NOT NULL, details TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS commands (
           authority TEXT PRIMARY KEY, session TEXT NOT NULL, turn TEXT NOT NULL, tool TEXT NOT NULL,
           invocation TEXT NOT NULL, binding TEXT NOT NULL, policy TEXT NOT NULL, owner TEXT NOT NULL,
@@ -128,7 +164,7 @@ export class FxChatJournal {
           capability TEXT NOT NULL, prompt TEXT
         ) STRICT;
       `);
-      return new FxChatJournal(db);
+      return new FxChatJournal(db, file);
     } catch (error) {
       db.close();
       throw error;
@@ -137,6 +173,7 @@ export class FxChatJournal {
 
   forget(sessionId: string) {
     this.db.prepare("DELETE FROM commands WHERE session=?").run(sessionId);
+    this.db.prepare("DELETE FROM direct_calls WHERE session=?").run(sessionId);
   }
 
   scope(
@@ -484,7 +521,12 @@ export class FxChatCommand {
       signal.throwIfAborted();
       let status: FxHostOperationStatus = "uncertain";
       try {
-        let result = await session.status(id);
+        let result = await this.journal.operation(
+          session,
+          "status",
+          id,
+          signal
+        );
         if (
           result.receipt.id !== id ||
           result.receipt.kind !== entry.kind ||
@@ -498,7 +540,9 @@ export class FxChatCommand {
           result.status === "recoverable"
         )
           // A collect-only run can exit nonzero after recording a terminal provider failure.
-          result = await session.collect(id).catch(() => session.status(id));
+          result = await this.journal
+            .operation(session, "collect", id, signal)
+            .catch(() => this.journal.operation(session, "status", id, signal));
         status = result.status === "ok" ? "recoverable" : result.status;
         if (
           result.status === "ok" &&
@@ -506,7 +550,10 @@ export class FxChatCommand {
             (entry.kind === "workflow" && !outputs?.length))
         ) {
           // FX returns an empty paths map without invoking the publisher for file-free workflows.
-          const delivery = await session.deliver(id).catch(() => undefined);
+          const delivery = await this.journal
+            .operation(session, "deliver", id, signal)
+            .catch(() => undefined);
+          signal.throwIfAborted();
           if (
             delivery?.status === "ok" &&
             delivery.paths &&
@@ -519,6 +566,7 @@ export class FxChatCommand {
         // A failed status read cannot change an already accepted operation.
         continue;
       }
+      signal.throwIfAborted();
       this.journal.db
         .prepare(
           "UPDATE operations SET status=?,delivered=? WHERE authority=? AND id=? AND delivered=0 AND status!='awaiting_placement'"

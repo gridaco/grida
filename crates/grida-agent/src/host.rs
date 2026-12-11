@@ -2453,16 +2453,16 @@ impl Host {
             && !cancellation_only
             && let Some(permissions) = &permission_scope
             && let Some(generation) = prepared.image_generation.as_mut()
-            && let Some((owner, requests)) = generation.command_host(claim.lease.binding())
+            && permissions.allows_fx_commands()?
+            && let Some((owner, requests)) = generation.command_host(claim.lease.binding())?
         {
-            generation.use_command = permissions.attach_fx_commands(owner)?;
-            if generation.use_command
-                && prepared.skills.as_ref().is_some_and(|listing| {
-                    listing
-                        .bundled()
-                        .any(|skill| skill == "desktop-fx/generate-media")
-                })
-            {
+            permissions.attach_fx_commands(owner)?;
+            generation.use_command = true;
+            if prepared.skills.as_ref().is_some_and(|listing| {
+                listing
+                    .bundled()
+                    .any(|skill| skill == "desktop-fx/generate-media")
+            }) {
                 prepared.config.instructions.push_str(&format!(
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));

@@ -2,7 +2,7 @@
 import { createHmac } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { ImageClient, ProviderHttp } from "@grida/ai";
-import { bundledModelCatalogue } from "@grida/ai/catalogue";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import type { HostedCapabilityRequest, HostedRouteEntry } from "@grida/fx";
 import type { FxMediaSdk } from "./fx-extension";
 import type { ImageGenerationProvider } from "./native-image-generation";
@@ -64,7 +64,8 @@ export namespace FxChatProvider {
       body?: Buffer,
       headers?: Headers
     ) => Promise<Response | null>,
-    key: string
+    key: string,
+    catalogue?: ModelCatalogueSnapshot
   ) {
     const inputs: Inputs = async (call) =>
       typeof source === "function"
@@ -181,9 +182,10 @@ export namespace FxChatProvider {
               files: { image: { bytes, kind: "image/gif" } },
             };
           }
+          if (!catalogue) return REFUSED;
           const image = await new ImageClient({
             keys: { get: (id) => (id === provider ? key : null) },
-            runtime_catalogue: async () => bundledModelCatalogue(),
+            runtime_catalogue: async () => catalogue,
             http: new ProviderHttp({
               request: async (input, init) => {
                 const outgoing = new Request(input, init);

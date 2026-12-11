@@ -10,17 +10,23 @@ struct Recover {
     tool_call_id: ToolCallId,
     image_binding: BindingId,
     action: RecoveryAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RecoveryAction {
     Collect,
+    Status,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
 struct RecoveryReply {
     operations: Vec<Activity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    operation_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,7 +82,7 @@ impl CommandHost {
         &self,
         operation: &OperationId,
         tool_call_id: &ToolCallId,
-    ) -> Result<Option<agent_kit_core::messages::Message>> {
+    ) -> Result<Vec<agent_kit_core::messages::Message>> {
         let request = Recover {
             id: CommandId {
                 session_id: self.session_id.clone(),
@@ -86,17 +92,50 @@ impl CommandHost {
             tool_call_id: tool_call_id.clone(),
             image_binding: self.image_binding.clone(),
             action: RecoveryAction::Collect,
+            operation_id: None,
         };
         // Desktop owns the collection deadline for each accepted job. A turn
         // interruption drops this ACP request and cancels collection on Main.
-        let reply = self
-            .client
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|_| Error::new(ErrorKind::Unavailable, "fx_command_recovery_unavailable"))?;
-        reply.observation(tool_call_id)
+        let read = async |request| {
+            self.client
+                .send_request(request)
+                .block_task()
+                .await
+                .map_err(|_| Error::new(ErrorKind::Unavailable, "fx_command_recovery_unavailable"))
+        };
+        let reply: RecoveryReply = read(request.clone()).await?;
+        if reply.operation_ids.is_empty() {
+            return Ok(reply.observation(tool_call_id)?.into_iter().collect());
+        }
+        let invalid = || Error::new(ErrorKind::InvalidInput, "invalid_fx_command_receipt");
+        if !reply.operations.is_empty() || reply.operation_ids.len() > 32 {
+            return Err(invalid());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut observations = Vec::new();
+        for id in reply.operation_ids {
+            if !valid_id(&id) || !seen.insert(id.clone()) {
+                return Err(invalid());
+            }
+            let page = read(Recover {
+                action: RecoveryAction::Status,
+                operation_id: Some(id.clone()),
+                ..request.clone()
+            })
+            .await?;
+            if !page.operation_ids.is_empty()
+                || !matches!(page.operations.as_slice(), [op] if op.id == id)
+            {
+                return Err(invalid());
+            }
+            observations.extend(page.observation(tool_call_id)?);
+        }
+        Ok(observations)
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl RecoveryReply {
@@ -107,8 +146,7 @@ impl RecoveryReply {
         }
         let invalid = || Error::new(ErrorKind::InvalidInput, "invalid_fx_command_receipt");
         let valid = self.operations.iter().all(|entry| {
-            entry.id.len() == 32
-                && entry.id.bytes().all(|b| b.is_ascii_hexdigit())
+            valid_id(&entry.id)
                 && entry.outputs.iter().all(|out| {
                     out.path.is_absolute() && !out.name.is_empty() && !out.media_type.is_empty()
                 })
@@ -173,7 +211,15 @@ mod tests {
             );
             let operation = OperationId::new("operation").unwrap();
             let tool = ToolCallId::new("tool").unwrap();
-            assert!(host.collect(&operation, &tool).await.unwrap().is_some());
+            let observations = host.collect(&operation, &tool).await.unwrap();
+            assert_eq!(observations.len(), 2);
+            for (observation, suffix) in observations.iter().zip(["first", "second"]) {
+                let agent_kit_core::messages::Content::Text(text) = &observation.content[0] else {
+                    panic!()
+                };
+                assert!(text.contains(&format!("/{suffix}/99.png")));
+                assert!(text.len() < 64 * 1024);
+            }
             // Dropping the future is how a turn interruption stops collection.
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), host.collect(&operation, &tool))
@@ -188,13 +234,27 @@ mod tests {
             let request: Value = serde_json::from_str(&request).unwrap();
             assert_eq!(request["method"], "_co.grida/fx/recover-command");
             tokio::time::sleep(Duration::from_secs(180)).await;
-            let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"operations":[
-                {"id":"a".repeat(32),"kind":"call","status":"ok"}
-            ]}});
+            assert_eq!(request["params"]["action"], "collect");
+            let ids = ["a".repeat(32), "b".repeat(32)];
+            let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"operations":[],"operationIds":ids}});
             desktop
                 .tx
                 .unbounded_send(TransportFrame::parse_json(&reply.to_string()))
                 .unwrap();
+            for (id, dir) in ids.iter().zip(["first", "second"]) {
+                let frame = desktop.rx.next().await.unwrap().to_json().unwrap();
+                let page: Value = serde_json::from_str(&frame).unwrap();
+                assert_eq!(page["params"]["action"], "status");
+                assert_eq!(page["params"]["operationId"], *id);
+                let outputs = (0..100).map(|n| json!({"name":format!("file{n}"),"path":format!("/{}/{dir}/{n}.png", "p".repeat(320)),"mediaType":"image/png"})).collect::<Vec<_>>();
+                let reply = json!({"jsonrpc":"2.0","id":page["id"],"result":{"operations":[
+                    {"id":id,"kind":"workflow","status":"ok","outputs":outputs}
+                ]}});
+                desktop
+                    .tx
+                    .unbounded_send(TransportFrame::parse_json(&reply.to_string()))
+                    .unwrap();
+            }
             let request = desktop.rx.next().await.unwrap().to_json().unwrap();
             let request: Value = serde_json::from_str(&request).unwrap();
             let cancel = desktop.rx.next().await.unwrap().to_json().unwrap();
@@ -246,7 +306,8 @@ mod tests {
         assert!(reply.observation(&call).is_err());
         assert!(
             RecoveryReply {
-                operations: Vec::new()
+                operations: Vec::new(),
+                operation_ids: Vec::new(),
             }
             .observation(&call)
             .unwrap()

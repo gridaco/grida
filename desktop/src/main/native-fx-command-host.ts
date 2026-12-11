@@ -37,6 +37,7 @@ export class NativeFxCommandHost {
       socketPath?: string;
       token?: string;
       action?: string;
+      operationId?: string;
     };
     const scope = commandScope(input);
     if (!scope || this.pending.has(id) || this.pending.size >= MAX_COMMANDS)
@@ -46,14 +47,46 @@ export class NativeFxCommandHost {
     try {
       const hooks = this.hooks(scope, abort.signal);
       if (method === NativeFxCommandHost.recover) {
-        if (input.action !== "status" && input.action !== "collect")
+        if (
+          (input.action !== "status" && input.action !== "collect") ||
+          (input.operationId !== undefined &&
+            (input.action !== "status" ||
+              typeof input.operationId !== "string" ||
+              !/^[a-f0-9]{32}$/.test(input.operationId)))
+        )
           throw unavailable();
-        const operations = await this.routes.recoverCommand(
+        const activity = await this.routes.recoverCommand(
           scope,
           input.action,
           hooks,
-          abort.signal
+          abort.signal,
+          input.operationId
         );
+        const operations = activity
+          .filter(
+            ({ id }) =>
+              input.operationId === undefined || id === input.operationId
+          )
+          .map(({ id, kind, status, placement, outputs }) => ({
+            id,
+            kind,
+            status,
+            placement,
+            outputs: outputs?.map(({ name, path, mediaType }) => ({
+              name,
+              path,
+              mediaType,
+            })),
+          }));
+        // The native host reads larger collections by their existing operation IDs.
+        if (
+          operations.length > 1 &&
+          Buffer.byteLength(JSON.stringify(operations)) > 64 * 1024
+        )
+          return {
+            operations: [],
+            operationIds: operations.map(({ id }) => id),
+          };
         return { operations };
       }
       if (

@@ -2991,7 +2991,9 @@ async fn cancellation_after_answer_publication_precedes_successful_settlement() 
 
 fn retry_due_time(checkpoint: &Envelope) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_slice(checkpoint.bytes()).unwrap();
-    value["retry"]["not_before_ms"].as_u64()
+    value["retry"]["not_before_ms"]
+        .as_u64()
+        .or_else(|| value["provider_recovery"]["pending"]["reservation"]["not_before_ms"].as_u64())
 }
 
 async fn wait_for_retry(observer: &mut TurnObserver) -> u64 {
@@ -3020,13 +3022,21 @@ async fn a_paused_retry_reopens_with_the_same_due_time_and_authority() {
         Principal,
         Scope,
     }
-    for change in [
-        Change::None,
-        Change::LiveBinding,
-        Change::Principal,
-        Change::Scope,
+    for (change, script) in [
+        (
+            Change::None,
+            Script::RequestThenAnswer {
+                advice_ms: 0,
+                failed_requests: 1,
+                retry: REQUEST_AND_SAMPLING,
+            },
+        ),
+        (Change::None, Script::AdmissionLimit(1_500)),
+        (Change::LiveBinding, Script::AdmissionLimit(1_500)),
+        (Change::Principal, Script::AdmissionLimit(1_500)),
+        (Change::Scope, Script::AdmissionLimit(1_500)),
     ] {
-        let fixture = Fixture::new(Script::AdmissionLimit(1_500));
+        let fixture = Fixture::new(script);
         let store = fixture.store();
         let claim = fixture.claim(&store).await;
         let due = Arc::new(OnceLock::new());
@@ -3171,31 +3181,40 @@ async fn stopping_during_backoff_dispatches_no_retry() {
 }
 
 #[tokio::test]
-async fn stopping_at_the_connection_retry_reservation_dispatches_no_retry() {
-    let fixture = Fixture::new(Script::ConnectRefused);
-    let store = fixture.store();
-    let claim = fixture.claim(&store).await;
-    // Commit cancellation at the durable retry barrier before the driver's
-    // wait starts. This leaves no wall-clock race with the short retry delay.
-    let lease = intercept_publication(
-        claim.lease,
-        PublicationInterruption::ControlAfterRetryReservation {
-            directive: ControlDirective::Cancel,
-            due: None,
+async fn stopping_at_the_retry_reservation_dispatches_no_retry() {
+    for script in [
+        Script::ConnectRefused,
+        Script::RequestThenAnswer {
+            advice_ms: 0,
+            failed_requests: 1,
+            retry: REQUEST_AND_SAMPLING,
         },
-    );
-    let opened = fixture.runtime().open(lease).await.unwrap();
-    let MasterOutcome::Settled(receipt) = fixture
-        .master(4, "Be concise")
-        .run(opened.turn, input())
-        .await
-        .unwrap()
-    else {
-        panic!("Stop must settle the original turn");
-    };
-    assert_eq!(receipt.outcome.status, OutcomeStatus::Cancelled);
-    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
-    store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+    ] {
+        let fixture = Fixture::new(script);
+        let store = fixture.store();
+        let claim = fixture.claim(&store).await;
+        // Commit cancellation at the durable retry barrier before the driver's
+        // wait starts. This leaves no wall-clock race with the short retry delay.
+        let lease = intercept_publication(
+            claim.lease,
+            PublicationInterruption::ControlAfterRetryReservation {
+                directive: ControlDirective::Cancel,
+                due: None,
+            },
+        );
+        let opened = fixture.runtime().open(lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(4, "Be concise")
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("Stop must settle the original turn");
+        };
+        assert_eq!(receipt.outcome.status, OutcomeStatus::Cancelled);
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+    }
 }
 
 #[tokio::test]

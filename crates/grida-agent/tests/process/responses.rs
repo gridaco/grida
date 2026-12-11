@@ -1151,13 +1151,17 @@ mod subscription_history {
         };
         fixture.profile = launch_profile("original inventory");
 
+        // The connection offers a broker but this turn has only read command
+        // access. Its hosted video must recover without the broker on reconnect.
+        let mut initial_capabilities = capabilities.to_vec();
+        initial_capabilities.push("fx/command-host");
         let mut first = Worker::start(&fixture, FIRST, Some('c'), vec![Reply::Choose(Box::new(|request| {
             let offers = request["tools"].as_array().unwrap();
             for name in ["list_media_routes", "generate_image", "generate_video"] {
                 assert!(offers.iter().any(|tool| tool["name"] == name), "{offers:?}");
             }
             Reply::Tool("generate_video", r#"{"prompt":"A turning lantern","model":"WAN","duration":5,"resolution":"720p"}"#)
-        }))], &capabilities).await;
+        }))], &initial_capabilities).await;
         first.image_offer = Some(original);
         let session = first.new_session(&fixture).await;
         let mut prompt = prompt_request(&session, "video", "Generate a video with WAN.");
@@ -1230,7 +1234,7 @@ mod subscription_history {
         .await;
         reopened.image_offer = Some(replacement);
         reopened.hosted_media.as_mut().unwrap().recovery_reply =
-            Some(json!({"kind":"pending", "reason":"Original funding paused"}));
+            Some(json!({"kind":"unavailable"}));
         reopened.load(&fixture, &session).await;
         assert!(reopened.image_resolutions.is_empty());
         assert!(
@@ -1634,7 +1638,7 @@ mod subscription_history {
     async fn subscription_recovery_wait_survives_pause_and_reattach_or_ends_on_stop() {
         use super::super::lifecycle::{prompt_request, task_basis};
 
-        for stop in [true, false] {
+        async fn check_controls(stop: bool) {
             let fixture = Fixture::new(false);
             let mut worker = Worker::open(
                 &fixture,
@@ -1642,7 +1646,7 @@ mod subscription_history {
                 'a',
                 vec![Reply::SupervisedHttpFailure {
                     status: 503,
-                    retry_after_ms: Some(2_000),
+                    retry_after_ms: Some(60_000),
                 }],
             )
             .await;
@@ -1675,7 +1679,7 @@ mod subscription_history {
                 assert!(ended.get("providerRetry").is_none());
                 assert_eq!(worker.requests.len(), 1);
                 worker.close().await;
-                continue;
+                return;
             }
             let paused = worker
                 .wait_for_snapshot(&session, |view| {
@@ -1684,11 +1688,9 @@ mod subscription_history {
                 .await;
             assert_eq!(&paused["providerRetry"], progress);
             assert_eq!(worker.requests.len(), 1);
-            let initial = worker.requests[0].clone();
             worker.close().await;
 
-            let mut reopened =
-                Worker::open(&fixture, FIRST, 'a', vec![Reply::Finished("Recovered.")]).await;
+            let mut reopened = Worker::open(&fixture, FIRST, 'a', vec![]).await;
             reopened.load(&fixture, &session).await;
             let restored = reopened.wait_for_snapshot(&session, |_| true).await;
             assert_eq!(&restored["providerRetry"], progress);
@@ -1704,10 +1706,30 @@ mod subscription_history {
                 )
                 .await;
             assert_eq!(resumed["result"]["turn"]["turnId"], turn, "{resumed}");
+            let running = reopened
+                .wait_for_snapshot(&session, |view| {
+                    view["current"]["disposition"] == "running" && view["providerRetry"].is_object()
+                })
+                .await;
+            assert_eq!(&running["providerRetry"], progress);
+            let stopped = reopened
+                .request(
+                    "_co.grida/session/stop",
+                    task_basis(&running, &session, "stop-resumed"),
+                )
+                .await;
+            assert_eq!(stopped["result"]["turnId"], turn);
             let ended = reopened.idle(&session).await;
-            assert_eq!(ended["latest"]["status"], "succeeded", "{ended}");
-            assert_eq!(reopened.requests, vec![initial]);
+            assert_eq!(ended["latest"]["status"], "cancelled", "{ended}");
+            assert!(reopened.requests.is_empty());
             reopened.close().await;
+        }
+
+        // A successful IPC check must finish before the advised retry can run.
+        for stop in [true, false] {
+            timeout(WAIT, check_controls(stop))
+                .await
+                .expect("controls settle before the provider retry can be admitted");
         }
     }
 

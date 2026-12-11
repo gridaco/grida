@@ -307,28 +307,34 @@ impl Prepared {
     pub(super) fn command_host(
         &self,
         turn: &TurnBinding,
-    ) -> Option<(crate::fx_command::CommandHost, &'static str)> {
-        self.output_directory.as_ref()?;
-        let media = self.owner.hosted_media()?;
-        let connection = self.owner.connection.0.lock().ok()?;
-        let desktop = connection.as_ref()?;
+    ) -> Result<Option<(crate::fx_command::CommandHost, &'static str)>> {
+        let Some(media) = self
+            .owner
+            .hosted_media()
+            .filter(|media| media.command_host && self.output_directory.is_some())
+        else {
+            return Ok(None);
+        };
         let requests = match (media.image != Some(false), media.video) {
             (true, true) => "an image or video",
             (true, false) => "an image",
             (false, true) => "a video",
-            (false, false) => return None,
+            (false, false) => return Ok(None),
         };
-        (media.command_host && desktop.command_host).then(|| {
-            (
-                crate::fx_command::CommandHost::new(
-                    desktop.client.clone(),
-                    self.owner.binding.clone(),
-                    turn.session.clone(),
-                    turn.turn.clone(),
-                ),
-                requests,
-            )
-        })
+        let connection = self.owner.connection.0.lock().unwrap();
+        let desktop = connection
+            .as_ref()
+            .filter(|desktop| desktop.command_host)
+            .ok_or_else(|| problem(ErrorKind::Unavailable, "fx_command_host_unavailable"))?;
+        Ok(Some((
+            crate::fx_command::CommandHost::new(
+                desktop.client.clone(),
+                self.owner.binding.clone(),
+                turn.session.clone(),
+                turn.turn.clone(),
+            ),
+            requests,
+        )))
     }
 
     pub(super) fn has_attachment(&self) -> bool {
@@ -620,10 +626,7 @@ impl ImageConnection {
     fn restore(&self, capture: HostedCapture) -> Option<DesktopImageGeneration> {
         let live = self.0.lock().unwrap();
         let connection = live.as_ref()?;
-        if !valid_binding(capture.binding.as_str())
-            || !connection.hosted_calls
-            || (capture.command_host && !connection.command_host)
-        {
+        if !valid_binding(capture.binding.as_str()) || !connection.hosted_calls {
             return None;
         }
         Some(DesktopImageGeneration {
@@ -1572,21 +1575,21 @@ impl DispatchImage {
             reference_origin,
             reference_path,
         };
-        tokio::select! {
+        let dispatch = async { connection.send_request(request).block_task().await };
+        let reply = if hosted_call {
+            self.hosted_reply(call, false, dispatch).await
+        } else {
+            tokio::select! {
             biased;
-            () = call.cancellation.cancelled() => ToolOutcome::uncertain(),
-            reply = connection.send_request(request).block_task() => {
-                match reply {
-                    Ok(reply) => {
-                        if hosted_call {
-                            self.pause_pending(&reply).await;
-                        }
-                        reply.outcome(self.placement_turn.as_ref(), reference_origin, self.output_directory.as_deref())
-                    }
-                    Err(_) => ToolOutcome::uncertain(),
-                }
+                () = call.cancellation.cancelled() => Reply::Uncertain,
+                reply = dispatch => reply.unwrap_or(Reply::Uncertain),
             }
-        }
+        };
+        reply.outcome(
+            self.placement_turn.as_ref(),
+            reference_origin,
+            self.output_directory.as_deref(),
+        )
     }
 }
 
@@ -1758,6 +1761,10 @@ mod tests {
                         command_host: true,
                     }),
                 };
+                assert_eq!(
+                    prepared.command_host(&binding).err().unwrap().code,
+                    "fx_command_host_unavailable"
+                );
                 for (command, recovery) in [
                     (false, RecoveryKind::Reconcile),
                     (true, RecoveryKind::Unavailable),

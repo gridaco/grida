@@ -30,7 +30,6 @@ import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageGenerationProvider } from "./native-image-generation";
 import { imageFundingSalt } from "./native-image-routes";
 import type { NativeProviderNetwork } from "./native-provider-egress";
-import { RetainedFileExport } from "./retained-file-export";
 
 const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -255,7 +254,12 @@ export class FxChatMedia {
       });
       const session = await client.listen({ authorize: async () => null });
       try {
-        await session.status(operationId);
+        await this.commands.operation(
+          session,
+          "status",
+          operationId,
+          AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+        );
         signal.throwIfAborted();
         const viewer = await FxExtension.viewOperation(
           this.executable,
@@ -294,7 +298,7 @@ export class FxChatMedia {
 
   async openCommand(
     scope: FxCommandScope,
-    funding: Funding,
+    funding: Funding | undefined,
     hooks: FxCommandHooks,
     signal: AbortSignal
   ) {
@@ -313,8 +317,8 @@ export class FxChatMedia {
         lease.finish();
         return;
       }
-      const key = await this.credential(funding);
-      if (!key || signal.aborted || lifetime.signal.aborted) {
+      const key = funding && (await this.credential(funding));
+      if (signal.aborted || lifetime.signal.aborted) {
         lease.finish();
         return;
       }
@@ -323,13 +327,21 @@ export class FxChatMedia {
         lease.finish();
         return;
       }
-      const session = await this.commandSession(
-        command,
-        funding,
-        key,
-        hooks,
-        AbortSignal.any([signal, lifetime.signal])
-      );
+      // A shell may still work with rotated funding. Its FX connection must
+      // remain attached so it cannot fall back to standalone credentials.
+      const session =
+        funding && key
+          ? await this.commandSession(
+              command,
+              funding,
+              key,
+              hooks,
+              AbortSignal.any([signal, lifetime.signal])
+            )
+          : await this.client({ fundingId: command.authority }, [], {
+              authority: command.authority,
+              defaults: {},
+            }).listen({ authorize: async () => null });
       try {
         const connection = await session.connect();
         signal.throwIfAborted();
@@ -395,7 +407,11 @@ export class FxChatMedia {
       return command.policy()
         ? this.commandActivity(scope.sessionId, scope.turnId, scope.toolCallId)
         : [];
-    signal = AbortSignal.any([signal, lease.abort.signal]);
+    signal = AbortSignal.any([
+      signal,
+      lease.abort.signal,
+      AbortSignal.timeout(mode === "collect" ? 310_000 : 10_000),
+    ]);
     try {
       const policy = command.policy();
       if (!policy) return [];
@@ -439,8 +455,9 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal
   ) {
+    const snapshot = this.options.catalogue();
     const routes = (["image.generate", "video.generate"] as const).flatMap(
-      (capability) => this.eligible(capability, funding.provider)
+      (capability) => this.eligible(capability, funding.provider, snapshot)
     );
     const confirmed = new Set<FxHostFileTransfer>();
     const entries: FxCommandPolicy["routes"][number][] = [];
@@ -448,12 +465,8 @@ export class FxChatMedia {
       const gif = route.formats.includes("gif");
       const reference =
         route.entry.capability === "image.generate" &&
-        VisualModels.image(
-          this.options.catalogue(),
-          route.model,
-          funding.provider,
-          true
-        )?.binding_id === route.model;
+        VisualModels.image(snapshot, route.model, funding.provider, true)
+          ?.binding_id === route.model;
       const entry: HostedRouteEntry = {
         ...route.entry,
         ...(route.entry.capability === "image.generate" && {
@@ -488,14 +501,19 @@ export class FxChatMedia {
         const raw = call.request;
         if (raw.provider_options && Object.keys(raw.provider_options).length)
           return;
-        const selection = this.select(funding.provider, entry.capability, {
-          model: entry.route,
-          prompt: raw.prompt,
-          outputFormat: raw.output_format ?? undefined,
-          background: raw.background ?? undefined,
-          duration: raw.duration ?? undefined,
-          resolution: raw.resolution ?? undefined,
-        });
+        const selection = this.select(
+          funding.provider,
+          entry.capability,
+          {
+            model: entry.route,
+            prompt: raw.prompt,
+            outputFormat: raw.output_format ?? undefined,
+            background: raw.background ?? undefined,
+            duration: raw.duration ?? undefined,
+            resolution: raw.resolution ?? undefined,
+          },
+          snapshot
+        );
         if ("kind" in selection) return;
         if (selection.request.capability === "video.generate") {
           if (
@@ -582,7 +600,8 @@ export class FxChatMedia {
                 return inputs;
               },
             }
-          : undefined
+          : undefined,
+        snapshot
       );
     });
     const defaults = Object.fromEntries(
@@ -629,7 +648,7 @@ export class FxChatMedia {
     const image = images.some((route) => route.model === IMAGE_MODEL);
     const video = this.eligible("video.generate", provider).length > 0;
     if (image) return { video };
-    if (commandHost && this.commandAvailable && (images.length || video))
+    if (video || (commandHost && this.commandAvailable && images.length))
       return { video, image: false as const };
   }
 
@@ -686,7 +705,13 @@ export class FxChatMedia {
     return this.exclusive(operation, async () => {
       const before = await this.read(operation);
       if (before) return this.resume(scope, operation, before, signal);
-      const selection = this.select(funding.provider, capability, params);
+      const snapshot = this.options.catalogue();
+      const selection = this.select(
+        funding.provider,
+        capability,
+        params,
+        snapshot
+      );
       if ("kind" in selection) return selection;
       const { route, request } = selection;
       const outputs = await this.options.outputs.prepare(scope.sessionId);
@@ -707,11 +732,31 @@ export class FxChatMedia {
         ? { ...route.entry, price: { cap_usd: GIF_IMAGE_MAX_USD } }
         : route.entry;
       const retained: Journal = { ...funding, route: entry, mediaType };
-      const binding = this.binding(entry, funding.provider, { key, request });
+      const binding = this.binding(
+        entry,
+        funding.provider,
+        { key, request },
+        snapshot
+      );
       const client = this.client(funding, [binding]);
       signal.throwIfAborted();
-      await this.record(operation, retained, signal);
-      signal.throwIfAborted();
+      // The synchronous durable claim and FX entry share one event-loop turn.
+      // Cancellation during preparation leaves no claim, and competing hosts
+      // can only inspect the operation claimed for this request ID.
+      const serialized = JSON.stringify(retained);
+      if (Buffer.byteLength(serialized) > JOURNAL_MAX_BYTES)
+        throw new Error("fx_chat_journal_invalid");
+      const claimed = this.commands.db
+        .prepare(
+          "INSERT INTO direct_calls(id,session,details) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING"
+        )
+        .run(operation.requestId, scope.sessionId, serialized);
+      if (!claimed.changes) {
+        const original = await this.read(operation);
+        return original
+          ? this.resume(scope, operation, original, signal)
+          : UNCERTAIN;
+      }
       let result: HostedCapabilityResult;
       try {
         result = await client.calls.start(request, {
@@ -846,7 +891,8 @@ export class FxChatMedia {
       key: string;
       request?: HostedCapabilityRequest | FxChatProvider.Inputs;
       signal?: AbortSignal;
-    }
+    },
+    snapshot?: ModelCatalogueSnapshot
   ): HostedRouteBinding {
     return {
       route,
@@ -884,13 +930,14 @@ export class FxChatMedia {
           });
           return allowed && pending ? await pending : null;
         },
-        live?.key.trim() ?? ""
+        live?.key.trim() ?? "",
+        snapshot
       ),
     };
   }
 
   private client(
-    funding: Funding,
+    funding: Pick<Funding, "fundingId">,
     bindings?: readonly HostedRouteBinding[],
     command?: {
       authority: string;
@@ -921,9 +968,9 @@ export class FxChatMedia {
 
   private eligible(
     capability: HostedCapability,
-    provider: ImageGenerationProvider
+    provider: ImageGenerationProvider,
+    snapshot = this.options.catalogue()
   ): FxChatRoute[] {
-    const snapshot = this.options.catalogue();
     if (capability === "image.generate") {
       return [SUNBURST, FLARE].flatMap((model) => {
         const candidate = VisualModels.image(snapshot, model, provider);
@@ -1002,7 +1049,8 @@ export class FxChatMedia {
   private select(
     provider: ImageGenerationProvider,
     capability: HostedCapability,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    snapshot: ModelCatalogueSnapshot
   ) {
     const { prompt, model, outputFormat, background, duration, resolution } =
       params;
@@ -1015,7 +1063,7 @@ export class FxChatMedia {
         (typeof model !== "string" || !model.trim() || model.length > 256))
     )
       return failure("Provide a prompt and an available model.");
-    const routes = this.eligible(capability, provider);
+    const routes = this.eligible(capability, provider, snapshot);
     const selector =
       typeof model === "string" ? model.trim().toLowerCase() : undefined;
     const matches = selector
@@ -1142,6 +1190,11 @@ export class FxChatMedia {
   }
 
   private async read(operation: Operation): Promise<Journal | undefined> {
+    const claimed = this.commands.db
+      .prepare("SELECT details FROM direct_calls WHERE id=?")
+      .get(operation.requestId);
+    if (claimed) return this.parse(operation, String(claimed.details));
+    // Operations recorded by the file-based journal can still be collected.
     let file;
     try {
       file = await fs.open(
@@ -1162,50 +1215,26 @@ export class FxChatMedia {
         stat.size > JOURNAL_MAX_BYTES
       )
         throw new Error("fx_chat_journal_invalid");
-      const entry = JSON.parse(await file.readFile("utf8")) as Journal;
-      if (
-        (entry.provider !== "vercel" && entry.provider !== "openrouter") ||
-        !HASH.test(entry.fundingId) ||
-        entry.route?.capability !== operation.capability ||
-        typeof entry.route.route !== "string" ||
-        !entry.route.route.endsWith(`@${entry.provider}`) ||
-        (operation.capability === "video.generate"
-          ? entry.mediaType !== "video/mp4"
-          : entry.mediaType !== "image/png" && entry.mediaType !== "image/gif")
-      )
-        throw new Error("fx_chat_journal_invalid");
-      return entry;
+      return this.parse(operation, await file.readFile("utf8"));
     } finally {
       await file.close();
     }
   }
 
-  private async record(
-    operation: Operation,
-    journal: Journal,
-    signal: AbortSignal
-  ) {
-    const data = Buffer.from(JSON.stringify(journal));
-    if (data.length > JOURNAL_MAX_BYTES)
+  private parse(operation: Operation, details: string): Journal {
+    const entry = JSON.parse(details) as Journal;
+    if (
+      (entry.provider !== "vercel" && entry.provider !== "openrouter") ||
+      !HASH.test(entry.fundingId) ||
+      entry.route?.capability !== operation.capability ||
+      typeof entry.route.route !== "string" ||
+      !entry.route.route.endsWith(`@${entry.provider}`) ||
+      (operation.capability === "video.generate"
+        ? entry.mediaType !== "video/mp4"
+        : entry.mediaType !== "image/png" && entry.mediaType !== "image/gif")
+    )
       throw new Error("fx_chat_journal_invalid");
-    await requirePrivateDirectory(this.journalDirectory);
-    // The completed record precedes SDK submission and cannot overwrite an
-    // earlier invocation with the same identity.
-    await RetainedFileExport.publish(
-      path.join(this.journalDirectory, `${operation.requestId}.json`),
-      ".json",
-      data,
-      () => signal.throwIfAborted()
-    );
-    const parent = await fs.open(
-      this.journalDirectory,
-      constants.O_RDONLY | constants.O_DIRECTORY
-    );
-    try {
-      await parent.sync();
-    } finally {
-      await parent.close();
-    }
+    return entry;
   }
 }
 

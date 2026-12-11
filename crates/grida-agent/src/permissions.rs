@@ -1798,9 +1798,9 @@ impl Ready {
 
 impl TurnPermissions {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn attach_fx_commands(&self, host: crate::fx_command::CommandHost) -> Result<bool> {
+    pub(crate) fn allows_fx_commands(&self) -> Result<bool> {
         if self.plan || self.primary_review || self.state()?.read_only {
-            return Err(denied());
+            return Ok(false);
         }
         let writable_command = self.profile.command.is_some()
             && !self.profile.hooks_only
@@ -1813,13 +1813,13 @@ impl TurnPermissions {
                     directory.command_read_write == AccessRule::Allow
                         || (directory.command_read_write == AccessRule::Ask && self.allow_review)
                 });
-        if !writable_command
-            || (!self.profile.unconfined && self.command_network == CommandNetwork::Offline)
-        {
-            return Ok(false);
-        }
-        self.fx_commands.set(host).map_err(|_| denied())?;
-        Ok(true)
+        Ok(writable_command
+            && (self.profile.unconfined || self.command_network != CommandNetwork::Offline))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn attach_fx_commands(&self, host: crate::fx_command::CommandHost) -> Result<()> {
+        self.fx_commands.set(host).map_err(|_| denied())
     }
 
     /// Reclaim only work already accepted by Desktop under the recorded command

@@ -17,13 +17,24 @@ import {
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { stageDevBundledPrograms } from "../../scripts/bundled-programs.mjs";
-import type { FxCommandHooks } from "./fx-chat-command";
+import { FxChatJournal, type FxCommandHooks } from "./fx-chat-command";
+import { Fx } from "@grida/fx";
+import { FxExtension } from "./fx-extension";
 import { FxChatMedia } from "./fx-chat-media";
 import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeImageGeneration } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
 
+vi.mock("@grida/ai/catalogue", async (original) => {
+  const catalogue = await original<typeof import("@grida/ai/catalogue")>();
+  return {
+    ...catalogue,
+    bundledModelCatalogue: vi.fn<typeof catalogue.bundledModelCatalogue>(
+      catalogue.bundledModelCatalogue
+    ),
+  };
+});
 vi.mock("electron", () => ({ app: {} }));
 
 const KEY = "synthetic-openrouter-media-key";
@@ -90,6 +101,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     afterEach(async () => {
+      vi.mocked(bundledModelCatalogue).mockReset();
       await Promise.all(mediaServices.map((service) => service.close()));
       if (root) await fs.rm(root, { recursive: true, force: true });
     });
@@ -135,9 +147,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       attachment: {
         connection: { socket: Socket; env: { GRIDA_FX_HOST: string } };
       },
-      args: string[]
+      args: string[],
+      program = path.join(resources, "bundled-programs/bin/grida-fx")
     ) {
-      const program = path.join(resources, "bundled-programs/bin/grida-fx");
       const child = spawn(program, args, {
         cwd: path.join(root, "project"),
         env: { PATH: process.env.PATH, ...attachment.connection.env },
@@ -577,7 +589,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
       }));
       const sessionId = "cli-video";
-      expect(await first.resolve({ sessionId }, true)).toBeNull();
+      expect(await first.resolve({ sessionId }, true)).toMatchObject({
+        media: { image: false, video: true },
+      });
       const offer = await first.resolve({ sessionId }, true, true);
       expect(offer).toMatchObject({
         references: false,
@@ -896,6 +910,242 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(get).not.toHaveBeenCalled();
       second.close();
     }, 20_000);
+
+    it.each(["status", "deliver"] as const)(
+      "bounds a stalled SDK %s subprocess and admits no duplicate",
+      async (verb) => {
+        const journal = await FxChatJournal.open(root);
+        const fixture = path.join(root, "stalled-fx");
+        const observed = path.join(root, "observed");
+        const release = path.join(root, "release");
+        const done = path.join(root, "done");
+        await fs.writeFile(
+          fixture,
+          `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(observed)}, process.pid + "\\n");
+setTimeout(() => process.exit(1), 10_000).unref();
+const timer = setInterval(() => {
+  if (fs.existsSync(${JSON.stringify(release)})) {
+    clearInterval(timer);
+    fs.writeFileSync(${JSON.stringify(done)}, "done");
+    process.exitCode = 1;
+  }
+}, 20);`,
+          { mode: 0o700 }
+        );
+        const session = await new Fx({
+          host: {
+            directory: root,
+            authority: "reconciliation-fixture",
+            env: { GRIDA_FX_BIN: fixture },
+          },
+        }).listen({ authorize: async () => null });
+        const abort = new AbortController();
+        const id = "a".repeat(32);
+        try {
+          const first = journal.operation(session, verb, id, abort.signal);
+          await expect
+            .poll(async () => fs.readFile(observed, "utf8").catch(() => ""))
+            .toMatch(/^[0-9]+\n$/);
+          abort.abort();
+          await expect(first).rejects.toMatchObject({ name: "AbortError" });
+          await expect(
+            journal.operation(session, verb, id, new AbortController().signal)
+          ).rejects.toThrow("fx_chat_reconciliation_busy");
+          expect(
+            (await fs.readFile(observed, "utf8")).trim().split("\n")
+          ).toHaveLength(1);
+        } finally {
+          await fs.writeFile(release, "");
+          await expect
+            .poll(() => fs.readFile(done, "utf8").catch(() => ""))
+            .toBe("done");
+          await session.close();
+          journal.db.close();
+        }
+      }
+    );
+
+    it("forcibly stops an inspector that ignores graceful shutdown", async () => {
+      const fixture = path.join(root, "stuck-inspector");
+      const pidFile = path.join(root, "inspector-pid");
+      await fs.writeFile(
+        fixture,
+        `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.on("SIGTERM",()=>{});
+console.log("http://127.0.0.1:9876/r/"+"a".repeat(64)+"/");
+setInterval(()=>{},1000);`,
+        { mode: 0o700 }
+      );
+      const session = await new Fx({
+        host: { directory: root, authority: "inspector-fixture" },
+      }).listen({ authorize: async () => null });
+      const viewer = await FxExtension.viewOperation(
+        fixture,
+        root,
+        session,
+        "a".repeat(32),
+        new AbortController().signal
+      );
+      const pid = Number(await fs.readFile(pidFile, "utf8"));
+      try {
+        await viewer.close();
+        expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+      } finally {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already stopped */
+        }
+        await session.close();
+      }
+    });
+    it("reattaches an ordinary shell after key rotation and denies paid calls under its old binding", async () => {
+      const owner = await worker();
+      const sessionId = "rotated-shell";
+      const { binding } = (await owner.resolve({ sessionId }, true, true))!;
+      await keys.set("openrouter", "different-funding");
+      const reopened = await worker();
+      for (const [index, routes] of [owner, reopened].entries()) {
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          toolCallId: `shell-${index}`,
+          callId: "operation",
+          imageBinding: binding,
+        };
+        const shell = await routes.openCommand(scope);
+        try {
+          expect(
+            await runCommand(shell!, ["-c", "printf '%s' ordinary"], "/bin/sh")
+          ).toBe("ordinary");
+          await expect(
+            runCommand(shell!, [
+              "call",
+              "image.generate",
+              "--prompt",
+              "example",
+              "--live",
+              "--json",
+            ])
+          ).rejects.toThrow(/route|host|funding|binding|refused/i);
+        } finally {
+          await shell?.close();
+        }
+      }
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it("restores a video-only hosted binding and admits video without an image executor", async () => {
+      const catalogue = bundledModelCatalogue();
+      const wan = "alibaba/wan-3.0";
+      const videoOnly = () => ({
+        ...catalogue,
+        visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
+      });
+      const sessionId = "hosted-video-only";
+      const first = await worker("openrouter", videoOnly);
+      const { binding } = (await first.resolve({ sessionId }, true))!;
+      const restored = await worker("openrouter", videoOnly);
+      const args = { sessionId, imageBinding: binding };
+      expect(
+        await restored.hosted(FxChatMedia.routesMethod, 1, args)
+      ).toMatchObject({ routes: [{ route: wan + "@openrouter" }] });
+      expect(
+        await restored.hosted(NativeImageGeneration.method, 2, {
+          ...args,
+          chatOutput: true,
+          callId: "image",
+          prompt: "Image",
+        })
+      ).toEqual({ kind: "unavailable" });
+      submit.mockResolvedValue(
+        Response.json({ id: "saved-job" }, { status: 202 })
+      );
+      get.mockImplementation(async (url) =>
+        url.endsWith("/content?index=0")
+          ? new Response(video, { headers: { "content-type": "video/mp4" } })
+          : Response.json({
+              id: "saved-job",
+              status: "completed",
+              usage: { cost: 0.5 },
+            })
+      );
+      expect(
+        await restored.hosted(FxChatMedia.videoMethod, 3, {
+          ...args,
+          callId: "video",
+          model: wan,
+          prompt: "Video",
+        })
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
+      expect(submit).toHaveBeenCalledOnce();
+    });
+
+    it("uses the admitted runtime catalogue for PNG dispatch", async () => {
+      const live = bundledModelCatalogue();
+      const old = { ...live, visual: { ...live.visual!, image: {} } };
+      await vi.mocked(bundledModelCatalogue).withImplementation(
+        () => old,
+        async () => {
+          const owner = await worker("openrouter", () => live);
+          const sessionId = "updated-catalogue";
+          const { binding } = (await owner.resolve({ sessionId }, true))!;
+          submit.mockResolvedValue(
+            Response.json({
+              data: [
+                {
+                  b64_json:
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+                },
+              ],
+            })
+          );
+          expect(
+            await owner.hosted(NativeImageGeneration.method, 1, {
+              sessionId,
+              imageBinding: binding,
+              chatOutput: true,
+              callId: "image",
+              prompt: "Blue",
+              background: "transparent",
+            })
+          ).toMatchObject({ kind: "retained" });
+          expect(submit.mock.calls[0]?.[1]).toMatchObject({
+            background: "transparent",
+          });
+        }
+      );
+    });
+
+    it("retries the same direct-call identity after cancellation during preparation", async () => {
+      const owner = await worker();
+      const sessionId = "cancel-before-start";
+      const { binding } = (await owner.resolve({ sessionId }, true))!;
+      const input = {
+        sessionId,
+        imageBinding: binding,
+        chatOutput: true,
+        callId: "image",
+        prompt: "Blue",
+      };
+      const check = vi.spyOn(outputs, "checkCapacity");
+      check.mockImplementationOnce(async () => owner.cancel(1));
+      await owner.hosted(NativeImageGeneration.method, 1, input);
+      check.mockRestore();
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      const reopened = await worker();
+      expect(
+        await reopened.hosted(NativeImageGeneration.method, 2, input)
+      ).toMatchObject({ kind: "retained" });
+      expect(
+        await owner.hosted(NativeImageGeneration.method, 3, input)
+      ).toMatchObject({ kind: "retained" });
+      expect(submit).toHaveBeenCalledOnce();
+    });
 
     it("collects one accepted video after worker replacement and retries local publication only", async () => {
       submit.mockImplementation(async (url, body) => {

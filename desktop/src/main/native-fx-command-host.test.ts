@@ -141,3 +141,62 @@ it("refuses a captured host that lost funding and rejects malformed recovery req
     })
   ).resolves.toEqual({ operations: [] });
 });
+
+it("collects large workflow receipts once and returns their saved paths in bounded status replies", async () => {
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const operations = ids.map((id) => ({
+    id,
+    kind: "workflow" as const,
+    status: "ok" as const,
+    outputs: Array.from({ length: 100 }, (_, i) => ({
+      name: `output${i}`,
+      path: `/${"p".repeat(320)}/${id}/${i}.png`,
+      mediaType: "image/png" as const,
+      id: String(i),
+      bytes: 10,
+      sha256: "f".repeat(64),
+    })),
+  }));
+  const recoverCommand = vi.fn<NativeImageRoutes["recoverCommand"]>(
+    async () => operations
+  );
+  const host = new NativeFxCommandHost(
+    { openCommand: async () => undefined, recoverCommand },
+    "/unused",
+    1,
+    () => ({})
+  );
+  const request = (action: string, operationId?: string) =>
+    host.request(1, NativeFxCommandHost.recover, {
+      ...scope,
+      action,
+      operationId,
+    });
+  await expect(request("collect")).resolves.toEqual({
+    operations: [],
+    operationIds: ids,
+  });
+  for (const operation of operations) {
+    const reply = await request("status", operation.id);
+    expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(64 * 1024);
+    expect(reply).toMatchObject({
+      operations: [
+        {
+          id: operation.id,
+          outputs: operation.outputs.map(({ name, path, mediaType }) => ({
+            name,
+            path,
+            mediaType,
+          })),
+        },
+      ],
+    });
+  }
+  expect(
+    recoverCommand.mock.calls.map(([, action, , , id]) => [action, id])
+  ).toEqual([
+    ["collect", undefined],
+    ["status", ids[0]],
+    ["status", ids[1]],
+  ]);
+});

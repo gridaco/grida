@@ -119,11 +119,12 @@ export class FxExtension {
   static async viewOperation(
     program: string,
     cwd: string,
-    session: FxHostSession,
+    session: Pick<FxHostSession, "connect" | "close">,
     id: string,
     signal: AbortSignal
   ) {
     const connection = await session.connect();
+    let cleanup = () => session.close();
     try {
       signal.throwIfAborted();
       const child = spawn(program, ["inspect", id, "--standalone"], {
@@ -138,10 +139,19 @@ export class FxExtension {
       );
       const close = () =>
         (closed ??= (async () => {
-          child.kill();
-          await session.close();
-          await stopped;
+          child.kill("SIGTERM");
+          const force = setTimeout(() => {
+            child.kill("SIGKILL");
+            child.stdout?.destroy();
+          }, 1_000);
+          force.unref();
+          try {
+            await Promise.all([session.close(), stopped]);
+          } finally {
+            clearTimeout(force);
+          }
         })());
+      cleanup = close;
       const url = await new Promise<string>((resolve, reject) => {
         let output = "";
         const unavailable = () =>
@@ -151,7 +161,7 @@ export class FxExtension {
         child.once("close", () => {
           clearTimeout(timer);
           unavailable();
-          void session.close().catch(() => undefined);
+          void close().catch(() => undefined);
         });
         child.stdout!.on("data", (chunk: Buffer) => {
           output += chunk.toString("utf8");
@@ -166,13 +176,10 @@ export class FxExtension {
             resolve(url);
           }
         });
-      }).catch(async (error) => {
-        await close();
-        throw error;
       });
       return { url, close, stopped };
     } catch (error) {
-      await session.close();
+      await cleanup();
       throw error;
     } finally {
       connection.close();

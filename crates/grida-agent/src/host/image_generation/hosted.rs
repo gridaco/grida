@@ -7,6 +7,7 @@ pub(in crate::host) const ROUTES_TOOL: &str = "list_media_routes";
 const MAX_MODEL_BYTES: usize = 256;
 const MAX_RESOLUTION_BYTES: usize = 32;
 const ROUTE_RESULT_BYTES: usize = 32 * 1024;
+const PAUSE_MARGIN: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) enum MediaCapability {
@@ -135,10 +136,27 @@ impl DispatchImage {
             .map(|connection| connection.client.clone())
     }
 
-    /// An accepted job may outlive this operation's execution budget. Pause
-    /// the original turn so a deliberate Continue can reconcile that same job.
-    pub(super) async fn pause_pending(&self, reply: &Reply) {
-        if let (Reply::Pending { .. }, Some(hosted)) = (reply, &self.hosted) {
+    pub(super) async fn hosted_reply(
+        &self,
+        call: &CapabilityCall,
+        recovering: bool,
+        response: impl Future<Output = agent_client_protocol::Result<Reply>>,
+    ) -> Reply {
+        let reply = tokio::select! {
+            biased;
+            () = call.cancellation.cancelled() => return Reply::Uncertain,
+            reply = collect_reply(call.deadline, response) => reply,
+        };
+        let reply = if recovering && matches!(reply, Reply::Unavailable) {
+            Reply::Uncertain
+        } else {
+            reply
+        };
+        // A dispatched request can outlive this execution, even if Main loses
+        // its reply. Continue reconciles only that original operation.
+        if matches!(reply, Reply::Pending { .. } | Reply::Uncertain)
+            && let Some(hosted) = &self.hosted
+        {
             let _ = crate::host::control(
                 &hosted.host,
                 self.session.clone(),
@@ -147,6 +165,7 @@ impl DispatchImage {
             )
             .await;
         }
+        reply
     }
 
     pub(super) async fn recover(
@@ -163,16 +182,38 @@ impl DispatchImage {
             call_id,
             capability,
         };
-        tokio::select! {
-            biased;
-            () = call.cancellation.cancelled() => ToolOutcome::uncertain(),
-            reply = client.send_request(request).block_task() => {
-                let Ok(reply) = reply else { return ToolOutcome::uncertain() };
-                self.pause_pending(&reply).await;
-                let placement = self.placement_turn.as_ref().filter(|_| capability == MediaCapability::Image);
-                reply.outcome_for(placement, None, self.output_directory.as_deref(), capability)
-            }
-        }
+        let reply = self
+            .hosted_reply(call, true, async {
+                client.send_request(request).block_task().await
+            })
+            .await;
+        let placement = self
+            .placement_turn
+            .as_ref()
+            .filter(|_| capability == MediaCapability::Image);
+        reply.outcome_for(
+            placement,
+            None,
+            self.output_directory.as_deref(),
+            capability,
+        )
+    }
+}
+
+async fn collect_reply(
+    deadline: Instant,
+    response: impl Future<Output = agent_client_protocol::Result<Reply>>,
+) -> Reply {
+    // Reserve time to persist Pause before ToolHost drops this executor.
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .saturating_sub(PAUSE_MARGIN);
+    if wait.is_zero() {
+        return Reply::Unavailable;
+    }
+    match tokio::time::timeout(wait, response).await {
+        Ok(Ok(reply)) => reply,
+        _ => Reply::Uncertain,
     }
 }
 
@@ -219,15 +260,13 @@ impl Video {
             call_id,
             arguments,
         };
-        tokio::select! {
-            biased;
-            () = call.cancellation.cancelled() => ToolOutcome::uncertain(),
-            reply = client.send_request(request).block_task() => {
-                let Ok(reply) = reply else { return ToolOutcome::uncertain() };
-                self.0.pause_pending(&reply).await;
-                reply.outcome_for(None, None, self.0.output_directory.as_deref(), capability)
-            }
-        }
+        let reply = self
+            .0
+            .hosted_reply(call, false, async {
+                client.send_request(request).block_task().await
+            })
+            .await;
+        reply.outcome_for(None, None, self.0.output_directory.as_deref(), capability)
     }
 }
 
@@ -384,5 +423,26 @@ impl CapabilityExecutor for Routes {
                 outcome,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_hosted_call_leaves_time_to_pause_the_turn() {
+        let window = Duration::from_secs(12);
+        let start = tokio::time::Instant::now();
+        let reply = collect_reply(Instant::now() + window, std::future::pending()).await;
+        assert!(matches!(reply, Reply::Uncertain));
+        assert!(start.elapsed() < window);
+        assert!(matches!(
+            collect_reply(Instant::now(), async {
+                panic!("a spent budget must not dispatch")
+            })
+            .await,
+            Reply::Unavailable
+        ));
     }
 }
