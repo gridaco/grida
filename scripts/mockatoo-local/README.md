@@ -9,28 +9,24 @@ free hosted mock Google is registered as a Supabase custom OIDC provider,
 
 ```sh
 supabase start
-sh scripts/mockatoo-local/create-provider.sh
+npx -y @mockatoo/mockatoo@0.3.0 supabase init --providers google
 ```
 
-Add `NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE=1` to `editor/.env.local`, leave
-`NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH` unset (it replaces the sign-in page), run
-`pnpm dev:editor`, and open http://localhost:3000/sign-in.
+Rerun the second command after `supabase db reset`, which deletes the provider.
 
-`supabase db reset` deletes the provider, so run `create-provider.sh` again
-after a reset.
+In `editor/.env.local`, add `NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE=1`, leave
+`NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH` unset (it replaces the sign-in page), and
+unset `NEXT_PUBLIC_URL` (otherwise the callback goes to that host, which the
+local redirect allowlist rejects). Restart `pnpm dev:editor` and open
+http://localhost:3000/sign-in.
 
 ## Tests
 
 [`editor/e2e/mockatoo-google.spec.ts`](../../editor/e2e/mockatoo-google.spec.ts)
-runs against the editor dev server:
-
-- The credential-free test checks that "Continue with Google" reaches the mock's
-  login page.
-- The full sign-in test needs `MOCKATOO_TEST_EMAIL` and `MOCKATOO_TEST_PASSWORD`
-  from a free account at https://app.mockatoo.globalunderdog.com, and skips
-  without them.
-
-The spec reads `editor/.env.local` as well as the environment.
+checks that "Continue with Google" reaches the mock's login page. Its full
+sign-in test needs `MOCKATOO_TEST_EMAIL` and `MOCKATOO_TEST_PASSWORD` from a
+free account at https://app.mockatoo.globalunderdog.com and skips without them.
+The spec also reads `editor/.env.local`.
 
 ```sh
 pnpm --filter editor exec playwright test e2e/mockatoo-google.spec.ts --project="Desktop Chrome"

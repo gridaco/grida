@@ -49,7 +49,7 @@ jobs:
       - name: Start local Supabase stack
         run: supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,postgres-meta,mailpit
       - name: Register the mock Google provider
-        run: sh scripts/mockatoo-local/create-provider.sh
+        run: npx -y @mockatoo/mockatoo@0.3.0 supabase init --providers google
       - name: Write editor/.env.local
         # Values go straight into the file; nothing is echoed to the log.
         run: |

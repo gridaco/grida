@@ -16,6 +16,10 @@ test.skip(
   "Mock Google sign-in is not enabled"
 );
 
+// Each OAuth wait below allows 60 seconds, and `next dev` compiles the callback
+// route on first hit, so allow more than the config's 30-second test timeout.
+test.setTimeout(180_000);
+
 test("Continue with Google reaches the mock login page", async ({ page }) => {
   await page.goto("/sign-in");
   await page

@@ -5,7 +5,8 @@ import { Env } from "@/env";
 import { createBrowserClient } from "@/lib/supabase/client";
 
 // Local development only: sign in through Mockatoo's mock Google, registered on
-// the local Supabase stack by scripts/mockatoo-local/create-provider.sh.
+// the local Supabase stack by
+// `npx -y @mockatoo/mockatoo@0.3.0 supabase init --providers google`.
 const GOOGLE_PROVIDER = (
   process.env.NODE_ENV !== "production" &&
   process.env.NEXT_PUBLIC_GRIDA_USE_MOCKATOO_GOOGLE === "1"
