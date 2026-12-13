@@ -1,11 +1,12 @@
 //! Local drafts and a projection of the host's most recent observation.
 
 use crate::protocol::{
-    COMPACT_START, Checkout, DraftEffect, Mutation, OptionLabel, ProviderRetry,
-    ProviderRetryUpdate, Question, QuestionBody, Questions, Snapshot, TurnSummary, request_id,
+    COMPACT_START, Checkout, Mutation, OptionLabel, ProviderRetry, ProviderRetryUpdate, Question,
+    QuestionBody, Questions, Snapshot, SubmittedDraft, TurnSummary, request_id,
 };
 use agent_client_protocol::v1::schema::ContentBlock;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct State {
@@ -14,6 +15,7 @@ pub struct State {
     provider_retry_update: Option<ProviderRetryUpdate>,
     pub ordinary: String,
     ordinary_revision: u64,
+    other_drafts: VecDeque<String>,
     pub edit: Option<Edit>,
     pub question: Option<QuestionDraft>,
     pub question_focused: bool,
@@ -233,50 +235,56 @@ impl State {
             }
             return self.reinsert(session, Some(edit.text.clone()));
         }
-        if snapshot.queue_checkout.is_some() || self.ordinary.trim().is_empty() {
-            return None;
-        }
         if self.ordinary.trim() == "/compact" {
-            if snapshot.current.is_some() || !snapshot.queue.is_empty() || snapshot.admission_paused
-            {
+            if snapshot.busy() || snapshot.queue_checkout.is_some() {
                 return None;
             }
             let id = request_id();
-            let text = std::mem::take(&mut self.ordinary);
-            self.ordinary_revision = self.ordinary_revision.wrapping_add(1);
             return Some(Mutation {
                 params: json!({"sessionId":session,"requestId":id}),
                 id,
                 method: COMPACT_START,
                 queue_action: None,
-                draft: Some(DraftEffect::RestoreOnRefusal {
-                    revision: self.ordinary_revision,
-                    text,
-                }),
+                draft: Some(self.take_draft()),
             });
         }
+        self.message(session, snapshot.steer_target().map(str::to_owned))
+    }
+
+    pub fn queue(&mut self, session: &str) -> Option<Mutation> {
+        self.message(session, None)
+    }
+
+    fn message(&mut self, session: &str, target: Option<String>) -> Option<Mutation> {
+        let snapshot = self.snapshot.as_ref()?;
+        if snapshot.queue_checkout.is_some() || matches!(self.ordinary.trim(), "" | "/compact") {
+            return None;
+        }
         let id = request_id();
+        let mut params = json!({
+            "sessionId":session,"inputId":id,"prompt":[{"type":"text","text":self.ordinary}]
+        });
+        if let Some(turn) = target {
+            params["destination"] = json!({"kind":"steer","expectedTurnId":turn});
+        }
         Some(Mutation {
-            params: json!({"sessionId":session,"inputId":id,"prompt":[{"type":"text","text":self.ordinary}]}),
+            params,
             id,
-            method: if snapshot.current.is_some()
-                || !snapshot.queue.is_empty()
-                || snapshot.admission_paused
-            {
-                "enqueue"
-            } else {
-                "submit"
-            },
+            method: if snapshot.busy() { "enqueue" } else { "submit" },
             queue_action: None,
-            draft: Some(DraftEffect::ClearOnCommit(self.ordinary_revision)),
+            draft: Some(self.take_draft()),
         })
     }
 
-    pub fn committed(&mut self, action: &Mutation) {
-        if matches!(action.draft, Some(DraftEffect::ClearOnCommit(revision)) if revision == self.ordinary_revision)
-        {
-            self.ordinary.clear();
+    fn take_draft(&mut self) -> SubmittedDraft {
+        self.ordinary_revision = self.ordinary_revision.wrapping_add(1);
+        SubmittedDraft {
+            revision: self.ordinary_revision,
+            text: std::mem::take(&mut self.ordinary),
         }
+    }
+
+    pub fn committed(&mut self, action: &Mutation) {
         if action.queue_action == Some("reinsert") {
             self.edit = None;
             if let Some(snapshot) = self.snapshot.as_mut() {
@@ -286,12 +294,32 @@ impl State {
     }
 
     pub fn refused(&mut self, action: Mutation) {
-        if let Some(DraftEffect::RestoreOnRefusal { revision, text }) = action.draft
-            && revision == self.ordinary_revision
-            && self.ordinary.is_empty()
-        {
+        let Some(SubmittedDraft { revision, text }) = action.draft else {
+            return;
+        };
+        if action.method == COMPACT_START && revision != self.ordinary_revision {
+            return;
+        }
+        if self.ordinary.is_empty() {
             self.ordinary_revision = self.ordinary_revision.wrapping_add(1);
             self.ordinary = text;
+        } else {
+            self.other_drafts.push_front(text);
+        }
+    }
+
+    pub fn can_switch_drafts(&self) -> bool {
+        !self.other_drafts.is_empty() && self.edit.is_none() && self.completion_draft().is_some()
+    }
+
+    pub fn switch_drafts(&mut self) {
+        if self.can_switch_drafts()
+            && let Some(draft) = self.other_drafts.pop_front()
+        {
+            let previous = std::mem::replace(self.input(), draft);
+            if !previous.is_empty() {
+                self.other_drafts.push_back(previous);
+            }
         }
     }
 

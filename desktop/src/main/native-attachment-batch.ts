@@ -49,6 +49,8 @@ const DEFINITE_REFUSALS = new Set([
   "attachment_count_limit",
   "attachment_storage_unavailable",
   "attachment_storage_unsupported",
+  "chat_selection_effort_changed",
+  "chat_selection_revision_changed",
   "chat_selection_route_changed",
   "editor_tool_context_requires_attached_act_text",
   "file_attachment_unavailable",

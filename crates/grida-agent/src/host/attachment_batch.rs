@@ -41,7 +41,11 @@ fn is_upload(part: &PromptPart) -> bool {
 
 fn accepted_assets(input: &Submission) -> Result<BTreeSet<ArtifactId>> {
     let mut assets = BTreeSet::new();
-    for part in decode_input::<StoredPrompt>(input)?.parts {
+    #[derive(Deserialize)]
+    struct InputParts {
+        parts: Vec<PromptPart>,
+    }
+    for part in decode_input::<InputParts>(input)?.parts {
         match part {
             PromptPart::RetainedImage { asset } => {
                 assets.insert(asset.id().clone());
@@ -204,6 +208,20 @@ impl Host {
             .retained_inputs
             .clone()
             .ok_or_else(|| problem(ErrorKind::Unsupported, "file_attachment_unavailable"))?;
+        self.retain_uploads(session, cwd, input, parts, storage)
+            .await
+    }
+
+    /// The destination supplies the retained media scope. A running turn
+    /// may accept images even if a different launch model does not.
+    pub(super) async fn retain_uploads(
+        &self,
+        session: &SessionId,
+        cwd: &Path,
+        input: &ChangeId,
+        parts: Vec<PromptPart>,
+        storage: Arc<retained_inputs::RetainedInputs>,
+    ) -> Result<Vec<PromptPart>> {
         self.reconcile_input_assets(session, cwd, &storage).await?;
         let session = session.clone();
         let cwd = cwd.to_owned();

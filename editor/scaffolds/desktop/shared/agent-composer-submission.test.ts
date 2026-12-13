@@ -333,6 +333,28 @@ describe("AgentComposerSubmission", () => {
     expect(request.editor.clearForHistory).not.toHaveBeenCalled();
   });
 
+  it("keeps the action chosen before dictation finished and uses the finalized text", () => {
+    const { request, submission, setText } = fixture();
+    type Capture = NonNullable<AgentComposerSubmission.Request["onCapture"]>;
+    const capture = vi.fn<Capture>(() => true);
+    const stopAndSend = vi.fn<AgentComposerSubmission.Voice["stopAndSend"]>();
+    const next = vi.fn<Capture>(() => true);
+    let current = { ...request, onCapture: capture };
+    submission.request(() => current, {
+      getSnapshot: () => ({ active: true, sendPending: false }),
+      stopAndSend,
+    });
+    current = { ...request, onCapture: next };
+    setText("Final correction");
+    stopAndSend.mock.calls[0][0]();
+    expect(capture).toHaveBeenCalledExactlyOnceWith(
+      "Final correction",
+      "Final correction"
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(request.onSubmit).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "submits the finalized dictation only to the draft that requested it (scope changed: %s)",
     async (changed) => {

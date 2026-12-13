@@ -8,6 +8,9 @@ import type {
   DesktopNativeChat,
   NativeChatAcceptance,
   NativeChatAttachment,
+  NativeChatAttachmentInput,
+  NativeChatFollowUpInput,
+  NativeChatSnapshot,
   NativeChatDraftAttachment,
   NativeChatEffort,
   NativeChatSpeed,
@@ -29,6 +32,40 @@ import type {
   NativeChatActivity,
   NativeChatToolImage,
 } from "./index";
+
+it("offers an optional exact turn and returns the original follow-up outcome on recovery", () => {
+  const older: Pick<DesktopNativeChat, "steerFollowUp"> = {};
+  expect(older.steerFollowUp).toBeUndefined();
+  expectTypeOf<NativeChatSnapshot["steerTarget"]>().toEqualTypeOf<
+    Readonly<{ turnId: string; images: boolean }> | undefined
+  >();
+  expectTypeOf<NonNullable<DesktopNativeChat["steerFollowUp"]>>().toEqualTypeOf<
+    (
+      attachmentId: string,
+      input: NativeChatFollowUpInput
+    ) => Promise<NativeChatAcceptance>
+  >();
+  expectTypeOf<NativeChatFollowUpInput>().toEqualTypeOf<
+    Readonly<{
+      expectedTurnId: string;
+      inputId: string;
+      text: string;
+      attachments?: readonly NativeChatAttachmentInput[];
+      effort?: NativeChatEffort;
+      selectionRevision?: number;
+      webSearch?: true;
+    }>
+  >();
+  type Receipt = Awaited<ReturnType<DesktopNativeChat["inputReceipt"]>>;
+  expectTypeOf<Receipt["outcome"]>().toEqualTypeOf<
+    | Readonly<{ kind: "steered"; turnId: string }>
+    | Readonly<{
+        kind: "queued";
+        reason?: "target_unavailable" | "attachment_unsupported";
+      }>
+    | undefined
+  >();
+});
 
 it("bounds revision text by both authored and encoded UTF-8 bytes", () => {
   const limit = 512 * 1024;

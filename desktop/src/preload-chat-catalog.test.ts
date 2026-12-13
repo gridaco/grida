@@ -11,6 +11,7 @@ const ipc = vi.hoisted(() => ({
   invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
 vi.mock("electron", () => ({
+  webUtils: { getPathForFile: () => "" },
   contextBridge: { exposeInMainWorld: ipc.expose },
   ipcRenderer: {
     on: vi.fn<() => void>(),
@@ -27,6 +28,46 @@ afterEach(() => {
   ipc.expose.mockClear();
   ipc.invoke.mockReset();
 });
+
+it.each(["chat_selection_revision_changed", "session_queue_full"])(
+  "normalizes a PNG follow-up once and preserves the native refusal %s",
+  async (code) => {
+    const location = new URL(
+      "grida-app://desktop/desktop/workspace?id=0123456789abcdef"
+    );
+    vi.stubGlobal("location", location);
+    vi.stubGlobal("window", {
+      location,
+      history: { pushState() {}, replaceState() {} },
+      addEventListener() {},
+    });
+    await import("./preload");
+    const chat = ipc.expose.mock.calls[0][1].nativeChat!;
+    const channel = IPC_CHANNELS.NATIVE_CHAT_STEER_FOLLOW_UP;
+    const bytes = Uint8Array.of(1, 2).buffer;
+    const input = { expectedTurnId: "turn", inputId: "input", text: "" };
+    ipc.invoke.mockRejectedValueOnce(
+      new Error(`Error invoking remote method '${channel}': Error: ${code}`)
+    );
+    await expect(
+      chat.steerFollowUp!("attachment", {
+        ...input,
+        attachments: [{ kind: "png", name: "draft.png", bytes }],
+      })
+    ).rejects.toThrow(new RegExp(`^${code}$`));
+    expect(ipc.invoke).toHaveBeenCalledExactlyOnceWith(channel, "attachment", {
+      ...input,
+      attachments: [
+        expect.objectContaining({
+          kind: "image",
+          name: "draft.png",
+          bytes,
+          sha256: expect.any(Array),
+        }),
+      ],
+    });
+  }
+);
 
 it("forwards Film recent outcomes and limits removal to the Videos route", async () => {
   vi.resetModules();

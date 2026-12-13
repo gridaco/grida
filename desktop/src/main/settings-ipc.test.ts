@@ -722,6 +722,8 @@ it("allows Personalization edits only from the live Settings frame", async () =>
   );
   for (const invalid of [
     { fastMode: false },
+    { followUpBehavior: "auto" },
+    { followUpBehavior: "steer", webSearch: "live" },
     { webSearch: "cached" },
     { webSearch: "indexed" },
     { webSearch: "online" },

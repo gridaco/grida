@@ -19,6 +19,7 @@ pub(crate) const LEGACY_WRITE_STAGING_PREFIX: &str = ".config-";
 pub(crate) const LEGACY_WRITER_LOCK: &str = "config.lock";
 const STAGING_WRITER_LOCK: &str = "write.lock";
 const PREDICTIONS: &str = "composer-predictions-enabled";
+const FOLLOW_UP: &str = "follow-up-behavior";
 const TEMPLATE: &str = r#"# Grida agent settings shared across projects.
 schema_version = 1
 
@@ -32,6 +33,7 @@ schema_version = 1
 # Suggested follow-up prompts are off by default.
 # [desktop]
 # composer-predictions-enabled = false
+# follow-up-behavior = "queue"
 
 # An enabled hook requires review in Settings → Hooks before it can run.
 # Supported events are session_start, before_input, before_tool, after_tool,
@@ -180,6 +182,7 @@ impl Configuration {
 pub enum GlobalConfigEdit {
     Create,
     SuggestedPrompts(bool),
+    SteerFollowUps(bool),
     WebSearch(bool),
 }
 
@@ -229,16 +232,19 @@ pub fn edit_global_config(
     match edit {
         GlobalConfigEdit::Create => (),
         GlobalConfigEdit::SuggestedPrompts(enabled) => {
-            if !document.contains_key("desktop") {
-                document["desktop"] = Item::Table(Table::new());
-            }
-            let desktop = document["desktop"]
-                .as_table_like_mut()
-                .ok_or_else(|| invalid("config_invalid_value_desktop"))?;
+            let desktop = desktop_table(&mut document)?;
             if desktop.get(PREDICTIONS).and_then(Item::as_bool) == Some(enabled) {
                 return Ok(());
             }
             replace_value(desktop, PREDICTIONS, Value::from(enabled))?;
+        }
+        GlobalConfigEdit::SteerFollowUps(steer) => {
+            let desktop = desktop_table(&mut document)?;
+            let behavior = if steer { "steer" } else { "queue" };
+            if desktop.get(FOLLOW_UP).and_then(Item::as_str) == Some(behavior) {
+                return Ok(());
+            }
+            replace_value(desktop, FOLLOW_UP, Value::from(behavior))?;
         }
         GlobalConfigEdit::WebSearch(enabled) => {
             let policy = if enabled { "automatic" } else { "disabled" };
@@ -266,6 +272,15 @@ pub fn edit_global_config(
             expected,
         )
     })
+}
+
+fn desktop_table(document: &mut DocumentMut) -> Result<&mut dyn toml_edit::TableLike> {
+    if !document.contains_key("desktop") {
+        document["desktop"] = Item::Table(Table::new());
+    }
+    document["desktop"]
+        .as_table_like_mut()
+        .ok_or_else(|| invalid("config_invalid_value_desktop"))
 }
 
 fn replace_value(table: &mut dyn toml_edit::TableLike, key: &str, mut next: Value) -> Result<()> {

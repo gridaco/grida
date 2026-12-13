@@ -81,7 +81,7 @@ fn command() -> Command {
                 .subcommand(Command::new("check"))
                 .subcommand(
                     Command::new("set-personalization")
-                        .arg(Arg::new("key").required(true).value_parser(["suggested-prompts", "web-search"]))
+                        .arg(Arg::new("key").required(true).value_parser(["suggested-prompts", "web-search", "follow-up-behavior"]))
                         .arg(Arg::new("value").required(true)),
                 ),
         )
@@ -600,6 +600,8 @@ fn global_config_edit(args: &ArgMatches) -> Result<()> {
             match (key.as_str(), value.as_str()) {
                 ("suggested-prompts", "true") => GlobalConfigEdit::SuggestedPrompts(true),
                 ("suggested-prompts", "false") => GlobalConfigEdit::SuggestedPrompts(false),
+                ("follow-up-behavior", "steer") => GlobalConfigEdit::SteerFollowUps(true),
+                ("follow-up-behavior", "queue") => GlobalConfigEdit::SteerFollowUps(false),
                 ("web-search", "automatic") => GlobalConfigEdit::WebSearch(true),
                 ("web-search", "disabled") => GlobalConfigEdit::WebSearch(false),
                 _ => return Err(invalid()),

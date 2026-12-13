@@ -411,13 +411,17 @@ permission. External agents expose the controls their backend can actually honor
 The product distinguishes **updating the current task** from **sending a task to
 run next**.
 
-Sending while a task is busy queues the request; the person does not choose a
-destination before sending. Each waiting request offers to send it into the
-current task instead, which is how a person steers. The request leaves the queue
-before it is offered to the current task, so it can never run twice. If the task
-refuses it, its text returns to the person as an unsent draft. That draft is
-held by the client until it is sent again; closing the client between the
-withdrawal and the refusal loses it.
+While a task is busy, the person's follow-up preference queues a separate task
+or steers the observed running task with an eligible correction. The running
+task keeps its execution settings. If it becomes unavailable before accepting the
+correction, the request keeps its selected settings and enters the queue once.
+The chat reports that outcome and its reason. An unconfirmed reply preserves
+the same send for recovery. A definitive refusal leaves the draft recoverable.
+
+An eligible waiting request can also be transferred to the current task,
+including a request queued with Ultra. The transfer removes it from the queue
+only when the addressed task accepts it under its own execution settings. A
+refused transfer leaves the original request in the queue with its settings.
 
 A queued request is visible when the chat reports it waiting, even while its
 full text and attachments load. The runtime advances the queue automatically

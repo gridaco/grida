@@ -349,7 +349,9 @@ function QueueRow({
     "Queued message";
   const label = item.goalStart
     ? `Goal: ${item.preview ?? item.goalStart.objective}`
-    : `${item.operatingRegime === "plan" ? "Plan · " : ""}${item.effort === "ultra" ? "Ultra · " : ""}${summary}`;
+    : item.operatingRegime === "plan"
+      ? `Plan · ${summary}`
+      : summary;
   const editable =
     !locked && !view.queueDraft && controller.canEditQueuedText(item);
   const style = {

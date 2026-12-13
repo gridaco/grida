@@ -774,6 +774,51 @@ admission or host restart, without accepting more work. Reusing a request ID wit
 a different action is refused. The general `replace` operation retains its
 whole-input behavior; it is not a fallback for caption editing.
 
+### Address a follow-up to a running turn
+
+Private stdio clients can negotiate `co.grida/session/follow-up` version 1
+alongside `session/enqueue`, `session/input` and `session/snapshot`.
+In a main chat with an eligible running turn, the snapshot includes
+`steerTarget: { turnId, images }`. The flag describes the running turn's
+ability to take raster input. Clients without this capability use ordinary
+Enqueue. The strict `session/steer` and queued transfer contracts are unchanged.
+
+After a turn has started, Enqueue accepts an optional `destination` alongside
+the original `sessionId`, `inputId`, prompt, attachments and independent
+turn settings. Omission preserves ordinary Enqueue behavior.
+
+- `{ "kind": "queue" }` requests an independent turn.
+- `{ "kind": "steer", "expectedTurnId": "…" }` addresses the observed turn.
+  The host rechecks its identity, ownership, controls and pending user
+  interactions at commit. New progress on the same turn is allowed. A
+  correction can include text, file and folder references and compatible
+  raster images. It keeps the running turn's model, permissions, effort,
+  Plan restrictions, Goal and limits. The next turn's selection can differ,
+  including Ultra. Explicit skills, editor selections and new Plan or Goal
+  work use their separate submission paths.
+
+An explicit destination adds `outcome` to the returned acceptance and to
+`session/input`'s `receipt` for clients negotiating this capability.
+
+| Original outcome                                           | Delivery                                                                                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `{ "kind": "steered", "turnId": "…" }`                     | One contribution to the addressed turn. Its disposition is `transferred`. No queue slot or new provider selection is required. |
+| `{ "kind": "queued" }`                                     | One independent input under the requested settings.                                                                            |
+| `{ "kind": "queued", "reason": "target_unavailable" }`     | The observed turn closed, changed or became ineligible. The input keeps its own settings and queue order.                      |
+| `{ "kind": "queued", "reason": "attachment_unsupported" }` | The addressed turn cannot take the image. The independent turn accepts the entire message.                                     |
+
+Fallback respects a held queue. For a chat with a saved selection, include
+its `co.grida/selectionRevision` in `_meta`. An absent or stale revision
+cannot authorize a fallback. Steering requires no fresh route resolution.
+The host refuses admission when it cannot retain every part and the requested
+settings or the queue is full. A pending question or approval still
+needs a correlated response. Never retry a
+correction against a successor. After a lost response, inspect by input ID
+or repeat the same request. Inspection reports current disposition beside
+the original outcome, including after a queue edit, transfer or execution.
+An exact retry returns the original acceptance even after restart. Changing
+the destination, target, content or settings under that ID is refused.
+
 ### Check out, reinsert, and steer queued work
 
 A private stdio client can negotiate `co.grida/session/queue-actions` version 1.
@@ -824,8 +869,11 @@ existing member uses its retained identity and issues no new read grant.
 A queued steer transfers an eligible input to the named running turn and
 appends its user contribution in one commit. A conflict leaves the source
 queued. It uses the turn's captured model, permissions, and effort and keeps
-any Goal's objective and allowance. A Plan turn stays read-only. Inputs queued
-for Plan, Ultra, or a Goal start retain their own turn. A file or folder
+any Goal's objective and allowance. A Plan turn stays read-only. An eligible
+Ultra row can steer a Standard or Ultra turn. Only its message and attachments
+transfer. The running turn keeps its original review tools and allowance.
+Leaving that row queued preserves its independent Ultra run. Inputs queued
+for Plan or a Goal start retain their own turn. A file or folder
 reference transfers as a reference. Raster input requires verified retained
 bytes for every image and compatible turn capabilities. Input with a turn-bound file or
 other incompatible capability stays queued.
@@ -1164,10 +1212,11 @@ base64 encoding. The host checks decoded image bounds and rejects the full input
 image cannot be accepted. Readback identifies the image with a text marker.
 Only the original digest and identity are in conversation records. Resume
 verifies the exact retained bytes before dispatch. A fork or compaction can
-omit earlier image content and records that omission. The direct steer operation
-accepts no image blocks. Eligible retained images can move through the private
-queued-steer operation above. Earlier-message replacement with images and
-shared WebSocket image intake are unavailable.
+omit earlier image content and records that omission. The strict
+`session/steer` operation accepts no image blocks. Use a negotiated follow-up
+for compatible images or transfer eligible retained images with
+`steer-queued`. Earlier-message replacement with images and shared WebSocket
+image intake are unavailable.
 
 For an explicitly selected local raster, negotiate
 `co.grida/session/selected-image` version 1. Submit, Enqueue and Goal Start accept one

@@ -367,8 +367,8 @@ capture product instructions; permission grants and effort stay separate.
 An unconfirmed Goal start retries the same input and allowance even if work
 has already begun; a changed objective cannot replace that outstanding request.
 The slash menu lists commands from the chat's capabilities only; a running
-turn, queued input, steering or an in-flight action never hides one. `/plan`
-during a turn applies to the next, queued message and turns steering off;
+turn, queued input, follow-up preference or in-flight action never hides one.
+`/plan` queues the next message without changing the follow-up preference.
 `/goal` sends the goal start, which the host queues; `/fork` and `/compact`
 report that the agent is working; `/stop` reports when nothing runs.
 [Controller regressions](../../../editor/lib/agent-chat/native-chat-controller.test.ts),
@@ -1250,9 +1250,33 @@ observational. Reinsertion restores the retained input or commits a new
 immutable text revision at its reserved position. A reply lost after commit
 can be recovered even after that input runs.
 
+For an [identified follow-up](../tests/process/queue_actions.rs), hold a
+scripted provider after visible text, then send a correction and queue the
+same words with a different input ID and Ultra selected. Verify the next
+provider input and the independent run, including message identity and turn
+order after reopening. Reverse the race by completing the addressed turn
+and starting a successor. Lose the reply and check that the original decision
+survives even after the independent input runs. Retry the same accepted
+input after reopening without Ultra support. Exercise an active Ultra,
+Plan and Goal, a pending interaction and mixed attachments. An invalid member
+must reject the whole correction. The
+[store cases](../../agent-kit-store-sqlite/tests/store/queue_actions.rs)
+exercise queue capacity, concurrent claims, closure, waits and replay after
+a queued fallback is edited or transferred. The
+[Desktop controller cases](../../../editor/lib/agent-chat/native-chat-controller.test.ts)
+verify that the fallback notice survives when the queue confirms delivery
+before the send reply arrives. The [terminal cases](../../grida-cli/src/bin/agent-tui/tests.rs)
+check Enter and Tab against the observed turn. Type the next draft while
+confirmation is pending and verify that retry and refusal preserve both
+inputs separately. A settings refresh must leave a pending retry unchanged.
+
 Steering a queued input competes with claiming it or closing the addressed
 turn. Verify that a winning transfer delivers the source once to that turn
-and preserves its execution settings. A refused transfer leaves the original
+and preserves its execution settings. Exercise an Ultra row on both Standard
+and Ultra turns and compare the provider tools before and after the correction.
+Leave another Ultra row queued and verify it runs independently. A late
+transfer after its claim must leave the new turn alone. A pending question
+makes an observed row ineligible. A refused transfer leaves the original
 input available to run in the queue. Use scripted provider requests to prove
 that eligible retained images reach inference and public transcript replay
 identifies the same authored contribution. Exercise the same ACP operations

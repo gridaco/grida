@@ -1433,8 +1433,17 @@ const bridge: DesktopBridge = {
         attachmentId,
         input
       ),
-    steer: (attachmentId, input) =>
-      nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_STEER, attachmentId, input),
+    steerFollowUp: async (attachmentId, input) =>
+      nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_STEER_FOLLOW_UP, attachmentId, {
+        ...input,
+        ...(input.attachments !== undefined && {
+          attachments: await AttachmentBatchRequest.prepare(
+            input.attachments,
+            (file) => webUtils.getPathForFile(file),
+            false
+          ),
+        }),
+      }),
     goal: (attachmentId, observationId) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_GOAL,

@@ -58,6 +58,7 @@ permitted. Desktop reads legacy `"live"` as automatic and legacy
 Desktop ignores the retired `[features].fast_mode` key. Response speed comes
 from the chat’s saved selection and the model connection’s current offer.
 The boolean `[desktop].composer-predictions-enabled` defaults to false.
+`[desktop].follow-up-behavior` accepts `"queue"` (default) or `"steer"`.
 Edits from Settings preserve unrelated fields, comments and hook trust.
 [Desktop settings](../../../docs/agent/desktop-settings.md).
 

@@ -3,7 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { TooltipProvider } from "@app/ui/components/tooltip";
+import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
 import type {
+  DesktopPersonalizationSettings,
   DesktopNativeChat,
   NativeChatMessage,
   NativeChatProviderRetry,
@@ -36,11 +38,13 @@ async function setup({
   refreshAfterCheckout,
   submitGate,
   runningReply,
+  followUps,
 }: {
   predictPrompt?: DesktopNativeChat["predictPrompt"];
   refreshAfterCheckout?: Promise<void>;
   submitGate?: Promise<void>;
   runningReply?: string;
+  followUps?: boolean;
 } = {}) {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -180,7 +184,29 @@ async function setup({
     previousOffset: null,
     nextOffset: null,
   });
+  const steer = vi.fn<NonNullable<DesktopNativeChat["steerFollowUp"]>>(
+    async (_, { inputId, text, expectedTurnId: turnId }) => {
+      if (turnId !== current?.turnId) throw new Error("fixture_turn_mismatch");
+      messages.push({
+        messageId: `steer/${inputId}`,
+        inputId,
+        turnId,
+        role: "user",
+        text,
+      });
+      revision++;
+      return {
+        sessionId: chat,
+        inputId,
+        inputPosition: messages.length,
+        turnId,
+        disposition: "transferred",
+        outcome: { kind: "steered", turnId },
+      };
+    }
+  );
   const bridge: DesktopNativeChat = {
+    ...(followUps && { steerFollowUp: steer }),
     predictPrompt,
     status: async () => (hostAvailable ? "native-ready" : "native-unavailable"),
     takeNotificationFocus: async () => null,
@@ -209,6 +235,10 @@ async function setup({
           ...(providerRetry && { providerRetry }),
           admissionPaused,
           current,
+          ...(followUps &&
+            current && {
+              steerTarget: { turnId: current.turnId, images: true },
+            }),
           latest,
         },
       };
@@ -378,6 +408,7 @@ async function setup({
     },
     settle,
     submit,
+    steer,
   };
 }
 
@@ -393,6 +424,64 @@ async function writeDraft(text: string) {
     await userEvent.keyboard(text);
   });
 }
+
+it("keeps the ordinary Send button and applies the saved preference to both click and Enter", async () => {
+  let change = (_settings: DesktopPersonalizationSettings) => {};
+  const settings: DesktopPersonalizationSettings = {
+    revision: 1,
+    suggestedPrompts: false,
+    webSearch: "disabled",
+  };
+  vi.stubGlobal("grida", {
+    protocol: DESKTOP_BRIDGE_PROTOCOL,
+    window: {},
+    personalization: {
+      get: async () => settings,
+      onChange: (receive: typeof change) => {
+        change = receive;
+        return () => {};
+      },
+    },
+  });
+  const f = await setup({ runningReply: "Checking", followUps: true });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await writeDraft("Wait for the next turn");
+  await expect.element(send).toHaveAttribute("aria-keyshortcuts", "Enter");
+  expect(send.element().textContent).toBe("");
+  expect(
+    page.getByRole("button", { name: /^(Queue|Steer)$/ }).elements()
+  ).toHaveLength(0);
+  await act(async () => userEvent.keyboard("{Enter}"));
+  await expect.poll(() => f.submit.mock.calls[0]?.[0]).toBe("enqueue");
+  await writeDraft("Change this slide");
+  await act(async () =>
+    change({ ...settings, revision: 2, followUpBehavior: "steer" })
+  );
+  await act(async () => send.click());
+  await expect
+    .poll(() => f.steer.mock.calls[0]?.[1].text)
+    .toBe("Change this slide");
+  await expect.poll(() => composer() === document.activeElement).toBe(true);
+  await writeDraft("One more detail");
+  await act(async () =>
+    change({ ...settings, revision: 3, followUpBehavior: "queue" })
+  );
+  await act(async () => send.click());
+  await expect.poll(() => f.submit.mock.calls[1]?.[3]).toBe("One more detail");
+  await act(async () =>
+    change({ ...settings, revision: 4, followUpBehavior: "steer" })
+  );
+  await writeDraft("Adjust the title");
+  await act(async () => userEvent.keyboard("{Enter}"));
+  await expect
+    .poll(() => f.steer.mock.calls[1]?.[1].text)
+    .toBe("Adjust the title");
+  expect(f.steer.mock.calls[1]![1].expectedTurnId).toBe(
+    f.steer.mock.calls[0]![1].expectedTurnId
+  );
+  expect(f.submit).toHaveBeenCalledTimes(2);
+  expect(f.steer).toHaveBeenCalledTimes(2);
+});
 
 it("preserves user message formatting through send confirmation", async () => {
   const pending = Promise.withResolvers<void>();

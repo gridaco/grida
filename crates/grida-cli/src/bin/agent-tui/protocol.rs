@@ -6,6 +6,7 @@ use agent_client_protocol::v1::schema::{
     ClientCapabilities, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
 };
 use agent_client_protocol::{Agent, Error, Result, UntypedMessage};
+use grida_agent::host::{SelectionEffort, SelectionSnapshot};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -19,6 +20,10 @@ pub const COMPACTION: &str = "co.grida/session/compaction-items";
 pub const LIFECYCLE: &str = "co.grida/session/lifecycle";
 pub const COMPACT_START: &str = "compact/start";
 const TURN_SUMMARY: &str = "co.grida/session/turn-summary";
+const FOLLOW_UP: &str = "co.grida/session/follow-up";
+const INPUT: &str = "co.grida/session/input";
+const SELECTION: &str = "co.grida/session/selection";
+const EFFORT: &str = "co.grida/session/effort";
 const MAX_SUMMARY_BYTES: usize = 8 * 1024;
 
 const CAPABILITIES: &[&str] = &[
@@ -45,6 +50,9 @@ pub struct Session {
     pub id: String,
     workspace: PathBuf,
     turn_summary: bool,
+    follow_up: bool,
+    selection: bool,
+    effort: bool,
 }
 
 impl Session {
@@ -60,7 +68,7 @@ impl Session {
         let capabilities = ClientCapabilities::new().meta(
             CAPABILITIES
                 .iter()
-                .chain([&TURN_SUMMARY])
+                .chain([&TURN_SUMMARY, &FOLLOW_UP, &INPUT, &SELECTION, &EFFORT])
                 .map(|capability| (capability.to_string(), json!(1)))
                 .collect::<Map<_, _>>(),
         );
@@ -116,7 +124,23 @@ impl Session {
             id,
             workspace,
             turn_summary: supports(TURN_SUMMARY),
+            follow_up: supports(FOLLOW_UP) && supports(INPUT),
+            selection: supports(SELECTION),
+            effort: supports(EFFORT),
         })
+    }
+
+    pub async fn input_settings(&self) -> Result<InputSettings> {
+        if !self.selection {
+            return Ok(InputSettings::Launch);
+        }
+        let saved = self
+            .request(
+                "selection",
+                &json!({"cwd":self.workspace,"sessionId":self.id}),
+            )
+            .await?;
+        InputSettings::for_session(&self.id, saved, self.effort)
     }
 
     pub async fn closed(&self) {
@@ -145,11 +169,14 @@ impl Session {
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot> {
-        let snapshot: Snapshot = self
+        let mut snapshot: Snapshot = self
             .request("snapshot", &json!({"sessionId":self.id}))
             .await?;
         if snapshot.session_id != self.id {
             return Err(failure("The host returned an unrelated session snapshot"));
+        }
+        if !self.follow_up {
+            snapshot.steer_target = None;
         }
         Ok(snapshot)
     }
@@ -224,33 +251,27 @@ impl Session {
             } else {
                 self.request(request.method, &request.params).await?
             }
+        } else if retry && request.params.get("destination").is_some() {
+            let inspected = self
+                .request::<Value>("input", &json!({"sessionId":self.id,"inputId":request.id}))
+                .await;
+            match inspected {
+                Ok(input) => return request.outcome(&self.id, &input["receipt"]),
+                Err(error)
+                    if error.data.as_ref().and_then(Value::as_str) == Some("input_unavailable") =>
+                {
+                    self.request(request.method, &request.params).await?
+                }
+                Err(error) => {
+                    return Err(failure(format!(
+                        "Could not read the input receipt: {error}"
+                    )));
+                }
+            }
         } else {
             self.request(request.method, &request.params).await?
         };
-        if request.method == COMPACT_START {
-            return MutationOutcome::compaction_start(&request.id, &result);
-        }
-        let identity = if matches!(request.method, "submit" | "enqueue") {
-            "inputId"
-        } else {
-            "requestId"
-        };
-        if result["sessionId"] != self.id
-            || result[identity] != request.id
-            || request
-                .queue_action
-                .is_some_and(|action| result["action"] != action)
-            || request.queue_action == Some("checkout")
-                && result["inputId"] != request.params["inputId"]
-            || request.queue_action == Some("reinsert")
-                && result["checkoutId"] != request.params["checkoutId"]
-            || request.queue_action == Some("steer")
-                && (result["inputId"] != request.params["inputId"]
-                    || result["turnId"] != request.params["task"]["turnId"])
-        {
-            return Err(failure("The host returned an unrelated mutation receipt"));
-        }
-        Ok(MutationOutcome::Committed)
+        request.outcome(&self.id, &result)
     }
 
     async fn request<T: DeserializeOwned>(&self, method: &str, params: &Value) -> Result<T> {
@@ -274,6 +295,67 @@ pub fn request_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+#[derive(Default)]
+pub enum InputSettings {
+    #[default]
+    Loading,
+    Launch,
+    Saved {
+        revision: u64,
+        effort: SelectionEffort,
+    },
+    Unavailable,
+}
+
+impl InputSettings {
+    pub fn for_session(session: &str, saved: SelectionSnapshot, ultra: bool) -> Result<Self> {
+        if saved.session_id.as_str() != session {
+            return Err(failure("The host returned an unrelated chat selection"));
+        }
+        match (saved.revision, saved.selection) {
+            (0, None) => Ok(Self::Launch),
+            (0, Some(_)) | (_, None) => Err(failure("Invalid chat selection revision")),
+            (revision, Some(selection)) => {
+                // The direct host only has the launch provider. A positive revision
+                // makes it verify the exact saved model and effort at admission.
+                if selection.connection_id.is_some()
+                    || !selection.speed.is_standard()
+                    || (selection.effort == SelectionEffort::Ultra && !ultra)
+                {
+                    return Ok(Self::Unavailable);
+                }
+                Ok(Self::Saved {
+                    revision,
+                    effort: selection.effort,
+                })
+            }
+        }
+    }
+
+    pub fn apply(&self, request: &mut Mutation) -> Result<()> {
+        if !matches!(request.method, "submit" | "enqueue") {
+            return Ok(());
+        }
+        match self {
+            Self::Launch => {}
+            Self::Loading | Self::Unavailable => {
+                return Err(failure(
+                    "This host cannot use the chat’s saved provider or settings",
+                ));
+            }
+            Self::Saved { revision, effort } => {
+                request.params["_meta"] = json!({"co.grida/selectionRevision":revision});
+                if *effort == SelectionEffort::Ultra {
+                    request.params["effort"] = json!("ultra");
+                } else {
+                    request.params["reasoning"] = json!(effort);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -282,13 +364,37 @@ pub struct Snapshot {
     pub queue: Vec<Queued>,
     pub queue_checkout: Option<Checkout>,
     pub current: Option<Turn>,
+    steer_target: Option<SteerTarget>,
     pub latest: Option<SettledTurn>,
     pub provider_retry: Option<ProviderRetry>,
     pub idle_queue_resume_available: bool,
     pub admission_paused: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SteerTarget {
+    turn_id: String,
+}
+
 impl Snapshot {
+    pub fn steer_target(&self) -> Option<&str> {
+        let target = self.steer_target.as_ref()?;
+        let turn = self.current.as_ref()?;
+        (!self.admission_paused
+            && !turn.input_needed
+            && !turn.paused
+            && !turn.cancelled
+            && turn.disposition == "running"
+            && turn.turn_id == target.turn_id
+            && !target.turn_id.is_empty())
+        .then_some(target.turn_id.as_str())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.current.is_some() || !self.queue.is_empty() || self.admission_paused
+    }
+
     pub fn can_resume_queue(&self) -> bool {
         self.current.is_none() && (self.admission_paused || self.idle_queue_resume_available)
     }
@@ -447,10 +553,53 @@ pub struct Mutation {
     pub method: &'static str,
     pub params: Value,
     pub queue_action: Option<&'static str>,
-    pub draft: Option<DraftEffect>,
+    pub draft: Option<SubmittedDraft>,
 }
 
 impl Mutation {
+    pub fn outcome(&self, session: &str, result: &Value) -> Result<MutationOutcome> {
+        if self.method == COMPACT_START {
+            return MutationOutcome::compaction_start(&self.id, result);
+        }
+        let identity = if matches!(self.method, "submit" | "enqueue") {
+            "inputId"
+        } else {
+            "requestId"
+        };
+        if result["sessionId"] != session
+            || result[identity] != self.id
+            || self
+                .queue_action
+                .is_some_and(|action| result["action"] != action)
+            || self.queue_action == Some("checkout") && result["inputId"] != self.params["inputId"]
+            || self.queue_action == Some("reinsert")
+                && result["checkoutId"] != self.params["checkoutId"]
+            || self.queue_action == Some("steer")
+                && (result["inputId"] != self.params["inputId"]
+                    || result["turnId"] != self.params["task"]["turnId"])
+        {
+            return Err(failure("The host returned an unrelated mutation receipt"));
+        }
+        // A later checkout, transfer or claim can change the disposition. Only
+        // the original outcome tells us where the addressed send landed.
+        if let Some(target) = self.params["destination"]["expectedTurnId"].as_str() {
+            let outcome = &result["outcome"];
+            if outcome == &json!({"kind":"steered","turnId":target}) {
+                return Ok(MutationOutcome::Steered);
+            }
+            if outcome == &json!({"kind":"queued","reason":"target_unavailable"}) {
+                return Ok(MutationOutcome::TargetUnavailable);
+            }
+            if outcome == &json!({"kind":"queued","reason":"attachment_unsupported"}) {
+                return Ok(MutationOutcome::AttachmentUnsupported);
+            }
+            return Err(failure(
+                "The host did not confirm the follow-up destination",
+            ));
+        }
+        Ok(MutationOutcome::Committed)
+    }
+
     pub fn confirms_refusal(error: &Error) -> bool {
         error
             .data
@@ -472,14 +621,17 @@ impl Mutation {
 }
 
 #[derive(Clone)]
-pub enum DraftEffect {
-    ClearOnCommit(u64),
-    RestoreOnRefusal { revision: u64, text: String },
+pub struct SubmittedDraft {
+    pub revision: u64,
+    pub text: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MutationOutcome {
     Committed,
+    Steered,
+    TargetUnavailable,
+    AttachmentUnsupported,
     CompactionAdmitted,
     CompactionNoChange,
 }

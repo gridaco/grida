@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   NativeAgentChat,
   type NativeAgentChatLaunch,
@@ -69,85 +69,184 @@ async function provider() {
   };
 }
 
-it.runIf(Boolean(packaged)).each([false, true])(
-  "edits the retained queue and steers the active turn with effort opt-in %s",
-  async (effortEnabled) => {
-    const root = fs.mkdtempSync(
-      path.join(fs.realpathSync(os.tmpdir()), "grida-queue-")
-    );
-    const cwd = path.join(root, "workspace");
-    fs.mkdirSync(cwd, { mode: 0o700 });
-    const endpoint = await provider();
-    const origin = "https://editor.fixture.invalid";
-    const frame = { url: `${origin}/desktop/workspace?id=workspace` };
-    const sender = Object.assign(new EventEmitter(), {
-      mainFrame: frame,
-      isDestroyed: () => false,
-      isLoadingMainFrame: () => false,
-    }) as unknown as WebContents;
-    const event = {
-      sender,
-      senderFrame: frame,
-    } as unknown as IpcMainInvokeEvent;
-    let chat: NativeAgentChat | undefined;
-    let gateway: NativeGatewayConnection | undefined;
-    const onLifecycle =
-      vi.fn<NonNullable<NativeAgentChatLaunch["onLifecycle"]>>();
+async function heldChat(effortEnabled: boolean) {
+  const root = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), "grida-queue-")
+  );
+  const cwd = path.join(root, "workspace");
+  fs.mkdirSync(cwd, { mode: 0o700 });
+  const endpoint = await provider();
+  const origin = "https://editor.fixture.invalid";
+  const frame = { url: `${origin}/desktop/workspace?id=workspace` };
+  const sender = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+  }) as unknown as WebContents;
+  const event = {
+    sender,
+    senderFrame: frame,
+  } as unknown as IpcMainInvokeEvent;
+  let chat: NativeAgentChat | undefined;
+  let gateway: NativeGatewayConnection | undefined;
+  const onLifecycle =
+    vi.fn<NonNullable<NativeAgentChatLaunch["onLifecycle"]>>();
+  onTestFinished(async () => {
     try {
-      if (effortEnabled)
-        gateway = await NativeGatewayConnection.open({
-          origin: endpoint.origin,
-          account: {
-            withGatewayGrant: async (_, accept) =>
-              accept({
-                token: "synthetic.queue.fixture",
-                expiresAt: Date.now() + 120_000,
-                subject: "queue-fixture",
-                organizationId: 1,
-                isCurrent: () => true,
-              }),
-          },
-          network: {
-            prepare: (target, headers) => (body, signal) =>
-              fetch(target, {
-                method: "POST",
-                body: new Uint8Array(body),
-                headers,
-                signal,
-              }),
-          },
-        });
-      chat = await NativeAgentChat.start({
-        resourcesPath: packaged!,
-        stateDirectory: path.join(root, "state"),
-        cwd,
-        onLifecycle,
-        ...(gateway
-          ? { ...gateway.launch("fixture"), subagents: true }
-          : {
-              provider: "openai-compatible",
-              endpoint: endpoint.endpoint,
-              model: "fixture",
-            }),
+      await chat?.close();
+    } finally {
+      gateway?.close();
+      await endpoint.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  if (effortEnabled)
+    gateway = await NativeGatewayConnection.open({
+      origin: endpoint.origin,
+      account: {
+        withGatewayGrant: async (_, accept) =>
+          accept({
+            token: "synthetic.queue.fixture",
+            expiresAt: Date.now() + 120_000,
+            subject: "queue-fixture",
+            organizationId: 1,
+            isCurrent: () => true,
+          }),
+      },
+      network: {
+        prepare: (target, headers) => (body, signal) =>
+          fetch(target, {
+            method: "POST",
+            body: new Uint8Array(body),
+            headers,
+            signal,
+          }),
+      },
+    });
+  chat = await NativeAgentChat.start({
+    resourcesPath: packaged!,
+    stateDirectory: path.join(root, "state"),
+    cwd,
+    onLifecycle,
+    ...(gateway
+      ? { ...gateway.launch("fixture"), subagents: true }
+      : {
+          provider: "openai-compatible",
+          endpoint: endpoint.endpoint,
+          model: "fixture",
+        }),
+  });
+  const active = { workspaceId: "workspace", chat };
+  const ipc = new NativeChatIpc(origin, (candidate) =>
+    candidate === sender ? active : null
+  );
+  const { attachmentId } = await ipc.create(event);
+  expect(ipc.acceptsEffort(event)).toBe(effortEnabled);
+  const snapshot = () => ipc.observe(event, attachmentId);
+  const page = async () => {
+    const basis = await snapshot();
+    return ipc.queue(event, attachmentId, basis.observationId, 0);
+  };
+  const initial = await ipc.submit(
+    event,
+    attachmentId,
+    "active",
+    "Initial task."
+  );
+  await vi.waitFor(() => expect(endpoint.requests).toHaveLength(1));
+  return {
+    ipc,
+    event,
+    sender,
+    attachmentId,
+    initial,
+    endpoint,
+    snapshot,
+    page,
+    onLifecycle,
+  };
+}
+
+describe.runIf(Boolean(packaged))("Desktop queue admission", () => {
+  it("transfers a queued Ultra Act message only when Steer is requested on its row", async () => {
+    const { ipc, event, attachmentId, initial, endpoint, snapshot } =
+      await heldChat(true);
+    const inputId = "queued-ultra";
+    const text = "Use the revised budget.";
+    const queued = await ipc.enqueue(
+      event,
+      attachmentId,
+      inputId,
+      text,
+      "act",
+      "ultra"
+    );
+    expect(queued).toMatchObject({
+      inputId,
+      disposition: "queued",
+      turnId: null,
+    });
+    const observed = await snapshot();
+    const { observationId } = observed;
+    expect(observed.snapshot.current?.turnId).toBe(initial.turnId);
+    const queue = await ipc.queue(event, attachmentId, observationId, 0);
+    expect(queue.items).toMatchObject([
+      { inputId, preview: text, effort: "ultra", steerable: true },
+    ]);
+    expect(queue.items[0].operatingRegime ?? "act").toBe("act");
+    expect(endpoint.requests).toHaveLength(1);
+
+    const requestId = "steer-row";
+    const transfer = await ipc.steerQueued(event, attachmentId, {
+      observationId,
+      inputId,
+      requestId,
+    });
+    expect(transfer).toMatchObject({
+      action: "steer",
+      inputId,
+      turnId: initial.turnId,
+    });
+    await expect(
+      ipc.queueActionReceipt(event, attachmentId, requestId)
+    ).resolves.toEqual(transfer);
+    await expect(
+      ipc.inputReceipt(event, attachmentId, inputId)
+    ).resolves.toMatchObject({
+      disposition: "transferred",
+      turnId: initial.turnId,
+    });
+    expect((await snapshot()).snapshot.queuedInputs).toBe(0);
+    endpoint.release(1);
+    await vi.waitFor(() => expect(endpoint.requests).toHaveLength(2));
+    expect(endpoint.requests[1].split(text)).toHaveLength(2);
+    expect(endpoint.requests[1]).not.toContain("collect_review");
+    endpoint.release(2);
+    await vi.waitFor(async () => {
+      const { snapshot: settled } = await snapshot();
+      expect(settled.current).toBeNull();
+      expect(settled.latest).toMatchObject({
+        turnId: initial.turnId,
+        status: "succeeded",
       });
-      const active = { workspaceId: "workspace", chat };
-      const ipc = new NativeChatIpc(origin, (candidate) =>
-        candidate === sender ? active : null
-      );
-      const { attachmentId } = await ipc.create(event);
-      expect(ipc.acceptsEffort(event)).toBe(effortEnabled);
-      const snapshot = () => ipc.observe(event, attachmentId);
-      const page = async () => {
-        const basis = await snapshot();
-        return ipc.queue(event, attachmentId, basis.observationId, 0);
-      };
-      const initial = await ipc.submit(
+    });
+    expect(endpoint.requests).toHaveLength(2);
+  }, 15_000);
+
+  it.each([false, true])(
+    "edits the retained queue and steers the active turn with effort opt-in %s",
+    async (effortEnabled) => {
+      const {
+        ipc,
         event,
+        sender,
         attachmentId,
-        "active",
-        "Initial task."
-      );
-      await vi.waitFor(() => expect(endpoint.requests).toHaveLength(1));
+        initial,
+        endpoint,
+        snapshot,
+        page,
+        onLifecycle,
+      } = await heldChat(effortEnabled);
       await ipc.enqueue(event, attachmentId, "a", "Alpha next.");
       await expect(
         ipc.enqueue(event, attachmentId, "b", "Beta next.", "invalid-mode")
@@ -189,12 +288,16 @@ it.runIf(Boolean(packaged)).each([false, true])(
         {
           inputId: "a",
           preview: "Alpha next.",
+          checkoutable: true,
+          steerable: true,
           textOnly: true,
           textEditable: true,
         },
         {
           inputId: "b",
           preview: "Beta next.",
+          checkoutable: true,
+          steerable: false,
           textOnly: true,
           textEditable: true,
           operatingRegime: "plan",
@@ -203,6 +306,8 @@ it.runIf(Boolean(packaged)).each([false, true])(
         {
           inputId: "c",
           preview: "Gamma next.",
+          checkoutable: true,
+          steerable: true,
           textOnly: true,
           textEditable: true,
         },
@@ -295,16 +400,30 @@ it.runIf(Boolean(packaged)).each([false, true])(
       expect(
         (await ipc.inputReceipt(event, attachmentId, "a")).disposition
       ).toBe("withdrawn");
+      const target = (await snapshot()).snapshot.steerTarget;
+      expect(target?.turnId).toBe(initial.turnId);
       const steering = {
-        observationId: (await snapshot()).observationId,
-        requestId: "correct-active",
+        expectedTurnId: target!.turnId,
+        inputId: "correct-active",
         text: "Correction for the active turn.",
+        ...(effortEnabled && { effort: "ultra" }),
       };
-      const corrected = await ipc.steer(event, attachmentId, steering);
-      expect(corrected.turnId).toBe(initial.turnId);
-      await expect(ipc.steer(event, attachmentId, steering)).resolves.toEqual(
-        corrected
+      const staleSelection = { ...steering, selectionRevision: 99 };
+      const corrected = await ipc.steerFollowUp(
+        event,
+        attachmentId,
+        staleSelection
       );
+      expect(corrected).toMatchObject({
+        disposition: "transferred",
+        outcome: { kind: "steered", turnId: initial.turnId },
+      });
+      await expect(
+        ipc.steerFollowUp(event, attachmentId, staleSelection)
+      ).resolves.toEqual(corrected);
+      await expect(
+        ipc.inputReceipt(event, attachmentId, steering.inputId)
+      ).resolves.toEqual(corrected);
       expect((await page()).items.map((item) => item.preview)).toEqual([
         "Gamma next.",
         "Beta revised.",
@@ -318,19 +437,51 @@ it.runIf(Boolean(packaged)).each([false, true])(
         observationId: (await snapshot()).observationId,
         requestId: "stop-active",
       });
-      const stopped = await vi.waitFor(async () => {
+      await vi.waitFor(async () => {
         const basis = await snapshot();
         expect(basis.snapshot.current).toBeNull();
         expect(basis.snapshot.admissionPaused).toBe(true);
-        return basis;
       });
       expect(endpoint.requests).toHaveLength(2);
+      await expect(
+        ipc.steerFollowUp(event, attachmentId, {
+          ...staleSelection,
+          inputId: "stale-fallback",
+        })
+      ).rejects.toThrow("chat_selection_revision_changed");
+      const fallback = await ipc.steerFollowUp(event, attachmentId, {
+        ...steering,
+        inputId: "late",
+      });
+      expect(fallback).toMatchObject({
+        disposition: "queued",
+        outcome: { kind: "queued", reason: "target_unavailable" },
+      });
+      expect((await page()).items.map((row) => row.inputId)).toEqual([
+        "c",
+        prior.replacementInputId,
+        "late",
+      ]);
+      await ipc.editQueue(event, attachmentId, {
+        action: "withdraw",
+        observationId: (await snapshot()).observationId,
+        inputId: "late",
+        requestId: "remove-late",
+      });
+      await expect(
+        ipc.inputReceipt(event, attachmentId, "late")
+      ).resolves.toMatchObject({
+        disposition: "withdrawn",
+        outcome: fallback.outcome,
+      });
       await ipc.editQueue(event, attachmentId, {
         action: "resume",
-        observationId: stopped.observationId,
+        observationId: (await snapshot()).observationId,
         requestId: "resume-queue",
       });
-      await vi.waitFor(() => expect(endpoint.requests).toHaveLength(4));
+      await vi.waitFor(() => expect(endpoint.requests).toHaveLength(4), {
+        timeout: 5000,
+      });
       expect(endpoint.requests[2]).not.toContain("Plan is active");
       expect(endpoint.requests[3]).toContain("Plan is active");
       expect(endpoint.requests[3].includes("collect_review")).toBe(
@@ -369,18 +520,10 @@ it.runIf(Boolean(packaged)).each([false, true])(
         { title: "Initial task.", text: "Fixture reply 4" },
       ]);
       sender.emit("did-start-navigation", { isMainFrame: true });
-      await expect(ipc.steer(event, attachmentId, steering)).rejects.toThrow(
-        "native_chat_attachment_unavailable"
-      );
-    } finally {
-      try {
-        await chat?.close();
-      } finally {
-        gateway?.close();
-        await endpoint.close();
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    }
-  },
-  15_000
-);
+      await expect(
+        ipc.steerFollowUp(event, attachmentId, steering)
+      ).rejects.toThrow("native_chat_attachment_unavailable");
+    },
+    15_000
+  );
+});

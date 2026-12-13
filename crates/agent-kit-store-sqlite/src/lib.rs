@@ -8,6 +8,7 @@ pub mod context;
 mod control_pair;
 pub mod deletion;
 pub mod driver;
+mod follow_up;
 pub mod history;
 mod queue_actions;
 mod resume;
@@ -16,6 +17,7 @@ mod turn_layout;
 pub mod turn_links;
 
 pub use control_pair::{OperationPairControl, OperationPairReceipt, OperationRelatedControl};
+pub use follow_up::{FollowUp, FollowUpOutcome, FollowUpReceipt};
 pub use resume::{ResumeClaimOutcome, ResumeClaimReceipt, ResumeCompanion};
 
 use agent_kit_core::driver_state::{DriverStateChange, DriverStateSnapshot};
@@ -1654,11 +1656,7 @@ fn apply_control(
                 return Err(error(ErrorKind::Conflict, "active_turn_mismatch"));
             }
             let state = loaded_turn(inner, &mut active, transaction, &request.session, turn)?;
-            if state.outcome().is_some()
-                || state.is_suspended()
-                || !state.controls().admits_work()
-                || !has_owner(inner, state.binding())?
-            {
+            if !is_running(inner, state)? {
                 return Err(error(ErrorKind::Conflict, "turn_not_running"));
             }
             if records.is_empty() {
@@ -1871,26 +1869,63 @@ fn insert_input(
     if find_input(transaction, session_id, &input.id)?.is_some() {
         return Err(error(ErrorKind::Conflict, "input_identity_reused"));
     }
-    let (count, bytes): (i64, i64) = transaction.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM submissions WHERE session=?1 AND queue_order IS NOT NULL",
-        [session_id.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).map_err(database_error)?;
+    accept_input(
+        inner,
+        transaction,
+        session_id,
+        session,
+        input,
+        InputPlacement::Queued(order),
+    )
+}
+
+enum InputPlacement<'a> {
+    Queued(Option<u64>),
+    Transferred(&'a TurnId),
+}
+
+/// The caller resolves input identity and retries before choosing placement.
+fn accept_input(
+    inner: &Inner,
+    transaction: &Transaction<'_>,
+    session_id: &SessionId,
+    session: &mut SessionRecord,
+    input: &Submission,
+    placement: InputPlacement<'_>,
+) -> Result<Acceptance> {
     let payload = encode(&input.payload)?;
-    if count >= MAX_PENDING_INPUTS || bytes.saturating_add(payload.len() as i64) > MAX_PENDING_BYTES
-    {
-        return Err(error(ErrorKind::LimitExceeded, "session_queue_full"));
-    }
+    let (state, order) = match placement {
+        InputPlacement::Queued(order) => {
+            let (count, bytes): (i64, i64) = transaction.query_row(
+                "SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM submissions WHERE session=?1 AND queue_order IS NOT NULL",
+                [session_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).map_err(database_error)?;
+            if count >= MAX_PENDING_INPUTS
+                || bytes.saturating_add(payload.len() as i64) > MAX_PENDING_BYTES
+            {
+                return Err(error(ErrorKind::LimitExceeded, "session_queue_full"));
+            }
+            (
+                "queued",
+                Some(sql_number(order.unwrap_or(session.next_input))?),
+            )
+        }
+        InputPlacement::Transferred(_) => ("withdrawn", None),
+    };
     let receipt = Acceptance {
         session: session_id.clone(),
         input: input.id.clone(),
         position: session.next_input,
     };
     transaction.execute(
-        "INSERT INTO submissions(session,id,position,payload,fingerprint,state,queue_order) VALUES(?1,?2,?3,?4,?5,'queued',?6)",
+        "INSERT INTO submissions(session,id,position,payload,fingerprint,state,queue_order) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![session_id.as_str(), input.id.as_str(), sql_number(receipt.position)?,
-            payload, Fingerprint::of(input)?.bytes().as_slice(), sql_number(order.unwrap_or(receipt.position))?],
+            payload, Fingerprint::of(input)?.bytes().as_slice(), state, order],
     ).map_err(database_error)?;
+    if let InputPlacement::Transferred(turn) = placement {
+        queue_actions::link_transfer(transaction, session_id, &input.id, turn)?;
+    }
     if inner
         .conversations
         .is_some_and(|project| (project.input)(input))
@@ -2095,18 +2130,20 @@ fn accepted(
     session: &SessionId,
     input: &Submission,
 ) -> Result<Option<Acceptance>> {
-    let stored: Option<(i64, Vec<u8>)> = connection
+    let stored: Option<(i64, Vec<u8>, bool)> = connection
         .query_row(
-            "SELECT position,fingerprint FROM submissions WHERE session=?1 AND id=?2",
-            params![session.as_str(), input.id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT position,fingerprint,
+                    EXISTS(SELECT 1 FROM requests WHERE session=?1 AND id=?2 AND kind=?3)
+             FROM submissions WHERE session=?1 AND id=?2",
+            params![session.as_str(), input.id.as_str(), follow_up::KIND],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(database_error)?;
-    let Some((position, fingerprint)) = stored else {
+    let Some((position, fingerprint, follow_up)) = stored else {
         return Ok(None);
     };
-    if fingerprint.as_slice() != Fingerprint::of(input)?.bytes() {
+    if follow_up || fingerprint.as_slice() != Fingerprint::of(input)?.bytes() {
         return Err(error(ErrorKind::Conflict, "request_identity_reused"));
     }
     Ok(Some(Acceptance {
@@ -2457,6 +2494,13 @@ fn owners(
     inner: &Inner,
 ) -> MutexGuard<'_, BTreeMap<(SessionId, TurnId), Weak<catalog_reader::TurnOwner>>> {
     inner.owners.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn is_running(inner: &Inner, state: &TurnState) -> Result<bool> {
+    Ok(state.outcome().is_none()
+        && !state.is_suspended()
+        && state.controls().admits_work()
+        && has_owner(inner, state.binding())?)
 }
 
 fn has_owner(inner: &Inner, binding: &TurnBinding) -> Result<bool> {

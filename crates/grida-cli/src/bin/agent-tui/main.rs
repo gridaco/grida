@@ -14,7 +14,9 @@ use file_picker::{FilePicker, inserted_path};
 use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use grida_agent::workspace_search::WorkspaceSearch;
-use protocol::{LIFECYCLE, Mutation, MutationOutcome, Session, TurnSummary, failure, request_id};
+use protocol::{
+    InputSettings, LIFECYCLE, Mutation, MutationOutcome, Session, TurnSummary, failure, request_id,
+};
 use ratatui::layout::Rect;
 use screen::Screen;
 use serde_json::Value;
@@ -193,6 +195,7 @@ struct Exit {
 
 enum Completed {
     WorkspacePaths(WorkspaceSearch),
+    Settings(Result<InputSettings>),
     Observe {
         after_compaction: bool,
         result: Result<Box<Observed>>,
@@ -208,6 +211,7 @@ enum Completed {
 #[derive(Default)]
 struct App {
     state: State,
+    settings: InputSettings,
     terminal_summary_read: Option<TerminalSummaryRead>,
     transcript: Transcript,
     file_picker: FilePicker,
@@ -231,6 +235,13 @@ type Jobs = FuturesUnordered<LocalBoxFuture<'static, Completed>>;
 
 impl App {
     fn schedule(&mut self, session: &Session, jobs: &Jobs) {
+        if matches!(self.settings, InputSettings::Loading) && !self.acting {
+            self.acting = true;
+            let session = session.clone();
+            jobs.push(
+                async move { Completed::Settings(session.input_settings().await) }.boxed_local(),
+            );
+        }
         self.file_picker.update(self.state.completion_draft());
         if self.file_picker.needs_paths() && !self.scanning_workspace {
             self.scanning_workspace = true;
@@ -326,6 +337,13 @@ impl App {
 
     fn completed(&mut self, done: Completed) {
         match done {
+            Completed::Settings(result) => {
+                self.acting = false;
+                self.settings = result.unwrap_or_else(|error| {
+                    self.status = format!("{} · F8 Refresh", explain(&error));
+                    InputSettings::Unavailable
+                });
+            }
             Completed::WorkspacePaths(paths) => {
                 self.scanning_workspace = false;
                 self.file_picker.set_paths(paths);
@@ -382,6 +400,13 @@ impl App {
                         self.awaiting_compaction_snapshot =
                             outcome == MutationOutcome::CompactionAdmitted;
                         self.status = match outcome {
+                            MutationOutcome::Steered => "Steered the running turn".into(),
+                            MutationOutcome::TargetUnavailable => {
+                                "Queued · The original turn is no longer available".into()
+                            }
+                            MutationOutcome::AttachmentUnsupported => {
+                                "Queued · The turn cannot accept this attachment".into()
+                            }
                             MutationOutcome::CompactionNoChange => "No context to compact.".into(),
                             _ => String::new(),
                         };
@@ -389,7 +414,16 @@ impl App {
                     Err(error) if self.pending.is_some() && Mutation::confirms_refusal(&error) => {
                         self.state
                             .refused(self.pending.take().expect("checked pending"));
-                        self.status = explain(&error);
+                        self.status = match explain(&error).as_str() {
+                            "chat_selection_revision_changed" => {
+                                self.settings = InputSettings::Loading;
+                                "Chat settings changed. Review your draft and send again.".into()
+                            }
+                            "chat_selection_route_changed" => {
+                                "The saved model differs from the launch model.".into()
+                            }
+                            _ => explain(&error),
+                        };
                     }
                     Err(error) => {
                         self.status = format!("{} · F7 Retry", explain(&error));
@@ -417,15 +451,13 @@ impl App {
         self.replay |= self.transcript.note(&notification);
     }
 
-    fn key(&mut self, session: &Session, jobs: &Jobs, area: Rect, key: KeyEvent) -> bool {
-        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return false;
-        }
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return true;
-        }
-        if self.complete_path(area, key) {
-            return false;
+    fn key(&mut self, session: &str, area: Rect, key: KeyEvent) -> Option<Mutation> {
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+            || (key.kind == KeyEventKind::Repeat
+                && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(7)))
+            || self.complete_path(area, key)
+        {
+            return None;
         }
         let state = &mut self.state;
         match key.code {
@@ -456,6 +488,7 @@ impl App {
             KeyCode::F(8) => {
                 self.replay = true;
                 self.refresh = true;
+                self.settings = InputSettings::Loading;
                 if self
                     .terminal_summary_read
                     .as_ref()
@@ -465,28 +498,19 @@ impl App {
                 }
             }
             _ if self.acting || self.awaiting_compaction_snapshot => {}
-            KeyCode::F(7) => {
-                if let Some(retry) = self.pending.clone() {
-                    self.send(session, jobs, retry, true);
-                }
-            }
+            KeyCode::F(7) if self.pending.is_some() => return self.pending.clone(),
+            KeyCode::F(7) => state.switch_drafts(),
             _ if self.pending.is_some() => self.status = "F7 Retry the unconfirmed request".into(),
-            key => {
-                let request = match key {
-                    KeyCode::Enter => state.enter(&session.id),
-                    KeyCode::F(2) => state.checkout(&session.id),
-                    KeyCode::F(3) => state.steer(&session.id),
-                    KeyCode::F(4) => state.reinsert(&session.id, None),
-                    KeyCode::F(5) => state.resume(&session.id),
-                    KeyCode::F(6) => state.skip(&session.id),
-                    _ => None,
-                };
-                if let Some(request) = request {
-                    self.send(session, jobs, request, false);
-                }
-            }
+            KeyCode::Enter if key.modifiers.is_empty() => return state.enter(session),
+            KeyCode::Tab if key.modifiers.is_empty() => return state.queue(session),
+            KeyCode::F(2) => return state.checkout(session),
+            KeyCode::F(3) => return state.steer(session),
+            KeyCode::F(4) => return state.reinsert(session, None),
+            KeyCode::F(5) => return state.resume(session),
+            KeyCode::F(6) => return state.skip(session),
+            _ => {}
         }
-        false
+        None
     }
 
     fn complete_path(&mut self, area: Rect, key: KeyEvent) -> bool {
@@ -502,7 +526,12 @@ impl App {
         })
     }
 
-    fn send(&mut self, session: &Session, jobs: &Jobs, request: Mutation, retry: bool) {
+    fn send(&mut self, session: &Session, jobs: &Jobs, mut request: Mutation, retry: bool) {
+        if !retry && let Err(error) = self.settings.apply(&mut request) {
+            self.state.refused(request);
+            self.status = explain(&error);
+            return;
+        }
         self.acting = true;
         self.status = "Confirming request…".into();
         self.pending = Some(request.clone());
@@ -566,7 +595,16 @@ async fn interact(
             }
             key = keys.next() => {
                 match key {
-                    Some(Ok(Event::Key(key))) if app.key(&session, &jobs, area, key) => break false,
+                    Some(Ok(Event::Key(key))) => {
+                        if key.kind != KeyEventKind::Release && key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL)
+                        {
+                            break false;
+                        }
+                        if let Some(request) = app.key(&session.id, area, key) {
+                            app.send(&session, &jobs, request, key.code == KeyCode::F(7));
+                        }
+                    }
                     Some(Ok(Event::Paste(text))) => app.state.input().push_str(&printable(&text)),
                     Some(Err(error)) => return Err(io_failure(error)),
                     None => break false,

@@ -74,6 +74,8 @@ export type ComposerDraftPending = Readonly<{
   inputId: string;
   text: string;
   mode: "submit" | "enqueue";
+  /** Exact destination for a correction, with enqueue as the fallback. */
+  expectedTurnId?: string;
   operatingRegime?: NativeChatOperatingRegime;
   effort?: NativeChatEffort;
   webSearch?: true;
@@ -1365,6 +1367,19 @@ function validPending(value: ComposerDraftPending): boolean {
     typeof value.text !== "string" ||
     new TextEncoder().encode(value.text).length > 1024 * 1024 ||
     !["submit", "enqueue"].includes(value.mode) ||
+    (value.expectedTurnId !== undefined &&
+      (typeof value.expectedTurnId !== "string" ||
+        !value.expectedTurnId ||
+        value.expectedTurnId.length > 256 ||
+        value.mode !== "enqueue" ||
+        value.operatingRegime !== "act" ||
+        value.allowLibrarySelection ||
+        value.editorSvgTargetId ||
+        value.editorContextId ||
+        value.editorToolContextId ||
+        value.messageContext ||
+        value.guidedMessageContext ||
+        value.skills)) ||
     typeof value.allowLibrarySelection !== "boolean" ||
     (value.operatingRegime !== undefined &&
       !["act", "plan"].includes(value.operatingRegime)) ||
@@ -1413,6 +1428,7 @@ function validPending(value: ComposerDraftPending): boolean {
           "documentRevision",
           "text",
           "mode",
+          "expectedTurnId",
           "operatingRegime",
           "effort",
           "webSearch",

@@ -236,6 +236,7 @@ fn capability_keys(
         .into_iter()
         .chain(lifecycle::CAPABILITIES)
         .chain(reviewer.then_some(queue_actions::CAPABILITY))
+        .chain(reviewer.then_some(lifecycle::FOLLOW_UP))
         .chain(reviewer.then_some(attachments::CAPABILITY))
         .chain(questions::CAPABILITIES)
         .chain([questions::OPTIONAL])
@@ -531,6 +532,8 @@ struct SubmitResponse {
     turn_id: Option<TurnId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement_input_id: Option<ChangeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<lifecycle::Outcome>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -571,6 +574,7 @@ impl From<DurableSubmission> for SubmitResponse {
             disposition,
             turn_id,
             replacement_input_id,
+            outcome: None,
         }
     }
 }
@@ -591,6 +595,8 @@ struct SnapshotResponse {
     queue: Vec<QueuedInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     queue_checkout: Option<queue_actions::OpenCheckout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steer_target: Option<SteerTarget>,
     admission_paused: bool,
     #[serde(default)]
     idle_queue_resume_available: bool,
@@ -603,6 +609,13 @@ struct SnapshotResponse {
     /// Present on a temporary side chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     side: Option<crate::host::side_chats::SideSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SteerTarget {
+    turn_id: TurnId,
+    images: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -915,7 +928,13 @@ pub(super) fn handlers(
                         Some(&snapshot.session),
                     )
                     .is_ok();
-                    let actions = if queue_actions {
+                    let follow_up = require(
+                        &snapshot_sessions,
+                        lifecycle::FOLLOW_UP,
+                        Some(&snapshot.session),
+                    )
+                    .is_ok();
+                    let actions = if queue_actions || follow_up {
                         Some(
                             snapshot_host
                                 .queue_actions(&snapshot)
@@ -933,6 +952,15 @@ pub(super) fn handlers(
                                 .and_then(queue_actions::OpenCheckout::project)
                         })
                         .flatten();
+                    let steer_target = actions
+                        .as_ref()
+                        .filter(|_| follow_up)
+                        .and_then(|actions| actions.target_images())
+                        .zip(snapshot.current.as_ref())
+                        .map(|(images, turn)| SteerTarget {
+                            turn_id: turn.binding.turn.clone(),
+                            images,
+                        });
                     let mut current = snapshot.current.map(TurnSummary::from);
                     if let Some(turn) = &mut current {
                         turn.model_id = snapshot_host
@@ -972,11 +1000,12 @@ pub(super) fn handlers(
                                 queued_input(
                                     view,
                                     previews && index < QUEUE_PREVIEW_ROWS,
-                                    actions.as_ref(),
+                                    actions.as_ref().filter(|_| queue_actions),
                                 )
                             })
                             .collect::<Result<_>>()?,
                         queue_checkout,
+                        steer_target,
                         admission_paused: snapshot.admission_paused,
                         idle_queue_resume_available,
                         current,

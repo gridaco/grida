@@ -1190,6 +1190,7 @@ pub struct InputSettings {
 }
 
 pub struct InputInspection {
+    pub(crate) outcome: Option<agent_kit_store_sqlite::FollowUpOutcome>,
     pub receipt: DurableSubmission,
     pub settings: InputSettings,
     pub parts: Vec<PromptPart>,
@@ -1217,6 +1218,12 @@ impl InputSettings {
     }
 
     pub(crate) fn with_parts(input: &Submission) -> Result<(Self, Vec<PromptPart>)> {
+        if input.payload.schema().as_str() == follow_up::STEERING_SCHEMA
+            && input.payload.version() == 1
+        {
+            let stored: follow_up::SteeringInput = decode_input(input)?;
+            return Ok((stored.settings, stored.parts));
+        }
         if input.payload.schema().as_str() != INPUT_SCHEMA {
             return Err(problem(
                 ErrorKind::Unsupported,
@@ -1382,24 +1389,13 @@ impl Host {
         if let Some(accepted) = self.existing_submission(&request, &context).await? {
             return Ok(accepted);
         }
-        if self.work.lock().await.closed {
-            return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
-        }
-        let view = self.store.inspect(request.session.clone()).await?;
-        host.check_new_submission(&view).await?;
-        if view.current.is_none() && !view.admission_paused {
-            self.check_ready_capacity(&request.session).await?;
-        }
-        let mut policy = host.submission_policy(&request, context.allow_wakeups)?;
-        policy.selection_revision = context.selection_revision;
-        policy.request_options = options;
-        host.bind_editor(&mut policy, &request, &context)?;
-        let title = host.title_candidate(&view, &request.parts, context.initial_title)?;
-        let input = host
-            .capture_input(&view, request.id, request.parts, policy)
+        let session = request.session.clone();
+        let view = self.store.inspect(session.clone()).await?;
+        let (input, title) = host
+            .capture_queued(&view, request, context, options)
             .await?;
         let acceptance = host
-            .accept_with_title(request.session, input, None, title)
+            .accept_with_title(session, input, None, title)
             .await?
             .start_title();
         self.kick_queue(acceptance.session.clone()).await;
@@ -1410,6 +1406,32 @@ impl Host {
             position: acceptance.position,
             disposition: InputDisposition::Queued,
         })
+    }
+
+    /// Capture an independent turn after resolving its route, under admission.
+    pub(super) async fn capture_queued(
+        &self,
+        view: &SessionView,
+        request: PromptRequest,
+        context: SubmissionContext,
+        options: RequestOptions,
+    ) -> Result<(Submission, titles::FirstTitle)> {
+        if self.work.lock().await.closed {
+            return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
+        }
+        self.check_new_submission(view).await?;
+        if view.current.is_none() && !view.admission_paused {
+            self.check_ready_capacity(&request.session).await?;
+        }
+        let mut policy = self.submission_policy(&request, context.allow_wakeups)?;
+        policy.selection_revision = context.selection_revision;
+        policy.request_options = options;
+        self.bind_editor(&mut policy, &request, &context)?;
+        let title = self.title_candidate(view, &request.parts, context.initial_title)?;
+        let input = self
+            .capture_input(view, request.id, request.parts, policy)
+            .await?;
+        Ok((input, title))
     }
 
     pub(super) async fn check_ready_capacity(&self, session: &SessionId) -> Result<()> {
@@ -1425,9 +1447,9 @@ impl Host {
     }
 
     pub async fn inspect_input(&self, session: SessionId, id: ChangeId) -> Result<InputInspection> {
-        let view = self
+        let (view, follow_up) = self
             .store
-            .input(session.clone(), id.clone())
+            .input_with_follow_up(session.clone(), id.clone())
             .await?
             .ok_or_else(|| problem(ErrorKind::Unavailable, "input_unavailable"))?;
         let (settings, mut parts) = InputSettings::with_parts(&view.input)?;
@@ -1446,6 +1468,7 @@ impl Host {
             }
         }
         Ok(InputInspection {
+            outcome: follow_up.map(|receipt| receipt.outcome),
             text_editable: view.disposition == InputDisposition::Queued
                 && super::queued_text::text_editable(&view.input),
             receipt: DurableSubmission {

@@ -18,6 +18,8 @@ mod discovery;
 pub(crate) mod editor_observation;
 mod execution_routes;
 mod file_references;
+mod follow_up;
+pub(crate) use follow_up::FollowUpIntent;
 mod goals;
 mod history;
 mod host_tools;
@@ -4343,13 +4345,16 @@ impl Host {
         request: &PromptRequest,
         context: &SubmissionContext,
     ) -> Result<Option<DurableSubmission>> {
-        let Some(view) = self
+        let Some((view, follow_up)) = self
             .store
-            .input(request.session.clone(), request.id.clone())
+            .input_with_follow_up(request.session.clone(), request.id.clone())
             .await?
         else {
             return Ok(None);
         };
+        if follow_up.is_some() {
+            return Err(problem(ErrorKind::Conflict, "submission_input_changed"));
+        }
         let StoredPrompt {
             request_options,
             allow_library_selection,

@@ -56,6 +56,18 @@ replaces the entire list in order; an empty list clears it, and omitting both
 text and attachments restores the accepted message. On uncertain delivery use
 the original input or checkout action receipt before preparing sources again.
 
+When both `nativeChat.steerFollowUp` and a main chat snapshot's `steerTarget`
+are available, pass that exact turn ID, one stable input ID, text and any
+ordered batch of images and disk references together. Use ordinary Queue
+for inline file uploads. `steerTarget.images` describes the running turn.
+The turn keeps its own settings. The submitted settings govern an independent
+queued turn if the target becomes unavailable or cannot take the image.
+Check `outcome` for the original delivery and `disposition` for current status.
+After a lost reply, read `inputReceipt` with the same input ID even after
+reattaching. A new attachment needs its own offer of the same turn before
+resubmitting. Never redirect the correction to a successor or enqueue a
+second copy. Older hosts use ordinary Queue.
+
 `nativeChat.prepareRevision()` reads a message from an exact observation of an
 idle or confirmed paused chat with no waiting or checked-out inputs. The
 optional `historyView` identifies the reviewed history independently of changes

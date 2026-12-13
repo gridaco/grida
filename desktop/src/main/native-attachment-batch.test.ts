@@ -142,6 +142,29 @@ it("releases newly captured sources when a later protected reference refuses the
   expect(await fs.readdir(path.join(f.directory, "snapshots"))).toEqual([]);
 });
 
+it.each([
+  "chat_selection_revision_changed",
+  "chat_selection_effort_changed",
+  "session_queue_full",
+])(
+  "releases staged input when queue fallback is refused with %s",
+  async (code) => {
+    const f = await fixture();
+    await expect(
+      f.batch.withPrepared(
+        { ...f.operation, kind: "input" },
+        [f.image("first")],
+        f.source,
+        f.check,
+        async () => {
+          throw new Error(code);
+        }
+      )
+    ).rejects.toThrow(code);
+    expect(await fs.readdir(path.join(f.directory, "snapshots"))).toEqual([]);
+  }
+);
+
 it.each(["native_worker_unavailable", "sqlite_commit_unconfirmed"])(
   "retains staged sources after %s and retires them on receipt",
   async (code) => {

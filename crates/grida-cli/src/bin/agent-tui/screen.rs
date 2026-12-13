@@ -204,11 +204,48 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
     );
     let shortcuts = if picker_height > 0 {
         "↑/↓ Select · Tab/Enter Insert · Esc Dismiss"
+    } else if app.acting || app.awaiting_compaction_snapshot {
+        "F8 Refresh · Ctrl+C Quit"
+    } else if app.pending.is_some() {
+        "F7 Retry · F8 Refresh · Ctrl+C Quit"
+    } else if state.question_focused {
+        "Enter Answer · Tab Focus message · F6 Skip"
+    } else if state.question.is_some() && state.edit.is_some() {
+        "Enter Save · Tab Focus question · F4 Restore"
+    } else if state.question.is_some() {
+        "Enter Queue · Tab Focus question · Ctrl+C Quit"
+    } else if state.edit.is_some() {
+        "Enter Save · F4 Restore · Ctrl+C Quit"
+    } else if let Some(view) = &state.snapshot {
+        if view.queue_checkout.is_some() {
+            "F4 Restore · F8 Refresh · Ctrl+C Quit"
+        } else if state.ordinary.trim() == "/compact" {
+            if view.busy() {
+                "Compaction requires an idle chat · Ctrl+C Quit"
+            } else {
+                "Enter Compact · Ctrl+C Quit"
+            }
+        } else if view.steer_target().is_some() {
+            "Enter Steer · Tab Queue · F8 Refresh · Ctrl+C Quit"
+        } else if view.busy() {
+            "Enter/Tab Queue · F8 Refresh · Ctrl+C Quit"
+        } else {
+            "Enter/Tab Send · F8 Refresh · Ctrl+C Quit"
+        }
     } else {
-        "Enter Send/Save · Tab Focus · F8 Refresh · Ctrl+C Quit"
+        "F8 Refresh · Ctrl+C Quit"
+    };
+    let recover = if !app.acting
+        && !app.awaiting_compaction_snapshot
+        && app.pending.is_none()
+        && state.can_switch_drafts()
+    {
+        "F7 Switch drafts · "
+    } else {
+        ""
     };
     frame.render_widget(
-        Paragraph::new(format!("{}\n{shortcuts}", printable(&app.status))),
+        Paragraph::new(format!("{}\n{recover}{shortcuts}", printable(&app.status))),
         footer,
     );
 }

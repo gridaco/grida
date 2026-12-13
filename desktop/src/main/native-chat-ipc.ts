@@ -184,7 +184,6 @@ export type ActiveNativeChat = Readonly<{
     | "queue"
     | "queuedText"
     | "editQueue"
-    | "steer"
     | "goal"
     | "startGoal"
     | "controlGoal"
@@ -243,6 +242,7 @@ export type ActiveNativeChat = Readonly<{
         | "readQueueCheckoutPreview"
         | "queueActionReceipt"
         | "steerQueued"
+        | "steerFollowUp"
         | "acceptsSelectedImage"
         | "supportsSelectedImage"
         | "submitSelectedImage"
@@ -295,6 +295,8 @@ type Attachment = {
   session: NativeChatSession;
   latestObservation?: NativeChatSnapshot;
   observations: Map<string, NativeChatSnapshot>;
+  /** Follow-ups bind to offered turns, independent of streaming revisions. */
+  steerOffers: Map<string, NativeChatSnapshot>;
   approvals: Map<
     string,
     { review: NativeApprovalReview; declineOnly: boolean }
@@ -3767,6 +3769,12 @@ export class NativeChatIpc {
       snapshot.sessionRevision >= attachment.latestObservation.sessionRevision
     )
       attachment.latestObservation = snapshot;
+    if (snapshot.steerTarget && !attachment.sideOf) {
+      const offers = attachment.steerOffers;
+      offers.set(snapshot.steerTarget.turnId, snapshot);
+      const oldest = offers.keys().next().value;
+      if (oldest && offers.size > MAX_OBSERVATIONS) offers.delete(oldest);
+    }
     for (const [id, observed] of attachment.observations) {
       if (sameBasis(snapshot, observed)) return { observationId: id, snapshot };
     }
@@ -4539,32 +4547,35 @@ export class NativeChatIpc {
     return receipt;
   }
 
-  async steer(
+  async steerFollowUp(
     event: IpcMainInvokeEvent,
     attachmentId: string,
     input: unknown
-  ): Promise<NativeChatControlReceipt> {
+  ): Promise<NativeChatAcceptance> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const value = record(input);
-    if (
-      !value ||
-      Object.keys(value).length !== 3 ||
-      !token(value.observationId) ||
-      typeof value.requestId !== "string" ||
-      typeof value.text !== "string"
-    )
+    if (typeof value?.expectedTurnId !== "string")
       throw new Error("native_chat_steering_invalid");
-    const snapshot = requireObservation(attachment, value.observationId);
-    const receipt = await owner.active.chat.steer(
-      attachment.session,
-      snapshot,
-      {
-        observationId: value.observationId,
-        requestId: value.requestId,
-        text: value.text,
-      }
+    // Progress can replace an observation. Only a turn actually offered on
+    // this attachment is addressable, even when a successor is now running.
+    const snapshot = attachment.steerOffers.get(value.expectedTurnId);
+    const { chat } = owner.active;
+    const steer = chat.steerFollowUp;
+    if (!steer || !snapshot || attachment.sideOf)
+      throw new Error("native_chat_steering_unavailable");
+    // Native checks the selection revision and provider only if it queues.
+    // An active turn keeps its existing authority and needs no fresh route.
+    const requireCurrent = () => this.revalidate(owner, attachment);
+    const receipt = await this.admit(owner, attachment, () =>
+      steer.call(chat, attachment.session, snapshot, value, {
+        requireCurrent,
+        editorSurfaces:
+          value.attachments === undefined
+            ? attachment.editorSurfaces?.selection()
+            : undefined,
+      })
     );
-    this.revalidate(owner, attachment);
+    requireCurrent();
     return receipt;
   }
 
@@ -5663,6 +5674,8 @@ function sameBasis(
   return (
     left.sessionRevision === right.sessionRevision &&
     left.queueActionRevision === right.queueActionRevision &&
+    left.steerTarget?.turnId === right.steerTarget?.turnId &&
+    left.steerTarget?.images === right.steerTarget?.images &&
     left.current?.turnId === right.current?.turnId &&
     left.current?.epoch === right.current?.epoch &&
     left.current?.journalPosition === right.current?.journalPosition &&
@@ -5839,6 +5852,7 @@ function emptyAttachment(session: NativeChatSession): Attachment {
     id: randomUUID(),
     session,
     observations: new Map(),
+    steerOffers: new Map(),
     approvals: new Map(),
     questions: new Map(),
     librarySelections: new Map(),

@@ -36,31 +36,37 @@ unsupported tool available.
 
 ## Steer the current turn
 
-Send your message while the agent is working. It joins the queue above the
-composer. When shown, choose **Steer** on that queued message to have the
-running turn change direction instead of waiting; the agent uses the
-correction at its next decision. For example, “Keep the first slide and revise
-the second one” belongs in the current turn if the agent is still editing the
-deck.
+While a turn runs in the main chat, use **Steer** when you want the agent to
+use your message at its next decision. For example, “Keep the first slide and
+revise the second one” belongs in the current turn if the agent is still
+editing the deck. Clicking **Send** or pressing Enter uses your **Follow-up
+behavior** preference under **Settings → Personalization**. The default is
+**Queue**.
 
-**Steer** addresses the running turn you see. An eligible image or file
-reference goes with the message. Steered images can be previewed alongside
-the turn's other activity, including after reopening the chat. If the turn
-finishes or cannot accept the message, the action leaves it in the queue.
-A message queued with **Plan**, **Ultra**, or a new **Goal** keeps its own turn.
-Steering an active Plan keeps it read-only, and steering a Goal leaves its
-objective in place.
+**Steer** addresses the running turn you see and uses that turn's model,
+effort, and permissions. You can steer with Ultra selected. Steering an active
+Plan keeps it read-only, and steering a Goal keeps its objective. Compatible
+images and file or folder references go with the message. Steered images can
+be previewed after reopening the chat. If the addressed turn becomes
+unavailable, Desktop shows why the message was queued with your selected
+settings. If the host refuses the send, the draft is recoverable.
+
+When offered, **Steer** on an existing queue row transfers that message to
+the running turn. This includes eligible queued **Ultra** messages. A refused
+transfer leaves the row in the queue. An Ultra message left in the queue runs
+with Ultra when its turn comes. Queued **Plan** and new **Goal** messages keep
+their own turns.
 
 ## Queue work for later
 
-Send an ordinary follow-up while a turn is running to put it in the queue. For
-example, “When the deck is ready, describe the changes” can run as its own
-turn. Each press of Send shows a row in the queue above the composer, even
-if several messages have identical text. Queue actions appear as Grida confirms each row. After the current
+With **Queue** selected, send a message while the agent works to schedule a
+separate turn. For example, “When the deck is ready, describe the changes”
+can run as its own turn. Each queued message gets a row above the composer, even if several
+messages have identical text. Queue actions appear as Grida confirms each
+row. After the current
 turn finishes normally, the next waiting message starts automatically when
-there is room to run it. Each waiting message keeps the options you selected
-when you sent it. The row shows a **Plan** or **Ultra** choice. The model
-selection stays in the message's saved settings.
+there is room to run it. Each waiting message keeps the model and effort you
+selected when you sent it. Plan messages show **Plan** on the row.
 
 Hover or focus a waiting message to read its full text, including line breaks.
 Every message keeps its queue icon. An attached image also shows a leading
@@ -178,8 +184,9 @@ disconnected, you can still read the saved messages already on screen and keep
 writing your draft. Choose **Reconnect** if the automatic attempt ends. This
 restores the view of the same chat without sending a message or starting its queue.
 
-For an ordinary message awaiting confirmation, choose **Retry** on the
-outgoing message. Desktop checks its original send identity. You can keep
+For a message awaiting confirmation, choose **Retry** on the outgoing message.
+Desktop checks its original send identity, including whether a correction
+was steered or queued. You can keep
 typing while it checks. Once that send is accounted for, you can send the
 next draft. A confirmed refusal also offers **Edit** to restore the message
 into an empty composer, or **Dismiss** to continue with your current draft.

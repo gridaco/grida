@@ -102,11 +102,11 @@ automatic compaction threshold suited to its scripted replies. The native
 [ACP process tests](../grida-agent/tests/process.rs) show how to start a
 deterministic fixture without model credentials.
 
-- **Enter** sends the draft or saves a queue edit. **Shift+Enter** inserts a
-  newline. Continue typing while replies stream. Send `/compact` from an idle
-  chat with an open, empty queue. The composer clears at dispatch. Once the
-  host accepts the command, you can queue another message while the summary
-  runs.
+- **Enter** and **Tab** both start a turn in an idle chat with an open, empty
+  queue. While busy, **Enter** steers the current turn when eligible and queues
+  otherwise. **Tab** queues a separate turn. **Shift+Enter** inserts a newline.
+- Press **Enter** to save a queue edit or send `/compact` from an idle chat.
+  You can queue a message while the summary runs.
 - **↑/↓** select a waiting row. **F2** checks it out for editing. **F4**
   restores the accepted original. **F3** steers with an eligible row.
 - Type **@** followed by part of a file or folder name to search the workspace
@@ -117,16 +117,17 @@ deterministic fixture without model credentials.
 - **Tab** toggles focus between a blocking question and the composer. Type a
   choice number or a freeform answer and press **Enter**. **F6** skips the
   current question.
-- **Page Up/Down** scroll the latest transcript window. **F8** refreshes the
-  transcript and queue. **F5** resumes a waiting queue when the host offers it.
+- **Page Up/Down** scroll the latest transcript window. **F8** refreshes chat
+  settings, transcript and queue. **F5** resumes a waiting queue when offered.
 - **Ctrl+C** closes the terminal and prints the session ID. Add
   `--session ID` before the host arguments to reopen in the same workspace
-  and state directory. The harness recovers the host's open checkout and
-  original text. Unsubmitted changes to the composer stay local to the
-  running terminal.
-- **F7** reconciles and retries an unconfirmed request with its original
-  identity. On reopen, `--receipt ID` looks up the durable result of a
-  queue control.
+  and state directory. The host restores open checkouts. Unsent drafts stay
+  local to the running terminal. The launch provider is the harness default.
+  It cannot substitute for a saved named connection.
+- **F7** checks an unconfirmed request and retries with the original identity
+  and target if needed. If a refusal arrives while you type a new draft,
+  **F7** switches between the two drafts. On reopen, `--receipt ID` looks up
+  a queue control.
 
 ```sh
 cargo test --locked -p grida-cli --features agent-tui --bin grida-agent-tui

@@ -103,6 +103,7 @@ export function NativeChatComposerPane({
   renderOutgoingStatus: (item: NativeChatView["outgoing"][number]) => ReactNode;
 }) {
   const queueEdit = state.queueDraft;
+  const followUp = homeInput ? undefined : controller.followUp;
   const queuedInputId = queueEdit?.inputId;
   const queueEntries = queueEdit?.attachmentEntries;
   const queueCards =
@@ -140,7 +141,6 @@ export function NativeChatComposerPane({
     controller.fixedSession ||
       (!workspaceId && !readWorkspaceDirectory) ||
       !!queueEdit ||
-      state.steering ||
       state.goalIntent
       ? undefined
       : bridge.skills,
@@ -545,15 +545,17 @@ export function NativeChatComposerPane({
         onClearSelection={controller.clearComposerEditorSelection}
         onAttachmentTransfer={onAttachmentTransfer}
         awaitSubmission
-        onCapture={(text, document, skills) =>
-          controller.canSubmitOptimistically(text, skills)
-            ? controller.submitOptimistically(
-                text,
-                state.scope,
-                document,
-                skills
-              )
-            : undefined
+        onCapture={
+          followUp?.onCapture ??
+          ((text, document, skills) =>
+            controller.canSubmitOptimistically(text, skills)
+              ? controller.submitOptimistically(
+                  text,
+                  state.scope,
+                  document,
+                  skills
+                )
+              : undefined)
         }
         canSubmit={
           queueEdit
@@ -564,7 +566,7 @@ export function NativeChatComposerPane({
               !queueEntries?.some(({ input }) => !input) &&
               !state.connectionRecovery
             : !homeInput &&
-              controller.canSubmit &&
+              (followUp?.canSubmit ?? controller.canSubmit) &&
               (!state.goalIntent || controller.canStartGoal)
         }
         busy={!!turn}

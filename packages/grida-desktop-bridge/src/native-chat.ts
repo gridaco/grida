@@ -321,6 +321,17 @@ export type NativeChatAttachmentsInput = Readonly<{
   skills?: readonly NativeChatSkillReference[];
 }>;
 
+/** Address one observed turn. Effort, selection and web search apply only to queue fallback. */
+export type NativeChatFollowUpInput = Readonly<{
+  expectedTurnId: string;
+  inputId: string;
+  text: string;
+  attachments?: readonly NativeChatAttachmentInput[];
+  effort?: NativeChatEffort;
+  selectionRevision?: number;
+  webSearch?: true;
+}>;
+
 export type NativeChatReadState = Readonly<{
   unread: boolean;
   revision: number;
@@ -520,6 +531,8 @@ export type NativeChatSnapshot = Readonly<{
   /** Main accepts an explicit Resume for this idle, unpaused queue. */
   idleQueueResumeAvailable?: true;
   current: NativeChatTurn | null;
+  /** The running main turn offered for a follow-up, including its own image support. */
+  steerTarget?: Readonly<{ turnId: string; images: boolean }>;
   latest: NativeChatTurn | null;
   /** Present for a side chat. */
   side?: NativeChatSideSnapshot;
@@ -924,6 +937,13 @@ export type NativeChatAcceptance = Readonly<{
     | "checked_out"
     | "transferred";
   replacementInputId?: string;
+  /** Original follow-up delivery, independent of the input's current disposition. */
+  outcome?:
+    | Readonly<{ kind: "steered"; turnId: string }>
+    | Readonly<{
+        kind: "queued";
+        reason?: "target_unavailable" | "attachment_unsupported";
+      }>;
 }>;
 
 export type NativeChatControl = Readonly<{
@@ -1056,12 +1076,6 @@ export type NativeChatQueueCheckout = Readonly<{
     checkoutId: string,
     previewId: string
   ): Promise<ArrayBuffer>;
-}>;
-
-export type NativeChatSteer = Readonly<{
-  observationId: string;
-  requestId: string;
-  text: string;
 }>;
 
 export type NativeChatGoalUsage = Readonly<{
@@ -1702,6 +1716,11 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     attachmentId: string,
     input: NativeChatAttachmentsInput
   ): Promise<NativeChatAcceptance>;
+  /** Deliver once to the offered turn or queue independently. Recover via inputReceipt. */
+  steerFollowUp?(
+    attachmentId: string,
+    input: NativeChatFollowUpInput
+  ): Promise<NativeChatAcceptance>;
   inputReceipt(
     attachmentId: string,
     inputId: string
@@ -1806,10 +1825,6 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     attachmentId: string,
     request: NativeChatQueueCheckoutRequest
   ): Promise<NativeChatQueueActionReceipt>;
-  steer?(
-    attachmentId: string,
-    input: NativeChatSteer
-  ): Promise<NativeChatControlReceipt>;
   goal?(
     attachmentId: string,
     observationId: string
