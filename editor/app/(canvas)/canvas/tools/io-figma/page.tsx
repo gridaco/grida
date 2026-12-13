@@ -8,7 +8,7 @@ import {
 } from "@/grida-canvas-react-starter-kit/starterkit-import";
 import { Button } from "@app/ui/components/button";
 import { FigmaLogoIcon } from "@radix-ui/react-icons";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { ThemedMonacoEditor } from "@/components/monaco";
 import Link from "next/link";
 
@@ -23,7 +23,7 @@ export default function IOFigmaPage() {
         <header className="flex items-center justify-between p-4 border-b">
           <div className="flex gap-4 items-center">
             <Link href="/canvas">
-              <GridaLogo className="size-4" />
+              <GridaMark className="size-4" />
             </Link>
             <div className="flex flex-col">
               <span className="text-sm font-bold font-mono">

@@ -49,7 +49,7 @@ import {
 import {
   OpenRouterLogo,
   VercelLogo,
-  GridaLogo,
+  GridaMarkInset,
   OllamaLogo,
   OpenAILogo,
 } from "@grida/react-icons/logos";
@@ -1623,7 +1623,7 @@ export function NativeModelPicker({
                         value="Default model"
                         onSelect={() => choose({ kind: "default" })}
                       >
-                        <GridaLogo className="size-3.5" />
+                        <GridaMarkInset className="size-3.5" />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span>Default</span>
                           <span className="text-[10px] text-muted-foreground">

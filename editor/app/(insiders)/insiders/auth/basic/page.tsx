@@ -9,7 +9,7 @@ import {
 } from "@app/ui/components/card";
 import { Field, FieldGroup, FieldLabel } from "@app/ui/components/field";
 import { Input } from "@app/ui/components/input";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import Link from "next/link";
 
 export const metadata: Metadata = {
@@ -51,7 +51,7 @@ export default async function InsidersBasicAuthPage(props: {
           className="flex items-center gap-2 self-center font-medium"
         >
           <div className="flex size-6 items-center justify-center rounded-md">
-            <GridaLogo />
+            <GridaMark />
           </div>
           Grida
         </Link>

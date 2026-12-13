@@ -1,4 +1,4 @@
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import {
   motion,
   AnimatePresence,
@@ -244,7 +244,7 @@ export function FullscreenLoadingOverlay({
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.2, duration: 0.3 }}
             >
-              <GridaLogo />
+              <GridaMark />
             </motion.div>
             <UXProgress
               loading={loading}

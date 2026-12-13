@@ -12,7 +12,7 @@ import { ModeData } from "./sidebar-mode-data";
 import { ModeConnect } from "./sidebar-mode-connect";
 import { ModeProject } from "./sidebar-mode-project";
 import { ResourceTypeIcon } from "@/components/resource-type-icon";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import { EditableDocumentTitle } from "@/scaffolds/editable-document-title";
 import {
   Tabs,
@@ -50,7 +50,7 @@ export function EditorSidebar() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="flex items-center gap-2 text-md font-black select-none outline-none">
-                <GridaLogo size={15} />
+                <GridaMarkInset size={15} />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent

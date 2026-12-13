@@ -32,7 +32,7 @@ import {
   useCurrentSceneState,
   useToolState,
 } from "@/grida-canvas-react/provider";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import { DevtoolsPanel } from "@/grida-canvas-react/devtools";
 import { FontFamilyListProvider } from "@/scaffolds/sidecontrol/controls/font-family";
 import { PlusIcon, Cross1Icon } from "@radix-ui/react-icons";
@@ -892,7 +892,7 @@ function SidebarLeft({
           <header className="h-11 min-h-11 flex items-center px-4 border-b">
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger className="me-2">
-                <GridaLogo className="inline-block size-4" />
+                <GridaMarkInset className="inline-block size-4" />
               </DropdownMenuTrigger>
               <PlaygroundMenuContent
                 toggleVisibility={toggleVisibility}

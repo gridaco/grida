@@ -43,7 +43,12 @@ import {
 } from "@grida/react-icons";
 
 // Logos (incl. the Grida mark) — ALWAYS behind the explicit /logos subpath:
-import { GridaLogo, AppleLogo, SlackLogo } from "@grida/react-icons/logos";
+import {
+  GridaMark,
+  GridaMarkInset,
+  AppleLogo,
+  SlackLogo,
+} from "@grida/react-icons/logos";
 ```
 
 The split is deliberate. Logos aren't part of the package's core identity,
@@ -165,6 +170,11 @@ every trait they'd choose on.** Be explicit, not terse.
 `AppleLogo`, `GoogleLogo`, `SlackLogo`. When a brand ships more than one mark,
 the variant is named, not numbered: `StripeBadgeLogo`, `StripeWordmarkLogo`.
 
+Use `GridaMark` for standalone branding and lockups. Use `GridaMarkInset`
+in menus, breadcrumbs, and provider lists alongside other icons. Both use
+`currentColor` and share the same paths. The inset viewBox gives the mark
+80% of the icon size. Set the outer size normally without adding padding.
+
 ## SVG authoring
 
 The rules that let an icon's artwork change without breaking the apps that
@@ -202,8 +212,7 @@ Close, but **still held at the door** — admitted only once the condition is me
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | **Stroke-decoration markers** | import `@grida/cg` for `StrokeMarkerPreset`; composites use flex `<span>` layout, not pure `<svg>` | inline the union (or accept the `@grida/cg` dep) and split primitives from the flex composites |
 
-The rest are now **in and shape-only.** `GridaLogo` ships under `/logos`
-(`currentColor`; the editor re-applies `fill-foreground` in its adapter). The
+The rest are now **in and shape-only.** The
 editor / canvas-domain glyphs (`fe-*`, `BlendModeIcon`, `Mirroring*Icon`, the AI
 image tools) and the paint swatches are all agnostic — the paint swatches' and
 blend glyph's theme + active state moved out to host wrappers (see _State &

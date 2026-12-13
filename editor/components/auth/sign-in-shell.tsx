@@ -1,6 +1,6 @@
 import React from "react";
 import { ChatBubbleIcon } from "@radix-ui/react-icons";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import Link from "next/link";
 import Image from "next/image";
 import abstract_photo from "../../public/images/abstract-placeholder.jpg";
@@ -29,7 +29,7 @@ export function SignInShell({
             <div className="flex items-center grow shrink-0 lg:grow-0">
               <div className="flex items-center justify-between w-full md:w-auto">
                 <Link className="flex gap-2 items-center" href="/">
-                  <GridaLogo />
+                  <GridaMark />
                   <span className="font-bold">Grida</span>
                 </Link>
               </div>

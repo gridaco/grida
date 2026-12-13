@@ -1,4 +1,3 @@
-import { GridaLogo } from "@/components/grida-logo";
 import {
   Footer as _Footer,
   FooterColumn,
@@ -6,7 +5,7 @@ import {
   FooterContent,
 } from "@/www/ui/footer";
 import { GitHubLogoIcon } from "@radix-ui/react-icons";
-import { XLogo, SlackLogo } from "@grida/react-icons/logos";
+import { GridaMark, XLogo, SlackLogo } from "@grida/react-icons/logos";
 import Link from "next/link";
 import { sitemap } from "./data/sitemap";
 import { cn } from "@app/ui/lib/utils";
@@ -21,7 +20,7 @@ export default function Footer({ className }: { className?: string }) {
               <FooterColumn className="col-span-2 flex-row items-center justify-between gap-8 pb-8 md:col-span-1 md:flex-col md:items-start md:justify-start">
                 <Link href="/home">
                   <div className="flex items-center gap-2">
-                    <GridaLogo />
+                    <GridaMark />
                     <h3 className="text-xl font-bold">Grida</h3>
                   </div>
                 </Link>

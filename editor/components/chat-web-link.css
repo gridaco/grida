@@ -16,7 +16,7 @@ a[data-chat-web-link] {
 }
 
 [data-chat-web-link="grida"] {
-  --chat-web-link-icon: url("/brand/grida-symbol-240.svg");
+  --chat-web-link-icon: url("./grida-mark-inset.svg");
 }
 
 [data-chat-web-link="github"] {

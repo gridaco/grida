@@ -53,11 +53,11 @@ const entriesOf = (ns: IconNamespace, names: readonly string[]): IconEntry[] =>
 // ── Promoted to @grida/react-icons/logos — enumerated from the package, so a
 //    newly added logo shows up here automatically ─────────────────────────────
 
-const BRAND: IconEntry[] = entriesOf(LOGOS_NS, ["GridaLogo"]);
+const BRAND = entriesOf(LOGOS_NS, ["GridaMark", "GridaMarkInset"]);
 
 const LOGOS: IconEntry[] = entriesOf(
   LOGOS_NS,
-  exportedNames(LOGOS_NS).filter((n) => n !== "GridaLogo")
+  exportedNames(LOGOS_NS).filter((n) => !BRAND.some(({ name }) => name === n))
 );
 
 // ── Promoted to @grida/react-icons root — grouped by SEMANTIC role, not by the
@@ -281,7 +281,7 @@ export default function UIIconsPage() {
 
       <Section
         title="Brand"
-        description="The Grida mark. Promoted to @grida/react-icons/logos — theme-free (currentColor); the editor's grida-logo.tsx adapter re-applies fill-foreground."
+        description="Use GridaMark for branding and GridaMarkInset alongside other UI icons. Both inherit currentColor."
       >
         <IconGrid entries={BRAND} tone="foreground" />
       </Section>

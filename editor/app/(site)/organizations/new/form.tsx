@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, use } from "react";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -158,7 +158,7 @@ function Nav() {
         <BreadcrumbList>
           <BreadcrumbItem>
             <Link href="/">
-              <GridaLogo className="size-4" />
+              <GridaMarkInset className="size-4" />
             </Link>
           </BreadcrumbItem>
           <BreadcrumbSeparator />

@@ -1,6 +1,6 @@
 import Image from "next/image";
 import { FolderIcon } from "lucide-react";
-import { GridaLogo } from "@grida/react-icons/logos";
+import { GridaMark } from "@grida/react-icons/logos";
 import PossibilitiesRow from "./possibilities-row";
 
 export default function OwnershipSection() {
@@ -56,7 +56,7 @@ export default function OwnershipSection() {
             >
               <div className="flex items-center justify-between pb-3 text-[8px] text-neutral-400 sm:text-[10px]">
                 <span>Studio studies</span>
-                <GridaLogo className="size-3 text-neutral-400" />
+                <GridaMark className="size-3 text-neutral-400" />
               </div>
               <div className="relative flex-1 overflow-hidden rounded-sm bg-[#e6dde9]">
                 <Image

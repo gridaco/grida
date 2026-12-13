@@ -23,7 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@app/ui/components/dropdown-menu";
 import { Input } from "@app/ui/components/input";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import { HierarchyPanel } from "@/scaffolds/svg-editor/hierarchy-panel";
 import { InspectorPanel } from "./inspector-panel";
 import { SvgMenuContent } from "./svg-menu";
@@ -145,7 +145,7 @@ export function SvgShell({
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="size-7 me-2 -ms-1">
-                <GridaLogo className="inline-block size-4" />
+                <GridaMarkInset className="inline-block size-4" />
               </Button>
             </DropdownMenuTrigger>
             <SvgMenuContent

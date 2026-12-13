@@ -22,7 +22,7 @@ export type PlaygroundFixture = {
   initialVertexSelection?: "all" | readonly number[];
 };
 
-// The Grida brand symbol (from components/grida-logo) — kept monochrome
+// The Grida brand symbol — kept monochrome
 // (currentColor → foreground), exactly as the logo renders everywhere. Main
 // body path first so path-edit lands on the richer curve.
 const grida = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42">

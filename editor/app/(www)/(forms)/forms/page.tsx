@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { Button } from "@app/ui/components/button";
 import { Section } from "@/www/ui/section";
 import Hero from "./_sections/hero";
@@ -40,7 +40,7 @@ export default function Home() {
       </Section>
       <Section container className="mt-32 mb-32">
         <div className="flex flex-col items-center gap-7">
-          <GridaLogo />
+          <GridaMark />
           <h2 className="text-4xl font-semibold text-center max-w-2xl mx-auto">
             Create Effortlessly, Expand Boundlessly
           </h2>

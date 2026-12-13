@@ -1,7 +1,7 @@
 import { Button } from "@app/ui/components/button";
 import { Input } from "@app/ui/components/input";
 import { Field, FieldLabel } from "@app/ui/components/field";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -65,7 +65,7 @@ function Nav({ organization_name }: { organization_name: string }) {
         <BreadcrumbList>
           <BreadcrumbItem>
             <Link href="/">
-              <GridaLogo className="size-4" />
+              <GridaMarkInset className="size-4" />
             </Link>
           </BreadcrumbItem>
           <BreadcrumbSeparator />

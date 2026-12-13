@@ -2,13 +2,12 @@
 
 import React, { useRef } from "react";
 import Link from "next/link";
-import { NpmLogo } from "@grida/react-icons/logos";
+import { GridaMark, NpmLogo } from "@grida/react-icons/logos";
 import {
   StandaloneDocumentEditor,
   ViewportRoot,
   EditorSurface,
 } from "@/grida-canvas-react";
-import { GridaLogo } from "@/components/grida-logo";
 import { Button } from "@app/ui/components/button";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { FontFamilyListProvider } from "@/scaffolds/sidecontrol/controls/font-family";
@@ -226,7 +225,7 @@ function RefigDemoPage() {
                 href="/packages"
                 className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
               >
-                <GridaLogo className="size-4" />
+                <GridaMark className="size-4" />
               </Link>
               <div className="flex min-w-0 flex-col">
                 <span className="font-mono text-sm font-bold">
