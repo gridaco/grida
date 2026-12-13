@@ -16,7 +16,12 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseModelCatalogue } from "../../packages/grida-ai/src/catalogue/public-models.mts";
-import { projectChatGptSubscription, projectFacts } from "./projection.mjs";
+import { installedDefinitions, validatePolicy } from "./presets.mjs";
+import {
+  projectChatGptSubscription,
+  projectFacts,
+  openRouterPngModels,
+} from "./projection.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const driver = "scripts/ai-catalogue/generate.mjs";
@@ -29,12 +34,113 @@ const release = packageRequire("@grida/ai-models/package.json").version;
 const presets = JSON.parse(
   readFileSync(join(root, "data/ai/presets.json"), "utf8")
 );
+const service = { ...presets, definitions: installedDefinitions(presets) };
 const subscriptionDefinition = JSON.parse(
   readFileSync(join(root, "data/ai/chatgpt-subscription.json"), "utf8")
 );
 
+test("authored policy rejects membership lists, bad recommendations and unknown overrides", () => {
+  validatePolicy(presets, subscriptionDefinition);
+  for (const edit of [
+    (policy) => {
+      policy.definitions = {};
+    },
+    (policy) => {
+      policy.image.overrides["missing/model"] = policy.image.request_defaults;
+    },
+    (policy) => {
+      policy.preferences.text.default_id = "openai/gpt-5.5";
+    },
+    (policy) => {
+      policy.excluded_text_ids.push(policy.tiers.nano);
+    },
+    (policy) => {
+      policy.video.request_defaults.duration = 0;
+    },
+    (policy) => {
+      policy.features.text = { ids: ["other"], status: "listed" };
+    },
+    (policy) => {
+      policy.preferences.image.order = ["a", "a"];
+    },
+  ]) {
+    const invalid = structuredClone(presets);
+    edit(invalid);
+    assert.throws(() => {
+      validatePolicy(invalid, subscriptionDefinition);
+      installedDefinitions(invalid);
+    });
+  }
+  assert.throws(
+    () => validatePolicy(presets, { ...subscriptionDefinition, models: [] }),
+    /Invalid subscription/
+  );
+});
+
+test("new public text, image and video IDs reach the V2 seed without expanding installed operations", () => {
+  const next = structuredClone(publicModels);
+  for (const [family, original, id] of [
+    ["text.catalog", "openai/gpt-6.2-sol", "fixture/chat"],
+    ["image.models", "openai/gpt-image-2", "fixture/image"],
+    ["video.models", "google/veo-3.1", "fixture/video"],
+  ]) {
+    next[family][id] = { ...next[family][original], id };
+  }
+  const seed = parseModelCatalogue(release, next, publicAgents);
+  assert.equal(seed.text["fixture/chat"].id, "fixture/chat");
+  assert.equal(seed.visual.image["fixture/image"].id, "fixture/image");
+  assert.equal(seed.visual.video["fixture/video"].id, "fixture/video");
+  assert.deepEqual(
+    projectFacts(next, service),
+    projectFacts(publicModels, service)
+  );
+});
+
+test("native OpenRouter PNG uses exact binding facts independently of the installed SDK", () => {
+  const model = structuredClone(
+    publicModels["text.catalog"]["openai/gpt-6.2-sol"]
+  );
+  const id = "fixture/new-model";
+  const binding = model.providers.openrouter;
+  model.id = binding.id = id;
+  binding.url = "https://openrouter.ai/" + id;
+  const source = { "text.catalog": { [id]: model } };
+  assert.deepEqual(openRouterPngModels(source, []), [id]);
+  assert.deepEqual(openRouterPngModels(source, [id]), []);
+  for (const modify of [
+    (row) => {
+      row.providers.openrouter.id = "other";
+    },
+    (row) => {
+      row.providers.openrouter.url += "/different";
+    },
+    (row) => {
+      row.providers.openrouter.capabilities.tools = false;
+    },
+    (row) => {
+      row.providers.openrouter.capabilities.streaming = false;
+    },
+    (row) => {
+      delete row.providers.openrouter.capabilities.image_input;
+    },
+    (row) => {
+      row.image_input_mimes = ["image/jpeg"];
+    },
+    (row) => {
+      row.tool_call = false;
+    },
+    (row) => {
+      row.providers.openrouter.deprecated = true;
+    },
+  ]) {
+    const changed = structuredClone(source);
+    modify(changed["text.catalog"][id]);
+    assert.deepEqual(openRouterPngModels(changed, []), []);
+  }
+});
+
 test("public Models is the only factual source and unsupported bindings remain unavailable", () => {
-  const projected = projectFacts(publicModels, presets);
+  const projected = projectFacts(publicModels, service);
   assert.deepEqual(
     projected["audio.transcription.models"]["openai/gpt-transcribe"]
       .provider_ids,
@@ -66,11 +172,11 @@ test("public Models is the only factual source and unsupported bindings remain u
   const altered = structuredClone(publicModels);
   altered["image.models"]["openai/gpt-image-2"].label = "Changed public label";
   assert.equal(
-    projectFacts(altered, presets)["image.models"]["openai/gpt-image-2"].label,
+    projectFacts(altered, service)["image.models"]["openai/gpt-image-2"].label,
     "Changed public label"
   );
   delete altered["image.models"]["openai/gpt-image-2"];
-  assert.throws(() => projectFacts(altered, presets), /Unknown public model/);
+  assert.throws(() => projectFacts(altered, service), /Unknown public model/);
 });
 
 test("the subscription seed uses exact agent selectors and the product default", () => {
@@ -155,6 +261,9 @@ test("public release, product presets and generated native input copies cannot d
     "data/ai/presets.json",
     "data/ai/chatgpt-subscription.json",
     "data/ai/native-inputs.json",
+    "data/ai/schemas",
+    "scripts/ai-catalogue/installed-v1.json",
+    "scripts/ai-catalogue/presets.mjs",
     "packages/grida-ai/package.json",
     "packages/grida-ai/src/catalogue",
     "packages/grida-ai/schemas/inputs.generated.json",
@@ -171,6 +280,11 @@ test("public release, product presets and generated native input copies cannot d
   symlinkSync(
     join(root, "node_modules/oxfmt"),
     join(fixture, "node_modules/oxfmt"),
+    process.platform === "win32" ? "junction" : "dir"
+  );
+  symlinkSync(
+    join(root, "node_modules/ajv"),
+    join(fixture, "node_modules/ajv"),
     process.platform === "win32" ? "junction" : "dir"
   );
   const installed = join(
@@ -240,7 +354,7 @@ test("public release, product presets and generated native input copies cannot d
     [
       "data/ai/presets.json",
       (data) => {
-        data.preferences.text.default_id = "changed-product-default";
+        data.preferences.text.default_id = data.tiers.pro;
       },
       "preferences.ts",
     ],

@@ -2,7 +2,7 @@
 // supplies the account offer or the configured provider for this decision.
 import type { ModelCatalogueSnapshot } from "./public-models.mjs";
 import { isChatModelIdentifier } from "./chat-model-identifier.mjs";
-import { catalog } from "./grida/catalog";
+import { excludedTextIds } from "./grida/preferences";
 
 export namespace ChatModels {
   export type Connection =
@@ -159,12 +159,7 @@ export namespace ChatModels {
         continue;
       const model = snapshot.text[id];
       const binding = model.bindings[connection.provider];
-      const policy = catalog.definitions.text.members;
-      if (
-        Object.hasOwn(policy, id) &&
-        policy[id as keyof typeof policy].status !== "listed"
-      )
-        continue;
+      if (excludedTextIds.includes(id)) continue;
       if (
         !model.tools ||
         !binding?.tools ||

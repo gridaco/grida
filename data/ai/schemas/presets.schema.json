@@ -1,45 +1,30 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://grida.co/schemas/ai-client-presets-v1.json",
-  "title": "Grida AI client product presets version 1",
+  "$id": "https://grida.co/schemas/ai-client-presets-v2.json",
+  "title": "Grida AI product preferences and native feature contracts",
   "type": "object",
   "required": [
-    "definitions",
+    "$schema",
+    "excluded_text_ids",
     "tiers",
     "preferences",
-    "library_embedding"
+    "library_embedding",
+    "image",
+    "video",
+    "features"
   ],
   "additionalProperties": false,
   "properties": {
-    "definitions": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "required": [
-          "members"
-        ],
-        "properties": {
-          "members": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "object",
-              "required": [
-                "status"
-              ],
-              "properties": {
-                "status": {
-                  "enum": [
-                    "listed",
-                    "staged"
-                  ]
-                },
-                "legacy": {
-                  "type": "boolean"
-                }
-              }
-            }
-          }
-        }
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "excluded_text_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,127}$"
       }
     },
     "tiers": {
@@ -68,22 +53,63 @@
     },
     "preferences": {
       "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "default_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "order": {
-            "type": "array",
-            "uniqueItems": true,
-            "items": {
+      "required": [
+        "text",
+        "image",
+        "desktop_chat.image",
+        "video",
+        "audio.music",
+        "audio.sound_effects",
+        "audio.text_to_speech",
+        "three_d",
+        "three_d.model_generation",
+        "three_d.rigging",
+        "image_tools"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/preference"
+        },
+        "image": {
+          "$ref": "#/$defs/preference"
+        },
+        "desktop_chat.image": {
+          "type": "object",
+          "required": [
+            "default_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "default_id": {
               "type": "string",
               "minLength": 1
             }
           }
+        },
+        "video": {
+          "$ref": "#/$defs/preference"
+        },
+        "audio.music": {
+          "$ref": "#/$defs/preference"
+        },
+        "audio.sound_effects": {
+          "$ref": "#/$defs/preference"
+        },
+        "audio.text_to_speech": {
+          "$ref": "#/$defs/preference"
+        },
+        "three_d": {
+          "$ref": "#/$defs/preference"
+        },
+        "three_d.model_generation": {
+          "$ref": "#/$defs/preference"
+        },
+        "three_d.rigging": {
+          "$ref": "#/$defs/preference"
+        },
+        "image_tools": {
+          "$ref": "#/$defs/preference"
         }
       }
     },
@@ -105,6 +131,183 @@
           "minimum": 1
         },
         "normalized": {
+          "type": "boolean"
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": [
+        "request_defaults",
+        "overrides",
+        "primary_provider"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request_defaults": {
+          "$ref": "#/$defs/image"
+        },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/image"
+          }
+        },
+        "primary_provider": {
+          "enum": [
+            "vercel",
+            "fal",
+            "openrouter"
+          ]
+        }
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": [
+        "request_defaults",
+        "overrides"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request_defaults": {
+          "$ref": "#/$defs/video"
+        },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/video"
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "object",
+      "required": [
+        "audio.music",
+        "audio.sound_effects",
+        "audio.text_to_speech",
+        "three_d",
+        "three_d.rigging",
+        "three_d.model_generation",
+        "image_tools"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "audio.music": {
+          "$ref": "#/$defs/feature"
+        },
+        "audio.sound_effects": {
+          "$ref": "#/$defs/feature"
+        },
+        "audio.text_to_speech": {
+          "$ref": "#/$defs/feature"
+        },
+        "three_d": {
+          "$ref": "#/$defs/feature"
+        },
+        "three_d.rigging": {
+          "$ref": "#/$defs/feature"
+        },
+        "three_d.model_generation": {
+          "$ref": "#/$defs/feature"
+        },
+        "image_tools": {
+          "$ref": "#/$defs/feature"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "preference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "order": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "feature": {
+      "type": "object",
+      "required": [
+        "status",
+        "ids"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "listed",
+            "staged"
+          ]
+        },
+        "ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "aspect_ratio"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": [
+        "resolution",
+        "aspect_ratio",
+        "duration",
+        "audio"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "resolution": {
+          "type": "string",
+          "minLength": 1
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "minLength": 1
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "audio": {
           "type": "boolean"
         }
       }

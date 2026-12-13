@@ -21,6 +21,7 @@
   "devDependencies": {
     "@changesets/cli": "^2.31.0",
     "@types/node": "^24",
+    "ajv": "^8.20.0",
     "lefthook": "^2.1.5",
     "oxfmt": "^0.44.0",
     "oxlint": "^1.60.0",

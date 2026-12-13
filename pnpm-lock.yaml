@@ -29,6 +29,9 @@ importers:
       '@types/node':
         specifier: ^24
         version: 24.12.2
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       lefthook:
         specifier: ^2.1.5
         version: 2.1.5

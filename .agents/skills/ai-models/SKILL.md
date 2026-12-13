@@ -15,7 +15,7 @@ description: >
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model identities, labels, releases, labs, provider bindings, capabilities, regular prices | Public [`gridaco/models`](https://github.com/gridaco/models), used at runtime by Desktop chat and BYOK image and video. The exact `@grida/ai-models` pin supplies the bundled seed. |
 | Currently served GG models, effective capabilities, prices and operation schemas          | [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints), [operation schemas](https://gateway.grida.ai/schemas/operations.json).         |
-| Product membership, defaults, tier choices and feature subsets                            | `data/ai/presets.json`.                                                                                                                                                             |
+| Defaults, tiers, explicit chat exclusions, media request settings and feature subsets     | `data/ai/presets.json`.                                                                                                                                                             |
 | Executable native/BYOK inputs and adapters                                                | `data/ai/native-inputs.json`, `packages/grida-ai/src/`, `crates/grida-ai/src/`.                                                                                                     |
 | Library model/dimensions/normalization storage invariant                                  | `presets.json` → `library_embedding`; coordinate existing vectors before changing it.                                                                                               |
 
@@ -39,8 +39,13 @@ default and historical saved IDs. Update active public selectors in the Models
 project. See the [subscription provider runbook](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-membership-and-the-default).
 
 Desktop BYOK image and video use `VisualModels` over the same V2 snapshot.
-Settings, pickers, and execution share adapter eligibility. The installed
-image and video membership projection serves compatibility callers.
+Settings, pickers, and execution share adapter eligibility. The frozen
+`scripts/ai-catalogue/installed-v1.json` keeps previous SDK IDs and flags
+for schema 1 and native operations. Do not add new models to that fixture.
+New compatible V2 bindings need no preset entry. Use `excluded_text_ids` for
+deliberate project-key, OpenRouter and Vercel exclusions. The direct native
+OpenRouter PNG projection checks exact binding capabilities and exclusions.
+Supervised launches carry the current binding's image permission.
 [Catalogue ownership](../../../packages/grida-ai/src/catalogue/README.md#models-v2-in-desktop)
 
 ## Updating the public dependency or product presets
@@ -69,6 +74,8 @@ pnpm --filter @grida/ai typecheck
 cargo test -p grida-ai --locked
 ```
 
+The generator validates both product and subscription schemas. Preserve the
+Library storage tuple, typed feature subsets and historical subscription IDs.
 Commit the pin, presets/native-contract changes and generated projections together.
 Never hand-edit marked `generated:*` literals or package/crate JSON projections.
 Use the CLI contract gate for native protocol changes; review intentional fixture

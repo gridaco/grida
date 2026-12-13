@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModelCatalogueStore } from "./model-catalogue";
 import { createMediaDaemon } from "./media-server";
 import { DaemonTransport } from "@grida/daemon/transport";
-import { bundledModelCatalogue } from "@grida/ai/catalogue";
+import {
+  bundledModelCatalogue,
+  ChatModels,
+  VisualModels,
+} from "@grida/ai/catalogue";
 
 let directory: string;
 beforeEach(async () => {
@@ -51,6 +55,27 @@ function release(
         },
       },
     }),
+    "video.models": {
+      "fixture/new-video": {
+        id: "fixture/new-video",
+        label: "New video",
+        release: { date: "2026-11-23" },
+        providers: {
+          fal: {
+            provider: "fal",
+            id: "fixture/text-video",
+            input: "text",
+            pricing: { type: "per_second" },
+          },
+          vercel: {
+            provider: "vercel",
+            id: "fixture/unsupported",
+            input: "unsupported",
+            pricing: { type: "per_second" },
+          },
+        },
+      },
+    },
     "text.catalog": {
       [canonical]: {
         id: canonical,
@@ -219,6 +244,21 @@ it("updates a seed to one exact release, coalesces readers and restores validate
     tools: true,
     outputLimit: 1000,
   });
+  expect(ChatModels.list(snapshot, { provider: "openrouter" })).toMatchObject([
+    { modelId: "lab/new-chat", wireModel: "exact-router-selector" },
+  ]);
+  expect(VisualModels.list(snapshot, "video")).toMatchObject([
+    { id: "fixture/new-video", providers: { fal: { text: true } } },
+  ]);
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "fal")
+  ).toMatchObject({ binding_id: "fixture/text-video" });
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "fal", true)
+  ).toBeNull();
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "vercel")
+  ).toBeNull();
   expect(await store.refresh()).toBe(false);
   expect(request).toHaveBeenCalledTimes(5);
   store.dispose();

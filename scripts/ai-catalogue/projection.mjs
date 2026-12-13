@@ -283,6 +283,32 @@ function mediaProviders(card, family) {
   return providers;
 }
 
+/** Direct native launches have no supervised binding. Only advertise exact
+ * OpenRouter routes with affirmative model and binding capabilities. */
+export function openRouterPngModels(source, excluded) {
+  return Object.entries(source["text.catalog"])
+    .filter(([id, model]) => {
+      const binding = model?.providers?.openrouter;
+      return (
+        isChatModelIdentifier(id) &&
+        model?.id === id &&
+        !excluded.includes(id) &&
+        !model.deprecated &&
+        model.tool_call === true &&
+        model.image_input_mimes?.includes("image/png") &&
+        binding?.provider === "openrouter" &&
+        !binding.deprecated &&
+        binding.id === id &&
+        binding.url === `https://openrouter.ai/${id}` &&
+        binding.capabilities?.tools === true &&
+        binding.capabilities.streaming !== false &&
+        binding.capabilities.image_input === true
+      );
+    })
+    .map(([id]) => id)
+    .sort();
+}
+
 export function projectFacts(source, presets) {
   const result = {
     "audio.transcription.models": Object.fromEntries(

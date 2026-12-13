@@ -11,9 +11,9 @@ import { fixtureGateway } from "./fixture-gateway";
  *
  * ## Updating models
  *
- * Grida membership, lifecycle, defaults, and tiers live in
- * `data/ai/presets.json`. Facts come from the released public Models package;
- * GG owns its current hosted offering. See `data/ai/README.md`.
+ * Grida selects defaults and tiers in `data/ai/presets.json`. These exports
+ * preserve the installed SDK contract. Desktop discovers current bindings
+ * from Models V2 and GG supplies its own offering. See `data/ai/README.md`.
  *
  * @module
  */
