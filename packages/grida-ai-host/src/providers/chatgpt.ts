@@ -105,13 +105,14 @@ export class ChatGptProviderError extends Error {
 
 export namespace ChatGptProvider {
   export function modelsUrl(config: ChatGptProviderConfig): string | undefined {
-    if (config.catalog_client_version === undefined) return;
-    if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(config.catalog_client_version))
+    const version = config.catalog_client_version;
+    if (version === undefined) return;
+    if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version))
       throw new TypeError(
         "invalid subscription catalogue compatibility version"
       );
     const url = new URL("models", config.responses_url);
-    url.searchParams.set("client_version", config.catalog_client_version);
+    url.searchParams.set("client_version", version);
     return url.href;
   }
 
@@ -160,12 +161,12 @@ export namespace ChatGptProvider {
         ])
       )
       .digest("hex");
-    const catalogUrl = modelsUrl(runtime.config);
     const read = async (): Promise<ChatGptModelOffer> => {
       try {
         await connection.validate();
+        const catalogUrl = modelsUrl(runtime.config);
         if (!runtime.catalog || !catalogUrl) return "unavailable";
-        const result = await runtime.catalog.read(scope, (signal) =>
+        const result = await runtime.catalog.read(scope, catalogUrl, (signal) =>
           requestWithRetry(
             runtime.credentials,
             connection.access,
@@ -195,7 +196,9 @@ export namespace ChatGptProvider {
           })
         );
         await connection.validate();
-        return result;
+        return catalogUrl === modelsUrl(runtime.config)
+          ? result
+          : "unavailable";
       } catch (error) {
         return discoveryFailure(error);
       }

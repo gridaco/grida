@@ -34,9 +34,16 @@ export const CHATGPT_TOKEN_URL = "https://auth.openai.com/oauth/token" as const;
 export const CHATGPT_RESPONSES_URL =
   "https://chatgpt.com/backend-api/codex/responses" as const;
 
-// Subscription catalog shape supported by this adapter.
-const CATALOG_CLIENT_VERSION = "0.170.0";
-export const CHATGPT_MODELS_URL = `https://chatgpt.com/backend-api/codex/models?client_version=${CATALOG_CLIENT_VERSION}`;
+export const CODEX_ADAPTER = "desktop-responses-v1";
+export const BUNDLED_CODEX_VERSION = "0.177.0";
+
+export function chatGptModelsUrl(version: string): string {
+  if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version))
+    throw new Error("invalid_subscription_client_version");
+  return (
+    "https://chatgpt.com/backend-api/codex/models?client_version=" + version
+  );
+}
 
 const CHATGPT_CODEX_CLIENT_ID =
   process.env.GRIDA_CHATGPT_OAUTH_CLIENT_ID?.trim() ||
@@ -56,7 +63,7 @@ export const CHATGPT_SUBSCRIPTION_CONFIG: ChatGptProviderConfig = {
     },
   },
   responses_url: CHATGPT_RESPONSES_URL,
-  catalog_client_version: CATALOG_CLIENT_VERSION,
+  catalog_client_version: BUNDLED_CODEX_VERSION,
   originator: "grida",
   default_model_id: CHATGPT_SUBSCRIPTION_DEFAULT_MODEL_ID,
 };

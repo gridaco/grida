@@ -13,6 +13,7 @@ This directory contains only Grida-owned choices and executable native contracts
 | --- | --- |
 | `presets.json` | Product membership, listed/staged and legacy choices, defaults, tiers and Library embedding storage pins. |
 | `chatgpt-subscription.json` | Preferred subscription default and historical saved identities. |
+| [`codex-compatibility.json`](./codex-compatibility.json) | One discovery version per installed subscription adapter. Follow the [verification and rollback procedure](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version). |
 | `native-inputs.json` | Input schemas implemented by the native/BYOK client adapters. GG operation schemas remain GG-owned. |
 | `schemas/presets.schema.json` | Structural envelope for product definitions. |
 | `schemas/chatgpt-subscription.schema.json` | Structural envelope for subscription compatibility. |

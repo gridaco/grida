@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-008 — ordinary model selection keeps subscription custody and chat funding bound.
 import { AuthStore } from "@grida/daemon/server";
 import { bundledModelCatalogue, TIER_MODEL_IDS } from "@grida/ai/catalogue";
+import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 import { ProviderCredentialStore } from "@grida/auth/providers";
@@ -10,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  CODEX_ADAPTER,
   CHATGPT_RESPONSES_URL,
   CHATGPT_TOKEN_URL,
   CHATGPT_SUBSCRIPTION_CONFIG,
@@ -359,6 +361,106 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     }
   }
 );
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "picks up a published version and a newly listed model on Home and in the workspace",
+  async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), "grida-compatibility-")
+    );
+    const policy = JSON.parse(
+      await fs.readFile(
+        new URL("../../../data/ai/codex-compatibility.json", import.meta.url),
+        "utf8"
+      )
+    );
+    const published = policy.adapters[CODEX_ADAPTER];
+    const store = new ModelCatalogueStore({
+      directory,
+      codex: { adapter: CODEX_ADAPTER, bundledVersion: "0.0.0" },
+      fetch: async (url) =>
+        url.endsWith("codex-compatibility.json")
+          ? Response.json(policy)
+          : new Response(null, { status: 404 }),
+    });
+    const f = await subscriptionDesktop(store.codex);
+    try {
+      const initial = await f.agent.welcomeProfiles();
+      expect(initial.choices.map(({ model }) => model)).not.toContain(
+        "GPT-6.2 Astra"
+      );
+      expect(await store.refresh()).toBe(true);
+      f.getModels.mockResolvedValueOnce(
+        Response.json({
+          models: [{ slug: "gpt-6.2-astra", visibility: "list" }],
+        })
+      );
+      const welcome = await f.agent.welcomeProfiles();
+      expect(welcome.choices.map(({ model }) => model)).toEqual([
+        "GPT-6.2 Astra",
+      ]);
+      expect((await f.agent.profiles(f.workspace.id)).choices).toEqual(
+        welcome.choices
+      );
+      expect(f.getModels.mock.calls.map((call) => call[2])).toEqual([
+        "0.0.0",
+        published,
+      ]);
+      expect(f.dispatch).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+      store.dispose();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  }
+);
+
+it("rechecks subscription choices when the adapter version changes and discards a late offer after rollback", async () => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "grida-compatibility-")
+  );
+  let version = "0.177.0";
+  const store = new ModelCatalogueStore({
+    directory,
+    codex: { adapter: CODEX_ADAPTER, bundledVersion: "0.170.0" },
+    fetch: async (url) =>
+      url.endsWith("codex-compatibility.json")
+        ? Response.json({ schema: 1, adapters: { [CODEX_ADAPTER]: version } })
+        : new Response(null, { status: 404 }),
+  });
+  const f = await subscriptionDesktop(store.codex);
+  try {
+    const initial = await f.agent.welcomeProfiles();
+    expect(f.getModels.mock.calls[0][2]).toBe("0.170.0");
+    const baseline = initial.choices[0];
+    await store.refresh();
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<Response>();
+    f.getModels.mockImplementationOnce(async () => {
+      started.resolve();
+      return late.promise;
+    });
+    const pending = f.agent.welcomeProfiles();
+    await started.promise;
+    expect(f.getModels.mock.lastCall![2]).toBe("0.177.0");
+    version = "0.170.0";
+    await store.refresh();
+    const restored = await f.agent.welcomeProfiles();
+    expect(restored.choices[0]).toEqual(baseline);
+    expect(f.getModels.mock.lastCall![2]).toBe("0.170.0");
+    late.resolve(
+      Response.json({ models: [{ slug: "gpt-6.2-astra", visibility: "list" }] })
+    );
+    expect((await pending).choices).toEqual([]);
+    expect((await f.agent.welcomeProfiles()).choices).toEqual(initial.choices);
+    expect(f.getModels).toHaveBeenCalledTimes(3);
+    expect(f.dispatch).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+    store.dispose();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 it("distinguishes an empty subscription offer, a discovery outage and an expired sign-in", async () => {
   const f = await subscriptionDesktop();
@@ -1524,7 +1626,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
   30_000
 );
 
-async function subscriptionDesktop() {
+async function subscriptionDesktop(codex?: ModelCatalogueStore["codex"]) {
   const base = await fs.mkdtemp(
     path.join(await fs.realpath(os.tmpdir()), "grida-subscription-picker-")
   );
@@ -1615,6 +1717,7 @@ async function subscriptionDesktop() {
   sidecar.findWorkspace.mockImplementation((id) => workspaces.find(id));
   let catalogue = bundledModelCatalogue();
   const modelCatalogue = {
+    codex,
     view: () => catalogue,
   };
   const launch = async () => {

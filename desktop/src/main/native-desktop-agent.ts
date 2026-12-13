@@ -117,7 +117,7 @@ type LaunchOptions = Readonly<{
   ) => ImageReferenceReview;
   mcp?: NativeMcpLaunch;
   selectableProfiles?: boolean;
-  modelCatalogue?: Pick<ModelCatalogueStore, "view">;
+  modelCatalogue?: Pick<ModelCatalogueStore, "view" | "codex">;
   /**
    * Title untitled chats from their first request. The app always does; the
    * option keeps scripted test providers free of the extra request.
@@ -278,13 +278,18 @@ export class NativeDesktopAgent {
     if (options && (options.provider === "chatgpt" || ordinaryWorkspaceChat)) {
       const { userDataPath, network } = await nativeAgentSubscriptionSettings();
       const { NativeChatGptHost } = await import("./native-chatgpt-host");
-      const host = new NativeChatGptHost(userDataPath, network, () =>
-        personalization.getPersonalization().then(
-          ({ webSearch }) => ({
-            webSearchAllowed: webSearch !== "disabled",
-          }),
-          () => ({ webSearchAllowed: false })
-        )
+      const codex = options.modelCatalogue?.codex;
+      const host = new NativeChatGptHost(
+        userDataPath,
+        network,
+        () =>
+          personalization.getPersonalization().then(
+            ({ webSearch }) => ({
+              webSearchAllowed: webSearch !== "disabled",
+            }),
+            () => ({ webSearchAllowed: false })
+          ),
+        codex && (() => codex.version)
       );
       const oauth = createChatGptOAuthCoordinator({
         ceremony: host,
@@ -1302,6 +1307,7 @@ export class NativeDesktopAgent {
     const offer = await host.inventory();
     if (this.closed || generation !== this.accountGeneration)
       return { choices: [] };
+    this.modelCatalogue?.codex?.report(snapshot, offer.status);
     if (offer.status !== "available")
       return { choices: [], subscriptionIssue: offer.status };
     return {

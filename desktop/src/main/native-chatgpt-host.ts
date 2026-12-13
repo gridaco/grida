@@ -5,7 +5,8 @@ import {
 } from "@grida/ai-host/chatgpt-host";
 import {
   CHATGPT_RESPONSES_URL,
-  CHATGPT_MODELS_URL,
+  chatGptModelsUrl,
+  BUNDLED_CODEX_VERSION,
   CHATGPT_SUBSCRIPTION_CONFIG,
   CHATGPT_TOKEN_URL,
 } from "../chatgpt-configuration";
@@ -20,16 +21,22 @@ export class NativeChatGptHost {
     network: NativeProviderNetwork,
     turnPreferences?: ConstructorParameters<
       typeof ChatGptSubscriptionHost
-    >[0]["turnPreferences"]
+    >[0]["turnPreferences"],
+    catalogClientVersion: () => string = () => BUNDLED_CODEX_VERSION
   ) {
     this.owner = new ChatGptSubscriptionHost({
       userDataPath,
       turnPreferences,
       configuration: CHATGPT_SUBSCRIPTION_CONFIG,
-      getModels: async (target, headers, signal) =>
-        target === CHATGPT_MODELS_URL && !signal.aborted
-          ? ((await network.getSubscriptionModels?.(headers, signal)) ?? null)
-          : null,
+      catalogClientVersion,
+      getModels: async (target, headers, signal) => {
+        const version = catalogClientVersion();
+        if (signal.aborted || target !== chatGptModelsUrl(version)) return null;
+        return (
+          (await network.getSubscriptionModels?.(headers, signal, version)) ??
+          null
+        );
+      },
       post: async (target, headers, body, signal) => {
         if (
           signal.aborted ||

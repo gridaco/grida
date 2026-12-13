@@ -153,7 +153,8 @@ authenticated offer. The verified full HTTP Responses hosted search profile
 currently covers GPT-6.2 Sol. Search also requires the user's current
 permission.
 
-Concurrent requests share one discovery read per sign-in lineage. Successful
+Concurrent requests share one discovery read per sign-in lineage and effective
+discovery version. A version change invalidates pending offers. Successful
 offers expire after five minutes. Discovery failures briefly suppress retries
 and withhold new choices. An old sign-in's response cannot repopulate the
 current offer. Raw account data, provider instructions and credentials stay in
@@ -175,6 +176,39 @@ explicit replacement. The host also supports the bundled compatibility map
 for callers that supply only a model ID. See the
 [catalogue update workflow](../../../data/ai/README.md) for generating and
 checking the offline seed and compatibility projections.
+
+### Update the discovery version
+
+Grida assigns each installed subscription adapter a stable ID. At startup
+and hourly, Main reads [the mapping on Grida main](https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json)
+independently of Models V2. Only the matching schema 1 entry can set the
+three-part numeric `client_version` on the fixed discovery GET. Failed
+downloads, unknown revisions and invalid entries leave the last validated
+value in effect. First launch without a valid cache uses the bundled value.
+
+Check the Main log for `[grida] ChatGPT model discovery` after opening the
+picker. It reports the adapter, effective version, source, policy refresh
+result, catalogue version and account discovery status. A policy failure
+identifies download, validation or cache write. Resolve sign-in or discovery
+failures before diagnosing missing models. `aboveVersion` lists public
+selectors whose optional `minimal_client_version` exceeds the effective
+version. Missing minima are unknown. A gap is a reason to investigate,
+never proof of account access or a required Desktop update.
+
+1. Compare current and candidate discovery on the same eligible account
+   using the installed adapter. Verify the existing default and each new
+   target with a streamed response and a tool call followed by its result.
+   Record differences and unverified selectors without raw account data.
+2. For a compatible adapter, change only its entry in
+   [the mapping](../../../data/ai/codex-compatibility.json) in a reviewed PR.
+   Merging to main publishes it. Retain entries for supported older adapters.
+   Reopen Home and workspace pickers after refresh and check the full list.
+3. To roll back, restore the prior value for the same key on main. Deleting
+   the key leaves cached values active. Verify the next refresh and restart.
+4. If authentication, request encoding, streamed events or tool semantics
+   require new code, keep the existing mapping and ship a new adapter ID
+   and bundled fallback with Desktop. A version change alone cannot supply
+   new protocol support.
 
 ## Network authority
 

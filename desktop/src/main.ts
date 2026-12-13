@@ -89,6 +89,7 @@ import {
 import { VoiceService } from "./main/voice";
 import { installVoiceMicrophonePolicy } from "./main/voice-microphone";
 import { NativeChatSelections } from "./main/native-chat-selections";
+import { CODEX_ADAPTER, BUNDLED_CODEX_VERSION } from "./chatgpt-configuration";
 import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import { NativeDesktopAgent } from "./main/native-desktop-agent";
 import { NativeAgentProcess } from "./main/native-agent-process";
@@ -947,6 +948,7 @@ app.on("ready", async () => {
   }
   const modelCatalogue = new ModelCatalogueStore({
     directory: profile.catalogueDirectory,
+    codex: { adapter: CODEX_ADAPTER, bundledVersion: BUNDLED_CODEX_VERSION },
     fetch: net.fetch,
     offline: process.env.GRIDA_AGENT_DISABLE_MODELS_FETCH === "1",
   });

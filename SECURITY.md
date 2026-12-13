@@ -3217,6 +3217,12 @@ trusted merely because it is “local.”
    grant the sidecar never receives, only the exact OpenAI token
    endpoint and ChatGPT Responses endpoint for POST, and the fixed
    subscription models endpoint and compatibility-version query for GET.
+   Main builds this query locally. Only the numeric three-part version can
+   vary. A separate anonymous, bounded HTTPS read of Grida's fixed public
+   mapping can set this value for the installed adapter. It cannot supply
+   a URL, headers, scopes or model access. Main retains the last validated
+   value per adapter and falls back to the bundled value on a cold start.
+   Discovery results are scoped to the connection and effective version.
    These are authenticated provider requests. No grant reaches the asset
    download lane. The captured native transport
    sends only to the configured Responses route, injects bearer/account/product
@@ -3304,9 +3310,9 @@ trusted merely because it is “local.”
 **Current experimental trust posture.** The implementation follows the public
 Codex/Zed-compatible native flow: unless
 `GRIDA_CHATGPT_OAUTH_CLIENT_ID` supplies a replacement, Desktop uses the
-public Codex native client id, with `originator=grida`, and exposes a closed
-static model allowlist. That client/backend identity and the allowlist are not
-a documented general third-party OpenAI contract; support, terms, model
+public Codex native client id with `originator=grida`. The signed-in account
+and installed adapter determine which public bindings are usable. OpenAI
+does not guarantee this discovery interface for third-party clients. Support, terms, model
 availability, and a stable Grida registration remain release gates outside
 this repository.
 
@@ -3353,6 +3359,12 @@ platform credential store is a separate hardening step.
   bind one private launch to an exact OAuth connection and the fixed Responses
   route. [Process fixtures](desktop/src/main/native-provider-egress.test.ts)
   exercise the ceremony and scoped continuation with synthetic responses.
+- [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) retrieves
+  the [public mapping](data/ai/codex-compatibility.json).
+  [Adapter compatibility](packages/grida-ai-host/src/codex-compatibility.ts)
+  validates and caches the version. The [native host](desktop/src/main/native-chatgpt-host.ts)
+  and [network host](desktop/src/main/provider-network-host.ts) enforce the
+  fixed GET destination independently of those public assets.
 - [Subscription model discovery](packages/grida-ai-host/src/providers/chatgpt-models.ts)
   bounds and filters the authenticated catalog for the captured account.
   [Provider fixtures](packages/grida-ai-host/src/providers/chatgpt.test.ts)
