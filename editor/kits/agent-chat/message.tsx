@@ -109,6 +109,7 @@ import { MessageContextParts } from "./message-context-parts";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { ChatMessageEdit } from "./message-editor";
 import { WorkingIndicator } from "./working-indicator";
+import { TranscriptTable } from "./transcript-table";
 import {
   isUserMessageSkillMarker,
   projectUserMessageSkills,
@@ -516,10 +517,12 @@ export function ChatMessageView({
 function AssistantMessageText({ text }: { text: string }) {
   const resolve = useContext(reply_images.Workspace);
   const sources = useContext(reply_images.WebSources);
+  const options = resolve || sources ? reply_images.markdown : markdown;
   return (
     <MessageResponse
       {...markdown}
-      {...((resolve || sources) && reply_images.markdown)}
+      rehypePlugins={options.rehypePlugins}
+      components={{ ...options.components, table: TranscriptTable }}
       lineNumbers={false}
     >
       {text}

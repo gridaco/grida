@@ -20,8 +20,17 @@
     overflow 0s var(--dictate-transition-duration) allow-discrete;
 }
 
+.toolbar {
+  padding-block: 0.25rem 0.5rem;
+}
+
 .compact {
   border-radius: 1.5rem;
+}
+
+.compact .toolbar {
+  /* Center the controls once the text area collapses. */
+  padding-block: 0.375rem;
 }
 
 .compact :global([data-composer-content]) {

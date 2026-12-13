@@ -37,6 +37,7 @@ export function SlideSurface({
   initialMtime,
   resourceRevision = 0,
   active = true,
+  showChrome = true,
   onDirtyChange,
   onSaved,
   binding,
@@ -51,6 +52,7 @@ export function SlideSurface({
   resourceRevision?: number;
   /** Gates Cmd+S — false when this deck is a hidden workbench tab. */
   active?: boolean;
+  showChrome?: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onSaved?: () => void;
   binding?: { slide: Pick<Slide, "id" | "src">; bindEditor: BindSlideEditor };
@@ -142,7 +144,7 @@ export function SlideSurface({
       <SvgCanvasContextMenu enabled={active}>
         <div ref={containerRef} className="absolute inset-0" />
       </SvgCanvasContextMenu>
-      {(save.dirty || save.saving) && (
+      {showChrome && (save.dirty || save.saving) && (
         <DirtyBadge
           dirty={save.dirty}
           saving={save.saving}

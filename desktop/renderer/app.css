@@ -7,6 +7,11 @@
 @source "../../editor/components";
 @source "../../editor/kits";
 
+/* Desktop Slides renders shared SVG controls and slide thumbnails. */
+@source "../../editor/app/(canvas)/svg/_components/{path-toolbar,svg-toolbar}.tsx";
+@source "../../editor/app/(canvas)/svg/examples/slides/_components/slide-row.tsx";
+@source "../../editor/grida-canvas-react-starter-kit/starterkit-toolbar";
+
 body {
   @apply font-sans;
 }

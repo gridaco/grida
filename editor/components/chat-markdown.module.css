@@ -149,12 +149,14 @@
   @apply gap-1 rounded-none border-0 bg-transparent p-0;
 }
 
-.markdown [data-streamdown="table-wrapper"] > div:first-child {
+.markdown
+  [data-streamdown="table-wrapper"]
+  > div:first-child:not(:has(> [data-streamdown="table"])) {
   @apply h-6 gap-0;
-}
 
-.markdown [data-streamdown="table-wrapper"] > div:first-child button {
-  @apply rounded-sm p-1 opacity-60 hover:bg-muted hover:opacity-100;
+  button {
+    @apply rounded-sm p-1 opacity-60 hover:bg-muted hover:opacity-100;
+  }
 }
 
 .markdown
@@ -163,8 +165,21 @@
   @apply rounded-none border-0 bg-transparent;
 }
 
+.markdown [data-transcript-table-viewport] {
+  @apply min-w-0;
+  @supports (animation-timeline: scroll()) {
+    @apply scroll-fade-x scroll-fade-3;
+    --scroll-fade-reveal: 0.75rem;
+    scroll-padding-inline: var(--scroll-fade-reveal);
+  }
+}
+
 .markdown [data-streamdown="table"] {
   @apply text-[13px];
+}
+
+.markdown [data-transcript-table-viewport] [data-streamdown="table"] {
+  @apply w-max min-w-full;
 }
 
 .markdown [data-streamdown="table-header"] {
@@ -185,6 +200,10 @@
 
 .markdown > :first-child {
   margin-top: 0;
+}
+
+.markdown.agent > [data-streamdown="table-wrapper"]:first-child {
+  margin-top: var(--table-copy-offset, 0px);
 }
 
 .markdown > :last-child {

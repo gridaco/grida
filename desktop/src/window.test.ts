@@ -32,10 +32,20 @@ const { browserWindowInstances, loadURL, showErrorBox } = vi.hoisted(() => ({
   loadURL: vi.fn<(url: string) => Promise<void>>(async () => undefined),
   showErrorBox: vi.fn<(title: string, message: string) => void>(),
 }));
+const { buildMenu, popupMenu } = vi.hoisted(() => {
+  const popupMenu = vi.fn<(options: Electron.PopupOptions) => void>();
+  const buildMenu = vi.fn<
+    (items: Electron.MenuItemConstructorOptions[]) => {
+      popup: typeof popupMenu;
+    }
+  >(() => ({ popup: popupMenu }));
+  return { buildMenu, popupMenu };
+});
 
 vi.mock("electron", () => ({
   BrowserWindow: class {
     webContents = {
+      mainFrame: {},
       handlers: new Map<string, (...args: unknown[]) => void>(),
       on: vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>(
         (event, handler) => {
@@ -67,6 +77,7 @@ vi.mock("electron", () => ({
       workArea: { x: 0, y: 0, width: 1728, height: 1117 },
     })),
   },
+  Menu: { buildFromTemplate: buildMenu },
   session: { fromPartition },
   dialog: { showErrorBox },
   shell: { openExternal: vi.fn<(url: string) => Promise<void>>() },
@@ -260,6 +271,38 @@ describe("create_desktop_window navigation recovery", () => {
 
     expect(recover).toHaveBeenCalledOnce();
     expect(window.loadURL).not.toHaveBeenCalled();
+  });
+});
+
+it("opens the native menu for copyable read-only text in the app frame", () => {
+  const window = create_desktop_window({ base_url: BASE, urlPath: null });
+  const handler = browserWindowInstances
+    .at(-1)!
+    .webContents.handlers.get("context-menu")!;
+  const params = {
+    frame: window.webContents.mainFrame,
+    isEditable: false,
+    mediaType: "none",
+    menuSourceType: "mouse",
+    selectionText: "Selected text",
+    editFlags: { canCopy: true },
+  };
+
+  handler({}, { ...params, selectionText: "" });
+  handler({}, { ...params, isEditable: true });
+  handler({}, { ...params, mediaType: "image" });
+  handler({}, { ...params, frame: {} });
+  handler({}, { ...params, editFlags: { canCopy: false } });
+  expect(popupMenu).not.toHaveBeenCalled();
+
+  handler({}, params);
+  expect(buildMenu).toHaveBeenCalledWith(
+    expect.arrayContaining([{ role: "copy" }])
+  );
+  expect(popupMenu).toHaveBeenCalledExactlyOnceWith({
+    window,
+    frame: params.frame,
+    sourceType: "mouse",
   });
 });
 

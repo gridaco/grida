@@ -42,6 +42,8 @@ messages.map((m, i) => (
   Desktop also supplies the web sources from its image policy. Images from
   those sources can display inline. Other web images show their alt text and
   an **Open image** link without loading the image in the transcript.
+  Wide tables scroll horizontally. The floating **Copy** button copies the table
+  as Markdown.
 - **Response cards** → the client supplies a footer for a finished answer.
   `ResponseCards` derives the display data from the retained answer. The
   containing surface supplies the opener for cards, Markdown web links, and

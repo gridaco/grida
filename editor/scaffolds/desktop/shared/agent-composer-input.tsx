@@ -726,7 +726,12 @@ function AgentComposerInner({
         </div>
       )}
       {/* Give the default ghost hover contrast against the composer surface. */}
-      <div className="flex items-center gap-2 px-2 pb-2 pt-1 [--accent:color-mix(in_oklab,var(--foreground)_8%,transparent)] dark:[--accent:color-mix(in_oklab,var(--foreground)_16%,transparent)]">
+      <div
+        className={cn(
+          voiceStyles.toolbar,
+          "flex items-center gap-2 px-2 [--accent:color-mix(in_oklab,var(--foreground)_8%,transparent)] dark:[--accent:color-mix(in_oklab,var(--foreground)_16%,transparent)]"
+        )}
+      >
         {/* Start/end tools share a shrinkable, clipping track. `ml-auto`
             creates the space-between split while the submit button stays
             outside as shrink-0, so pickers truncate before the terminal
