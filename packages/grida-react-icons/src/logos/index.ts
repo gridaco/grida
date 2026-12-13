@@ -12,7 +12,7 @@ export { default as ElevenLabsLogo } from "./elevenlabs";
 export { default as FalLogo } from "./fal";
 export { default as GodotLogo } from "./godot";
 export { default as GoogleLogo } from "./google";
-export { default as GridaLogo } from "./grida";
+export { GridaMark, GridaMarkInset } from "./grida";
 export { default as IdeogramLogo } from "./ideogram";
 export { default as KakaoTalkLogo } from "./kakaotalk";
 export { default as LeviLogo } from "./levi";

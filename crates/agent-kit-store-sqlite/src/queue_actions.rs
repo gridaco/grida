@@ -178,14 +178,24 @@ pub(super) fn transfer(
             params![session.as_str(), input.as_str()],
         )
         .map_err(database_error)?;
+    link_transfer(transaction, session, input, turn)?;
+    Ok(QueueAction::Transferred {
+        input: input.clone(),
+        turn: turn.clone(),
+    })
+}
+
+pub(super) fn link_transfer(
+    transaction: &Transaction<'_>,
+    session: &SessionId,
+    input: &ChangeId,
+    turn: &TurnId,
+) -> Result<()> {
     transaction
         .execute(
             "INSERT INTO queue_transfers(session,input,turn) VALUES(?1,?2,?3)",
             params![session.as_str(), input.as_str(), turn.as_str()],
         )
         .map_err(database_error)?;
-    Ok(QueueAction::Transferred {
-        input: input.clone(),
-        turn: turn.clone(),
-    })
+    Ok(())
 }

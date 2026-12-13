@@ -85,12 +85,24 @@ of disappearing.
    **Paused goal** with a resume button. Edit: the objective opens as text;
    Save changes the strip's objective. Reopen the chat: **Sent as goal**
    remains on the same message.
-8. While a turn runs with an empty composer, the single primary button is
-   a square Pause. Type text: it becomes Send and queues the message above the
-   composer. The queued row offers **Steer**, a trash button and a “…” menu
-   with Edit, Move up and Move down. Steer: the row leaves the queue and the
-   text appears in the running turn. There is no separate “Send to current
-   turn” toggle.
+8. While a turn runs with an empty composer, verify that the primary button
+   is a square Pause. With **Queue** selected under **Settings →
+   Personalization → Follow-up behavior**, type a correction. Verify the
+   ordinary Send arrow is the only send button. Press Enter and verify a row
+   appears above the composer. An eligible row offers **Steer**, a
+   trash button and a “…” menu with Edit, Move up and Move down. Choose
+   **Steer** on the row and verify it leaves the queue and appears in the
+   running turn.
+   With the turn still running, select Ultra and click the Send arrow to
+   queue two corrections. Verify neither row shows an effort label.
+   Choose **Steer** on one of those rows. Verify the
+   correction appears once in the running turn, which keeps its settings.
+   Leave the other message queued and verify it starts its own Ultra turn.
+   Set the preference to **Steer** and verify both clicking Send and pressing
+   Enter steer eligible drafts. Confirm the preference after reopening Settings.
+   With a scripted turn that finishes between Send and admission, verify the
+   correction queues once with its original settings, shows the reason, and
+   appears as a separate turn after reopening the chat.
    8a. Pause a running turn with an empty composer. The primary button becomes ▶
    at once, before the pause has settled. Choose ▶ immediately: the same turn
    continues (no new user message), and its new reply streams below anything
@@ -126,12 +138,12 @@ of disappearing.
 10. Commands during a running turn. Start a turn that takes a while, then type
     `/` with the turn still running. The menu lists the same commands as in an
     idle chat (`/plan`, `/goal`, `/side`, and `/stop`, `/compact`, `/fork`
-    where offered); queueing a message or turning steering on does not change
-    the list.
-    10a. Choose `/plan`, type `Investigate the export` and send. The message
-    queues above the composer as **Plan · Investigate the export**; it runs in
-    Plan after the current turn. With steering on, choosing `/plan` turns
-    steering off and a status line says the Plan message waits in the queue.
+    where offered). Verify the list stays the same after queueing a message
+    or changing the follow-up preference.
+    10a. With **Steer** preferred and available, choose `/plan`.
+    Type `Investigate the export` and send. It appears above the composer as **Plan · Investigate the
+    export** and runs in Plan after the current turn. Verify the **Steer**
+    preference still applies to the next eligible draft.
     10b. Choose `/goal`, type an objective and send. The objective appears in
     the queue as **Goal: …** and the strip reads **Goal waits in the queue**.
     Choosing `/goal` again says a goal is already waiting. Remove the queued

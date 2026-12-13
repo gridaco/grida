@@ -1036,9 +1036,6 @@ function setup(
         sessionRevision: observed.sessionRevision + 1,
       };
     },
-    async steer(session, observed, input) {
-      return this.pause(session, observed, input.requestId);
-    },
     async goal(session, observed) {
       return {
         sessionId: session.id,
@@ -3509,12 +3506,86 @@ describe("native chat IPC", () => {
     ).rejects.toThrow("native_chat_attachment_unavailable");
   });
 
+  it("addresses only an offered turn on the attached frame and recovers a lost reply by input ID", async () => {
+    const { ipc, first, second, chat, advance } = setup();
+    const one = await ipc.create(first.event);
+    const two = await ipc.load(second.event, one.sessionId);
+    const observe = chat.observe.bind(chat);
+    let turnId = "turn";
+    let eligible = false;
+    chat.observe = async (session) => {
+      const view = await observe(session);
+      return {
+        ...view,
+        current: { ...view.current!, turnId },
+        ...(eligible && { steerTarget: { turnId, images: true } }),
+      };
+    };
+    const steer = vi
+      .fn<NonNullable<typeof chat.steerFollowUp>>()
+      .mockRejectedValueOnce(new Error("native_agent_request_timeout"));
+    chat.steerFollowUp = steer;
+    const enqueue = vi.spyOn(chat, "enqueue");
+    const input = {
+      expectedTurnId: turnId,
+      inputId: "correction",
+      text: "Use the train.",
+      selectionRevision: 3,
+      effort: "ultra",
+    };
+    const send = () => ipc.steerFollowUp(first.event, one.attachmentId, input);
+    await ipc.observe(first.event, one.attachmentId);
+    await expect(send()).rejects.toThrow("native_chat_steering_unavailable");
+    eligible = true;
+    await ipc.observe(first.event, one.attachmentId);
+    await expect(
+      ipc.steerFollowUp(second.event, two.attachmentId, input)
+    ).rejects.toThrow("native_chat_steering_unavailable");
+    await expect(
+      ipc.steerFollowUp(first.event, one.attachmentId, {
+        ...input,
+        expectedTurnId: "forged",
+      })
+    ).rejects.toThrow("native_chat_steering_unavailable");
+    eligible = false;
+    for (let i = 0; i < 20; i++) {
+      advance();
+      await ipc.observe(first.event, one.attachmentId);
+    }
+    eligible = true;
+    turnId = "successor";
+    await ipc.observe(first.event, one.attachmentId);
+    await expect(send()).rejects.toThrow("native_agent_request_timeout");
+    expect(steer).toHaveBeenCalledExactlyOnceWith(
+      { id: one.sessionId },
+      expect.objectContaining({
+        steerTarget: { turnId: "turn", images: true },
+      }),
+      input,
+      expect.any(Object)
+    );
+    first.contents.emit("did-start-navigation", { isMainFrame: true });
+    await expect(send()).rejects.toThrow("native_chat_attachment_unavailable");
+    const accepted = {
+      sessionId: one.sessionId,
+      inputId: input.inputId,
+      disposition: "transferred" as const,
+      inputPosition: 2,
+      turnId: "turn",
+      outcome: { kind: "steered" as const, turnId: "turn" },
+    };
+    vi.spyOn(chat, "inputReceipt").mockResolvedValueOnce(accepted);
+    await expect(
+      ipc.inputReceipt(second.event, two.attachmentId, input.inputId)
+    ).resolves.toEqual(accepted);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it.each(["replace", "replaceText"])(
-    "rechecks navigation after %s preflight and keeps steering scoped",
+    "rechecks navigation after %s preflight",
     async (action) => {
-      const { ipc, first, second, chat } = setup();
+      const { ipc, first, chat } = setup();
       const one = await ipc.create(first.event);
-      const two = await ipc.load(second.event, one.sessionId);
       const basis = await ipc.observe(first.event, one.attachmentId);
       const change = {
         action,
@@ -3543,13 +3614,6 @@ describe("native chat IPC", () => {
           inputIds: ["injected"],
         })
       ).rejects.toThrow("native_chat_queue_change_invalid");
-      await expect(
-        ipc.steer(second.event, two.attachmentId, {
-          observationId: basis.observationId,
-          requestId: "steer",
-          text: "Correction",
-        })
-      ).rejects.toThrow("native_chat_observation_unavailable");
       const pending = ipc.editQueue(first.event, one.attachmentId, change);
       first.contents.emit("did-start-navigation", { isMainFrame: true });
       beforeDispatch.resolve();

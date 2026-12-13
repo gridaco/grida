@@ -1,6 +1,6 @@
 "use client";
 
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import Image from "next/image";
 import Link from "next/link";
 import React from "react";
@@ -52,7 +52,7 @@ export function Hero() {
         <div className="sm:pl-20 flex-1 flex items-center justify-center sm:justify-start">
           <div className="flex flex-col items-center sm:items-start gap-10">
             <div className="flex items-center justify-center gap-2">
-              <GridaLogo />
+              <GridaMark />
               <span className="font-bold text-lg">Affiliate</span>
             </div>
             <h1 className="text-4xl font-bold text-start">

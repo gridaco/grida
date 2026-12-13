@@ -15,9 +15,8 @@ when you choose it. Select one; `/fork` and `/compact` are sent on their own.
 
 - **`/plan`** adds a **Plan** badge so the next message investigates and
   proposes without changing anything. It starts no work and keeps your draft.
-  While the agent works, that message waits in the queue; choosing `/plan`
-  while steering turns steering off, because a Plan message cannot join the
-  running turn.
+  While the agent works, that message waits in the queue even if you prefer
+  **Steer**.
   [Decide what the agent may do](./effort-and-goals.md#decide-what-the-agent-may-do)
 - **`/goal`** adds a **Goal** badge; send the objective to start a persistent
   goal. Sent while the agent works, the goal waits in the queue and starts

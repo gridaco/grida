@@ -40,6 +40,7 @@ const REPLY_FINISH_MS = 2400;
 const COMPACTION_FINISH_MS = 750;
 
 type Input = {
+  expectedTurnId?: string;
   action: "submit" | "enqueue";
   inputId: string;
   text: string;
@@ -123,10 +124,6 @@ export class DesktopChatFixture {
     { turnId: string; outcome: Promise<"installed" | "failed" | "stopped"> }
   >();
   private readonly controlReceipts = new Map<string, NativeChatControlResult>();
-  private readonly steerReceipts = new Map<
-    string,
-    { text: string; observationId: string; receipt: NativeChatControlReceipt }
-  >();
   private readonly queueActionReceipts = new Map<
     string,
     { receipt: NativeChatQueueActionReceipt; observationId?: string }
@@ -694,7 +691,6 @@ export class DesktopChatFixture {
       !item.svgSelection &&
       !item.displayParts?.some(({ kind }) => kind === "skill") &&
       item.operatingRegime !== "plan" &&
-      item.effort === undefined &&
       (item.attachments?.every((_, index) =>
         this.canSteerAttachment(item, index)
       ) ??
@@ -1020,13 +1016,15 @@ export class DesktopChatFixture {
     inputId: string,
     disposition: NativeChatAcceptance["disposition"],
     turnId: string | null,
-    replacementInputId?: string
+    replacementInputId?: string,
+    outcome?: NativeChatAcceptance["outcome"]
   ) {
     const previous = this.receipts.get(inputId);
     this.receipts.set(inputId, {
       sessionId: this.sessionId,
       inputId,
       inputPosition: previous?.inputPosition ?? this.revision + 1,
+      outcome: outcome ?? previous?.outcome,
       turnId,
       disposition,
       ...(replacementInputId && { replacementInputId }),
@@ -1128,14 +1126,39 @@ export class DesktopChatFixture {
       goalStart,
       ...(displayParts.length && { displayParts }),
     };
-    if (
+    if (input.expectedTurnId === this.liveTurnId && this.canFinishReply()) {
+      const turnId = this.liveTurnId;
+      this.messages = [
+        ...this.messages,
+        {
+          messageId: inputId,
+          inputId,
+          role: "user",
+          turnId,
+          text,
+          attachments: item.attachments,
+        },
+      ];
+      this.updateInputReceipt(inputId, "transferred", turnId, undefined, {
+        kind: "steered",
+        turnId,
+      });
+    } else if (
       action === "enqueue" ||
       this.running ||
       this.admissionPaused ||
       this.waiting.length > 0
     ) {
       this.waiting = [...this.waiting, item];
-      this.updateInputReceipt(inputId, "queued", null);
+      this.updateInputReceipt(
+        inputId,
+        "queued",
+        null,
+        undefined,
+        input.expectedTurnId
+          ? { kind: "queued", reason: "target_unavailable" }
+          : undefined
+      );
     } else {
       this.startReply(item);
     }
@@ -1279,6 +1302,9 @@ export class DesktopChatFixture {
         sessionId: this.sessionId,
         sessionRevision: this.revision,
         current: this.running ? this.turn() : null,
+        ...(this.canFinishReply() && {
+          steerTarget: { turnId: this.liveTurnId, images: true },
+        }),
         latest: this.settled ? this.turn() : null,
         queuedInputs: this.waiting.length,
         pendingGoalId: this.waiting.find((item) => item.goalStart)?.id,
@@ -1411,38 +1437,8 @@ export class DesktopChatFixture {
       this.changed();
       return receipt;
     },
-    steer: async (_, input) => {
-      const previous = this.steerReceipts.get(input.requestId);
-      if (previous) {
-        if (
-          input.text !== previous.text ||
-          input.observationId !== previous.observationId
-        )
-          throw new Error("request_identity_reused");
-        return previous.receipt;
-      }
-      if (input.observationId !== `observation-${this.revision}`)
-        throw new Error("stale_session_revision");
-      if (!this.canFinishReply())
-        throw new Error("queue_steer_target_unavailable");
-      this.messages = [
-        ...this.messages,
-        {
-          messageId: input.requestId,
-          role: "user",
-          text: input.text,
-          turnId: this.liveTurnId,
-        },
-      ];
-      this.changed();
-      const receipt = this.receipt(input.requestId);
-      this.steerReceipts.set(input.requestId, {
-        text: input.text,
-        observationId: input.observationId,
-        receipt,
-      });
-      return receipt;
-    },
+    steerFollowUp: async (_, { attachments, ...input }) =>
+      this.accept({ ...input, action: "enqueue" }, attachments),
     goal: async (_, observationId) => {
       if (observationId !== `observation-${this.revision}`)
         throw new Error("native_chat_goal_changed");

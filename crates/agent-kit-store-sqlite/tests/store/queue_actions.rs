@@ -1,5 +1,6 @@
 use super::*;
 use agent_kit_sessions::QueueAction;
+use agent_kit_store_sqlite::{FollowUp, FollowUpOutcome};
 
 async fn control(store: &SqliteStore, id: &str, action: SessionControl) -> ControlRequest {
     ControlRequest {
@@ -28,6 +29,416 @@ async fn finish(owner: &ClaimedTurn) {
         })],
     )
     .await;
+}
+
+fn follow_up(id: &str) -> FollowUp {
+    FollowUp {
+        session: session(),
+        input: submission(id, "correction"),
+        expected_turn: Some(turn()),
+        intent: Fingerprint::of("original content and settings").unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn direct_steering_skips_queue_capacity_and_replays_only_the_original_intent() {
+    let (directory, store) = store().await;
+    let initial = submission("root", "start");
+    store.submit(session(), initial.clone()).await.unwrap();
+    let owner = claim(&store, "claim-root", vec![initial.id.clone()]).await;
+    for i in 0..256 {
+        store
+            .submit(session(), submission(&format!("queued-{i}"), "waiting"))
+            .await
+            .unwrap();
+    }
+    let before = store.inspect(session()).await.unwrap();
+    let request = follow_up("update");
+    let records = vec![history_message("update", "correction")];
+    assert_error(
+        store
+            .queue_follow_up(request.clone(), Some("unavailable".into()))
+            .await,
+        ErrorKind::LimitExceeded,
+        "session_queue_full",
+    );
+    // Failure to append rolls back both the acceptance and its transfer link.
+    assert_error(
+        store
+            .try_steer_input(request.clone(), vec![], |_| Ok(true))
+            .await,
+        ErrorKind::InvalidInput,
+        "empty_history_contribution",
+    );
+    assert!(
+        store
+            .input(session(), change("update"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .follow_up_receipt(session(), change("update"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.inspect(session()).await.unwrap(), before);
+    let send = || store.try_steer_input(request.clone(), records.clone(), |_| Ok(true));
+    let (first, retry) = tokio::join!(send(), send());
+    let receipt = first.unwrap().unwrap();
+    assert_eq!(retry.unwrap(), Some(receipt.clone()));
+    assert_eq!(receipt.outcome, FollowUpOutcome::Steered { turn: turn() });
+    assert_eq!(receipt.acceptance.position, 257);
+    assert_eq!(
+        store.inspect(session()).await.unwrap().queued,
+        before.queued
+    );
+    assert_eq!(
+        store.turn_submissions(session(), turn()).await.unwrap(),
+        [initial]
+    );
+    finish(&owner).await;
+    drop(owner);
+    drop(store);
+
+    let store = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    let (input, recovered) = store
+        .input_with_follow_up(session(), change("update"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        input.disposition,
+        InputDisposition::Transferred { turn: turn() }
+    );
+    assert_eq!(recovered, Some(receipt.clone()));
+    assert_eq!(
+        store
+            .transferred_input_ids(session(), turn())
+            .await
+            .unwrap(),
+        [change("update")]
+    );
+    assert_eq!(
+        store
+            .try_steer_input(request.clone(), records.clone(), |_| unreachable!())
+            .await
+            .unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(store.history(session(), None).await.unwrap(), records);
+    assert_error(
+        store.submit(session(), request.input.clone()).await,
+        ErrorKind::Conflict,
+        "request_identity_reused",
+    );
+    for changed in [
+        FollowUp {
+            input: submission("update", "different"),
+            ..request.clone()
+        },
+        FollowUp {
+            expected_turn: None,
+            ..request.clone()
+        },
+        FollowUp {
+            expected_turn: Some(TurnId::new("another").unwrap()),
+            ..request.clone()
+        },
+        FollowUp {
+            intent: Fingerprint::of("different settings").unwrap(),
+            ..request
+        },
+    ] {
+        assert_error(
+            store.queue_follow_up(changed, None).await,
+            ErrorKind::Conflict,
+            "request_identity_reused",
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_intent_is_distinct_from_ordinary_submit_and_survives_replacement() {
+    let (_directory, store) = store().await;
+    let legacy = follow_up("legacy");
+    store.submit(session(), legacy.input.clone()).await.unwrap();
+    assert_error(
+        store
+            .try_steer_input(legacy.clone(), vec![], |_| unreachable!())
+            .await,
+        ErrorKind::Conflict,
+        "request_identity_reused",
+    );
+    assert_error(
+        store.queue_follow_up(legacy, None).await,
+        ErrorKind::Conflict,
+        "request_identity_reused",
+    );
+
+    let request = FollowUp {
+        expected_turn: None,
+        ..follow_up("new")
+    };
+    let receipt = store.queue_follow_up(request.clone(), None).await.unwrap();
+    assert_eq!(receipt.outcome, FollowUpOutcome::Queued { reason: None });
+    let replace = control(
+        &store,
+        "edit",
+        SessionControl::ReplaceQueued {
+            input: change("new"),
+            replacement: submission("revised", "changed"),
+        },
+    )
+    .await;
+    store.control(replace).await.unwrap();
+    assert_eq!(store.queue_follow_up(request, None).await.unwrap(), receipt);
+    assert_eq!(
+        ids(&store.inspect(session()).await.unwrap()),
+        ["legacy", "revised"]
+    );
+}
+
+#[tokio::test]
+async fn follow_up_rechecks_journal_only_waits_and_preserves_fallback_after_transfer() {
+    let (directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let request = follow_up("blocked");
+    let revision = store.inspect(session()).await.unwrap().revision;
+    let wait = open_wait(&owner, "decision").await;
+    let records = vec![history_message("blocked", "correction")];
+    let result = store
+        .try_steer_input(request.clone(), records.clone(), |state| {
+            Ok(!state.waits().values().any(|w| w.is_pending()))
+        })
+        .await
+        .unwrap();
+    assert!(result.is_none());
+    assert_eq!(store.inspect(session()).await.unwrap().revision, revision);
+    assert!(
+        store
+            .input(session(), change("blocked"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.history(session(), None).await.unwrap().is_empty());
+    answer(&owner, &wait).await;
+
+    store
+        .control(control(&store, "pause", SessionControl::PauseAdmission).await)
+        .await
+        .unwrap();
+    let reason = Some("blocked".to_string());
+    let receipt = store
+        .queue_follow_up(request.clone(), reason.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, FollowUpOutcome::Queued { reason });
+    let view = store.inspect(session()).await.unwrap();
+    assert!(view.admission_paused);
+    assert_eq!(ids(&view), ["blocked"]);
+    let transfer = control(
+        &store,
+        "transfer",
+        SessionControl::TransferQueued {
+            input: change("blocked"),
+            turn: turn(),
+            expected: owner
+                .lease
+                .journal()
+                .load()
+                .await
+                .unwrap()
+                .controls()
+                .revision,
+            records: records.clone(),
+        },
+    )
+    .await;
+    store.control(transfer).await.unwrap();
+    finish(&owner).await;
+    drop(owner);
+    drop(store);
+    let store = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    let (input, recovered) = store
+        .input_with_follow_up(session(), change("blocked"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        input.disposition,
+        InputDisposition::Transferred { turn: turn() }
+    );
+    assert_eq!(recovered, Some(receipt.clone()));
+    assert_eq!(
+        store
+            .try_steer_input(request, records.clone(), |_| unreachable!())
+            .await
+            .unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(store.history(session(), None).await.unwrap(), records);
+    assert!(store.inspect(session()).await.unwrap().queued.is_empty());
+}
+
+#[tokio::test]
+async fn direct_steering_requires_an_unpaused_owned_turn() {
+    use agent_kit_core::turn::ControlDirective;
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let send = || {
+        store.try_steer_input(
+            follow_up("update"),
+            vec![history_message("update", "correction")],
+            |_| unreachable!(),
+        )
+    };
+    commit(
+        &owner,
+        "pause",
+        vec![JournalAction::Control(ControlDirective::Pause)],
+    )
+    .await;
+    assert!(send().await.unwrap().is_none());
+    commit(
+        &owner,
+        "resume",
+        vec![JournalAction::Control(ControlDirective::Resume)],
+    )
+    .await;
+    drop(owner);
+    assert!(send().await.unwrap().is_none());
+    assert!(
+        store
+            .input(session(), change("update"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.history(session(), None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn follow_up_and_settlement_cannot_both_win_the_same_journal_position() {
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let state = owner.lease.journal().load().await.unwrap();
+    let close = JournalChange::new(
+        change("close"),
+        state.binding().clone(),
+        state.position(),
+        state.controls().revision,
+        vec![JournalAction::Settle(TurnOutcome {
+            status: OutcomeStatus::Succeeded,
+            account: None,
+            evidence: vec![],
+        })],
+    )
+    .unwrap();
+    let request = follow_up("update");
+    let records = vec![history_message("update", "correction")];
+    let (steered, closed) = tokio::join!(
+        store.try_steer_input(request.clone(), records.clone(), |_| Ok(true)),
+        owner.lease.journal().commit(close),
+    );
+    if let Some(receipt) = steered.unwrap() {
+        assert_error(closed, ErrorKind::Conflict, "stale_journal_change");
+        assert_eq!(receipt.outcome, FollowUpOutcome::Steered { turn: turn() });
+        assert_eq!(store.history(session(), None).await.unwrap(), records);
+        finish(&owner).await;
+        assert!(store.inspect(session()).await.unwrap().queued.is_empty());
+    } else {
+        closed.unwrap();
+        assert!(
+            store
+                .follow_up_receipt(session(), change("update"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store
+            .queue_follow_up(request, Some("closed".into()))
+            .await
+            .unwrap();
+        assert_eq!(ids(&store.inspect(session()).await.unwrap()), ["update"]);
+        assert!(store.history(session(), None).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn follow_up_never_retargets_and_cannot_be_claimed_twice() {
+    let (directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let request = FollowUp {
+        expected_turn: Some(TurnId::new("older").unwrap()),
+        ..follow_up("update")
+    };
+    assert!(
+        store
+            .try_steer_input(
+                request.clone(),
+                vec![history_message("update", "correction")],
+                |_| unreachable!()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    finish(&owner).await;
+    drop(owner);
+    let receipt = store
+        .queue_follow_up(request.clone(), Some("closed".into()))
+        .await
+        .unwrap();
+    let claim = ClaimRequest {
+        id: change("next"),
+        session: session(),
+        expected_revision: store.inspect(session()).await.unwrap().revision,
+        selection: TurnSelection::New {
+            turn: TurnId::new("next").unwrap(),
+            inputs: vec![change("update")],
+        },
+    };
+    let (retry, claimed) = tokio::join!(
+        store.queue_follow_up(request.clone(), Some("changed".into())),
+        store.claim(claim)
+    );
+    assert_eq!(retry.unwrap(), receipt);
+    let ClaimOutcome::Acquired(owner) = claimed.unwrap() else {
+        panic!("expected one new owner")
+    };
+    finish(&owner).await;
+    drop(owner);
+    drop(store);
+    let store = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    assert_eq!(
+        store
+            .follow_up_receipt(session(), change("update"))
+            .await
+            .unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(store.queue_follow_up(request, None).await.unwrap(), receipt);
+    assert!(store.inspect(session()).await.unwrap().queued.is_empty());
 }
 
 #[tokio::test]

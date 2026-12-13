@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { GridaLogo } from "./grida-logo";
 import {
   Card,
   CardContent,
@@ -12,7 +11,7 @@ import {
   InstagramLogoIcon,
   TwitterLogoIcon,
 } from "@radix-ui/react-icons";
-import { SlackLogo } from "@grida/react-icons/logos";
+import { GridaMark, SlackLogo } from "@grida/react-icons/logos";
 
 export default function Maintenance() {
   return (
@@ -21,7 +20,7 @@ export default function Maintenance() {
         <CardContent>
           <CardHeader className="text-center">
             <div className="flex items-center justify-center my-4">
-              <GridaLogo className="size-6 text-primary" />
+              <GridaMark className="size-6 text-primary" />
             </div>
             <CardTitle>We&apos;ll be back soon!</CardTitle>
             <CardDescription>

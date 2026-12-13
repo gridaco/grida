@@ -804,6 +804,7 @@ Each suffix in a grouped row uses the displayed prefix and is negotiated separat
 | `co.grida/session/snapshot`                                                                | Read revisions, waiting inputs in order, and the current or latest turn.                                  |
 | `co.grida/session/model-change`                                                            | Inspect connection-change blockers or prepare an idle worker for replacement, over private stdio only.    |
 | `co.grida/session/enqueue`, `input`                                                        | Queue a prompt and read its retained content, settings, and disposition.                                  |
+| `co.grida/session/follow-up`                                                               | Address Enqueue to a running turn and recover its original outcome over private stdio.                    |
 | `co.grida/session/replace`, `withdraw`, `reorder`                                          | Edit waiting inputs using the current queue revision.                                                     |
 | `co.grida/session/pause`, `resume`, `steer`                                                | Pause a turn, resume its verified suspension, or send a correction to that turn.                          |
 | `co.grida/session/stop`, `resume-queue`                                                    | Stop a turn and pause queue advancement, then reopen queue admission when ready.                          |

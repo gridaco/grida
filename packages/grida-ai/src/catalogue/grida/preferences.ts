@@ -2,6 +2,12 @@
 import type { models } from "../models";
 import type { catalog } from "./catalog";
 
+/** Explicit exceptions for project and provider-key chat, including future releases. */
+export const excludedTextIds: readonly string[] = Object.freeze(
+  /* generated:service:excluded_text_ids:start */
+  [] /* generated:service:excluded_text_ids:end */
+);
+
 /** Independent service recommendations. Omit a default to make no recommendation. */
 export const preferences =
   /* generated:service:preferences:start */

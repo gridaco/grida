@@ -322,6 +322,8 @@ export type DesktopArchivedChatPage = Readonly<{
 
 export type DesktopPersonalizationSettings = Readonly<{
   suggestedPrompts: boolean;
+  /** Older builds omit this preference. Busy sends default to Queue. */
+  followUpBehavior?: "queue" | "steer";
   /** The existing IPC value "live" represents automatic search. */
   webSearch: "disabled" | "live";
   revision: number;
@@ -329,6 +331,7 @@ export type DesktopPersonalizationSettings = Readonly<{
 
 export type DesktopPersonalizationChange =
   | Readonly<{ suggestedPrompts: boolean }>
+  | Readonly<{ followUpBehavior: "queue" | "steer" }>
   | Readonly<{ webSearch: DesktopPersonalizationSettings["webSearch"] }>
   /** Older renderers use "onDemand" to turn automatic search off. */
   | Readonly<{ webSearch: "onDemand" }>;

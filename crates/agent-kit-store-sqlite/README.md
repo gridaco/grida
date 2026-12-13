@@ -217,8 +217,19 @@ Replacement and withdrawal preserve original payloads and dispositions.
 Their controls, queue updates, and receipts commit together. A submission's
 disposition is one recorded state, and the schema ties its queue order, turn
 and replacement to that state. An accepted submission is its own retry
-receipt: the same identity and content returns the original acceptance, and
+receipt. The same identity and content return the original acceptance, and
 the same identity with other content is `request_identity_reused`.
+
+An identified follow-up additionally binds the caller's original intent and
+optional target. `try_steer_input` checks the exact running turn and a pure
+caller predicate against its latest journal. A successful contribution,
+immutable input, transfer link and receipt commit together without occupying a
+queue slot. An unavailable target returns no receipt and writes nothing. The
+caller can prepare independent work outside the transaction and accept it with
+`queue_follow_up`, preserving any admission hold. `input_with_follow_up` reads
+the current disposition and original delivery decision together. A later edit,
+transfer or claim leaves the decision unchanged. Ordinary submissions and
+follow-ups cannot reuse one another's input IDs.
 
 The active view reads its retained prefix and committed local records in
 append order. A before-turn revision references a closed same-session view

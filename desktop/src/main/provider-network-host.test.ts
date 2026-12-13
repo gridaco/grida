@@ -51,7 +51,6 @@ describe("ProviderNetworkHost", () => {
   });
 
   it("pins authenticated subscription discovery to a bodyless GET on the Main-only grant", async () => {
-    const { CHATGPT_MODELS_URL } = await import("../chatgpt-configuration");
     const authority = new ProviderNetworkAuthority("https://gg.example.test");
     vi.mocked(session.fromPartition).mockReturnValue({
       setProxy: vi.fn<() => Promise<void>>(async () => {}),
@@ -68,11 +67,19 @@ describe("ProviderNetworkHost", () => {
         authorization: "Bearer fixture",
         "chatgpt-account-id": "fixture-account",
       }),
-      new AbortController().signal
+      new AbortController().signal,
+      "0.177.0"
     );
+    expect(() =>
+      subscription.getSubscriptionModels!(
+        new Headers(),
+        new AbortController().signal,
+        "0.177.0&extra=1"
+      )
+    ).toThrow("invalid_subscription_client_version");
     expect(net.request).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        url: CHATGPT_MODELS_URL,
+        url: "https://chatgpt.com/backend-api/codex/models?client_version=0.177.0",
         method: "GET",
         redirect: "manual",
         credentials: "omit",

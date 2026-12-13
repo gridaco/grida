@@ -288,7 +288,7 @@ export const IPC_CHANNELS = {
     "grida:native-chat:read-queue-checkout-preview",
   NATIVE_CHAT_QUEUE_ACTION_RECEIPT: "grida:native-chat:queue-action-receipt",
   NATIVE_CHAT_STEER_QUEUED: "grida:native-chat:steer-queued",
-  NATIVE_CHAT_STEER: "grida:native-chat:steer",
+  NATIVE_CHAT_STEER_FOLLOW_UP: "grida:native-chat:steer-follow-up",
   NATIVE_CHAT_GOAL: "grida:native-chat:goal",
   NATIVE_CHAT_START_GOAL: "grida:native-chat:start-goal",
   NATIVE_CHAT_CONTROL_GOAL: "grida:native-chat:control-goal",

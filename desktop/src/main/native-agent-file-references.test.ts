@@ -48,6 +48,10 @@ async function started(workspace = true) {
     acceptsFile: false,
     supportsSelectedImage: false,
     acceptsQueueActions: false,
+    acceptsFollowUp: false,
+    acceptsSelection: true,
+    acceptsTurnCapabilities: true,
+    acceptsEffort: true,
     request,
     close: async () => {},
   };
@@ -95,6 +99,167 @@ const input = (filePath: string) => ({
   mimeType: "video/quicktime",
   preview: { poster: POSTER, durationMs: 12_500, width: 1920, height: 1080 },
   operatingRegime: "act",
+});
+
+it("steers an intact batch only through an advertised target and protects fallback authority", async () => {
+  const f = await started();
+  try {
+    const sessionId = f.session.id;
+    const turnId = "active";
+    const inputId = "correction";
+    const view = {
+      sessionId,
+      sessionRevision: 3,
+      queuedInputs: 0,
+      queue: [],
+      admissionPaused: false,
+      current: {
+        turnId,
+        epoch: 1,
+        journalPosition: 2,
+        historyPosition: 1,
+        controlRevision: 0,
+        disposition: "running",
+        status: null,
+        paused: false,
+        cancelled: false,
+      },
+      latest: null,
+      steerTarget: { turnId, images: true },
+    };
+    f.request.mockResolvedValueOnce(view);
+    expect((await f.client.observe(f.session)).steerTarget).toBeUndefined();
+    f.process.acceptsFollowUp = true;
+    f.process.acceptsAttachmentBatches = true;
+    f.process.supportsSelectedImage = true;
+    f.request.mockResolvedValueOnce({
+      ...view,
+      steerTarget: { turnId: "other", images: true },
+    });
+    await expect(f.client.observe(f.session)).rejects.toThrow(
+      "native_chat_invalid_protocol_value"
+    );
+    f.request.mockResolvedValueOnce(view);
+    const observed = await f.client.observe(f.session);
+    const send = (value: unknown) =>
+      f.client.steerFollowUp(f.session, observed, value, {
+        requireCurrent: () => {},
+        editorSurfaces: { editorEndpointId: "owned" },
+      });
+    const image = {
+      kind: "image",
+      name: "example.png",
+      bytes: new Uint8Array([1]).buffer,
+    };
+    const input = {
+      expectedTurnId: turnId,
+      inputId,
+      text: "Compare these.",
+      effort: "ultra",
+      selectionRevision: 2,
+      webSearch: true,
+      attachments: [image, { kind: "reference", path: f.downloads }],
+    };
+    f.request.mockClear();
+    for (const [invalid, code] of [
+      [{ expectedTurnId: "other" }, "native_chat_steering_unavailable"],
+      [{ operatingRegime: "plan" }, "native_chat_steering_invalid"],
+      [{ skills: [] }, "native_chat_steering_invalid"],
+      [{ editorEndpointId: "forged" }, "native_chat_steering_invalid"],
+      [{ webSearch: false }, "web_search_invalid"],
+      [{ selectionRevision: 0 }, "native_chat_selection_invalid"],
+      [
+        { attachments: [image, { kind: "reference", path: f.store }] },
+        "native_chat_file_reference_protected",
+      ],
+      [
+        { attachments: [{ kind: "file", name: "inline", bytes: image.bytes }] },
+        "native_chat_steering_invalid",
+      ],
+    ] as const)
+      await expect(send({ ...input, ...invalid })).rejects.toThrow(code);
+    expect(f.request).not.toHaveBeenCalled();
+    const receipt = {
+      sessionId,
+      inputId,
+      turnId,
+      inputPosition: 2,
+      disposition: "transferred",
+      outcome: { kind: "steered", turnId },
+    };
+    f.request.mockResolvedValueOnce(receipt);
+    await expect(send(input)).resolves.toEqual(receipt);
+    expect(f.request).toHaveBeenCalledExactlyOnceWith(
+      "_co.grida/session/enqueue",
+      {
+        sessionId,
+        inputId,
+        destination: { kind: "steer", expectedTurnId: turnId },
+        operatingRegime: "act",
+        effort: "ultra",
+        reasoning: "xhigh",
+        _meta: { "co.grida/selectionRevision": 2, "co.grida/webSearch": true },
+        prompt: [{ type: "text", text: input.text }],
+        attachments: [
+          {
+            kind: "image",
+            selection: expect.objectContaining({ name: image.name }),
+          },
+          {
+            kind: "reference",
+            reference: {
+              name: "downloads",
+              path: f.downloads,
+              mimeType: "inode/directory",
+            },
+          },
+        ],
+      }
+    );
+    const text = { ...input, attachments: undefined };
+    f.request.mockClear();
+    f.request.mockRejectedValueOnce(
+      new Error("chat_selection_revision_changed")
+    );
+    await expect(send(text)).rejects.toThrow("chat_selection_revision_changed");
+    expect(f.request).toHaveBeenCalledExactlyOnceWith(
+      "_co.grida/session/enqueue",
+      expect.objectContaining({ editorEndpointId: "owned" })
+    );
+    for (const invalid of [
+      { ...receipt, outcome: undefined },
+      { ...receipt, disposition: "withdrawn" },
+      {
+        ...receipt,
+        turnId: "other",
+        outcome: { kind: "steered", turnId: "other" },
+      },
+    ]) {
+      f.request.mockResolvedValueOnce(invalid);
+      await expect(send(text)).rejects.toThrow(
+        "native_chat_invalid_protocol_value"
+      );
+    }
+    const queued = {
+      ...receipt,
+      disposition: "queued",
+      turnId: null,
+      outcome: { kind: "queued", reason: "target_unavailable" },
+    };
+    f.request.mockResolvedValueOnce(queued);
+    await expect(send(text)).resolves.toEqual(queued);
+    const later = {
+      ...queued,
+      disposition: "transferred",
+      turnId: "different",
+    };
+    f.request.mockResolvedValueOnce({ receipt: later });
+    await expect(f.client.inputReceipt(f.session, inputId)).resolves.toEqual(
+      later
+    );
+  } finally {
+    await f.close();
+  }
 });
 
 it("sends one ordered batch and reuses the same attachment shape for editing", async () => {

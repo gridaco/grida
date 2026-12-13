@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModelCatalogueStore } from "./model-catalogue";
 import { createMediaDaemon } from "./media-server";
 import { DaemonTransport } from "@grida/daemon/transport";
-import { bundledModelCatalogue } from "@grida/ai/catalogue";
+import {
+  bundledModelCatalogue,
+  ChatModels,
+  VisualModels,
+} from "@grida/ai/catalogue";
 
 let directory: string;
 beforeEach(async () => {
@@ -51,6 +55,27 @@ function release(
         },
       },
     }),
+    "video.models": {
+      "fixture/new-video": {
+        id: "fixture/new-video",
+        label: "New video",
+        release: { date: "2026-11-23" },
+        providers: {
+          fal: {
+            provider: "fal",
+            id: "fixture/text-video",
+            input: "text",
+            pricing: { type: "per_second" },
+          },
+          vercel: {
+            provider: "vercel",
+            id: "fixture/unsupported",
+            input: "unsupported",
+            pricing: { type: "per_second" },
+          },
+        },
+      },
+    },
     "text.catalog": {
       [canonical]: {
         id: canonical,
@@ -74,6 +99,7 @@ function release(
         models: {
           "agent-selector": {
             canonical_model_id: agentCanonical,
+            minimal_client_version: "0.177.0",
             service_tiers: { fast: { service_tier: "priority" } },
           },
         },
@@ -114,6 +140,90 @@ function transport(assets: Map<string, string>) {
   });
 }
 
+it("refreshes the adapter independently, retaining a valid mapping across failures, restart and rollback", async () => {
+  const policy =
+    "https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json";
+  const codex = { adapter: "desktop-responses-v1", bundledVersion: "0.170.0" };
+  const assets = release(nextVersion);
+  const request = transport(assets);
+  const store = new ModelCatalogueStore({ directory, codex, fetch: request });
+  const publish = (version: string) =>
+    assets.set(
+      policy,
+      JSON.stringify({
+        schema: 1,
+        adapters: { [codex.adapter]: version },
+      })
+    );
+
+  await store.refresh();
+  expect(store.view().version).toBe(nextVersion);
+  // The selector minimum alone cannot promote a client.
+  expect(store.codex?.version).toBe("0.170.0");
+  assets.clear();
+  publish("0.177.0");
+  request.mockClear();
+  await Promise.all([store.refresh(), store.refresh()]);
+  expect(request.mock.calls.filter(([url]) => url === policy)).toHaveLength(1);
+  expect(store.codex?.version).toBe("0.177.0");
+
+  for (const invalid of [
+    "{}",
+    "invalid",
+    "x".repeat(8193),
+    JSON.stringify({ schema: 1, adapters: { other: "1.0.0" } }),
+    JSON.stringify({
+      schema: 1,
+      adapters: { [codex.adapter]: "0.177.0&key=x" },
+    }),
+  ]) {
+    assets.set(policy, invalid);
+    await store.refresh();
+    expect(store.codex?.version).toBe("0.177.0");
+  }
+
+  const offline = new ModelCatalogueStore({
+    directory,
+    codex,
+    offline: true,
+    fetch: request,
+  });
+  request.mockClear();
+  await offline.start();
+  expect(offline.codex?.version).toBe("0.177.0");
+  const other = new ModelCatalogueStore({
+    directory,
+    codex: { ...codex, adapter: "other" },
+    offline: true,
+    fetch: request,
+  });
+  await other.start();
+  expect(other.codex?.version).toBe("0.170.0");
+  expect(request).not.toHaveBeenCalled();
+
+  publish("0.99.0");
+  await store.refresh();
+  expect(store.codex?.version).toBe("0.99.0");
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    store.codex!.report(store.view(), "available");
+    expect(JSON.parse(log.mock.calls[0][1])).toEqual({
+      adapter: codex.adapter,
+      clientVersion: "0.99.0",
+      catalogue: nextVersion,
+      policyRefresh: "refreshed",
+      source: "remote",
+      accountDiscovery: "available",
+      aboveVersion: ["agent-selector"],
+    });
+  } finally {
+    log.mockRestore();
+    store.dispose();
+    offline.dispose();
+    other.dispose();
+  }
+});
+
 it("updates a seed to one exact release, coalesces readers and restores validated facts after restart", async () => {
   const request = transport(release(nextVersion));
   const store = new ModelCatalogueStore({ directory, fetch: request });
@@ -126,6 +236,7 @@ it("updates a seed to one exact release, coalesces readers and restores validate
   const snapshot = store.view();
   expect(snapshot.agents["openai-codex"]?.["agent-selector"]).toEqual({
     canonicalModelId: "lab/new-chat",
+    minimalClientVersion: "0.177.0",
     serviceTiers: { fast: "priority" },
   });
   expect(snapshot.text["lab/new-chat"].bindings.openrouter).toMatchObject({
@@ -133,6 +244,21 @@ it("updates a seed to one exact release, coalesces readers and restores validate
     tools: true,
     outputLimit: 1000,
   });
+  expect(ChatModels.list(snapshot, { provider: "openrouter" })).toMatchObject([
+    { modelId: "lab/new-chat", wireModel: "exact-router-selector" },
+  ]);
+  expect(VisualModels.list(snapshot, "video")).toMatchObject([
+    { id: "fixture/new-video", providers: { fal: { text: true } } },
+  ]);
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "fal")
+  ).toMatchObject({ binding_id: "fixture/text-video" });
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "fal", true)
+  ).toBeNull();
+  expect(
+    VisualModels.video(snapshot, "fixture/new-video", "vercel")
+  ).toBeNull();
   expect(await store.refresh()).toBe(false);
   expect(request).toHaveBeenCalledTimes(5);
   store.dispose();

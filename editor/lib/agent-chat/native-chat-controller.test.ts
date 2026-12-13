@@ -7,6 +7,7 @@ import type {
   NativeChatProfileCatalog,
   DesktopNativeChat,
   DesktopComposerPredictionSettings,
+  DesktopPersonalizationSettings,
   NativeChatCommand,
   NativeChatCommandResult,
   NativeChatCompaction,
@@ -6980,47 +6981,443 @@ it("keeps a queued edit draft across a stale revision and requires an explicit r
   controller.disconnect();
 });
 
-it("retries steering exactly after a lost reply and never falls through to the queue", async () => {
-  const { bridge, controller, running } = fixture();
+function busyFollowUp() {
+  const f = fixture();
+  const { bridge, running } = f;
   running.add("chat-a");
-  const enqueue = vi.fn<NonNullable<DesktopNativeChat["enqueue"]>>(
-    async (sessionId, inputId) => ({
+  const observe = bridge.observe.bind(bridge);
+  let target = "turn-chat-a";
+  bridge.observe = async (id) => {
+    const value = await observe(id);
+    return {
+      ...value,
+      snapshot: {
+        ...value.snapshot,
+        ...(value.snapshot.current && {
+          current: { ...value.snapshot.current, turnId: target },
+          steerTarget: { turnId: target, images: true },
+        }),
+      },
+    };
+  };
+  const steer = vi.fn<NonNullable<DesktopNativeChat["steerFollowUp"]>>(
+    async (sessionId, { inputId, expectedTurnId: turnId }) => ({
       sessionId,
       inputId,
-      disposition: "queued",
+      turnId,
       inputPosition: 2,
-      turnId: null,
+      disposition: "transferred",
+      outcome: { kind: "steered", turnId },
     })
   );
-  const steer = vi.fn<NonNullable<DesktopNativeChat["steer"]>>(
-    async (sessionId, input) => ({
+  bridge.steerFollowUp = steer;
+  bridge.enqueue = vi.fn<NonNullable<DesktopNativeChat["enqueue"]>>();
+  bridge.submitInRegime = vi.fn<
+    NonNullable<DesktopNativeChat["submitInRegime"]>
+  >(async (_mode, sessionId, inputId) => ({
+    sessionId,
+    inputId,
+    turnId: null,
+    inputPosition: 3,
+    disposition: "queued",
+  }));
+  bridge.acceptsEffort = async () => true;
+  const stop = f.controller.connectPersonalization({
+    get: async () => ({
+      revision: 1,
+      webSearch: "disabled",
+      suggestedPrompts: true,
+      followUpBehavior: "steer",
+    }),
+    onChange: () => () => {},
+  });
+  return {
+    ...f,
+    steer,
+    stop,
+    replace: () => {
+      target = "successor";
+    },
+  };
+}
+
+it.each(["get", "change"] as const)(
+  "waits for the first follow-up preference from %s before capturing a busy Send",
+  async (source) => {
+    const { controller, bridge, steer, stop } = busyFollowUp();
+    stop();
+    const initial = Promise.withResolvers<DesktopPersonalizationSettings>();
+    let change = (_value: DesktopPersonalizationSettings) => {};
+    const disconnect = controller.connectPersonalization({
+      get: () => initial.promise,
+      onChange: (receive) => {
+        change = receive;
+        return () => {};
+      },
+    });
+    try {
+      await controller.select("chat-a");
+      expect(controller.followUp?.canSubmit).toBe(false);
+      expect(controller.followUp?.onCapture("Correction", null)).toBe(false);
+      expect(controller.read().outgoing).toHaveLength(0);
+      const preference: DesktopPersonalizationSettings = {
+        revision: 2,
+        webSearch: "disabled",
+        suggestedPrompts: false,
+        followUpBehavior: "steer",
+      };
+      if (source === "get") initial.resolve(preference);
+      else change(preference);
+      await vi.waitFor(() => expect(controller.followUp?.canSubmit).toBe(true));
+      expect(controller.followUp?.onCapture("Correction", null)).toBe(true);
+      await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+      expect(bridge.submitInRegime).not.toHaveBeenCalled();
+    } finally {
+      disconnect();
+      controller.disconnect();
+    }
+  }
+);
+
+it.each(["missing", "rejected", "throws", "stalled"] as const)(
+  "queues a busy Send when personalization is unavailable (%s)",
+  async (source) => {
+    const { controller, bridge, steer, stop } = busyFollowUp();
+    stop();
+    await controller.select("chat-a");
+    vi.useFakeTimers();
+    const disconnect = controller.connectPersonalization(
+      source === "missing"
+        ? undefined
+        : {
+            get: () => {
+              if (source === "throws") throw new Error("unavailable");
+              if (source === "rejected")
+                return Promise.reject(new Error("unavailable"));
+              return new Promise<DesktopPersonalizationSettings>(() => {});
+            },
+            onChange: () => () => {},
+          }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(source === "stalled" ? 10_000 : 0);
+      expect(controller.followUp?.canSubmit).toBe(true);
+      expect(controller.followUp?.onCapture("Next", null)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bridge.submitInRegime).toHaveBeenCalledWith(
+        "enqueue",
+        "chat-a",
+        expect.any(String),
+        "Next",
+        "act"
+      );
+      expect(steer).not.toHaveBeenCalled();
+    } finally {
+      disconnect();
+      controller.disconnect();
+      vi.useRealTimers();
+    }
+  }
+);
+
+it("keeps an addressed Ultra correction pending until the matching input appears", async () => {
+  const { bridge, controller, steer, transcripts, updates, stop } =
+    busyFollowUp();
+  const original = {
+    role: "user" as const,
+    turnId: "turn-chat-a",
+    messageId: "first",
+    text: "Again",
+  };
+  transcripts.set("chat-a", [original]);
+  try {
+    await controller.select("chat-a");
+    await vi.waitFor(() =>
+      expect(controller.read().effortAvailable).toBe(true)
+    );
+    controller.selectEffort("ultra");
+    expect(controller.followUp?.onCapture("Again", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(controller.read().outgoing[0]?.status).toBe("accepted")
+    );
+    const input = steer.mock.calls[0]![1];
+    expect(input).toMatchObject({
+      text: "Again",
+      expectedTurnId: "turn-chat-a",
+      effort: "ultra",
+    });
+    expect(bridge.submitInRegime).not.toHaveBeenCalled();
+    expect(controller.read().outgoing[0]?.placement).toBe("transcript");
+    transcripts.set("chat-a", [
+      original,
+      { ...original, inputId: input.inputId, messageId: "steer/new" },
+    ]);
+    updates.get("chat-a")?.({ kind: "resync" });
+    await vi.waitFor(() => expect(controller.read().outgoing).toHaveLength(0));
+    expect(controller.read().effort).toBe("ultra");
+    stop();
+    expect(controller.followUp?.onCapture("Next", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(bridge.submitInRegime).toHaveBeenCalledWith(
+        "enqueue",
+        "chat-a",
+        expect.any(String),
+        "Next",
+        "act",
+        "ultra"
+      )
+    );
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("queues on an older host even with Steer preferred", async () => {
+  const { controller, bridge, stop } = busyFollowUp();
+  delete bridge.steerFollowUp;
+  try {
+    await controller.select("chat-a");
+    expect(controller.followUp?.onCapture("Next", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(bridge.submitInRegime).toHaveBeenCalledWith(
+        "enqueue",
+        "chat-a",
+        expect.any(String),
+        "Next",
+        "act"
+      )
+    );
+  } finally {
+    stop();
+    controller.disconnect();
+  }
+});
+
+it("steers a complete image batch and keeps the frozen fallback effort when the picker changes", async () => {
+  const { controller, bridge, steer } = busyFollowUp();
+  bridge.acceptsAttachments = async () => true;
+  bridge.acceptsSelectedImage = async () => true;
+  bridge.submitSelectedImage =
+    vi.fn<NonNullable<DesktopNativeChat["submitSelectedImage"]>>();
+  bridge.submitAttachments =
+    vi.fn<NonNullable<DesktopNativeChat["submitAttachments"]>>();
+  const images = ["one", "two"].map(
+    (name) => new File([name], name + ".png", { type: "image/png" })
+  );
+  try {
+    await controller.select("chat-a");
+    await vi.waitFor(() =>
+      expect(controller.read().effortAvailable).toBe(true)
+    );
+    controller.selectEffort("ultra");
+    await controller.pickTransferredAttachment(
+      controller.read().scope,
+      images.map((file) => ({ kind: "file", file }))
+    );
+    const action = controller.followUp;
+    controller.selectEffort("high");
+    expect(action?.onCapture("", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(steer).toHaveBeenCalledExactlyOnceWith("chat-a", {
+        inputId: expect.any(String),
+        expectedTurnId: "turn-chat-a",
+        text: "",
+        effort: "ultra",
+        attachments: images.map((file) => ({ kind: "image", file })),
+      })
+    );
+    expect(controller.read().effort).toBe("high");
+    expect(bridge.submitAttachments).not.toHaveBeenCalled();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("keeps the whole inline file on the queue path with Steer preferred", async () => {
+  const { controller, bridge, steer } = busyFollowUp();
+  bridge.acceptsFile = async () => true;
+  bridge.submitFile = vi.fn<NonNullable<DesktopNativeChat["submitFile"]>>(
+    async (sessionId, { inputId }) => ({
       sessionId,
-      requestId: input.requestId,
-      turnId: "turn-chat-a",
-      sessionRevision: 3,
-      journalPosition: 2,
+      inputId,
+      turnId: null,
+      inputPosition: 2,
+      disposition: "queued",
     })
   );
-  steer.mockRejectedValueOnce(new Error("fixture lost reply"));
-  bridge.enqueue = enqueue;
-  bridge.steer = steer;
-  await controller.select("chat-a");
-  controller.toggleSteering();
-  await expect(controller.submit("Correction")).rejects.toThrow(
-    "fixture lost reply"
-  );
-  expect(controller.read().steering).toBe(true);
-  expect(enqueue).not.toHaveBeenCalled();
-  await controller.submit("Correction");
-  expect(steer.mock.calls[1]).toEqual(steer.mock.calls[0]);
-  expect(controller.read().steering).toBe(false);
-  await controller.submit("Next task");
-  expect(enqueue).toHaveBeenCalledExactlyOnceWith(
-    "chat-a",
-    expect.any(String),
-    "Next task"
-  );
-  controller.disconnect();
+  try {
+    await controller.select("chat-a");
+    await controller.pickAttachment(
+      controller.read().scope,
+      "file",
+      new File(["x"], "file.txt")
+    );
+    expect(controller.followUp?.onCapture("Keep this", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(bridge.submitFile).toHaveBeenCalledExactlyOnceWith(
+        "chat-a",
+        expect.objectContaining({
+          action: "enqueue",
+          name: "file.txt",
+          text: "Keep this",
+          bytes: new Uint8Array([120]).buffer,
+        })
+      )
+    );
+    expect(steer).not.toHaveBeenCalled();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("preserves a refused correction with its own document", async () => {
+  const { controller, bridge, steer } = busyFollowUp();
+  bridge.inputReceipt = async () => {
+    throw new Error("input_unavailable");
+  };
+  steer.mockRejectedValueOnce(new Error("chat_selection_revision_changed"));
+  const document = { type: "doc", content: [{ type: "paragraph" }] };
+  try {
+    await controller.select("chat-a");
+    expect(controller.followUp?.onCapture("Keep this", document)).toBe(true);
+    await vi.waitFor(() =>
+      expect(controller.read().outgoing[0]).toMatchObject({
+        text: "Keep this",
+        status: "failed",
+        error: expect.stringMatching(/selection|model/i),
+      })
+    );
+    expect(bridge.submitInRegime).not.toHaveBeenCalled();
+    const restore = vi.fn<(document: unknown) => boolean>(() => true);
+    expect(
+      await controller.editOutgoing(controller.read().outgoing[0]!.id, restore)
+    ).toBe(true);
+    expect(restore).toHaveBeenCalledWith(document);
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("uses the original target after a replacement and shows why the correction was queued", async () => {
+  const { bridge, controller, steer, replace, updates } = busyFollowUp();
+  steer.mockImplementationOnce(async (sessionId, { inputId }) => ({
+    sessionId,
+    inputId,
+    turnId: null,
+    disposition: "queued",
+    inputPosition: 2,
+    outcome: { kind: "queued", reason: "target_unavailable" },
+  }));
+  try {
+    await controller.select("chat-a");
+    const action = controller.followUp;
+    replace();
+    updates.get("chat-a")?.({ kind: "resync" });
+    await vi.waitFor(() =>
+      expect(controller.read().observation?.snapshot.current?.turnId).toBe(
+        "successor"
+      )
+    );
+    expect(action?.onCapture("Correction", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(controller.read().commandNotice).toMatch(/queued/i)
+    );
+    expect(steer).toHaveBeenCalledExactlyOnceWith(
+      "chat-a",
+      expect.objectContaining({ expectedTurnId: "turn-chat-a" })
+    );
+    expect(bridge.enqueue).not.toHaveBeenCalled();
+    expect(bridge.submitInRegime).not.toHaveBeenCalled();
+  } finally {
+    controller.disconnect();
+  }
+});
+
+it("explains the fallback when the queue confirms a correction before a lost reply", async () => {
+  const { bridge, controller, steer, replace, updates } = busyFollowUp();
+  const reply = Promise.withResolvers<never>();
+  steer.mockReturnValueOnce(reply.promise);
+  const observe = bridge.observe.bind(bridge);
+  bridge.observe = async (attachment) => {
+    const view = await observe(attachment);
+    const request = steer.mock.calls[0]?.[1];
+    if (!request) return view;
+    const item = { inputId: request.inputId, preview: request.text };
+    return {
+      ...view,
+      snapshot: {
+        ...view.snapshot,
+        sessionRevision: 3,
+        queuedInputs: 1,
+        queuePreview: {
+          items: [item],
+          offset: 0,
+          previousOffset: null,
+          nextOffset: null,
+        },
+      },
+    };
+  };
+  try {
+    await controller.select("chat-a");
+    expect(controller.followUp?.onCapture("Correction", null)).toBe(true);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    replace();
+    updates.get("chat-a")?.({ kind: "resync" });
+    await vi.waitFor(() => expect(controller.read().outgoing).toHaveLength(0));
+    expect(controller.read().commandNotice).toMatch(/queued/i);
+    expect(bridge.submitInRegime).not.toHaveBeenCalled();
+  } finally {
+    reply.reject(new Error("lost reply"));
+    controller.disconnect();
+  }
+});
+
+it("recovers a lost steering reply after reopening by input ID without resending or retargeting", async () => {
+  const { bridge, controller, steer, replace } = busyFollowUp();
+  const blobs = new Map<string, ComposerDraftBlob>();
+  const drafts = durableDrafts(blobs);
+  controller.keepDrafts(drafts, "workspace");
+  steer.mockRejectedValueOnce(new Error("lost reply"));
+  bridge.inputReceipt = vi
+    .fn<DesktopNativeChat["inputReceipt"]>()
+    .mockRejectedValueOnce(new Error("offline"));
+  const reopened = new NativeChatController(bridge);
+  try {
+    await controller.select("chat-a");
+    expect(controller.followUp?.onCapture("Correction", null)).toBe(true);
+    await vi.waitFor(() =>
+      expect(controller.read().outgoing[0]?.status).toBe("unconfirmed")
+    );
+    const { inputId, expectedTurnId: turnId } = steer.mock.calls[0]![1];
+    expect(await drafts.readPending("workspace:chat-a")).toMatchObject({
+      inputId,
+      expectedTurnId: turnId,
+    });
+    controller.disconnect();
+    replace();
+    vi.mocked(bridge.inputReceipt).mockResolvedValue({
+      sessionId: "chat-a",
+      inputId,
+      turnId,
+      inputPosition: 2,
+      disposition: "transferred",
+      outcome: { kind: "steered", turnId },
+    });
+    reopened.keepDrafts(durableDrafts(blobs), "workspace");
+    await reopened.select("chat-a");
+    reopened.retryOutgoing(inputId);
+    await vi.waitFor(() =>
+      expect(reopened.read().outgoing[0]?.status).toBe("accepted")
+    );
+    expect(bridge.inputReceipt).toHaveBeenLastCalledWith("chat-a", inputId);
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(bridge.enqueue).not.toHaveBeenCalled();
+    expect(bridge.submitInRegime).not.toHaveBeenCalled();
+  } finally {
+    controller.disconnect();
+    reopened.disconnect();
+  }
 });
 
 it("sending while a turn is paused stops it and plays the new message next", async () => {
@@ -7156,8 +7553,8 @@ it("steers the observed queue entry atomically and preserves the ordinary draft 
     },
     { inputId: "other", preview: "Keep me queued", steerable: true },
   ];
-  const directSteer = vi.fn<NonNullable<DesktopNativeChat["steer"]>>();
-  bridge.steer = directSteer;
+  const directSteer = vi.fn<NonNullable<DesktopNativeChat["steerFollowUp"]>>();
+  bridge.steerFollowUp = directSteer;
   const steer = vi.fn<NonNullable<DesktopNativeChat["steerQueued"]>>(
     async (sessionId, request) => {
       if (request.inputId === "other")
@@ -13773,6 +14170,12 @@ describe("slash commands", () => {
           ...observation.snapshot,
           queuedInputs: queued,
           admissionPaused: paused,
+          ...(observation.snapshot.current && {
+            steerTarget: {
+              turnId: observation.snapshot.current.turnId,
+              images: false,
+            },
+          }),
           ...(pendingGoalId && { pendingGoalId }),
         },
       };
@@ -13798,14 +14201,14 @@ describe("slash commands", () => {
         };
       }
     );
-    const steer = vi.fn<NonNullable<DesktopNativeChat["steer"]>>();
+    const steer = vi.fn<NonNullable<DesktopNativeChat["steerFollowUp"]>>();
     const runCommand = vi.fn<NonNullable<DesktopNativeChat["runCommand"]>>();
     const stop = vi.fn<
       NonNullable<DesktopNativeChat["stopBackgroundProcesses"]>
     >(async () => []);
     f.bridge.submitInRegime = submitInRegime;
     f.bridge.enqueue = vi.fn<NonNullable<DesktopNativeChat["enqueue"]>>();
-    f.bridge.steer = steer;
+    f.bridge.steerFollowUp = steer;
     f.bridge.goal = async () => ({ observationId: null, goal: null });
     f.bridge.startGoal = startGoal;
     f.bridge.openSideChat =
@@ -13852,9 +14255,6 @@ describe("slash commands", () => {
       busy.busy(state);
       await open(busy.controller);
       expect(busy.controller.composerCommands).toEqual(ALL);
-      busy.controller.toggleSteering();
-      expect(busy.controller.read().steering).toBe(true);
-      expect(busy.controller.composerCommands).toEqual(ALL);
       // An in-flight send does not hide commands either.
       const held = Promise.withResolvers<void>();
       busy.submitInRegime.mockImplementationOnce(async (_a, id, inputId) => {
@@ -13867,7 +14267,6 @@ describe("slash commands", () => {
           turnId: null,
         };
       });
-      busy.controller.toggleSteering();
       const sending = busy.controller.submit("Next");
       await vi.waitFor(() => expect(busy.controller.read().acting).toBe(true));
       expect(busy.controller.composerCommands).toEqual(ALL);
@@ -13877,16 +14276,13 @@ describe("slash commands", () => {
     }
   });
 
-  it("queues the next message in Plan during a turn and turns steering off", async () => {
+  it("queues the next Plan during a turn even when steering is available", async () => {
     const { controller, busy, submitInRegime, steer } = commands();
     busy({});
     await open(controller);
-    controller.toggleSteering();
     await controller.runComposerCommand("plan");
     expect(controller.read()).toMatchObject({
-      steering: false,
       operatingRegime: "plan",
-      commandNotice: expect.stringContaining("waits in the queue"),
     });
     await controller.submit("Investigate the export");
     expect(submitInRegime).toHaveBeenCalledExactlyOnceWith(
@@ -13905,11 +14301,9 @@ describe("slash commands", () => {
     busy({ queued: 1 });
     await open(controller);
     expect(controller.canStartGoal).toBe(true);
-    controller.toggleSteering();
     await controller.runComposerCommand("goal");
     expect(controller.read()).toMatchObject({
       goalIntent: true,
-      steering: false,
     });
     expect(controller.canSubmit).toBe(true);
     await controller.submit("Prepare the export");

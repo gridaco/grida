@@ -8,6 +8,10 @@ import {
 } from "react";
 import type { DesktopBridge } from "@grida/desktop-bridge";
 import { Switch } from "@app/ui/components/switch";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@app/ui/components/native-select";
 import { SettingsPersonalization } from "@/lib/desktop/settings-personalization";
 import { SettingsGroup, SettingsSection } from "./settings-layout";
 
@@ -75,6 +79,31 @@ function PreferenceRows({
   return (
     <>
       <SettingsGroup>
+        {preference?.followUpBehavior && (
+          <PreferenceRow
+            id="follow-up-behavior"
+            label="Follow-up behavior"
+            description="Choose what happens when you send a message while the agent is working."
+          >
+            <NativeSelect
+              id="follow-up-behavior"
+              aria-describedby="follow-up-behavior-description"
+              value={preference.followUpBehavior}
+              disabled={disabled}
+              onChange={(event) => {
+                const followUpBehavior = event.currentTarget.value;
+                if (
+                  followUpBehavior === "queue" ||
+                  followUpBehavior === "steer"
+                )
+                  void controller.set({ followUpBehavior });
+              }}
+            >
+              <NativeSelectOption value="queue">Queue</NativeSelectOption>
+              <NativeSelectOption value="steer">Steer</NativeSelectOption>
+            </NativeSelect>
+          </PreferenceRow>
+        )}
         <PreferenceRow
           id="suggested-prompts"
           label="Suggested prompts"

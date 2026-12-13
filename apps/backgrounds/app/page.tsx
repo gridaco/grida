@@ -1,5 +1,5 @@
 import data from "@/backgrounds";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { Preview } from "@/components/preview";
 import Link from "next/link";
 
@@ -12,7 +12,7 @@ export default function Home() {
           className="flex items-center justify-center"
           prefetch={false}
         >
-          <GridaLogo className="size-6" />
+          <GridaMark className="size-6" />
           <span className="sr-only">Backgrounds by Grida</span>
         </Link>
         <nav className="ml-auto flex gap-4 sm:gap-6">

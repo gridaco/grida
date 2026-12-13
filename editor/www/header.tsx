@@ -10,7 +10,7 @@ import {
   NavigationMenuTrigger,
   navigationMenuTriggerStyle,
 } from "@app/ui/components/navigation-menu";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { GitHubLogoIcon, HamburgerMenuIcon } from "@radix-ui/react-icons";
 import { Button } from "@app/ui/components/button";
 import {
@@ -69,7 +69,7 @@ export default function Header({ className }: { className?: string }) {
             aria-label="Grida home"
             className="flex items-center justify-center justify-self-start"
           >
-            <GridaLogo className="size-5" />
+            <GridaMark className="size-5" />
           </Link>
           <NavigationMenu className="[&_[data-slot=navigation-menu-viewport]]:rounded-2xl">
             <NavigationMenuList>
@@ -169,7 +169,7 @@ export default function Header({ className }: { className?: string }) {
             aria-label="Grida home"
             className="flex items-center justify-center"
           >
-            <GridaLogo className="size-5" />
+            <GridaMark className="size-5" />
           </Link>
           <Drawer>
             <DrawerTrigger asChild>

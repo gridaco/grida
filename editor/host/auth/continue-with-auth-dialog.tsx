@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { ContinueWithGoogleButton } from "./continue-with-google-button";
 import {
   Dialog,
@@ -29,7 +29,7 @@ export function ContinueWithAuthDialog({
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
           <div className="flex items-center justify-center mb-4">
-            <GridaLogo className="size-8" />
+            <GridaMark className="size-8" />
           </div>
           <DialogTitle className="text-center">Sign in required</DialogTitle>
           <DialogDescription className="text-center">

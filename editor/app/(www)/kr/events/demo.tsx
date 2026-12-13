@@ -3,7 +3,7 @@
 import Image from "next/image";
 import React from "react";
 import * as k from "./data";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import {
   Tabs,
   TabsContent,
@@ -21,7 +21,7 @@ export function Demo() {
           <div className="flex flex-row items-center justify-center gap-2">
             <span className="font-bold text-lg">
               이벤트 관리를 위한
-              <GridaLogo className="inline mx-2 mb-[1px]" size={19} />
+              <GridaMarkInset className="inline mx-2 mb-[1px]" size={19} />
               만의 기능
             </span>
           </div>

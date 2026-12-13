@@ -43,7 +43,11 @@ export namespace NativeChatOutgoing {
         return false;
       if (message.inputId) return message.inputId === inputId;
       // Older hosts identify the turn on both its receipt and its authored message.
-      return !!receipt?.turnId && message.turnId === receipt.turnId;
+      return (
+        receipt?.disposition !== "transferred" &&
+        !!receipt?.turnId &&
+        message.turnId === receipt.turnId
+      );
     });
   }
 
@@ -69,7 +73,10 @@ export namespace NativeChatOutgoing {
       ...(pending.attachments && {
         attachments: pending.attachments.map(({ card }) => card),
       }),
-      placement: pending.mode === "enqueue" ? "queue" : "transcript",
+      placement:
+        pending.mode === "enqueue" && !pending.expectedTurnId
+          ? "queue"
+          : "transcript",
       status: draft.staged ? "failed" : "unconfirmed",
       ...((draft.retryBlocked || (draft.staged && missingAttachments)) && {
         retryable: false,

@@ -35,6 +35,18 @@ function render(
 }
 
 describe("workspace reply images", () => {
+  it("preserves the transcript table scroller and Copy with image resolution enabled", () => {
+    const html = render(
+      "| Slide | Status |\n| --- | --- |\n| Intro | Ready |",
+      reply_images.workspaceResolver(ROOT, () => MEDIA_URL)
+    );
+
+    expect(html).toContain('data-transcript-table-viewport=""');
+    expect(html).toContain('data-streamdown="table-wrapper"');
+    expect(html).toContain('data-streamdown="table"');
+    expect(html).toContain('aria-label="Copy table as Markdown"');
+  });
+
   it.each([
     REFERENCE,
     `./${REFERENCE}`,

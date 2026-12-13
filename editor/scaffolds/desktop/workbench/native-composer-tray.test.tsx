@@ -36,6 +36,7 @@ const queue: NativeChatQueuePage = {
     {
       inputId: "first",
       preview: "First message\nSecond line",
+      effort: "ultra",
       steerable: true,
     },
     { inputId: "second", preview: "Second message" },
@@ -92,7 +93,7 @@ beforeEach(() => {
 });
 
 describe("NativeComposerQueue", () => {
-  it("renders production queued rows from a narrow local fixture port", () => {
+  it("shows queued messages without an effort label and keeps reorder handles accessible", () => {
     const { controller, view } = fixture();
     const html = render(
       <NativeComposerQueue
@@ -104,6 +105,7 @@ describe("NativeComposerQueue", () => {
     );
     expect(html).toContain('data-testid="native-composer-queue"');
     expect(html).toContain("First message");
+    expect(html).not.toContain("Ultra");
     expect(html).toContain("Second message");
     expect(html).toContain("Image message");
     const grips = html.match(

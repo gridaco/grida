@@ -1,4 +1,4 @@
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import {
   SidebarProvider,
   Sidebar,
@@ -68,7 +68,7 @@ function AppSidebar() {
             <SidebarMenuButton asChild>
               <div>
                 <Link href="/">
-                  <GridaLogo className="size-4" />
+                  <GridaMarkInset className="size-4" />
                 </Link>
                 <SlashIcon />
                 <Link href="/print">

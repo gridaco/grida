@@ -37,7 +37,7 @@ import { PlayIcon } from "lucide-react";
 import { PreviewProvider } from "@/grida-canvas-react-starter-kit/starterkit-preview";
 import { PresentationOverlay } from "@/grida-canvas-react/presentation-overlay";
 import type { PresentationEngineOptions } from "@/grida-canvas/presentation-engine";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMarkInset } from "@grida/react-icons/logos";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -125,7 +125,7 @@ function SlidesSidebar({ slideMode }: { slideMode: SlideEditorMode }) {
         <header className="h-11 min-h-11 flex items-center px-4 border-b gap-2">
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger className="me-1 outline-none">
-              <GridaLogo className="inline-block size-4" />
+              <GridaMarkInset className="inline-block size-4" />
             </DropdownMenuTrigger>
             <SlideMenuContent />
           </DropdownMenu>

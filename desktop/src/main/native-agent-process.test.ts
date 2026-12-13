@@ -4003,7 +4003,6 @@ it.runIf(Boolean(packaged) && process.platform !== "win32")(
         expect(snapshot.current?.turnId).toBe(accepted.turnId);
         expect(requests).toHaveLength(1);
         await active.steer(session, snapshot, {
-          observationId: "clock-wait-observation",
           requestId: "clock-wait-steer",
           text: "Continue now.",
         });

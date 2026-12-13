@@ -86,6 +86,7 @@ const execAgent = promisify(execFile);
 const SHUTDOWN_TIMEOUT_MS = 12_000;
 const KILL_TIMEOUT_MS = 2_000;
 const SESSION_EFFORT = "co.grida/session/effort";
+const SESSION_FOLLOW_UP = "co.grida/session/follow-up";
 const LIBRARY_SELECTION_CAPABILITIES = {
   "co.grida/session/library-selections": 1,
   "co.grida/session/answer-library-selection": 1,
@@ -268,6 +269,7 @@ export class NativeAgentProcess {
   private inputImageChunks = false;
   private queuedMessages = false;
   private queueActions = false;
+  private followUp = false;
   private queuedTextReplacement = false;
   private selectedImage = false;
   private agentEffort = false;
@@ -651,6 +653,10 @@ export class NativeAgentProcess {
 
   get acceptsQueueActions(): boolean {
     return this.connected && this.queueActions;
+  }
+
+  get acceptsFollowUp(): boolean {
+    return this.connected && this.followUp;
   }
 
   get acceptsQueuedTextReplacement(): boolean {
@@ -1243,6 +1249,7 @@ export class NativeAgentProcess {
                 [NativeToolImages.capability]: 1,
                 [NativeQueuedMessages.capability]: 1,
                 [NativeQueuedMessages.actionsCapability]: 1,
+                [SESSION_FOLLOW_UP]: 1,
                 [NativeQueuedMessages.replaceTextCapability]: 1,
                 [NativeSelectedImages.capability]: 1,
                 [TRANSCRIPT_WINDOW]: 1,
@@ -1384,6 +1391,7 @@ export class NativeAgentProcess {
         advertised?.[NativeQueuedMessages.capability] === 1;
       processOwner.queueActions =
         advertised?.[NativeQueuedMessages.actionsCapability] === 1;
+      processOwner.followUp = advertised?.[SESSION_FOLLOW_UP] === 1;
       processOwner.queuedTextReplacement =
         advertised?.[NativeQueuedMessages.replaceTextCapability] === 1;
       processOwner.selectedImage =

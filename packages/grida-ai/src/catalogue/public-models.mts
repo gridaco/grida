@@ -21,6 +21,8 @@ export interface CatalogueTextModel {
 }
 
 export interface CatalogueAgentSelector {
+  /** Upstream selector metadata for diagnostics. The installed adapter owns discovery. */
+  readonly minimalClientVersion?: string;
   readonly canonicalModelId: string;
   readonly serviceTiers: Readonly<Record<string, string | undefined>>;
 }
@@ -294,7 +296,12 @@ export function parseModelCatalogue(
       )) {
         serviceTiers[token(mode)] = token(record(tier).service_tier);
       }
+      const minimum = selector.minimal_client_version;
       agentModels[token(key)] = Object.freeze({
+        ...(typeof minimum === "string" &&
+        /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(minimum)
+          ? { minimalClientVersion: minimum }
+          : {}),
         canonicalModelId,
         serviceTiers: Object.freeze(serviceTiers),
       });

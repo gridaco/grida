@@ -21,7 +21,7 @@ import { CodeIcon } from "@radix-ui/react-icons";
 import { ThemedMonacoEditor } from "@/components/monaco";
 import { useDummyPublicUpload } from "@/scaffolds/platform/storage";
 import { Spinner } from "@app/ui/components/spinner";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 
 const systemmsg = (system: string, template?: string, context?: string) => {
   let txt = system;
@@ -82,7 +82,7 @@ export default function PlaygroundPage() {
       <div className="h-full min-h-screen flex flex-col">
         <div className="container max-w-screen-2xl flex flex-col items-start justify-between space-y-2 py-4 sm:flex-row sm:items-center sm:space-y-0 md:h-16">
           <h2 className="text-lg font-semibold w-full">
-            <GridaLogo className="inline mr-2" />
+            <GridaMark className="inline mr-2" />
             Prompt Designer
           </h2>
           <div className="ml-auto flex w-full space-x-2 sm:justify-end">

@@ -9,7 +9,7 @@ import {
   TripoLogo,
   FalLogo,
   GoogleLogo,
-  GridaLogo,
+  GridaMarkInset,
   MetaLogo,
   MicrosoftLogo,
   OpenAILogo,
@@ -26,7 +26,7 @@ export const BYOK_PROVIDER_LOGOS: Partial<
   Record<ProviderLogoId, ComponentType<ComponentProps<"svg">>>
 > = {
   [OPENAI_PROJECT_PROVIDER_ID]: OpenAILogo,
-  [GG_PROVIDER_ID]: GridaLogo,
+  [GG_PROVIDER_ID]: GridaMarkInset,
   openrouter: OpenRouterLogo,
   vercel: VercelLogo,
   fal: FalLogo,

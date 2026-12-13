@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ChatModels } from "../chat-models";
 import { bundledModelCatalogue } from "../bundled-models";
 import type { ModelCatalogueSnapshot } from "../public-models.mjs";
+
+vi.mock("../grida/preferences", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../grida/preferences")>()),
+  excludedTextIds: ["fixture/excluded"],
+}));
 
 const seed = bundledModelCatalogue();
 const canonical = "openai/new-catalogue-model";
@@ -61,6 +66,39 @@ describe("foreground chat catalogue resolution", () => {
         selectors: ["api-selector"],
       })
     ).toEqual([]);
+  });
+
+  it("applies explicit exclusions to provider-key chat without granting subscription access", () => {
+    const id = "fixture/excluded";
+    const snapshot = {
+      ...release,
+      text: { [id]: { ...sample, id } },
+      agents: {
+        "openai-codex": {
+          selector: { canonicalModelId: id, serviceTiers: {} },
+        },
+      },
+    };
+    for (const connection of [
+      { provider: "openrouter" },
+      { provider: "vercel" },
+      {
+        provider: "openai",
+        models: new Set([sample.bindings.openai!.wireModel]),
+      },
+    ] as const) {
+      expect(ChatModels.list(snapshot, connection)).toEqual([]);
+      expect(ChatModels.resolve(snapshot, connection, id)).toBeUndefined();
+    }
+    expect(
+      ChatModels.list(snapshot, { provider: "chatgpt", selectors: [] })
+    ).toEqual([]);
+    expect(
+      ChatModels.list(snapshot, {
+        provider: "chatgpt",
+        selectors: ["selector"],
+      })
+    ).toMatchObject([{ modelId: id }]);
   });
 
   it("offers an OpenAI API model only when the project's list has its wire ID", () => {

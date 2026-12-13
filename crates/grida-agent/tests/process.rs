@@ -205,6 +205,9 @@ enum Reply {
     ResponsesEvents(Vec<Value>),
     #[cfg(unix)]
     Release(&'static str, tokio::sync::oneshot::Receiver<()>),
+    /// Responses sends visible text before releasing the final item and completion.
+    #[cfg(unix)]
+    StreamThenRelease(&'static str, tokio::sync::oneshot::Receiver<()>),
     /// Hold a selected fixture response until an independent observation ends.
     #[cfg(unix)]
     After(tokio::sync::oneshot::Receiver<()>, Box<Reply>),
@@ -569,6 +572,10 @@ async fn fixture_request(
             (Reply::Finished(text), None)
         }
         Reply::QuestionThenHold(ready) => (Reply::Question("question"), Some(ready)),
+        Reply::StreamThenRelease(text, ready) => {
+            assert_eq!(protocol, ProviderProtocol::Responses);
+            (Reply::Finished(text), Some(ready))
+        }
         reply => (reply, None),
     };
     let hold = matches!(reply, Reply::Hold(_));
@@ -581,11 +588,16 @@ async fn fixture_request(
     stream.write_all(head.as_bytes()).await.unwrap();
     #[cfg(unix)]
     if let Some(ready) = delayed_done {
-        let prefix = body.strip_suffix("data: [DONE]\n\n").unwrap();
+        let split = if protocol == ProviderProtocol::Responses {
+            body.find("\n\n").unwrap() + 2
+        } else {
+            body.strip_suffix("data: [DONE]\n\n").unwrap().len()
+        };
+        let (prefix, tail) = body.split_at(split);
         stream.write_all(prefix.as_bytes()).await.unwrap();
         stream.flush().await.unwrap();
         timeout(WAIT, ready).await.unwrap().unwrap();
-        stream.write_all(b"data: [DONE]\n\n").await.unwrap();
+        stream.write_all(tail.as_bytes()).await.unwrap();
         return;
     }
     stream.write_all(body.as_bytes()).await.unwrap();
@@ -697,7 +709,11 @@ fn fixture_body(reply: Reply, protocol: ProviderProtocol) -> String {
             (text, Some("stop"))
         }
         #[cfg(unix)]
-        Reply::Release(..) | Reply::QuestionThenHold(_) | Reply::Choose(_) | Reply::After(..) => {
+        Reply::Release(..)
+        | Reply::StreamThenRelease(..)
+        | Reply::QuestionThenHold(_)
+        | Reply::Choose(_)
+        | Reply::After(..) => {
             unreachable!("fixture releases the response before encoding")
         }
     };

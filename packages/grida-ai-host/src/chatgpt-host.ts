@@ -32,6 +32,7 @@ const MAX_CEREMONY_BYTES = 32 * 1024;
 type HostOptions = Readonly<{
   userDataPath: string;
   configuration: ChatGptProviderConfig;
+  catalogClientVersion?: () => string;
   turnPreferences?: ChatGptProviderRuntime["turnPreferences"];
   getModels?: (
     target: string,
@@ -57,6 +58,7 @@ export class ChatGptSubscriptionHost {
   constructor({
     userDataPath,
     configuration,
+    catalogClientVersion,
     post,
     getModels,
     turnPreferences,
@@ -66,23 +68,28 @@ export class ChatGptSubscriptionHost {
       path.resolve(userDataPath) !== userDataPath
     )
       throw new Error("chatgpt_host_directory_invalid");
-    const config = structuredClone(configuration);
+    const fixed = structuredClone(configuration);
+    const config = {
+      ...fixed,
+      get catalog_client_version() {
+        return catalogClientVersion?.() ?? fixed.catalog_client_version;
+      },
+    };
     ChatGptProvider.validate(config);
     const token = new URL(config.oauth.token_url).href;
     const responses = new URL(config.responses_url).href;
-    const models = ChatGptProvider.modelsUrl(config);
     this.http = new ProviderHttp({
       request: async (target, init) => {
         if (
-          models &&
-          target === models &&
           init?.method === "GET" &&
+          typeof target === "string" &&
+          target === ChatGptProvider.modelsUrl(config) &&
           init.signal &&
           init.body == null
         ) {
           return (
             (await getModels?.(
-              models,
+              target,
               new Headers(init.headers),
               init.signal
             )) ?? new Response(null, { status: 503 })

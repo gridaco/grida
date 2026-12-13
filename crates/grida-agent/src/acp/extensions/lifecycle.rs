@@ -5,6 +5,7 @@ use crate::host::{PromptPart, QueueEdit, TurnControl};
 use agent_client_protocol::v1::schema::ResourceLink;
 use agent_kit_core::WaitId;
 
+pub(super) const FOLLOW_UP: &str = "co.grida/session/follow-up";
 const ENQUEUE: &str = "co.grida/session/enqueue";
 const INPUT: &str = "co.grida/session/input";
 const REPLACE: &str = "co.grida/session/replace";
@@ -36,6 +37,7 @@ struct Enqueue {
     meta: Option<Meta>,
     session_id: SessionId,
     input_id: ChangeId,
+    destination: Option<Destination>,
     initial_title: Option<String>,
     prompt: Vec<ContentBlock>,
     selected_file: Option<SelectedFile>,
@@ -54,6 +56,55 @@ struct Enqueue {
     editor_tool_context_id: Option<BindingId>,
     editor_context: Option<EditorObservation>,
     message_context: Option<MessageContext>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Destination {
+    Queue,
+    Steer { expected_turn_id: TurnId },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum Outcome {
+    Queued {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Steered {
+        turn_id: TurnId,
+    },
+}
+
+impl From<agent_kit_store_sqlite::FollowUpOutcome> for Outcome {
+    fn from(outcome: agent_kit_store_sqlite::FollowUpOutcome) -> Self {
+        use agent_kit_store_sqlite::FollowUpOutcome;
+        match outcome {
+            FollowUpOutcome::Queued { reason } => Self::Queued { reason },
+            FollowUpOutcome::Steered { turn } => Self::Steered { turn_id: turn },
+        }
+    }
+}
+
+impl SubmitResponse {
+    fn with_outcome(mut self, outcome: Option<agent_kit_store_sqlite::FollowUpOutcome>) -> Self {
+        self.outcome = outcome.map(Outcome::from);
+        if let Some(Outcome::Steered { turn_id }) = &self.outcome {
+            self.disposition = SubmissionDisposition::Transferred;
+            self.turn_id = Some(turn_id.clone());
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
@@ -218,6 +269,31 @@ pub(super) fn handlers(
             async move |request: Enqueue, responder, _| {
                 let result = async {
                     require(&enqueue.1, ENQUEUE, Some(&request.session_id))?;
+                    let follow_up = if let Some(destination) = &request.destination {
+                        require(&enqueue.1, FOLLOW_UP, Some(&request.session_id))?;
+                        let intent = crate::host::FollowUpIntent {
+                            fingerprint: Fingerprint::of(&request).map_err(host_error)?,
+                            expected_turn: match destination {
+                                Destination::Queue => None,
+                                Destination::Steer { expected_turn_id } => {
+                                    Some(expected_turn_id.clone())
+                                }
+                            },
+                        };
+                        // An exact retry observes the original decision even if this
+                        // launch no longer offers the requested execution settings.
+                        if let Some(receipt) = intent
+                            .replay(&enqueue.0, &request.session_id, &request.input_id)
+                            .await
+                            .map_err(host_error)?
+                        {
+                            let (accepted, outcome) = DurableSubmission::from_follow_up(receipt);
+                            return Ok(SubmitResponse::from(accepted).with_outcome(Some(outcome)));
+                        }
+                        Some(intent)
+                    } else {
+                        None
+                    };
                     editor_binding(
                         &enqueue.1,
                         request.editor_endpoint_id.as_ref(),
@@ -249,9 +325,9 @@ pub(super) fn handlers(
                     append_message_context(&mut parts, request.message_context, &enqueue.1)?;
                     let (questions, question_batches) =
                         questions::support(&enqueue.1, request.meta.as_ref())?;
-                    let accepted = enqueue
+                    let (accepted, outcome) = enqueue
                         .0
-                        .enqueue_with_context(
+                        .enqueue_identified(
                             PromptRequest {
                                 id: request.input_id,
                                 session: request.session_id,
@@ -282,10 +358,11 @@ pub(super) fn handlers(
                                 editor_tool_context_id: request.editor_tool_context_id,
                                 ..SubmissionContext::default()
                             },
+                            follow_up,
                         )
                         .await
                         .map_err(host_error)?;
-                    Ok(SubmitResponse::from(accepted))
+                    Ok(SubmitResponse::from(accepted).with_outcome(outcome))
                 }
                 .await;
                 responder.respond_with_result(result)
@@ -302,6 +379,7 @@ pub(super) fn handlers(
                         Some(&request.session_id),
                     )
                     .is_ok();
+                    let follow_up = require(&input.1, FOLLOW_UP, Some(&request.session_id)).is_ok();
                     let inspected = input
                         .0
                         .inspect_input(request.session_id, request.input_id)
@@ -309,7 +387,10 @@ pub(super) fn handlers(
                         .map_err(host_error)?;
                     let disposition = inspected.receipt.disposition.clone();
                     let mut receipt = SubmitResponse::from(inspected.receipt);
-                    if queue_actions {
+                    if follow_up {
+                        receipt = receipt.with_outcome(inspected.outcome);
+                    }
+                    if queue_actions || (follow_up && receipt.outcome.is_some()) {
                         match disposition {
                             InputDisposition::CheckedOut { .. } => {
                                 receipt.disposition = SubmissionDisposition::CheckedOut;

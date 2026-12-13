@@ -42,6 +42,11 @@ selects a different Grida home.
 agent can search the live web when a question needs current information.
 You can also ask it to search in your message.
 
+**Follow-up behavior** sets what clicking **Send** or pressing Enter does in a
+running main chat. **Queue** is the default and schedules a separate turn.
+**Steer** sends eligible messages to the current turn. Messages that require
+a separate turn still queue. [Guide and interrupt work](./controls.md#steer-the-current-turn)
+
 ## Suggest the next prompt
 
 Turn on **Personalization → Suggested prompts** to let Grida suggest a follow-up after a successful reply. The preview starts off. An eligible reply in an open, empty composer can trigger one additional model request using that chat’s connection and retained context. Provider rates or usage limits can apply even if you ignore the suggestion.
@@ -58,6 +63,7 @@ web_search = "automatic"
 
 [desktop]
 composer-predictions-enabled = true
+follow-up-behavior = "queue"
 ```
 
 Set `web_search` to `"automatic"` or omit the key to offer search in eligible
@@ -67,6 +73,9 @@ block a queued request that already includes it.
 
 Desktop reads an existing `"live"` setting as automatic. It reads older
 `"on_demand"`, `"cached"`, and `"indexed"` settings as disabled.
+
+Set `[desktop].follow-up-behavior` to `"queue"` or `"steer"`. Omitting it
+uses Queue.
 
 If you upgraded from a build with the Fast mode switch, eligible chats use
 their saved speeds even when your config still contains

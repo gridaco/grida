@@ -42,7 +42,8 @@ export type NativeProviderNetwork = {
   /** Main-only, fixed authenticated catalog GET on the subscription grant. */
   getSubscriptionModels?(
     headers: Headers,
-    signal: AbortSignal
+    signal: AbortSignal,
+    version: string
   ): Promise<Response | null>;
   /** Main-only, fixed authenticated OpenAI project model list. */
   getOpenAiModels?(

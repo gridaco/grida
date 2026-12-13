@@ -76,13 +76,14 @@ remain readable and are presented as unavailable. Selection and dispatch
 refuse the withdrawn model until the person chooses a replacement explicitly;
 the default recommendation does not replace that saved choice.
 
-The picker projects readiness and compatibility, not OAuth material or
-account-discovered offerings. Refresh rechecks that projection. Text, tools,
-supported reasoning settings, attached images and image-tool results use the
-restricted Responses adapter. Provider-native compaction and authenticated model
-discovery remain unavailable; Grida's own context compaction uses summary
-inference. These are provider and product-host capabilities; the reusable agent
-core receives the existing provider contracts.
+Main performs authenticated model discovery. The picker receives eligible
+choices and connection status. Raw account responses and credentials stay in
+Main. Desktop refreshes the discovery version for its installed adapter at
+startup and hourly. See [verification and rollback](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version).
+
+Text, tools, supported reasoning settings, attached images and image-tool
+results use the restricted Responses adapter. Grida compacts context through
+summary inference. The reusable agent core receives the existing provider contracts.
 
 Ultra is an independent harness capability available on this connection. Its
 bounded reviewer uses the parent's captured subscription model, opaque scope

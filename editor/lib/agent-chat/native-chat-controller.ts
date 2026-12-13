@@ -55,7 +55,6 @@ import type {
   NativeChatQueuePage,
   NativeChatQueueReinsertRequest,
   NativeChatQueuedMessage,
-  NativeChatSteer,
   NativeChatReadiness,
   NativeChatSideAttachment,
   NativeChatSideRefusal,
@@ -418,7 +417,6 @@ export type NativeChatView = Readonly<{
     attachmentsEdited?: true;
     displayParts?: NativeChatMessage["displayParts"];
   }> | null;
-  steering: boolean;
   /** The turn a pause was requested for; it may still be settling. */
   pausing: string | null;
   operatingRegime: NativeChatOperatingRegime;
@@ -596,8 +594,6 @@ type Scope = {
   queueActionLoaded?: true;
   queueActionAttachment?: string;
   reinsertedQueueCheckout?: string;
-  steeringTarget?: string;
-  pendingSteering?: NativeChatSteer;
   goalRevision?: number;
   goalNeedsRefresh?: boolean;
   awaitingGoalId?: string;
@@ -633,6 +629,7 @@ type Scope = {
     text: string;
     inputId: string;
     mode: "submit" | "enqueue";
+    expectedTurnId?: string;
     operatingRegime?: NativeChatOperatingRegime;
     effort?: NativeChatEffort;
     webSearch?: true;
@@ -673,6 +670,14 @@ type SideChatScope = {
   stopActivity: () => void;
 };
 
+type FollowUp = {
+  expectedTurnId?: string;
+  selection?: NativeChatSelectionState;
+  effort: NativeChatEffort;
+  speed: NativeChatSpeed;
+  webSearch: boolean;
+};
+
 type Outgoing = {
   view: NativeChatOutgoing;
   key: string | undefined;
@@ -705,11 +710,9 @@ const GOAL_START_UNVERIFIED = [
   "native_chat_goal_start_unverified",
   "native_agent_request_timeout",
 ];
+const FOLLOW_UP_QUEUED =
+  "The turn can no longer take this correction. The message was queued.";
 const GOALS_UNAVAILABLE = "Goals are unavailable in this chat.";
-/** Plan applies to the next message, which waits for the running turn. */
-const PLAN_QUEUES_STEERING =
-  "Plan applies to your next message, so it waits in the queue instead of steering the running turn.";
-
 /**
  * A slash command the composer lists: an intent for the next message, a side
  * chat, stopping background processes, or a host chat command.
@@ -792,7 +795,6 @@ const EMPTY: NativeChatView = Object.freeze({
   queueLoading: false,
   queueDraft: null,
   queueEditRecovery: null,
-  steering: false,
   pausing: null,
   operatingRegime: "act",
   effort: "medium",
@@ -848,7 +850,10 @@ export class NativeChatController {
     attachedActive?: true;
     page?: NativeChatRetainedTranscriptPage;
   };
-  private personalization?: Pick<DesktopPersonalizationSettings, "webSearch">;
+  private personalization?: Pick<
+    DesktopPersonalizationSettings,
+    "webSearch" | "followUpBehavior"
+  >;
   private personalizationReady?: Promise<void>;
   private readonly listeners = new Set<() => void>();
   private scope?: Scope;
@@ -1452,7 +1457,6 @@ export class NativeChatController {
       !this.view.queueDraft &&
       !this.view.acting &&
       !this.view.submitting &&
-      !this.view.steering &&
       !this.scope?.pendingGoalStart
     );
   }
@@ -2376,8 +2380,7 @@ export class NativeChatController {
       webSearch &&
       (!this.webSearchAllowed ||
         !capabilities?.webSearch ||
-        this.view.goalIntent ||
-        this.view.steering)
+        this.view.goalIntent)
     )
       return "Web search selected on Home is unavailable. Review the request before sending.";
     if (speed && speed !== this.view.speed) {
@@ -2890,8 +2893,7 @@ export class NativeChatController {
       !this.owns(scope) ||
       scope.preparedStart ||
       this.view.profileBusy ||
-      this.view.acting ||
-      this.view.steering
+      this.view.acting
     )
       return;
     const previousEffort = this.view.effort;
@@ -3074,7 +3076,6 @@ export class NativeChatController {
         revisionDraft: { ...revision, reviewExpired: true },
         revisionSubmitting: false,
       }),
-      steering: false,
       pausing: null,
       sideChats: [],
       subagents: null,
@@ -3622,7 +3623,6 @@ export class NativeChatController {
     return (
       !!scope &&
       !this.view.goalIntent &&
-      !this.view.steering &&
       this.permitsEmptyInput({
         attachment: scope.selectedAttachment,
         attachments: scope.attachmentBatch,
@@ -3649,7 +3649,10 @@ export class NativeChatController {
     );
   }
 
-  private canSubmitInput(input?: NonNullable<Scope["pending"]>): boolean {
+  private canSubmitInput(
+    input?: NonNullable<Scope["pending"]>,
+    steering = false
+  ): boolean {
     const pending = input ?? this.scope?.pending;
     const attachment = input
       ? input.attachment
@@ -3662,7 +3665,7 @@ export class NativeChatController {
       (!this.scope.pendingCompactionStart || !this.supportsCompactionStart) &&
       (!this.scope.draftReady || this.scope.draftRestored === true) &&
       !this.scope.pendingRestoreFailed &&
-      (!!pending || !this.turnOptionRefusal(this.view.webSearch)) &&
+      (steering || !!pending || !this.turnOptionRefusal(this.view.webSearch)) &&
       !this.view.loading &&
       !this.view.connectionRecovery &&
       this.view.observation?.snapshot.current?.disposition !== "interrupted" &&
@@ -3671,7 +3674,8 @@ export class NativeChatController {
       !this.view.permissionModeUncertain &&
       (this.view.operatingRegime !== "plan" || !!this.bridge.submitInRegime) &&
       (!this.view.goalIntent || this.canStartGoal) &&
-      (!!pending ||
+      (steering ||
+        !!pending ||
         !this.remembersSelection ||
         (!!this.scope.selection?.selection &&
           this.scope.selection.available)) &&
@@ -3699,11 +3703,8 @@ export class NativeChatController {
       // A goal start needs no queue support here: the host queues it.
       (this.view.goalIntent ||
         !!pending ||
-        (this.view.steering
-          ? this.canSteer &&
-            this.scope.steeringTarget ===
-              this.view.observation?.snapshot.current?.turnId
-          : !this.needsQueue || !!this.bridge.enqueue))
+        !this.needsQueue ||
+        !!this.bridge.enqueue)
     );
   }
 
@@ -3743,7 +3744,6 @@ export class NativeChatController {
       !scope.selectedAttachment &&
       !scope.attachmentBatch?.length &&
       !this.view.goalIntent &&
-      !this.view.steering &&
       (this.bridge.editorSelectionContext ||
         selection.readSubject()?.kind !== "document")
     )
@@ -3759,7 +3759,6 @@ export class NativeChatController {
       !this.view.profileBusy &&
       !this.view.acting &&
       !this.view.submitting &&
-      !this.view.steering &&
       !this.view.goalIntent
     );
   }
@@ -3911,10 +3910,7 @@ export class NativeChatController {
     if (
       draft
         ? !this.canEditQueueAttachments
-        : this.view.loading ||
-          this.view.acting ||
-          this.view.goalIntent ||
-          this.view.steering
+        : this.view.loading || this.view.acting || this.view.goalIntent
     )
       return Promise.resolve();
     const checkoutId = draft?.checkoutId;
@@ -4164,10 +4160,7 @@ export class NativeChatController {
       this.view.queueDraft ||
       (kind !== "image" && !this.canAttach(kind)) ||
       (kind === "image" &&
-        (this.view.acting ||
-          this.view.submitting ||
-          this.view.steering ||
-          this.view.goalIntent))
+        (this.view.acting || this.view.submitting || this.view.goalIntent))
     )
       return;
     const read = {};
@@ -5672,17 +5665,85 @@ export class NativeChatController {
     return this.view.observation?.snapshot.side?.title ?? SIDE_CHAT_TITLE;
   }
 
-  get canSteer(): boolean {
-    const turn = this.view.observation?.snapshot.current;
-    return (
-      !!this.bridge.steer &&
-      !this.view.attachmentDraft &&
-      !this.view.batchAttachments?.length &&
-      !this.scope?.attachmentRead &&
-      !!turn &&
-      !turn.cancelled &&
-      (turn.disposition === "running" || turn.disposition === "suspended")
-    );
+  /** Bind a busy Send to its preference, exact turn and independent turn settings. */
+  get followUp() {
+    const scope = this.scope;
+    const snapshot = this.view.observation?.snapshot;
+    const turn = snapshot?.current;
+    if (
+      !scope ||
+      this.fixed ||
+      snapshot?.side ||
+      !this.bridge.enqueue ||
+      !turn ||
+      turn.disposition !== "running" ||
+      turn.paused ||
+      turn.cancelled ||
+      scope.pending ||
+      this.view.queueDraft ||
+      this.view.goalIntent
+    )
+      return;
+
+    const { effort, speed, webSearch, operatingRegime } = this.view;
+    const selection = scope.selection;
+    const attachment = scope.selectedAttachment;
+    const batch = scope.attachmentBatch;
+    const target = snapshot.steerTarget;
+    const compatible = (kind?: string) =>
+      kind === "reference" ||
+      (target?.images && (kind === "image" || kind === "png"));
+    const eligible =
+      !!this.bridge.steerFollowUp &&
+      target?.turnId === turn.turnId &&
+      operatingRegime === "act" &&
+      !scope.messageContext &&
+      !this.readComposerEditorSelection() &&
+      (!attachment || compatible(attachment.kind)) &&
+      (!batch || batch.every(({ input }) => compatible(input?.kind)));
+    // Resolve the initial preference before choosing this correction's destination.
+    const waiting = eligible && !!this.personalizationReady;
+    const steer =
+      eligible && this.personalization?.followUpBehavior === "steer";
+
+    return {
+      canSubmit:
+        !waiting &&
+        (steer
+          ? !this.unsettledOutgoing(scope) &&
+            this.canSubmitInput(undefined, true)
+          : this.canSubmit),
+      onCapture: (
+        text: string,
+        document: unknown,
+        skills?: readonly NativeChatSkillReference[]
+      ) => {
+        if (
+          waiting ||
+          !this.owns(scope) ||
+          scope.selectedAttachment !== attachment ||
+          scope.attachmentBatch !== batch ||
+          this.view.operatingRegime !== operatingRegime ||
+          this.view.goalIntent ||
+          this.view.queueDraft ||
+          scope.pending
+        )
+          return false;
+        if (!this.canSubmitOptimistically(text, skills, true)) return undefined;
+        if (
+          steer &&
+          (scope.messageContext || this.readComposerEditorSelection())
+        )
+          return false;
+        return this.submitOptimistically(text, scope.id, document, skills, {
+          expectedTurnId: steer && !skills?.length ? turn.turnId : undefined,
+          selection,
+          effort,
+          speed,
+          webSearch,
+        });
+      },
+    };
   }
 
   /** Whether this chat's connection can ever start a goal. */
@@ -6144,41 +6205,14 @@ export class NativeChatController {
     );
   }
 
-  toggleSteering(): void {
-    const scope = this.scope;
-    if (!scope || this.view.acting) return;
-    if (this.view.steering) {
-      scope.steeringTarget = undefined;
-      scope.pendingSteering = undefined;
-      this.update({ steering: false, error: null });
-    } else if (this.canSteer) {
-      scope.steeringTarget = scope.observation?.snapshot.current?.turnId;
-      this.update({ steering: true, error: null });
-    }
-  }
-
-  /**
-   * Choose the regime of the next message. Plan is per message: while a turn
-   * runs it applies to the next message, which waits in the queue. A
-   * steering message joins the running turn under that turn's regime, so
-   * choosing Plan turns steering off and says so.
-   */
+  /** Plan applies to the next message, which waits for its own turn. */
   selectOperatingRegime(operatingRegime: NativeChatOperatingRegime): void {
     if (
       (operatingRegime === "plan" && !this.bridge.submitInRegime) ||
       this.view.acting
     )
       return;
-    const queues = operatingRegime === "plan" && this.view.steering;
-    if (queues) this.leaveSteering();
-    this.update({
-      operatingRegime,
-      ...(queues && {
-        error: null,
-        commandNotice: PLAN_QUEUES_STEERING,
-        commandFork: null,
-      }),
-    });
+    this.update({ operatingRegime });
     this.saveDraftModes();
   }
 
@@ -6208,18 +6242,8 @@ export class NativeChatController {
       });
       return;
     }
-    if (this.view.steering) this.leaveSteering();
     this.update({ goalIntent: true, error: null });
     this.saveDraftModes();
-  }
-
-  private leaveSteering(): void {
-    const scope = this.scope;
-    if (scope) {
-      scope.steeringTarget = undefined;
-      scope.pendingSteering = undefined;
-    }
-    this.update({ steering: false });
   }
 
   connectPersonalization(
@@ -6230,23 +6254,42 @@ export class NativeChatController {
     if (!preferences || this.fixed) return () => {};
     let connected = true;
     let revision = -1;
+    const ready = Promise.withResolvers<void>();
+    this.personalizationReady = ready.promise;
     this.personalization = { webSearch: "disabled" };
     this.update({});
+    const settle = () => {
+      clearTimeout(timeout);
+      ready.resolve();
+      if (this.personalizationReady === ready.promise)
+        this.personalizationReady = undefined;
+    };
+    const unavailable = () => {
+      if (!connected || revision >= 0) return;
+      settle();
+      this.update({});
+    };
+    // The initial IPC read has no deadline. Keep Queue available on failure
+    // and still apply a late settings snapshot to future sends.
+    const timeout = setTimeout(unavailable, 10_000);
     const receive = (next: DesktopPersonalizationSettings) => {
       if (!connected || next.revision <= revision) return;
       revision = next.revision;
       const changed = next.webSearch !== this.personalization?.webSearch;
       this.personalization = next;
+      settle();
       this.update({});
       if (changed) void this.refreshTurnCapabilities();
     };
     const stop = preferences.onChange(receive);
-    this.personalizationReady = preferences.get().then(receive, () => {});
+    void Promise.resolve()
+      .then(() => preferences.get())
+      .then(receive, unavailable);
     return () => {
       connected = false;
       stop();
       this.personalization = undefined;
-      this.personalizationReady = undefined;
+      settle();
       this.update({});
     };
   }
@@ -6322,12 +6365,9 @@ export class NativeChatController {
     const { speed, turnCapabilities: capabilities } = this.view;
     if (webSearch && !this.webSearchAllowed)
       return "Web search is disabled in Personalization.";
-    if (
-      !webSearch &&
-      (speed === "standard" || this.view.goalIntent || this.view.steering)
-    )
+    if (!webSearch && (speed === "standard" || this.view.goalIntent))
       return null;
-    if (webSearch && (this.view.goalIntent || this.view.steering))
+    if (webSearch && this.view.goalIntent)
       return "Web search is unavailable for this action.";
     if (capabilities?.status === "reauthenticationRequired")
       return "Sign in to ChatGPT again or change your message options.";
@@ -6348,11 +6388,7 @@ export class NativeChatController {
   selectEffort(effort: NativeChatEffort): void {
     if (this.remembersSelection && this.scope) {
       const scope = this.scope;
-      if (
-        (effort !== "ultra" || this.ultraOffered()) &&
-        !this.view.acting &&
-        !this.view.steering
-      ) {
+      if ((effort !== "ultra" || this.ultraOffered()) && !this.view.acting) {
         const save = () => {
           if (!this.owns(scope) || !scope.selection?.selection) return;
           return this.saveSelection(
@@ -6366,26 +6402,22 @@ export class NativeChatController {
       }
       return;
     }
-    if (
-      (effort !== "ultra" || this.ultraOffered()) &&
-      !this.view.acting &&
-      !this.view.steering
-    )
+    if ((effort !== "ultra" || this.ultraOffered()) && !this.view.acting)
       this.update({ effort });
   }
 
   /** A regular message can move from the composer before native admission. */
   canSubmitOptimistically(
     text: string,
-    skills?: readonly NativeChatSkillReference[]
+    skills?: readonly NativeChatSkillReference[],
+    followUp = false
   ): boolean {
     return (
       !this.fixed &&
       !this.view.queueDraft &&
       !this.scope?.pending &&
       !this.view.goalIntent &&
-      !this.view.steering &&
-      !this.pausedTurn &&
+      (followUp || !this.pausedTurn) &&
       (!!this.scope?.messageContext ||
         !!skills?.length ||
         !/^\/(?:plan|goal|side)(?:\s|$)|^\/(?:compact|fork|stop)$/.test(
@@ -6398,19 +6430,26 @@ export class NativeChatController {
     text: string,
     scopeId: number,
     document?: unknown,
-    skills?: readonly NativeChatSkillReference[]
+    skills?: readonly NativeChatSkillReference[],
+    followUp?: FollowUp
   ): boolean {
     const scope = this.scope;
     if (
       !scope ||
       scope.id !== scopeId ||
       this.view.submitting ||
-      !this.canSubmit ||
-      !this.canSubmitOptimistically(text, skills) ||
+      this.unsettledOutgoing(scope) ||
+      !this.canSubmitInput(undefined, !!followUp?.expectedTurnId) ||
+      !this.canSubmitOptimistically(text, skills, !!followUp) ||
       (!text.trim() && !skills?.length && !this.canSubmitWithoutText)
     )
       return false;
-    const outgoing = this.captureOutgoing(scope, { text, document, skills });
+    const outgoing = this.captureOutgoing(scope, {
+      text,
+      document,
+      skills,
+      followUp,
+    });
     void this.dispatchOutgoing(outgoing);
     return true;
   }
@@ -6566,6 +6605,7 @@ export class NativeChatController {
       document?: unknown;
       turnOptions?: NativeChatInitialComposer["turnOptions"];
       retryBlocked?: true;
+      followUp?: FollowUp;
     },
     captured?: {
       attachment?: Extract<SelectedAttachment, { kind: "image" }>;
@@ -6599,12 +6639,15 @@ export class NativeChatController {
           messageContext,
         });
     const hasMessageContext = !!(messageContext || guidedMessageContext);
-    const model = scope.selection?.selection;
+    const choice = input.followUp;
+    const selection = choice ? choice.selection : scope.selection;
+    const model = selection?.selection;
+    const effort = choice?.effort ?? this.view.effort;
     const editorToolContextId =
       !captured && !retryBlocked && text.trim() && !hasMessageContext
         ? this.captureEditorSelection(scope, this.view.operatingRegime)
         : undefined;
-    const mode = this.needsQueue ? "enqueue" : "submit";
+    const mode = choice || this.needsQueue ? "enqueue" : "submit";
     const pending: Outgoing["pending"] = {
       inputId: id,
       text,
@@ -6615,14 +6658,16 @@ export class NativeChatController {
       this.bridge.submitInRegime
         ? { operatingRegime: this.view.operatingRegime }
         : {}),
-      ...(this.view.effort !== "medium" && { effort: this.view.effort }),
-      ...((turnOptions?.webSearch || this.view.webSearch) && {
+      ...(choice?.expectedTurnId && { expectedTurnId: choice.expectedTurnId }),
+      ...(effort !== "medium" && { effort }),
+      ...((turnOptions?.webSearch ||
+        (choice?.webSearch ?? this.view.webSearch)) && {
         webSearch: true as const,
       }),
       ...(scope.requested &&
-        scope.selection &&
-        scope.selection.revision > 0 && {
-          selectionRevision: scope.selection.revision,
+        selection &&
+        selection.revision > 0 && {
+          selectionRevision: selection.revision,
         }),
       attachment,
       ...(attachments?.length && { attachments }),
@@ -6644,7 +6689,7 @@ export class NativeChatController {
           model: {
             profileId: model.profileId,
             modelId: model.modelId,
-            speed: this.view.speed,
+            speed: choice?.speed ?? this.view.speed,
           },
         }),
       },
@@ -6662,7 +6707,10 @@ export class NativeChatController {
           attachments: attachments.map(({ card }) => card),
         }),
         ...(displayParts && { displayParts }),
-        placement: mode === "enqueue" ? "queue" : "transcript",
+        placement:
+          mode === "enqueue" && !pending.expectedTurnId
+            ? "queue"
+            : "transcript",
         status: "sending",
       },
       key: this.outgoingKey(scope),
@@ -6689,6 +6737,7 @@ export class NativeChatController {
       batchAttachments: undefined,
       attachmentNotice: null,
       draftMessageContext: null,
+      ...(choice && { commandNotice: null, commandFork: null }),
     });
     return outgoing;
   }
@@ -6706,7 +6755,6 @@ export class NativeChatController {
       !guidance ||
       (!text.trim() && !this.permitsEmptyInput(input)) ||
       this.fixed ||
-      this.view.steering ||
       scope.acceptedUserInput
     )
       return;
@@ -7245,14 +7293,9 @@ export class NativeChatController {
     if (hasSkills) {
       if (!this.bridge.skills || !this.bridge.submitInRegime)
         throw new Error("native_chat_skill_selection_unsupported");
-      if (
-        this.fixed ||
-        (!outgoing && (this.view.goalIntent || this.view.steering))
-      )
+      if (this.fixed || (!outgoing && this.view.goalIntent))
         throw new Error("native_chat_skill_requires_new_turn");
     }
-    if (!outgoing && hasMessageContext && this.view.steering)
-      throw new Error("Send the message context in a new turn.");
     if (
       (editorContextId !== undefined ||
         retained?.editorContextId !== undefined) &&
@@ -7260,7 +7303,6 @@ export class NativeChatController {
         selectedAttachment ||
         attachments?.length ||
         this.view.goalIntent ||
-        this.view.steering ||
         hasMessageContext ||
         (editorContextId !== undefined &&
           retained &&
@@ -7277,7 +7319,7 @@ export class NativeChatController {
       throw new Error("native_chat_not_ready");
     if (
       (outgoing ? outgoing.pending.effort : this.view.effort) === "ultra" &&
-      !this.view.steering &&
+      !captured?.expectedTurnId &&
       !(this.remembersSelection && this.view.goalIntent)
     ) {
       await this.requireUltra(scope, this.view.goalIntent);
@@ -7289,11 +7331,7 @@ export class NativeChatController {
     if (!outgoing) this.refuseUnsendable(scope, text);
     // Sending while a turn is paused moves on: that turn ends as stopped and
     // this message runs next. See "Pause, resume, and stop deliberately".
-    const next =
-      !outgoing &&
-      directoryAvailable &&
-      !this.view.steering &&
-      !!this.pausedTurn;
+    const next = !outgoing && directoryAvailable && !!this.pausedTurn;
     if (!outgoing && this.view.goalIntent) {
       if (next) await this.endPausedTurn(scope);
       const started = await this.startGoalInScope(
@@ -7318,14 +7356,12 @@ export class NativeChatController {
       }
       return;
     }
-    if (!outgoing && this.view.steering)
-      return this.submitSteering(scope, text);
     const mode =
       next &&
       this.view.observation?.snapshot.queuedInputs === 0 &&
       !this.view.observation.snapshot.admissionPaused
         ? "submit"
-        : this.needsQueue
+        : outgoing?.pending.mode === "enqueue" || this.needsQueue
           ? "enqueue"
           : "submit";
     const operatingRegime = outgoing
@@ -7345,7 +7381,8 @@ export class NativeChatController {
         : this.view.effort;
     this.update({ acting: true, error: null });
     try {
-      scope = await this.activateSelection(scope);
+      if (!captured?.expectedTurnId)
+        scope = await this.activateSelection(scope);
       if (outgoing) outgoing.scope = scope;
       await this.open(scope);
       const attachment = this.attachment(scope);
@@ -7375,6 +7412,7 @@ export class NativeChatController {
       }
       const model = outgoing?.pending.outgoing?.model;
       if (
+        !captured?.expectedTurnId &&
         model &&
         (!this.matchesInitialModel(model) || this.view.speed !== model.speed)
       )
@@ -7407,7 +7445,10 @@ export class NativeChatController {
         : outgoing
           ? outgoing.pending.webSearch === true
           : firstTurnOptions?.webSearch || this.webSearchAllowed;
-      if (needsSearchOffer || this.view.speed !== "standard")
+      if (
+        !captured?.expectedTurnId &&
+        (needsSearchOffer || this.view.speed !== "standard")
+      )
         await this.refreshTurnCapabilities();
       this.attachment(scope);
       if (firstTurnOptions) {
@@ -7428,6 +7469,9 @@ export class NativeChatController {
             : (scope.firstInputId ?? outgoing?.pending.inputId)) ??
           crypto.randomUUID(),
         mode,
+        ...(captured?.expectedTurnId && {
+          expectedTurnId: captured.expectedTurnId,
+        }),
         operatingRegime,
         effort,
         ...((outgoing
@@ -7437,7 +7481,8 @@ export class NativeChatController {
         }),
         ...(outgoing?.pending.selectionRevision !== undefined
           ? { selectionRevision: outgoing.pending.selectionRevision }
-          : scope.selection &&
+          : !captured?.expectedTurnId &&
+            scope.selection &&
             scope.selection.revision > 0 && {
               selectionRevision: scope.selection.revision,
             }),
@@ -7468,7 +7513,10 @@ export class NativeChatController {
       };
       let accepted;
       try {
-        if (pending.webSearch || this.view.speed !== "standard") {
+        if (
+          !pending.expectedTurnId &&
+          (pending.webSearch || this.view.speed !== "standard")
+        ) {
           const error = this.turnOptionRefusal(pending.webSearch === true);
           if (error) {
             // The earlier receipt check confirmed this retry was never accepted.
@@ -7484,7 +7532,7 @@ export class NativeChatController {
           throw new Error(
             "An original attachment is unavailable. Restore the draft to attach it again."
           );
-        if (pending.attachment) {
+        if (pending.attachment && !pending.expectedTurnId) {
           const capabilities = await this.readInputCapabilities(scope);
           if (
             pending.attachment.kind === "reference" &&
@@ -7534,8 +7582,27 @@ export class NativeChatController {
           ...(submittedContext && { messageContext: submittedContext }),
           ...(pending.webSearch && { webSearch: true as const }),
         };
+        if (pending.expectedTurnId && !this.bridge.steerFollowUp)
+          throw new Error("native_chat_steering_unavailable");
         if (outgoing) outgoing.dispatched = true;
-        if (pending.attachments?.length) {
+        if (pending.expectedTurnId) {
+          const inputs = pending.attachments?.length
+            ? AttachmentBatch.inputs(pending.attachments)
+            : pending.attachment
+              ? [attachmentInput(pending.attachment)]
+              : undefined;
+          accepted = await this.bridge.steerFollowUp!(attachment.attachmentId, {
+            inputId: pending.inputId,
+            expectedTurnId: pending.expectedTurnId,
+            text: pending.text,
+            ...(inputs && { attachments: inputs }),
+            ...(pending.effort && { effort: pending.effort }),
+            ...(pending.selectionRevision !== undefined && {
+              selectionRevision: pending.selectionRevision,
+            }),
+            ...(pending.webSearch && { webSearch: true }),
+          });
+        } else if (pending.attachments?.length) {
           const inputs = AttachmentBatch.inputs(pending.attachments);
           if (
             !this.bridge.submitAttachments ||
@@ -7764,7 +7831,7 @@ export class NativeChatController {
                 projectInstructionRefusal(error) ||
                 selectionRouteRefused(error) ||
                 (error instanceof Error &&
-                  /^(?:chat_speed_unavailable|chat_web_search_unavailable|chat_turn_capabilities_unavailable|chat_turn_options_unsupported|chatgpt_reauthentication_required|web_search_selection_required|chat_selection_revision_changed)$/.test(
+                  /^(?:chat_speed_unavailable|chat_web_search_unavailable|chat_turn_capabilities_unavailable|chat_turn_options_unsupported|chatgpt_reauthentication_required|web_search_selection_required|chat_selection_revision_changed|chat_selection_effort_changed|session_queue_full|native_chat_steering_unavailable|follow_up_requires_main_turn|follow_up_requires_separate_turn)$/.test(
                     error.message
                   ))
               )
@@ -8654,45 +8721,6 @@ export class NativeChatController {
     if (!this.owns(scope)) return;
     scope.replay = true;
     await this.refresh(scope);
-  }
-
-  private async submitSteering(scope: Scope, text: string): Promise<void> {
-    const attachment = this.attachment(scope);
-    const observation = scope.observation;
-    if (!observation || !this.bridge.steer)
-      throw new Error("native_chat_steering_unavailable");
-    const pending =
-      scope.pendingSteering?.text === text
-        ? scope.pendingSteering
-        : {
-            text,
-            observationId: observation.observationId,
-            requestId: crypto.randomUUID(),
-          };
-    scope.pendingSteering = pending;
-    this.update({ acting: true, error: null });
-    try {
-      await this.bridge.steer(attachment.attachmentId, pending);
-      scope.pendingSteering = undefined;
-      scope.steeringTarget = undefined;
-      if (this.owns(scope)) {
-        this.update({ steering: false });
-        scope.replay = true;
-        await this.refresh(scope);
-      }
-    } catch (error) {
-      if (revisionChanged(error)) scope.pendingSteering = undefined;
-      if (this.owns(scope)) {
-        this.update({
-          error:
-            "Couldn't confirm the update to this turn. Your draft is still here.",
-        });
-        await this.refresh(scope);
-      }
-      throw error;
-    } finally {
-      if (this.owns(scope)) this.update({ acting: false });
-    }
   }
 
   async showQueuePage(offset: number): Promise<void> {
@@ -9664,6 +9692,18 @@ export class NativeChatController {
   ): Promise<void> {
     if (outgoing?.observed) return;
     if (
+      pending.expectedTurnId &&
+      accepted.outcome?.kind === "queued" &&
+      this.owns(scope)
+    )
+      this.update({
+        commandNotice:
+          accepted.outcome.reason === "attachment_unsupported"
+            ? "The running turn can't use this image. The whole message was queued."
+            : FOLLOW_UP_QUEUED,
+        commandFork: null,
+      });
+    if (
       outgoing?.capturedInputAccepted &&
       (accepted.inputId !== pending.inputId ||
         accepted.sessionId !== scope.attachment?.sessionId)
@@ -9727,7 +9767,7 @@ export class NativeChatController {
       // A read already in flight can describe the chat before this receipt.
       if (scope.refreshing) await scope.refreshing;
       if (!this.owns(scope)) return;
-      if (accepted.turnId)
+      if (accepted.turnId && accepted.disposition !== "transferred")
         scope.awaitingTurn = {
           turnId: accepted.turnId,
           ...(outgoing &&
@@ -9831,7 +9871,6 @@ export class NativeChatController {
       if (problem) refuse(problem);
       return;
     }
-    if (this.view.steering) return;
   }
 
   /**
@@ -12238,6 +12277,21 @@ export class NativeChatController {
     const wasBlocked = focus && this.focusBlocked();
     const next = { ...this.view, ...change };
     next.outgoing = this.presentOutgoing(next, (outgoing) => {
+      // An observation can prove delivery before a receipt arrives. Only
+      // the addressed turn can contain a directly steered contribution.
+      const { expectedTurnId, inputId } = outgoing.pending;
+      if (
+        expectedTurnId &&
+        !next.messages.some(
+          (message) =>
+            message.role === "user" &&
+            message.inputId === inputId &&
+            message.turnId === expectedTurnId
+        )
+      ) {
+        next.commandNotice = FOLLOW_UP_QUEUED;
+        next.commandFork = null;
+      }
       outgoing.capturedInputAccepted?.();
       const scope = this.scope;
       if (scope) scope.acceptedUserInput = true;
@@ -12259,9 +12313,7 @@ export class NativeChatController {
       !!this.scope &&
       (this.scope.pending
         ? this.scope.pending.webSearch === true
-        : !next.goalIntent &&
-          !next.steering &&
-          !!next.turnCapabilities?.webSearch);
+        : !next.goalIntent && !!next.turnCapabilities?.webSearch);
     this.view = next;
     this.composerPrediction.viewChanged(this.presentedAttachmentId, this.view);
     this.publishView();
@@ -12776,6 +12828,15 @@ function projectInstructionRefusal(error: unknown): string | undefined {
 
 function describe(error: unknown, fallback: string): string {
   if (!(error instanceof Error)) return fallback;
+  if (error.message === "native_chat_steering_unavailable")
+    return "That turn is no longer available. Restore the draft to send it again.";
+  if (
+    error.message === "chat_selection_revision_changed" ||
+    error.message === "chat_selection_effort_changed"
+  )
+    return "The model selection changed. Restore the draft and check the model before sending.";
+  if (error.message === "session_queue_full")
+    return "The queue is full. Remove a waiting message and try again.";
   const projectInstructions = projectInstructionRefusal(error);
   if (projectInstructions) return projectInstructions;
   if (error.message === "native_chat_permission_mode_initial_choice_changed")

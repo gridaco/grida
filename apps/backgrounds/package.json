@@ -11,6 +11,7 @@
     "typegen": "next typegen"
   },
   "dependencies": {
+    "@grida/react-icons": "workspace:*",
     "@next/third-parties": "^16",
     "@react-three/drei": "^10.0.7",
     "@react-three/fiber": "9.1.2",

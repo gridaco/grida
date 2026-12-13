@@ -1,6 +1,7 @@
 import {
   BrowserWindow,
   dialog,
+  Menu,
   screen,
   shell,
   type App,
@@ -343,6 +344,33 @@ export function create_desktop_window({
 
   // Per-window nav-history push channel must observe the initial load too.
   attachNavigationEvents(window, baseUrl);
+
+  const contents = window.webContents;
+  contents.on("context-menu", (_event, params) => {
+    if (
+      params.frame !== contents.mainFrame ||
+      params.isEditable ||
+      params.mediaType !== "none" ||
+      !params.selectionText ||
+      !params.editFlags.canCopy
+    )
+      return;
+
+    const items: Electron.MenuItemConstructorOptions[] = [{ role: "copy" }];
+    if (process.platform === "darwin") {
+      items.unshift({
+        label: "Look Up",
+        click: () => {
+          if (!contents.isDestroyed()) contents.showDefinitionForSelection();
+        },
+      });
+    }
+    Menu.buildFromTemplate(items).popup({
+      window,
+      frame: params.frame,
+      sourceType: params.menuSourceType,
+    });
+  });
 
   if (urlPath !== null) {
     if (show) {

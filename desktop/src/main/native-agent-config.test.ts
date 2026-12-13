@@ -38,6 +38,10 @@ it.skipIf(process.platform === "win32")(
     expect(await fs.readFile(path.join(home, "written"), "utf8")).toBe(
       "config\n--confirm-stdio\nset-personalization\nweb-search\ndisabled\n"
     );
+    await config.set({ followUpBehavior: "steer" }, check);
+    expect(await fs.readFile(path.join(home, "written"), "utf8")).toBe(
+      "config\n--confirm-stdio\nset-personalization\nfollow-up-behavior\nsteer\n"
+    );
   }
 );
 

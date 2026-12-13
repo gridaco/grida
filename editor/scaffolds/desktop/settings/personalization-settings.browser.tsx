@@ -25,6 +25,7 @@ afterEach(() => {
 
 it("persists each chat preference, reflects an external edit, and restores it on reopen", async () => {
   let value: DesktopPersonalizationSettings = {
+    followUpBehavior: "queue",
     suggestedPrompts: false,
     webSearch: "live",
     revision: 0,
@@ -51,6 +52,10 @@ it("persists each chat preference, reflects an external edit, and restores it on
   await mount({ api });
   const suggestions = page.getByRole("switch", { name: "Suggested prompts" });
   const search = page.getByRole("switch", { name: "Web search" });
+  const behavior = page.getByRole("combobox", { name: "Follow-up behavior" });
+  await expect.element(behavior).toHaveValue("queue");
+  await act(() => behavior.selectOptions("steer"));
+  expect(value.followUpBehavior).toBe("steer");
   await expect
     .element(page.getByRole("switch", { name: "Fast mode" }))
     .not.toBeInTheDocument();
@@ -71,13 +76,16 @@ it("persists each chat preference, reflects an external edit, and restores it on
   act(() => root.unmount());
   expect(listeners.size).toBe(0);
   await mount({ api });
+  await expect.element(behavior).toHaveValue("steer");
   await expect.element(suggestions).toBeChecked();
   await expect.element(search).not.toBeChecked();
   expect(value.webSearch).toBe("disabled");
 
   await act(async () => {
+    await api.set({ followUpBehavior: "queue" });
     await api.set({ webSearch: "live" });
   });
+  await expect.element(behavior).toHaveValue("queue");
   await expect.element(search).toBeChecked();
 });
 

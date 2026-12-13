@@ -9,7 +9,7 @@ import {
 } from "@app/ui/components/select";
 import { Editor as MonacoEditor, useMonaco } from "@monaco-editor/react";
 import { useEffect, useRef, useState } from "react";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { Button } from "@app/ui/components/button";
 import {
   CaretSortIcon,
@@ -199,7 +199,7 @@ export function Playground({
         <div className="flex-1  flex gap-1 items-center">
           <Link href="/forms/ai">
             <button className="text-md font-black text-start flex items-center gap-2">
-              <GridaLogo />
+              <GridaMark />
               <span className="flex flex-col">
                 Forms
                 <span className="-mt-1 font-mono font-normal text-[10px]">

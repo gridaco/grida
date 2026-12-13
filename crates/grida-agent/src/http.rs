@@ -906,6 +906,43 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn openrouter_png_uses_the_exact_native_seed_or_the_supervised_binding() {
+        use crate::host::Host;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let home = root.join("credentials");
+        grida_auth::ProviderStore::new(home.clone())
+            .unwrap()
+            .set("openrouter", "fixture-key")
+            .unwrap();
+        for (name, model, offered, expected) in [
+            ("bundled", "openai/gpt-6.2-sol", None, true),
+            ("unknown", "fixture/new", None, false),
+            ("disabled", "openai/gpt-6.2-sol", Some(false), false),
+            ("dynamic", "fixture/new", Some(true), true),
+        ] {
+            let state = root.join(name);
+            let mut provider = options(ProviderProtocol::OpenAiCompatible);
+            provider.endpoint = "https://openrouter.ai/api/v1".into();
+            provider.credential_home = Some(home.clone());
+            provider.model = ModelId::new(model).unwrap();
+            let host = match offered {
+                Some(enabled) => {
+                    let supervisor = SupervisedProvider::default()
+                        .with_model_binding(Some(provider.model.clone()), enabled)
+                        .unwrap();
+                    Host::open_supervised(&state, provider, supervisor)
+                }
+                None => Host::open(&state, Some(provider)),
+            }
+            .unwrap();
+            assert_eq!(host.accepts_images(), expected, "{name}");
+        }
+    }
+
     #[test]
     fn verified_context_window_requires_the_canonical_route_and_exact_model() {
         let canonical = Url::parse("https://api.openai.com/v1/responses").unwrap();

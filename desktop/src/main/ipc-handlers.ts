@@ -1422,8 +1422,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     (event, id: string, input: unknown) =>
       nativeChat.steerQueued(event, id, input)
   );
-  guarded(IPC_CHANNELS.NATIVE_CHAT_STEER, (event, id: string, input: unknown) =>
-    nativeChat.steer(event, id, input)
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_STEER_FOLLOW_UP,
+    (event, id: string, input: unknown) =>
+      nativeChat.steerFollowUp(event, id, input)
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_GOAL,

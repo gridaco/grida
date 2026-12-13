@@ -785,6 +785,30 @@ describe("durable pending composer sends", () => {
     },
   };
 
+  it("binds the correction to one observed turn across restarts", async () => {
+    const blobs = new MemoryBlobs();
+    const drafts = new ComposerDrafts(null, blobs);
+    const correction = {
+      ...pending,
+      mode: "enqueue" as const,
+      operatingRegime: "act" as const,
+      expectedTurnId: "running",
+    };
+    await drafts.writePending("w:chat", correction);
+    expect(await new ComposerDrafts(null, blobs).readPending("w:chat")).toEqual(
+      correction
+    );
+    for (const invalid of [
+      { mode: "submit" as const },
+      { expectedTurnId: "" },
+      { allowLibrarySelection: true },
+    ]) {
+      await expect(
+        drafts.writePending("w:chat", { ...correction, ...invalid })
+      ).rejects.toThrow("native_chat_retry_storage_invalid");
+    }
+  });
+
   it("restores one immutable request with the frozen original after a store restart", async () => {
     const blobs = new MemoryBlobs();
     const first = new ComposerDrafts(null, blobs);

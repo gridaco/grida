@@ -200,6 +200,40 @@ fn managed_edits_keep_comments_sibling_fields_and_formatting() {
 }
 
 #[test]
+fn follow_up_behavior_writes_only_the_desktop_choice() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    write(
+        home.path(),
+        "schema_version = 1\n[desktop]\ncomposer-predictions-enabled = true\n",
+    );
+    let set = |value: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_grida-agent"))
+            .env("GRIDA_HOME", home.path())
+            .args(["config", "set-personalization", "follow-up-behavior", value])
+            .output()
+            .unwrap()
+    };
+    for value in ["steer", "queue"] {
+        let result = set(value);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let doc = saved.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["desktop"]["follow-up-behavior"].as_str(), Some(value));
+        assert_eq!(
+            doc["desktop"]["composer-predictions-enabled"].as_bool(),
+            Some(true)
+        );
+        assert!(!set("auto").status.success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    }
+}
+
+#[test]
 fn contention_revocation_and_manual_edits_never_overwrite_another_value() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path();

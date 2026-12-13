@@ -13,6 +13,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -147,6 +148,7 @@ export function DesktopCanvasShell({
     basePath
   );
   const [presenting, setPresenting] = useState(false);
+  const [showChrome, setShowChrome] = useState(true);
   const [layersContainer, setLayersContainer] = useState<HTMLDivElement | null>(
     null
   );
@@ -179,11 +181,7 @@ export function DesktopCanvasShell({
     [deck]
   );
 
-  // Keyboard page nav (↑/↓) — like a slide list. Skipped while the slide editor
-  // holds keyboard focus (there arrows NUDGE the selection — the same focus gate
-  // the surface uses at `dom.ts` `is_focus_within`) and while a hidden workbench
-  // tab (`active` false), so a background deck never steals the keys. Clamps at
-  // the ends (no wrap).
+  const deckRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!active) return;
@@ -194,23 +192,41 @@ export function DesktopCanvasShell({
         e.preventDefault();
         return;
       }
-      if (command || e.altKey) return;
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      const el = document.activeElement as HTMLElement | null;
+      if (presenting || e.altKey || e.shiftKey || e.isComposing) return;
+      const el = document.activeElement;
+      const pageFocused = el === document.body || el === null;
+      if (!pageFocused && !deckRef.current?.contains(el)) return;
+      if (command && e.key === "\\") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) setShowChrome((visible) => !visible);
+        return;
+      }
+      if (command || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
       if (
-        el &&
-        (el.tagName === "INPUT" ||
-          el.tagName === "TEXTAREA" ||
-          el.isContentEditable ||
-          el.getAttribute("role") === "separator" ||
-          layersContainer?.contains(el) ||
-          mainRef.current?.contains(el))
+        (el instanceof HTMLElement && el.isContentEditable) ||
+        el?.closest(
+          "input, textarea, select, [role=separator], [data-slot=toggle-group]"
+        ) ||
+        layersContainer?.contains(el)
       ) {
         return;
       }
+
+      const editor = waiting ? null : toolbarEditor?.state;
+      if (
+        mainRef.current?.contains(el) &&
+        editor &&
+        (editor.selection.length > 0 ||
+          editor.mode !== "select" ||
+          editor.tool.type !== "cursor")
+      )
+        return;
       if (slides.length === 0) return;
       const step = e.key === "ArrowUp" ? -1 : 1;
+      // The SVG keymap claims arrows even when there is no selection to nudge.
       e.preventDefault();
+      e.stopPropagation();
       setActiveId((requestedId) => {
         const current = Math.max(
           0,
@@ -219,14 +235,18 @@ export function DesktopCanvasShell({
         return slides[current + step]?.id ?? requestedId;
       });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [active, slides, layersContainer, waiting]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, slides, layersContainer, presenting, toolbarEditor, waiting]);
 
   return (
-    <div className="flex h-full flex-col bg-background text-foreground">
+    <div
+      ref={deckRef}
+      className="desktop-native-drag-scroll-viewport flex h-full flex-col bg-background text-foreground"
+    >
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         <ResizablePanel
+          hidden={!showChrome}
           defaultSize="224px"
           minSize="144px"
           maxSize="55%"
@@ -247,6 +267,7 @@ export function DesktopCanvasShell({
                     onAdd={() => onAdd(EMPTY_SLIDE_SVG)}
                     onAddTemplate={(tpl: SlideTemplate) => onAdd(tpl.svg)}
                     removable={slides.length > 1}
+                    visible={showChrome}
                   />
                 }
                 layers={
@@ -262,23 +283,27 @@ export function DesktopCanvasShell({
         </ResizablePanel>
         {/* Cover the panel group's resize hit area above the canvas. */}
         <ResizableHandle
+          hidden={!showChrome}
+          disabled={!showChrome}
           aria-label="Resize slide sidebar"
           className="z-10 after:w-2.5 pointer-coarse:after:w-5"
         />
         <ResizablePanel>
           <main ref={mainRef} className="relative h-full min-w-0 bg-muted">
-            <Button
-              variant="outline"
-              size="icon-sm"
-              className="absolute right-3 top-3 z-20 bg-background/80 shadow-sm backdrop-blur hover:bg-background"
-              disabled={slides.length === 0}
-              onClick={() => setPresenting(true)}
-              title="Present from current slide"
-              aria-label="Present from current slide"
-            >
-              <Play />
-            </Button>
-            {activeSlide === null && (
+            {showChrome && (
+              <Button
+                variant="outline"
+                size="icon-sm"
+                className="absolute right-3 top-3 z-20 bg-background/80 shadow-sm backdrop-blur hover:bg-background"
+                disabled={slides.length === 0}
+                onClick={() => setPresenting(true)}
+                title="Present from current slide"
+                aria-label="Present from current slide"
+              >
+                <Play />
+              </Button>
+            )}
+            {showChrome && activeSlide === null && (
               <div className="flex h-full items-center justify-center text-xs italic text-muted-foreground">
                 This deck has no slides yet. Add one from the sidebar.
               </div>
@@ -296,6 +321,7 @@ export function DesktopCanvasShell({
                   basePath={basePath}
                   bindSlideEditor={presenting ? undefined : bindSlideEditor}
                   editable={active && requested}
+                  showChrome={showChrome}
                   shown={slide.src === shown?.src}
                   hasFrame={shown !== undefined}
                   thumbnail={thumbnails[slide.src]}
@@ -307,12 +333,14 @@ export function DesktopCanvasShell({
                 />
               );
             })}
-            <SvgToolbarControls
-              editor={toolbarEditor}
-              disabled={
-                !active || waiting || activeSlide === null || presenting
-              }
-            />
+            {showChrome && (
+              <SvgToolbarControls
+                editor={toolbarEditor}
+                disabled={
+                  !active || waiting || activeSlide === null || presenting
+                }
+              />
+            )}
           </main>
         </ResizablePanel>
       </ResizablePanelGroup>
@@ -428,6 +456,7 @@ function SlideStrip({
   onAdd,
   onAddTemplate,
   removable,
+  visible,
 }: {
   pages: Page[];
   slideIds: string[];
@@ -438,17 +467,21 @@ function SlideStrip({
   onAdd: () => void;
   onAddTemplate: (tpl: SlideTemplate) => void;
   removable: boolean;
+  visible: boolean;
 }) {
   const dragIndex = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const selectedSlideRef = useRef<HTMLDivElement | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
+  const listId = useId();
+  const activeIndex = pages.findIndex((page) => page.id === activeId);
 
   useEffect(() => {
+    if (!visible) return;
     const container = scrollRef.current;
     const item = selectedSlideRef.current;
     if (container && item) scrollIntoPaddedView(container, item);
-  }, [activeId]);
+  }, [activeId, visible]);
 
   const commitDrop = (to: number) => {
     const from = dragIndex.current;
@@ -483,7 +516,11 @@ function SlideStrip({
         ref={scrollRef}
         role="listbox"
         aria-label="Slides"
-        className="flex-1 overflow-auto px-1 py-1"
+        aria-activedescendant={
+          activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
+        }
+        tabIndex={0}
+        className="flex-1 overflow-auto px-1 py-1 outline-none"
       >
         {pages.map((p, i) => (
           <div
@@ -510,12 +547,16 @@ function SlideStrip({
             }
           >
             <SlideRow
+              id={`${listId}-${i}`}
               index={i + 1}
               selected={p.id === activeId}
               aspectRatio="16 / 9"
               thumbnailSrc={p.thumbnailDataUri || null}
               label={p.name}
-              onClick={() => onSelect(p.id)}
+              onClick={() => {
+                scrollRef.current?.focus({ preventScroll: true });
+                onSelect(p.id);
+              }}
               actions={
                 removable ? (
                   <Button
@@ -550,6 +591,7 @@ function ActiveSlide({
   slide,
   basePath,
   editable,
+  showChrome,
   shown,
   hasFrame,
   thumbnail,
@@ -565,6 +607,7 @@ function ActiveSlide({
   basePath: string;
   /** Whether the displayed slide is still the current editing target. */
   editable: boolean;
+  showChrome: boolean;
   shown: boolean;
   hasFrame: boolean;
   thumbnail?: string;
@@ -699,6 +742,7 @@ function ActiveSlide({
           initialMtime={state.mtime}
           resourceRevision={resourceRevision}
           active={editable}
+          showChrome={showChrome}
           bindToolbarEditor={bindToolbarEditor}
           onDirtyChange={onDirtyChange}
           onSaved={onSaved}
@@ -708,7 +752,7 @@ function ActiveSlide({
           prepareContentForEditor={prepareContentForEditor}
           prepareContentForWrite={prepareContentForWrite}
         />
-        {editable && (
+        {editable && showChrome && (
           <PathToolbarPosition>
             <PathToolbar />
           </PathToolbarPosition>

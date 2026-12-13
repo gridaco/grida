@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { ThemedMonacoEditor } from "@/components/monaco";
 import { Button } from "@app/ui/components/button";
 import {
@@ -54,7 +54,7 @@ export default function IOMarkdownPage() {
         <header className="flex items-center justify-between p-4 border-b">
           <div className="flex gap-4 items-center">
             <Link href="/canvas">
-              <GridaLogo className="size-4" />
+              <GridaMark className="size-4" />
             </Link>
             <div className="flex flex-col">
               <span className="text-sm font-bold font-mono">

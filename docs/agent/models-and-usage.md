@@ -93,8 +93,13 @@ model lists. [Set up an OpenAI project key](./desktop-settings.md#openai-api-pro
 Desktop checks for new model data in the background. You can open the picker
 using the last verified catalog, or the copy included with Desktop on first
 launch. A compatible model can therefore appear without a Desktop update.
-ChatGPT still needs a recent model list from your signed-in account. If that
-check fails, new subscription choices are unavailable until it succeeds.
+For ChatGPT Subscription, Desktop also checks for an updated discovery
+version at launch and hourly. Reopen **Show all models** and search for the
+model after refresh. OpenAI still needs to offer it to your signed-in account.
+A model can be available on Grida Gateway while absent from that list.
+If the account check fails, new subscription choices are unavailable until
+it succeeds. Changes to how Desktop sends requests or reads replies can
+still require an app update.
 OpenAI project models appear when their availability check finishes. You can
 choose another connection while the check runs.
 Your provider checks access, available credits and quota when you send.

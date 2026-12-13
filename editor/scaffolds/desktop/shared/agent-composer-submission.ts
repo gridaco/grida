@@ -34,7 +34,10 @@ export class AgentComposerSubmission {
       return;
     voice.stopAndSend(() => {
       const current = readRequest();
-      if (current.scope === request.scope) void this.submit(current);
+      // Dictation may finish after the addressed turn or the preference changes.
+      // Read the final text from the same draft, keeping its original destination.
+      if (current.scope === request.scope)
+        void this.submit({ ...current, onCapture: request.onCapture });
     });
   }
 

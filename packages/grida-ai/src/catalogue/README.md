@@ -4,8 +4,11 @@
 installed adapters and product defaults. It is not the public GG model inventory.
 
 - The exact published `@grida/ai-models` dependency supplies the bundled seed.
-- `data/ai/presets.json` owns product membership, tiers, defaults and Library
-  embedding storage choices.
+- `data/ai/presets.json` owns recommendations, explicit exclusions, media
+  request defaults, specialized feature subsets and Library storage choices.
+- [Installed V1 identities](../../../../scripts/ai-catalogue/installed-v1.json)
+  preserve the finite SDK and native operation contracts. Desktop uses the
+  full public seed and newer V2 releases independently of these IDs.
 - `scripts/ai-catalogue/generate.mjs` produces the checked-in, immutable client
   projection. Do not edit the marked generated literals.
 - GG discovery and operation schemas describe current hosted offerings. A Models

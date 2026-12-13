@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 
 type Personalization =
   | { suggestedPrompts: boolean }
+  | { followUpBehavior: "queue" | "steer" }
   | { webSearch: "automatic" | "disabled" };
 
 const TIMEOUT = 10_000;
@@ -94,7 +95,9 @@ export class NativeAgentConfig {
     const [key, value] =
       "suggestedPrompts" in change
         ? ["suggested-prompts", String(change.suggestedPrompts)]
-        : ["web-search", change.webSearch];
+        : "followUpBehavior" in change
+          ? ["follow-up-behavior", change.followUpBehavior]
+          : ["web-search", change.webSearch];
     return this.write(["set-personalization", key, value], check, signal);
   }
 

@@ -2,7 +2,7 @@ import React from "react";
 import { GiftIcon } from "lucide-react";
 import { ScratchToReveal } from "@/www/ui/scratch-to-reveal";
 import { Badge } from "@app/ui/components/badge";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import ScratchAnimation from "@/www/ui/scratch-animation";
 
 export default function HelloDemo() {
@@ -11,7 +11,7 @@ export default function HelloDemo() {
   return (
     <div className="w-[400px] h-[600px] dark:bg-white/10 bg-white/40 overflow-hidden rounded-3xl border shadow-md p-4 flex flex-col items-center justify-center">
       <div className="w-[40px] h-[40px] items-center justify-center">
-        <GridaLogo />
+        <GridaMark />
       </div>
       <Badge variant="outline" className="mt-4 mb-6">
         Grida has sent you an invitation.

@@ -1,23 +1,13 @@
-/**
- * The Grida brand mark.
- *
- * Theme-free per the package contract: the `<svg>` fills with `currentColor`,
- * so the consumer drives the color (`text-foreground`, `fill-*`, …). The
- * editor's re-export shim re-applies `fill-foreground` to reproduce the
- * historical look.
- */
-const GridaLogo = ({
-  className,
-  size = 24,
-  ...props
-}: React.SVGProps<SVGSVGElement> & { size?: number }) => {
+type GridaMarkProps = React.SVGProps<SVGSVGElement> & { size?: number };
+
+/** Tight bounds for standalone branding and lockups. */
+export function GridaMark({ size = 24, ...props }: GridaMarkProps) {
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 42 42"
       fill="currentColor"
-      className={className}
       xmlns="http://www.w3.org/2000/svg"
       {...props}
     >
@@ -33,6 +23,9 @@ const GridaLogo = ({
       />
     </svg>
   );
-};
+}
 
-export default GridaLogo;
+/** The 42-unit mark fills 80% of the icon box, centered on both axes. */
+export function GridaMarkInset(props: GridaMarkProps) {
+  return <GridaMark viewBox="-5.25 -5.25 52.5 52.5" {...props} />;
+}

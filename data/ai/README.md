@@ -11,14 +11,43 @@ This directory contains only Grida-owned choices and executable native contracts
 
 | Source | Responsibility |
 | --- | --- |
-| `presets.json` | Product membership, listed/staged and legacy choices, defaults, tiers and Library embedding storage pins. |
+| `presets.json` | Defaults, tiers, explicit chat exclusions, media request settings, feature subsets and Library storage pins. |
 | `chatgpt-subscription.json` | Preferred subscription default and historical saved identities. |
+| [`codex-compatibility.json`](./codex-compatibility.json) | One discovery version per installed subscription adapter. Follow the [verification and rollback procedure](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version). |
 | `native-inputs.json` | Input schemas implemented by the native/BYOK client adapters. GG operation schemas remain GG-owned. |
-| `schemas/presets.schema.json` | Structural envelope for product definitions. |
-| `schemas/chatgpt-subscription.schema.json` | Structural envelope for subscription compatibility. |
+| `schemas/presets.schema.json` | Validates product policy during generation. |
+| `schemas/chatgpt-subscription.schema.json` | Validates the subscription default and retired IDs during generation. |
 
-A provider binding in Models does not implement an adapter. The generator selects
-product members and projects only the fields and binding shapes implemented by
+## Adding a model
+
+For an existing interface, publish the facts in Models or enable the operation
+in GG. No Grida membership edit is needed. The bundled V2 seed contains the
+pinned release. Live chat and BYOK image and video eligibility come from the
+current snapshot and installed adapters. Subscription and project connections
+also check their account offers. Use `excluded_text_ids` only to withhold an
+otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
+
+## Why some IDs remain
+
+- `tiers` and `preferences` choose recommendations and ordering. The Desktop
+  chat image preference can name a newer model than the installed SDK.
+- `image` and `video` hold common request settings and model-specific
+  overrides for installed operations. Price and capability facts stay in Models.
+- `features` preserves finite SDK contracts. Music keeps its existing SDK
+  defaults while GG discovers current music operations. Speech and sound
+  effects use specific ElevenLabs inputs. The fal 3D endpoints, Tripo
+  generation and rigging variants each have dedicated request handling.
+  Removal and upscale tools have separate feature-specific inputs.
+- [Installed V1 identities](../../scripts/ai-catalogue/installed-v1.json)
+  freeze the previous SDK keys, legacy ordering flags and staged image
+  reasons for the schema-1 endpoint and native operation inventory.
+  Do not append new releases here. The generator resolves these IDs against
+  the pinned public facts and fails if a historical ID disappears. Review the
+  compatibility impact before changing the pin in that case.
+
+## Generated compatibility data
+
+The generator projects only the fields and binding shapes implemented by
 this client. Unqualified route inputs are omitted. Exact provider SKU rate tables remain
 opaque provider facts; they are never converted into guessed per-second prices.
 Missing coarse estimates stay
@@ -38,12 +67,10 @@ node scripts/ai-catalogue/generate.mjs --bundle
 node scripts/ai-catalogue/generate.mjs --bundle --check
 ```
 
-Generated TypeScript retains literal IDs and the installed-client compatibility
-interfaces. Desktop chat and BYOK image and video read newer public facts through the [V2 catalogue store](../../packages/grida-ai/src/catalogue/README.md). The old media membership projection serves the legacy catalogue and callers on
-its installed contract. Desktop visual choices use adapter eligibility over V2.
-The Rust `operations.json` asset contains only
-implemented native operation descriptors. GG runtime discovery is separate. These outputs are checked, not independent
-facts authoring homes. Updating the public dependency requires reviewing the
+Generated TypeScript retains the SDK literal IDs. Desktop reads newer public
+facts through the [V2 catalogue store](../../packages/grida-ai/src/catalogue/README.md).
+The Rust `operations.json` asset contains only implemented native operation
+descriptors. GG runtime discovery is separate. Updating the public dependency requires reviewing the
 model facts diff, regenerating and testing its consumers. Ordinary GG catalogue
 updates do not require changing product defaults or native adapters.
 
@@ -63,10 +90,11 @@ The generator produces the host's bundled selectors for compatibility. The nativ
 mapping for historical captures stays frozen so its stored execution identity can
 be checked after public releases change.
 
-The generator lists the OpenRouter models that take PNG input: listed product
-models whose exact public OpenRouter binding declares tool calls and PNG input.
-Native image input also requires the canonical OpenRouter route and stored
-OpenRouter key.
+For direct native OpenRouter launches, the generator derives PNG support from
+the exact public binding and model. Both must support tools and image input,
+and the model must accept PNG. Supervised launches use the capability captured
+from the current binding. Both paths require the canonical OpenRouter route
+and a stored OpenRouter key.
 
 The hosted renderer feature-detects the discovery bridge. Released Desktop binaries
 without that method retain their existing finite native choices and server-validated

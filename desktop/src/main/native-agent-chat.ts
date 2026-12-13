@@ -60,7 +60,6 @@ import type {
   NativeChatSideRefusal,
   NativeChatSideSnapshot,
   NativeChatSnapshot,
-  NativeChatSteer,
   NativeChatStreamUpdate,
   NativeChatTokenUsage,
   NativeChatTurn,
@@ -196,6 +195,15 @@ const INPUT_DISPOSITIONS = [
   "transferred",
 ] as const;
 const MAX_TEXT_BYTES = 512 * 1024;
+const FOLLOW_UP_FIELDS = new Set([
+  "expectedTurnId",
+  "inputId",
+  "text",
+  "attachments",
+  "effort",
+  "selectionRevision",
+  "webSearch",
+]);
 const ATTACHMENT_INPUT_FIELDS = new Set([
   "action",
   "inputId",
@@ -1628,7 +1636,7 @@ export class NativeAgentChat {
     value: unknown,
     requireCurrent: () => void = () => {}
   ): Promise<NativeChatAcceptance> {
-    const sessionId = this.requireAttached(session);
+    this.requireAttached(session);
     if (!this.acceptsAttachments)
       throw new Error("native_chat_attachments_unavailable");
     const input = object(value);
@@ -1662,14 +1670,11 @@ export class NativeAgentChat {
       !this.acceptsImageFor(session, selectionRevision)
     )
       throw new Error("image_input_unavailable");
-    return this.attachmentBatch.withPrepared(
-      { sessionId, requestId: inputId, kind: "input" },
+    return this.withInputAttachments(
+      session,
+      inputId,
       input.attachments,
-      this.attachmentSources(),
-      () => {
-        requireCurrent();
-        this.requireAttached(session);
-      },
+      requireCurrent,
       (attachments) =>
         this.send(action, session, inputId, text, regime, {
           attachments,
@@ -1679,6 +1684,92 @@ export class NativeAgentChat {
           messageContext,
           skills,
         })
+    );
+  }
+
+  async steerFollowUp(
+    session: NativeChatSession,
+    snapshot: NativeChatSnapshot,
+    value: unknown,
+    {
+      requireCurrent,
+      editorSurfaces,
+    }: {
+      requireCurrent: () => void;
+      editorSurfaces?: NativeEditorSurfaceSelection;
+    }
+  ): Promise<NativeChatAcceptance> {
+    this.requireObservation(session, snapshot);
+    const input = object(value);
+    const target = snapshot.steerTarget;
+    if (
+      !this.process.acceptsFollowUp ||
+      !target ||
+      target.turnId !== input.expectedTurnId
+    )
+      throw new Error("native_chat_steering_unavailable");
+    const { text, attachments } = input;
+    if (
+      typeof text !== "string" ||
+      Object.keys(input).some((field) => !FOLLOW_UP_FIELDS.has(field)) ||
+      (attachments !== undefined &&
+        (!Array.isArray(attachments) ||
+          attachments.some(
+            (part) => part?.kind !== "image" && part?.kind !== "reference"
+          )))
+    )
+      throw new Error("native_chat_steering_invalid");
+    const inputId = identity(input.inputId);
+    const options = {
+      expectedTurnId: target.turnId,
+      effort:
+        input.effort === undefined
+          ? undefined
+          : choice(input.effort, EFFORT_CHOICES),
+      selectionRevision: optionalSelectionRevision(input.selectionRevision),
+      webSearch: optionalWebSearch(input.webSearch),
+    };
+    const send = (prepared?: readonly NativeWireAttachment[]) =>
+      this.send("enqueue", session, inputId, text, "act", {
+        ...options,
+        attachments: prepared,
+        editorSurfaces,
+      });
+    if (attachments === undefined) return send();
+    if (!this.acceptsAttachments)
+      throw new Error("native_chat_attachments_unavailable");
+    textPrompt(text, NativeAttachmentBatch.onlyImages(attachments));
+    return this.withInputAttachments(
+      session,
+      inputId,
+      attachments,
+      requireCurrent,
+      send
+    );
+  }
+
+  private withInputAttachments(
+    session: NativeChatSession,
+    inputId: string,
+    attachments: unknown,
+    requireCurrent: () => void,
+    send: (
+      prepared: readonly NativeWireAttachment[]
+    ) => Promise<NativeChatAcceptance>
+  ) {
+    return this.attachmentBatch.withPrepared(
+      {
+        sessionId: this.requireAttached(session),
+        requestId: inputId,
+        kind: "input",
+      },
+      attachments,
+      this.attachmentSources(),
+      () => {
+        requireCurrent();
+        this.requireAttached(session);
+      },
+      send
     );
   }
 
@@ -1702,6 +1793,7 @@ export class NativeAgentChat {
     text: string,
     operatingRegime?: NativeChatOperatingRegime,
     options: {
+      expectedTurnId?: string;
       image?: ReturnType<typeof pngPrompt>;
       selectedImage?: NativeSelectedImages.Descriptor;
       file?: ReturnType<typeof NativeAttachmentBatch.inlineFile>;
@@ -1720,6 +1812,7 @@ export class NativeAgentChat {
     const sessionId = this.requireAttached(session);
     identity(inputId);
     const {
+      expectedTurnId,
       image,
       selectedImage,
       file,
@@ -1770,10 +1863,13 @@ export class NativeAgentChat {
     const initialTitle = this.process.acceptsInitialTitle
       ? NativeChatTitle.excerpt(text)
       : undefined;
-    return acceptance(
+    const accepted = acceptance(
       await this.process.request(`_co.grida/session/${mode}`, {
         sessionId,
         inputId,
+        ...(expectedTurnId && {
+          destination: { kind: "steer", expectedTurnId },
+        }),
         ...(initialTitle && { initialTitle }),
         prompt: [
           ...prompt,
@@ -1810,6 +1906,19 @@ export class NativeAgentChat {
       sessionId,
       inputId
     );
+    if (expectedTurnId) {
+      const { outcome } = accepted;
+      if (
+        !outcome ||
+        (outcome.kind === "steered"
+          ? outcome.turnId !== expectedTurnId
+          : !outcome.reason ||
+            accepted.disposition !== "queued" ||
+            accepted.turnId !== null)
+      )
+        throw invalidResponse();
+    }
+    return accepted;
   }
 
   async inspectHooks(sessionId?: string): Promise<NativeHookInspection> {
@@ -1917,6 +2026,21 @@ export class NativeAgentChat {
       current?.disposition === "running" &&
       !current.paused &&
       !current.cancelled;
+    let steerTarget: NativeChatSnapshot["steerTarget"];
+    if (this.process.acceptsFollowUp && result.steerTarget !== undefined) {
+      const target = object(result.steerTarget);
+      if (
+        !running ||
+        current.inputNeeded ||
+        result.side !== undefined ||
+        target.turnId !== current.turnId
+      )
+        throw invalidResponse();
+      steerTarget = Object.freeze({
+        turnId: current.turnId,
+        images: flag(target.images),
+      });
+    }
     const retry = running ? providerRetry(result.providerRetry) : undefined;
     const snapshot = Object.freeze({
       sessionId,
@@ -1982,6 +2106,7 @@ export class NativeAgentChat {
         !current &&
         queuedInputs > 0 && { idleQueueResumeAvailable: true as const }),
       current,
+      ...(steerTarget && { steerTarget }),
       latest: result.latest === null ? null : turn(result.latest),
       ...(result.side !== undefined && {
         side: sideSnapshot(result.side, this.sideChats.has(sessionId)),
@@ -2727,7 +2852,7 @@ export class NativeAgentChat {
   async steer(
     session: NativeChatSession,
     snapshot: NativeChatSnapshot,
-    input: NativeChatSteer
+    input: Readonly<{ requestId: string; text: string }>
   ): Promise<NativeChatControlReceipt> {
     const { task, current } = this.task(session, snapshot, input.requestId);
     if (
@@ -4709,12 +4834,35 @@ function acceptance(
   const result = object(value);
   if (result.sessionId !== sessionId || result.inputId !== inputId)
     throw invalidResponse();
+  let outcome: NativeChatAcceptance["outcome"];
+  if (result.outcome !== undefined) {
+    const original = object(result.outcome);
+    if (original.kind === "steered") {
+      if (
+        result.disposition !== "transferred" ||
+        original.turnId !== result.turnId
+      )
+        throw invalidResponse();
+      outcome = { kind: "steered", turnId: identity(original.turnId) };
+    } else if (original.kind === "queued") {
+      outcome = {
+        kind: "queued",
+        ...(original.reason !== undefined && {
+          reason: choice(original.reason, [
+            "target_unavailable",
+            "attachment_unsupported",
+          ] as const),
+        }),
+      };
+    } else throw invalidResponse();
+  }
   return Object.freeze({
     sessionId,
     inputId,
     inputPosition: revision(result.inputPosition),
     turnId: result.turnId === null ? null : identity(result.turnId),
     disposition: choice(result.disposition, INPUT_DISPOSITIONS),
+    ...(outcome && { outcome: Object.freeze(outcome) }),
     ...(result.replacementInputId === undefined
       ? {}
       : { replacementInputId: identity(result.replacementInputId) }),

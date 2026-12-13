@@ -1,3 +1,4 @@
+// GRIDA-SEC-008 — build the subscription discovery URL only inside Main.
 // GRIDA-SEC-006 / GRIDA-GG: provider — signed Tripo uploads never follow redirects.
 // GRIDA-SEC-006 — transient scoped-GG transport, never account-session custody.
 // GRIDA-GG: token — destination-authorized requests through the private Chromium session.
@@ -10,7 +11,7 @@ import {
   type IncomingMessage,
   type Session,
 } from "electron";
-import { CHATGPT_MODELS_URL } from "../chatgpt-configuration";
+import { chatGptModelsUrl } from "../chatgpt-configuration";
 import { ProviderNetworkPolicy } from "../provider-network-policy";
 import { ServicesSidecarChannel } from "../services-sidecar-channel";
 import { ProviderNetworkAuthority } from "./provider-network-authority";
@@ -156,7 +157,11 @@ export class ProviderNetworkHost {
       };
     return {
       ...(grantId === ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_GRANT_ID && {
-        getSubscriptionModels: getModels(CHATGPT_MODELS_URL),
+        getSubscriptionModels: (
+          headers: Headers,
+          signal: AbortSignal,
+          version: string
+        ) => getModels(chatGptModelsUrl(version))(headers, signal),
       }),
       ...(grantId === ProviderNetworkPolicy.OPENAI_PROJECT_GRANT_ID && {
         getOpenAiModels: getModels(ProviderNetworkPolicy.OPENAI_MODELS_URL),

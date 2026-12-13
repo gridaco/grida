@@ -10,14 +10,15 @@ import type { NativeAgentConfig } from "./native-agent-config";
 import { parseGlobalConfig, readGlobalConfig } from "./native-agent-files";
 
 const PREDICTIONS = "composer-predictions-enabled";
-type Choices = Omit<DesktopPersonalizationSettings, "revision">;
+type Choices = Required<Omit<DesktopPersonalizationSettings, "revision">>;
 const defaults: Choices = {
+  followUpBehavior: "queue",
   webSearch: "live",
   suggestedPrompts: false,
 };
 const denied: Choices = {
+  ...defaults,
   webSearch: "disabled",
-  suggestedPrompts: false,
 };
 
 function searchPreference(value: unknown): Choices["webSearch"] {
@@ -46,6 +47,7 @@ export function isPersonalizationChange(
   if (entries.length !== 1) return false;
   const [[key, next]] = entries;
   return (
+    (key === "followUpBehavior" && (next === "queue" || next === "steer")) ||
     (key === "suggestedPrompts" && typeof next === "boolean") ||
     (key === "webSearch" &&
       (next === "onDemand" || next === "disabled" || next === "live"))
@@ -67,7 +69,11 @@ function source(bytes: Buffer | null): Choices {
   const prediction = desktop?.[PREDICTIONS];
   if (prediction !== undefined && typeof prediction !== "boolean")
     throw new Error("composer_predictions_config_invalid");
+  const behavior = desktop?.["follow-up-behavior"] ?? defaults.followUpBehavior;
+  if (behavior !== "queue" && behavior !== "steer")
+    throw new Error("personalization_config_invalid");
   return {
+    followUpBehavior: behavior,
     suggestedPrompts: prediction ?? defaults.suggestedPrompts,
     webSearch: searchPreference(table.web_search),
   };
@@ -223,6 +229,7 @@ export class DesktopPersonalization {
       for (const listener of this.listeners) listener(this.state);
     }
     if (
+      next.followUpBehavior !== this.choices.followUpBehavior ||
       next.suggestedPrompts !== this.choices.suggestedPrompts ||
       next.webSearch !== this.choices.webSearch
     ) {

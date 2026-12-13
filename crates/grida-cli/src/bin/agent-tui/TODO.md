@@ -1,8 +1,8 @@
 # Agent TUI backlog
 
-The harness currently drives one chat with live output, recent transcript
-replay, queue checkout, restore and steering, blocking questions, and manual
-and automatic compaction. Use the [native ACP contract](../../../../grida-agent/docs/rust-client-protocol.md)
+The harness drives one chat with live output, recent transcript replay,
+direct steering, queue controls, blocking questions and compaction.
+Use the [native ACP contract](../../../../grida-agent/docs/rust-client-protocol.md)
 for shared behavior and the [feature catalog](../../../../../docs/agent/features.md)
 for current Desktop coverage.
 

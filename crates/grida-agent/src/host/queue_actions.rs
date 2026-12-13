@@ -14,7 +14,7 @@ pub(crate) struct QueueActions {
 
 #[derive(Clone, Default)]
 pub(super) struct QueueSteerTarget {
-    raster: Option<Arc<retained_inputs::RetainedInputs>>,
+    pub(super) raster: Option<Arc<retained_inputs::RetainedInputs>>,
 }
 
 impl QueueSteerTarget {
@@ -24,6 +24,12 @@ impl QueueSteerTarget {
 }
 
 impl QueueActions {
+    pub(crate) fn target_images(&self) -> Option<bool> {
+        self.steer_target
+            .as_ref()
+            .map(|target| target.raster.is_some())
+    }
+
     pub(crate) fn checkoutable(&self, input: &Submission) -> bool {
         self.editable && queued_text::text_editable(input)
     }
@@ -35,7 +41,7 @@ impl QueueActions {
     }
 }
 
-fn main_chat(view: &SessionView) -> Result<bool> {
+pub(super) fn main_chat(view: &SessionView) -> Result<bool> {
     let configuration = session_configuration(view)?;
     Ok(configuration.side.is_none()
         && configuration.subagent.is_none()
@@ -47,8 +53,9 @@ fn steer_parts(input: &Submission, target: &QueueSteerTarget) -> Result<Vec<Prom
         return Err(source_unavailable());
     }
     let stored: StoredPrompt = decode_input(input)?;
+    // The transfer contributes only the parts. Effort and review grants
+    // belong to the independent turn that would otherwise claim this row.
     if !stored.operating_regime.is_act()
-        || stored.effort.is_some()
         || stored.unavailable_library_selection_requested
         || stored.editor_tool_context_id.is_some()
         || stored.editor_svg_target.is_some()
@@ -97,7 +104,7 @@ impl Host {
         })
     }
 
-    async fn queued_steer_target(
+    pub(super) async fn queued_steer_target(
         &self,
         session: &SessionId,
         turn: &TurnView,
@@ -298,15 +305,8 @@ impl Host {
             // Accepted inputs are immutable, so recovery can reconstruct the
             // transfer fingerprint without a live target or opening attachments.
             let stored: StoredPrompt = decode_input(&source.input)?;
-            let message_id = steering_message_id(&input)?;
-            let mut messages = prompt_input(&input, &stored.parts)?;
-            if let [message] = messages.as_mut_slice() {
-                message.id = message_id.clone();
-                // An earlier queued utterance cannot answer a later approval.
-                message.provenance.source = STEERING_SOURCE.into();
-            } else {
-                return Err(source_unavailable());
-            }
+            let message = steering_message(&input, &stored.parts)?;
+            let message_id = message.id.clone();
             let request = ControlRequest {
                 id: control.request,
                 session: control.session,
@@ -315,7 +315,7 @@ impl Host {
                     input: input.clone(),
                     turn: control.turn.clone(),
                     expected: control.expected_control,
-                    records: messages.into_iter().map(HistoryRecord::Message).collect(),
+                    records: vec![HistoryRecord::Message(message)],
                 },
             };
             if let Some(receipt) = host.store.control_receipt(request.clone()).await? {
@@ -356,7 +356,17 @@ impl Host {
     }
 }
 
-async fn verify_raster(
+pub(super) fn steering_message(input: &ChangeId, parts: &[PromptPart]) -> Result<Message> {
+    let [mut message]: [Message; 1] = prompt_input(input, parts)?
+        .try_into()
+        .map_err(|_| source_unavailable())?;
+    message.id = steering_message_id(input)?;
+    // A correction cannot answer an approval or a question.
+    message.provenance.source = STEERING_SOURCE.into();
+    Ok(message)
+}
+
+pub(super) async fn verify_raster(
     session: &SessionId,
     parts: &[PromptPart],
     storage: Option<Arc<retained_inputs::RetainedInputs>>,

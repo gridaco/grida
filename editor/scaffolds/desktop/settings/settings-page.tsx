@@ -39,7 +39,7 @@ import {
 import { Skeleton } from "@app/ui/components/skeleton";
 import { catalog as models } from "@grida/ai/catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai-host";
-import { GridaLogo, OllamaLogo, OpenAILogo } from "@grida/react-icons/logos";
+import { OllamaLogo, OpenAILogo } from "@grida/react-icons/logos";
 import {
   DesktopBridgeMissingError,
   getDesktopBridge,
@@ -745,11 +745,7 @@ function ByokRow({
           className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <span className="flex min-w-0 items-center gap-3">
-            {providerId === "gg" ? (
-              <GridaLogo className="size-5 shrink-0" />
-            ) : (
-              <ProviderLogo providerId={providerId} label={label} />
-            )}
+            <ProviderLogo providerId={providerId} label={label} />
             <span className="truncate text-base font-medium">{label}</span>
             {statusKind === "configured" && (
               <CheckIcon className="size-4 shrink-0 text-emerald-600" />
@@ -870,7 +866,7 @@ function ProviderLogo({
   providerId,
   label,
 }: {
-  providerId: ByokProviderId;
+  providerId: keyof typeof BYOK_PROVIDER_LOGOS;
   label: string;
 }) {
   const Logo = BYOK_PROVIDER_LOGOS[providerId];

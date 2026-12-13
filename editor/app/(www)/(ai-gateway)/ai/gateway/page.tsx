@@ -3,13 +3,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Server } from "lucide-react";
 import {
+  GridaMark,
   OpenAILogo,
   ByteDanceLogo,
   GoogleLogo,
   BlackForestLabsLogo,
   TripoLogo,
 } from "@grida/react-icons/logos";
-import { GridaLogo } from "@/components/grida-logo";
 import Header from "@/www/header";
 import Footer from "@/www/footer";
 import { sitemap } from "@/www/data/sitemap";
@@ -143,7 +143,7 @@ export default async function AIGatewayPage() {
                       </div>
                       <div className={styles.gateway}>
                         <span className={styles.gatewaySymbol}>
-                          <GridaLogo />
+                          <GridaMark />
                         </span>
                         <span className={styles.nodeLabel}>Grida Gateway</span>
                       </div>

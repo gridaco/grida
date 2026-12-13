@@ -429,6 +429,251 @@ fn idle(revision: u64) -> Observed {
     observed
 }
 
+fn press(app: &mut App, code: KeyCode) -> Option<Mutation> {
+    app.key("example", PICKER_AREA, code.into())
+}
+
+fn steerable() -> Observed {
+    Observed {
+        snapshot: serde_json::from_value(json!({
+            "sessionId":"example","sessionRevision":5,"queue":[],
+            "idleQueueResumeAvailable":false,"admissionPaused":false,
+            "current":{"turnId":"active","disposition":"running","controlRevision":3,"inputNeeded":false},
+            "steerTarget":{"turnId":"active","images":false},
+        })).unwrap(),
+        prompt: None,
+        questions: None,
+    }
+}
+
+#[test]
+fn enter_addresses_the_offered_turn_and_shows_both_actions() {
+    let mut app = App::default();
+    app.state.observe(steerable());
+    *app.state.input() = "Keep the border".into();
+    let send = press(&mut app, KeyCode::Enter).unwrap();
+    assert_eq!(send.method, "enqueue");
+    assert_eq!(
+        send.params["destination"],
+        json!({"kind":"steer","expectedTurnId":"active"})
+    );
+    let footer = terminal_rows(&app).pop().unwrap();
+    assert!(footer.contains("Enter Steer"));
+    assert!(footer.contains("Tab Queue"));
+    assert!(app.state.ordinary.is_empty());
+    *app.state.input() = "Next".into();
+    let queued = press(&mut app, KeyCode::Tab).unwrap();
+    assert_eq!(queued.method, "enqueue");
+    assert_ne!(queued.params["destination"]["kind"], "steer");
+    assert_ne!(send.id, queued.id);
+}
+
+#[test]
+fn plain_keys_start_when_idle_and_respect_unavailable_targets_and_queue_holds() {
+    let mut app = App::default();
+    let mut changed = steerable();
+    changed.snapshot.current.as_mut().unwrap().turn_id = "successor".into();
+    let mut held = idle(6);
+    held.snapshot.admission_paused = true;
+    let mut paused = steerable();
+    paused.snapshot.current.as_mut().unwrap().paused = true;
+    for (view, method) in [
+        (idle(1), "submit"),
+        (seen(2, json!([]), Value::Null, Value::Null), "enqueue"),
+        (changed, "enqueue"),
+        (paused, "enqueue"),
+        (held, "enqueue"),
+    ] {
+        app.state.observe(view);
+        assert!(!terminal_rows(&app).last().unwrap().contains("Enter Steer"));
+        for code in [KeyCode::Enter, KeyCode::Tab] {
+            *app.state.input() = "Next".into();
+            let action = press(&mut app, code).unwrap();
+            assert_eq!(action.method, method);
+            assert_ne!(action.params["destination"]["kind"], "steer");
+        }
+    }
+}
+
+#[test]
+fn saved_selection_is_frozen_only_for_authorized_sends() {
+    use protocol::InputSettings;
+    let selection = |connection: Value, effort: &str, revision: u64, ultra: bool| {
+        let saved = serde_json::from_value(json!({
+            "sessionId":"example","revision":revision,
+            "selection":{"connectionId":connection,"model":"fixture","effort":effort},
+        }))
+        .unwrap();
+        InputSettings::for_session("example", saved, ultra)
+    };
+    let mut app = App::default();
+    app.state.observe(idle(1));
+    *app.state.input() = "Keep this".into();
+    assert!(selection(Value::Null, "medium", 0, false).is_err());
+    for unavailable in [
+        selection(json!("a".repeat(64)), "medium", 1, false),
+        selection(Value::Null, "ultra", 2, false),
+    ] {
+        let mut send = press(&mut app, KeyCode::Enter).unwrap();
+        assert!(unavailable.unwrap().apply(&mut send).is_err());
+        app.state.refused(send);
+        assert_eq!(app.state.ordinary, "Keep this");
+    }
+    let mut send = press(&mut app, KeyCode::Enter).unwrap();
+    selection(Value::Null, "high", 3, false)
+        .unwrap()
+        .apply(&mut send)
+        .unwrap();
+    assert_eq!(send.params["_meta"]["co.grida/selectionRevision"], 3);
+    assert_eq!(send.params["reasoning"], "high");
+    app.state.observe(steerable());
+    *app.state.input() = "Correction".into();
+    let mut second = press(&mut app, KeyCode::Enter).unwrap();
+    selection(Value::Null, "ultra", 4, true)
+        .unwrap()
+        .apply(&mut second)
+        .unwrap();
+    assert_eq!(second.params["_meta"]["co.grida/selectionRevision"], 4);
+    assert_eq!(second.params["effort"], "ultra");
+}
+
+#[test]
+fn settings_refresh_keeps_retries_frozen_and_refused_drafts_editable() {
+    use grida_agent::host::SelectionEffort;
+    let saved = |revision| InputSettings::Saved {
+        revision,
+        effort: SelectionEffort::High,
+    };
+    let mut app = App::default();
+    app.state.observe(idle(1));
+    app.completed(Completed::Settings(Ok(saved(1))));
+    *app.state.input() = "One message".into();
+    let mut send = press(&mut app, KeyCode::Enter).unwrap();
+    app.settings.apply(&mut send).unwrap();
+    app.pending = Some(send.clone());
+    app.completed(Completed::Mutation(Err(failure("Timeout"))));
+    press(&mut app, KeyCode::F(8));
+    assert!(matches!(app.settings, InputSettings::Loading));
+    app.completed(Completed::Settings(Ok(saved(2))));
+    let retry = press(&mut app, KeyCode::F(7)).unwrap();
+    assert_eq!(retry.params, send.params);
+    app.completed(Completed::Mutation(Err(
+        failure("Settings changed").data("chat_selection_revision_changed")
+    )));
+    assert!(matches!(app.settings, InputSettings::Loading));
+    assert_eq!(app.state.ordinary, "One message");
+    assert!(app.pending.is_none());
+    app.completed(Completed::Settings(Ok(saved(3))));
+    let mut fresh = press(&mut app, KeyCode::Enter).unwrap();
+    app.settings.apply(&mut fresh).unwrap();
+    assert_ne!(fresh.id, send.id);
+    assert_eq!(fresh.params["_meta"]["co.grida/selectionRevision"], 3);
+}
+
+#[test]
+fn addressed_receipts_check_identity_and_keep_the_original_outcome_after_a_claim() {
+    let mut app = App::default();
+    app.state.observe(steerable());
+    *app.state.input() = "Correction".into();
+    let send = press(&mut app, KeyCode::Enter).unwrap();
+    let mut receipt = json!({"sessionId":"example","inputId":send.id});
+    for invalid in [
+        Value::Null,
+        json!({"kind":"steered","turnId":"successor"}),
+        json!({"kind":"queued"}),
+        json!({"kind":"queued","reason":"unknown"}),
+    ] {
+        receipt["outcome"] = invalid;
+        assert!(send.outcome("example", &receipt).is_err());
+    }
+    receipt["outcome"] = json!({"kind":"steered","turnId":"active"});
+    assert_eq!(
+        send.outcome("example", &receipt).unwrap(),
+        MutationOutcome::Steered
+    );
+    receipt["turnId"] = json!("later");
+    receipt["disposition"] = json!("claimed");
+    receipt["outcome"] = json!({"kind":"queued","reason":"target_unavailable"});
+    assert_eq!(
+        send.outcome("example", &receipt).unwrap(),
+        MutationOutcome::TargetUnavailable
+    );
+    assert!(send.outcome("another", &receipt).is_err());
+    receipt["inputId"] = json!("other");
+    assert!(send.outcome("example", &receipt).is_err());
+}
+
+#[test]
+fn a_refusal_keeps_both_drafts_separate_even_after_a_noop_backspace() {
+    for typed in ["", "Next"] {
+        let mut app = App::default();
+        app.state.observe(steerable());
+        *app.state.input() = "Correction".into();
+        app.pending = press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Backspace);
+        for ch in typed.chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        app.completed(Completed::Mutation(Err(
+            failure("Refused").data("session_queue_full")
+        )));
+        if !typed.is_empty() {
+            assert_eq!(app.state.ordinary, typed);
+            assert!(
+                terminal_rows(&app)
+                    .last()
+                    .unwrap()
+                    .contains("F7 Switch drafts")
+            );
+            assert!(press(&mut app, KeyCode::F(7)).is_none());
+        }
+        assert_eq!(app.state.ordinary, "Correction");
+        if !typed.is_empty() {
+            assert!(press(&mut app, KeyCode::F(7)).is_none());
+            assert_eq!(app.state.ordinary, typed);
+        }
+    }
+}
+
+#[test]
+fn follow_up_keys_respect_repeats_and_pending_confirmation() {
+    let mut app = App::default();
+    app.state.observe(steerable());
+    *app.state.input() = "Correction".into();
+    for code in [KeyCode::Enter, KeyCode::Tab] {
+        let repeat = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert!(app.key("example", PICKER_AREA, repeat).is_none());
+    }
+    let newline = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(app.key("example", PICKER_AREA, newline).is_none());
+    assert_eq!(app.state.ordinary, "Correction\n");
+    let send = press(&mut app, KeyCode::Enter).unwrap();
+    app.pending = Some(send.clone());
+    app.acting = true;
+    for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::F(7)] {
+        assert!(press(&mut app, code).is_none());
+    }
+    for ch in "Newer draft".chars() {
+        assert!(press(&mut app, KeyCode::Char(ch)).is_none());
+    }
+    app.completed(Completed::Mutation(Err(failure("Lost acknowledgment"))));
+    app.state.observe(idle(6));
+    for code in [KeyCode::Enter, KeyCode::Tab] {
+        assert!(press(&mut app, code).is_none());
+    }
+    let retry = press(&mut app, KeyCode::F(7)).unwrap();
+    assert_eq!(retry.id, send.id);
+    assert_eq!(retry.params, send.params);
+    app.completed(Completed::Mutation(Ok(MutationOutcome::Steered)));
+    assert_eq!(app.state.ordinary, "Newer draft");
+    app.pending = press(&mut app, KeyCode::Enter);
+    app.completed(Completed::Mutation(Err(
+        failure("Refused").data("invalid_prompt_parts")
+    )));
+    assert_eq!(app.state.ordinary, "Newer draft");
+    assert!(app.pending.is_none());
+}
+
 fn picker_entries(paths: &[&str]) -> WorkspaceSearch {
     let workspace = tempfile::tempdir().unwrap();
     for path in paths {
@@ -558,7 +803,7 @@ fn file_picker_shows_duplicate_names_and_accepts_the_exact_selected_path() {
     assert!(visible.contains("› Guide.md  …rint drafts…"));
     assert!(visible.contains("  Guide.md  …rkspace/web…"));
 
-    assert!(app.complete_path(PICKER_AREA, KeyEvent::from(KeyCode::Tab)));
+    assert!(press(&mut app, KeyCode::Tab).is_none());
     assert_eq!(app.file_picker.height(), 0);
     let send = app.state.enter("example").unwrap();
     let text = send.params["prompt"][0]["text"].as_str().unwrap();
@@ -665,53 +910,56 @@ fn file_picker_escape_preserves_the_query_and_enter_inserts_in_queued_edits() {
     app.file_picker.update(app.state.completion_draft());
     assert!(app.complete_path(PICKER_AREA, KeyEvent::from(KeyCode::Enter)));
     assert_eq!(app.file_picker.height(), 0);
-    let edit = app.state.enter("example").unwrap();
+    assert!(press(&mut app, KeyCode::Tab).is_none());
+    let edit = press(&mut app, KeyCode::Enter).unwrap();
     assert_eq!(edit.method, "queue-reinsert");
     assert_eq!(edit.params["text"], "Compare docs/Plans@Q4 ");
 }
 
 #[test]
 fn selected_queue_identity_and_ordinary_draft_survive_observations_and_checkout() {
-    let mut state = State::default();
-    state.input().push_str("Ordinary draft");
+    let mut app = App::default();
+    app.state.input().push_str("Ordinary draft");
     let a = json!({"inputId":"a","preview":"First","checkoutable":true,"steerable":true});
     let b = json!({"inputId":"b","preview":"Second","checkoutable":true,"steerable":true});
-    state.observe(seen(4, json!([a, b]), Value::Null, Value::Null));
-    state.selected = 1;
-    state.observe(seen(5, json!([b, a]), Value::Null, Value::Null));
-    let steer = state.steer("example").unwrap();
+    app.state
+        .observe(seen(4, json!([a, b]), Value::Null, Value::Null));
+    app.state.selected = 1;
+    app.state
+        .observe(seen(5, json!([b, a]), Value::Null, Value::Null));
+    let steer = press(&mut app, KeyCode::F(3)).unwrap();
+    assert_eq!(steer.method, "steer-queued");
     assert_eq!(steer.params["inputId"], "b");
     assert_eq!(steer.params["task"]["turnId"], "active");
     assert_eq!(steer.params["task"]["expectedSessionRevision"], 5);
-    let checkout = state.checkout("example").unwrap();
+    let checkout = press(&mut app, KeyCode::F(2)).unwrap();
     assert_eq!(checkout.params["inputId"], "b");
-    state.observe(seen(
+    app.state.observe(seen(
         6,
         json!([a]),
         json!({"inputId":"b","checkoutId":checkout.id}),
         Value::Null,
     ));
-    assert_eq!(state.input(), "Original caption");
-    *state.input() = "Edited caption".into();
-    state.observe(seen(
+    assert_eq!(app.state.input(), "Original caption");
+    *app.state.input() = "Edited caption".into();
+    app.state.observe(seen(
         7,
         json!([]),
         json!({"inputId":"b","checkoutId":checkout.id}),
         Value::Null,
     ));
-    let save = state.enter("example").unwrap();
+    let save = press(&mut app, KeyCode::Enter).unwrap();
     assert_eq!(save.params["text"], "Edited caption");
     assert_eq!(save.params["checkoutId"], checkout.id);
     assert!(
-        state
-            .reinsert("example", None)
+        press(&mut app, KeyCode::F(4))
             .unwrap()
             .params
             .get("text")
             .is_none()
     );
-    state.committed(&save);
-    assert_eq!(state.input(), "Ordinary draft");
+    app.state.committed(&save);
+    assert_eq!(app.state.input(), "Ordinary draft");
 }
 
 #[test]
@@ -756,8 +1004,12 @@ fn blocking_question_focus_and_compaction_are_visible_headlessly() {
     assert!(visible.contains("Question 1 of 2"));
     assert!(visible.contains("Which way?"));
     assert!(!visible.contains("Keeps my draft"));
+    assert!(press(&mut app, KeyCode::Tab).is_none());
+    assert!(!app.state.question_focused);
+    assert!(press(&mut app, KeyCode::Tab).is_none());
+    assert!(app.state.question_focused);
     app.state.input().push('2');
-    assert!(app.state.enter("example").is_none());
+    assert!(press(&mut app, KeyCode::Enter).is_none());
     let answer = app.state.skip("example").unwrap();
     assert_eq!(
         answer.params["answers"],
@@ -833,7 +1085,7 @@ fn admitted_compaction_releases_the_send_lock_after_a_fresh_snapshot() {
         let follow_up = app.state.enter("example").unwrap();
         assert_eq!(follow_up.method, method);
         assert_eq!(follow_up.params["prompt"][0]["text"], "Follow-up");
-        assert_eq!(app.state.ordinary, "Follow-up");
+        assert!(app.state.ordinary.is_empty());
     }
 }
 

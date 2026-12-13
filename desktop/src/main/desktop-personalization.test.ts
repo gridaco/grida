@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { parse, stringify } from "smol-toml";
+import { parse, stringify, type TomlTable } from "smol-toml";
 import type { NativeAgentConfig } from "./native-agent-config";
 import { DesktopPersonalization } from "./desktop-personalization";
 
@@ -25,10 +25,12 @@ beforeEach(async () => {
         throw error;
       })
     );
-    if ("suggestedPrompts" in change) {
-      table.desktop = { [key]: change.suggestedPrompts };
-    } else {
+    if ("webSearch" in change) {
       table.web_search = change.webSearch;
+    } else {
+      const desktop = (table.desktop ??= {}) as TomlTable;
+      if ("suggestedPrompts" in change) desktop[key] = change.suggestedPrompts;
+      else desktop["follow-up-behavior"] = change.followUpBehavior;
     }
     await fs.writeFile(file, stringify(table));
   });
@@ -157,6 +159,7 @@ it("shares one file and serialized writer between all Personalization choices", 
   const first = await owner.getPersonalization();
   expect(first).toEqual({
     revision: 0,
+    followUpBehavior: "queue",
     suggestedPrompts: false,
     webSearch: "live",
   });
@@ -166,6 +169,7 @@ it("shares one file and serialized writer between all Personalization choices", 
   const allowed = await prediction;
   expect(await search).toEqual({
     revision: 2,
+    followUpBehavior: "queue",
     suggestedPrompts: true,
     webSearch: "disabled",
   });
@@ -183,6 +187,38 @@ it("shares one file and serialized writer between all Personalization choices", 
   });
 });
 
+it("publishes the busy-send default across windows without changing prediction permission", async () => {
+  const other = new DesktopPersonalization(file);
+  const changed =
+    vi.fn<Parameters<DesktopPersonalization["onPersonalizationChange"]>[0]>();
+  const disconnect = other.onPersonalizationChange(changed);
+  try {
+    expect((await other.getPersonalization()).followUpBehavior).toBe("queue");
+    await owner.set(true);
+    const permission = owner.capture(owner.snapshot.revision);
+    await owner.setPersonalization({ followUpBehavior: "steer" });
+    await vi.waitFor(
+      () =>
+        expect(changed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            followUpBehavior: "steer",
+            suggestedPrompts: true,
+          })
+        ),
+      { timeout: 3000 }
+    );
+    expect(
+      (await new DesktopPersonalization(file).getPersonalization())
+        .followUpBehavior
+    ).toBe("steer");
+    await owner.setPersonalization({ followUpBehavior: "queue" });
+    expect((await other.getPersonalization()).followUpBehavior).toBe("queue");
+    expect(permission?.aborted).toBe(false);
+  } finally {
+    disconnect();
+  }
+});
+
 it.each([
   ["on_demand", "disabled"],
   ["live", "live"],
@@ -198,7 +234,11 @@ it.each([
   }
 );
 
-it.each(["web_search = true", 'web_search = "onDemand"'])(
+it.each([
+  "web_search = true",
+  'web_search = "onDemand"',
+  'desktop.follow-up-behavior = "auto"',
+])(
   "fails closed on invalid personalization without replacing the hand edit",
   async (fragment) => {
     await owner.setPersonalization({ suggestedPrompts: true });
@@ -243,6 +283,7 @@ it("watches external search edits independently of the legacy predictions listen
     await vi.waitFor(
       () =>
         expect(changed).toHaveBeenCalledWith({
+          followUpBehavior: "queue",
           webSearch: "disabled",
           suggestedPrompts: true,
           revision: 2,

@@ -1,7 +1,12 @@
 // Public facts come from the installed released Models package. Only product choices and native adapter schemas are authored here.
 // GRIDA-SEC-008 — project the offline subscription seed from the same Models release as the public facts.
 import { parseModelCatalogue } from "../../packages/grida-ai/src/catalogue/public-models.mts";
-import { projectChatGptSubscription, projectFacts } from "./projection.mjs";
+import {
+  projectChatGptSubscription,
+  projectFacts,
+  openRouterPngModels,
+} from "./projection.mjs";
+import { installedDefinitions, validatePolicy } from "./presets.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,9 +62,16 @@ function writeGenerated(name, text) {
   }
 }
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
-const service = JSON.parse(
+const presets = JSON.parse(
   fs.readFileSync(path.join(authored, "presets.json"), "utf8")
 );
+const profile = JSON.parse(
+  fs.readFileSync(path.join(authored, "chatgpt-subscription.json"), "utf8")
+);
+validatePolicy(presets, profile);
+const service = { ...presets, definitions: installedDefinitions(presets) };
+const snapshot = parseModelCatalogue(release, publicModels, publicAgents);
+const subscription = projectChatGptSubscription(snapshot, profile);
 writeGenerated(
   path.join(root, "crates/grida-agent-master/data/economy-model.txt"),
   service.tiers.nano + "\n"
@@ -71,14 +83,7 @@ const data = {
   ),
   facts: projectFacts(publicModels, service),
 };
-const snapshot = parseModelCatalogue(release, publicModels, publicAgents);
 write(path.join(catalogue, "model-catalogue.generated.json"), json(snapshot));
-const subscription = projectChatGptSubscription(
-  snapshot,
-  JSON.parse(
-    fs.readFileSync(path.join(authored, "chatgpt-subscription.json"), "utf8")
-  )
-);
 const subscriptionProtocol = path.join(
   root,
   "packages/grida-ai-host/src/protocol/chatgpt.ts"
@@ -266,25 +271,12 @@ if (bundle) {
     path.join(root, "crates/grida-agent/data/responses-png-models.json"),
     json({ models_release: release, models: [...responsesPng].sort() })
   );
-  // Listed models whose OpenRouter binding takes PNG input and tool calls.
-  // The transport is the same for each: the canonical OpenRouter route with a
-  // saved key, and exact PNG bytes resolved only for an admitted request.
-  const openRouterPng = Object.entries(publicModels["text.catalog"])
-    .filter(([id, model]) => {
-      const binding = model?.providers?.openrouter;
-      return (
-        service.definitions.text.members[id]?.status === "listed" &&
-        model?.tool_call === true &&
-        model?.image_input_mimes?.includes("image/png") &&
-        binding?.provider === "openrouter" &&
-        binding.id === id &&
-        binding.url === `https://openrouter.ai/${id}`
-      );
-    })
-    .map(([id]) => id)
-    .sort();
+  const openRouterPng = openRouterPngModels(
+    publicModels,
+    presets.excluded_text_ids
+  );
   if (openRouterPng.length === 0)
-    throw Error("No listed OpenRouter model takes PNG input");
+    throw Error("No compatible OpenRouter model takes PNG input");
   write(
     path.join(root, "crates/grida-agent/data/openrouter-png-models.json"),
     json({ models_release: release, models: openRouterPng })

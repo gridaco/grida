@@ -1,10 +1,9 @@
-import { GridaLogo } from "@/components/grida-logo";
 import { Button } from "@app/ui/components/button";
 import Image from "next/image";
 import React from "react";
 import { CalendarBoxIcon, LocationBoxIcon } from "../../kit/components/icons";
 import { TwitterLogoIcon } from "@radix-ui/react-icons";
-import { YouTubeLogo } from "@grida/react-icons/logos";
+import { GridaMark, YouTubeLogo } from "@grida/react-icons/logos";
 import grida from "@grida/schema";
 
 interface Props {
@@ -37,7 +36,7 @@ export default function _000({ data }: Props) {
   return (
     <main className="@container/preview">
       <header className="p-4">
-        <GridaLogo />
+        <GridaMark />
       </header>
       <div className="@2xl/preview:container max-w-4xl @2xl/preview:flex-row w-fit mx-auto flex gap-0 md:gap-10 flex-col justify-center">
         <aside>

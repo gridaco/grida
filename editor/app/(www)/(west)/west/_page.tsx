@@ -5,7 +5,7 @@ import { useState, useRef, useEffect } from "react";
 import { motion } from "motion/react";
 import { ArrowRight, GiftIcon, Link2, Percent } from "lucide-react";
 import { sitemap } from "@/www/data/sitemap";
-import { GridaLogo } from "@/components/grida-logo";
+import { GridaMark } from "@grida/react-icons/logos";
 import { Button as FancyButton } from "@/www/ui/button";
 import { Button } from "@app/ui/components/button";
 import FooterWithCTA from "@/www/footer-with-cta";
@@ -114,7 +114,7 @@ function BrandsSection() {
           <div className="flex flex-wrap items-center justify-center gap-8 md:gap-12">
             {[
               // <PolestarTypeLogo key="polestar" />,
-              <GridaLogo key="grida" />,
+              <GridaMark key="grida" />,
             ].map((brand, index) => (
               <div
                 key={index}

@@ -28,18 +28,25 @@ export function noSubscriptionFeatures(
 export class ChatGptModels {
   private current?: {
     scope: string;
+    url: string;
     expires: number;
     result: Promise<ChatGptModelOffer>;
   };
 
   async read(
     scope: string,
+    url: string,
     get: (signal: AbortSignal) => Promise<Response>
   ): Promise<ChatGptModelOffer> {
     let entry = this.current;
-    if (!entry || entry.scope !== scope || entry.expires <= Date.now()) {
+    if (
+      !entry ||
+      entry.scope !== scope ||
+      entry.url !== url ||
+      entry.expires <= Date.now()
+    ) {
       const result = readCatalog(get).catch(() => "unavailable" as const);
-      const fetching = { scope, expires: Infinity, result };
+      const fetching = { scope, url, expires: Infinity, result };
       entry = this.current = fetching;
       // Bound repeated failing discovery too. An authoritative denial never
       // revives an older positive snapshot.
@@ -48,7 +55,8 @@ export class ChatGptModels {
           Date.now() + (typeof value === "string" ? 3000 : FRESH_MS);
       });
     }
-    return entry.result;
+    const offer = await entry.result;
+    return this.current === entry ? offer : "unavailable";
   }
 }
 
