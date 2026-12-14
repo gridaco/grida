@@ -193,19 +193,87 @@ Desktop 0.16.0 still reads the [legacy mapping](../../../data/ai/codex-compatibi
 from Grida main. Keep it available while those clients are supported.
 Current clients use only the Models catalogue for version selection.
 
-Verify the exact candidate before publishing a Codex version change in Models
-and before merging a Grida change that bundles it. Installed clients can
-pick up a [published Models snapshot](https://github.com/gridaco/models/releases/latest)
-on their next refresh. A valid CLI release alone cannot establish protocol
-compatibility.
+Run the live checks below before publishing a new Codex version in Models,
+before merging a Grida seed that adopts it and before merging a new value in
+the Desktop 0.16.0 mapping, including a mapping-only change. Installed clients
+can pick up either change on their next refresh. A [rollback](#recovery) to a
+previously verified mapping can proceed immediately.
 
-1. Load the candidate snapshot. Open the picker and check
+#### Stage the candidate
+
+From the Grida root on macOS or Linux, create a private test profile for
+each build. For a bundled seed, follow the [generation steps](../../../data/ai/README.md#generated-compatibility-data)
+and skip the cache step below.
+
+```sh
+stage=$(mktemp -d) || exit 1
+mkdir -m 700 "$stage/home" "$stage/agent" "$stage/browser" || exit 1
+```
+
+For an unpublished snapshot, stage the assets for the normal
+[cache reader](../src/model-catalogue.ts) using Python 3.12. Use a clean,
+reviewed `../models` checkout with the catalogue regenerated and release
+tags up to date. The candidate must be newer than the build's bundled seed.
+These commands preserve the release bytes for hash verification and publish
+nothing.
+
+```sh
+tag=$(python3 ../models/scripts/release.py version) || exit 1
+python3 ../models/scripts/release.py build --version "$tag" --out "$stage/assets" || exit 1
+python3 - "$stage" <<'PY' || exit 1
+import json, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+cache = root / "browser" / "model-catalogue"
+cache.mkdir()
+
+def read(name):
+    return (root / "assets" / name).read_bytes().decode("utf-8")
+
+manifest = read("manifest.json")
+release = {
+    "version": json.loads(manifest)["version"].removeprefix("v"),
+    "manifest": manifest,
+    "models": read("models.v2.json"),
+    "agents": read("agents.v2.json"),
+}
+with (cache / "catalogue-v2.json").open("x") as file:
+    json.dump(release, file, ensure_ascii=False)
+PY
+```
+
+For a mapping-only change, use the assets from the matching
+[published release](https://github.com/gridaco/models/releases/latest)
+in `$stage/assets` and run just the Python cache writer. For any legacy
+test, also copy the proposed `data/ai/codex-compatibility.json` to
+`$stage/browser/model-catalogue/codex-desktop-responses-v1.json`.
+
+With the [local editor running](../../../CONTRIBUTING.md#authenticated-local-development),
+start [ordinary Desktop](../../../desktop/README.md#launch-profiles) in the
+same shell. For a legacy test replace `pnpm --dir desktop dev --` with the
+0.16.0 executable. Keep the environment and browser path.
+
+```sh
+GRIDA_HOME="$stage/home" GRIDA_AGENT_USER_DATA="$stage/agent" \
+  GRIDA_AGENT_DISABLE_MODELS_FETCH=1 \
+  pnpm --dir desktop dev -- --user-data-dir="$stage/browser"
+```
+
+Disabling catalogue downloads still allows signed-in discovery. Sign in
+through the app, use a test workspace and sign out after testing.
+
+#### Live checks
+
+1. Open the picker and check
    `[grida] ChatGPT model discovery` in the Main log. Match `clientVersion`,
-   its source and the catalogue version to the candidate. Check
+   its source (`catalogue` for staged V2, `bundled` for the seed or `cached`
+   for the staged legacy mapping) and the catalogue version to the candidate.
+   Stop if the reader fell back or the versions differ. Check
    `accountDiscovery` for sign-in or request failures. A selector in
    `aboveVersion` has a declared minimum above the effective version.
    Even a version meeting the minimum can omit a model.
-2. Compare the full lists on Home and in a workspace before and after refresh.
+2. Compare the full lists on Home and in a workspace against the baseline
+   and after reopening both pickers.
    Use the same authorized, eligible account for live discovery. For the
    default and each new selector, verify a streamed tool call, return its
    result with the matching call ID and check that the streamed reply uses

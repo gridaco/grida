@@ -60,9 +60,11 @@ for every ChatGPT Subscription selector or Codex client release, including patch
 - Check that the bundled snapshot supplies a valid version. Exercise cache
   restore, absent or malformed metadata, late responses and account changes.
   Preserve explicit selections and queued bindings across refreshes.
-- Before publishing a Codex version change in Models or merging a Grida
-  seed that adopts it, verify the exact candidate on an authorized account.
-  Compare Home and workspace choices. For the default and each new selector,
+- Before publishing a Codex version change in Models, merging its Grida
+  seed or introducing a new legacy mapping value, [stage the candidate](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#stage-the-candidate)
+  and verify it on an authorized account. A rollback to a previously verified
+  mapping can proceed immediately. Compare Home and workspace choices.
+  For the default and each new selector,
   verify live discovery, a streamed tool call and a completed streamed reply
   that uses its result. Record both versions and outcomes. Defer the version
   change if live verification fails or cannot run.
