@@ -176,6 +176,7 @@ describe("Desktop native agent package", () => {
     };
   }
 
+  // Four ASAR builds and verifier subprocesses can exceed 5s on Intel macOS CI.
   it("allows installers only after staging and verifying this package", async () => {
     const platform =
       process.platform === "linux" && process.arch === "arm64"
@@ -370,7 +371,7 @@ describe("Desktop native agent package", () => {
       vi.unstubAllEnvs();
       fixture.close();
     }
-  });
+  }, 20_000);
 
   it("statically verifies foreign packages without executing their binary", async () => {
     const platform = process.platform === "linux" ? "darwin" : "linux";

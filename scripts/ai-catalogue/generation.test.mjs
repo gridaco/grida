@@ -404,6 +404,16 @@ test("public release, product presets and generated native input copies cannot d
     succeeds(run());
     succeeds(run("--check"));
   }
+  // Live catalogues can omit the version, but a packaged client must have a fallback.
+  update(
+    "packages/grida-ai/node_modules/@grida/ai-models/agents.json",
+    (data) => {
+      delete data.agents["openai-codex"].client_version;
+    }
+  );
+  const missingClient = run("--check");
+  assert.equal(missingClient.status, 1);
+  assert.match(missingClient.stderr, /valid Codex client version/);
   update(
     "packages/grida-ai/node_modules/@grida/ai-models/package.json",
     (data) => {

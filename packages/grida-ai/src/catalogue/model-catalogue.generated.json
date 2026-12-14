@@ -1,5 +1,5 @@
 {
-  "version": "2.20261121.1",
+  "version": "2.20261214.0",
   "text": {
     "anthropic/claude-fable-5": {
       "id": "anthropic/claude-fable-5",
@@ -1248,6 +1248,51 @@
       "imageInputMimes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
       "contextWindow": 1050000,
       "outputLimit": 128000
+    },
+    "openai/gpt-6.3-astra": {
+      "id": "openai/gpt-6.3-astra",
+      "label": "GPT-6.3 Astra",
+      "bindings": {
+        "openai": {
+          "wireModel": "gpt-6.3-astra",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "streaming": true,
+          "contextWindow": 1050000,
+          "outputLimit": 128000
+        },
+        "openrouter": {
+          "wireModel": "openai/gpt-6.3-astra",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "streaming": true,
+          "contextWindow": 1050000,
+          "outputLimit": 128000
+        },
+        "vercel": {
+          "wireModel": "openai/gpt-6.3-astra",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "streaming": true,
+          "contextWindow": 1050000,
+          "outputLimit": 128000
+        },
+        "grida": {
+          "wireModel": "openai/gpt-6.3-astra",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": false,
+          "contextWindow": 1050000,
+          "outputLimit": 128000
+        }
+      },
+      "tools": true,
+      "imageInputMimes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+      "contextWindow": 1050000,
+      "outputLimit": 128000
     }
   },
   "visual": {
@@ -2079,6 +2124,101 @@
               },
               {
                 "id": "image.google.gemini-nano-banana-2.1.text",
+                "input": "text"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          }
+        }
+      },
+      "google/gemini-nano-banana-3": {
+        "id": "google/gemini-nano-banana-3",
+        "label": "Gemini Nano Banana 3",
+        "vendor": "google",
+        "shortDescription": "Image generation and editing with raster layer decomposition and editable SVG output.",
+        "options": {},
+        "releaseDate": "2026-12-08",
+        "deprecated": false,
+        "transparentBackground": false,
+        "bindings": {
+          "google": {
+            "id": "gemini-nano-banana-3",
+            "endpoints": [
+              {
+                "id": "gemini-nano-banana-3",
+                "input": "text"
+              }
+            ],
+            "pricingType": "per_token",
+            "scalarTokenPricing": true,
+            "deprecated": false
+          },
+          "openrouter": {
+            "id": "google/gemini-nano-banana-3",
+            "endpoints": [
+              {
+                "id": "google/gemini-nano-banana-3",
+                "input": "text"
+              }
+            ],
+            "pricingType": "per_token",
+            "scalarTokenPricing": true,
+            "deprecated": false
+          },
+          "vercel": {
+            "id": "google/gemini-nano-banana-3",
+            "endpoints": [
+              {
+                "id": "google/gemini-nano-banana-3",
+                "input": "text"
+              }
+            ],
+            "pricingType": "per_token",
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "fal": {
+            "id": "google/nano-banana-3",
+            "endpoints": [
+              {
+                "id": "google/nano-banana-3",
+                "input": "text"
+              },
+              {
+                "id": "google/nano-banana-3/edit",
+                "input": "multi_image"
+              },
+              {
+                "id": "google/nano-banana-3/layer-decomposition",
+                "input": "image"
+              },
+              {
+                "id": "google/nano-banana-3/svg-layering",
+                "input": "text"
+              }
+            ],
+            "pricingType": "per_token",
+            "scalarTokenPricing": true,
+            "deprecated": false
+          },
+          "grida": {
+            "id": "google/gemini-nano-banana-3",
+            "endpoints": [
+              {
+                "id": "image.google.gemini-nano-banana-3.references",
+                "input": "multi_image"
+              },
+              {
+                "id": "image.google.gemini-nano-banana-3.text",
+                "input": "text"
+              },
+              {
+                "id": "image.google.gemini-nano-banana-3.layer-decomposition",
+                "input": "image"
+              },
+              {
+                "id": "image.google.gemini-nano-banana-3.svg-layering",
                 "input": "text"
               }
             ],
@@ -4067,24 +4207,28 @@
     },
     "openai-codex": {
       "gpt-5.6-luna": {
+        "minimalClientVersion": "0.144.0",
         "canonicalModelId": "openai/gpt-5.6-luna",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-5.6-sol": {
+        "minimalClientVersion": "0.144.0",
         "canonicalModelId": "openai/gpt-5.6-sol",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-5.6-terra": {
+        "minimalClientVersion": "0.144.0",
         "canonicalModelId": "openai/gpt-5.6-terra",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-6-astra": {
+        "minimalClientVersion": "0.153.0",
         "canonicalModelId": "openai/gpt-6-astra",
         "serviceTiers": {
           "fast": "priority",
@@ -4092,18 +4236,21 @@
         }
       },
       "gpt-6-luna": {
+        "minimalClientVersion": "0.155.0",
         "canonicalModelId": "openai/gpt-6-luna",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-6-sol": {
+        "minimalClientVersion": "0.155.0",
         "canonicalModelId": "openai/gpt-6-sol",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-6.1-sol": {
+        "minimalClientVersion": "0.153.0",
         "canonicalModelId": "openai/gpt-6.1-sol",
         "serviceTiers": {
           "fast": "priority",
@@ -4111,12 +4258,14 @@
         }
       },
       "gpt-6.1-terra": {
+        "minimalClientVersion": "0.153.0",
         "canonicalModelId": "openai/gpt-6.1-terra",
         "serviceTiers": {
           "fast": "priority"
         }
       },
       "gpt-6.2-astra": {
+        "minimalClientVersion": "0.166.0",
         "canonicalModelId": "openai/gpt-6.2-astra",
         "serviceTiers": {
           "fast": "priority",
@@ -4124,12 +4273,21 @@
         }
       },
       "gpt-6.2-sol": {
+        "minimalClientVersion": "0.166.0",
         "canonicalModelId": "openai/gpt-6.2-sol",
         "serviceTiers": {
           "fast": "priority",
           "ultrafast": "ultrafast"
         }
+      },
+      "gpt-6.3-astra": {
+        "minimalClientVersion": "0.177.0",
+        "canonicalModelId": "openai/gpt-6.3-astra",
+        "serviceTiers": {
+          "fast": "priority"
+        }
       }
     }
-  }
+  },
+  "codexClientVersion": "0.177.4"
 }

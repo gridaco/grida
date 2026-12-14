@@ -17,6 +17,8 @@ before publishing the Desktop draft.
 For Models seed or discovery bridge changes, follow the catalogue check in the
 [Desktop release runbook](../../../docs/contributing/desktop-release.md#verify-compatibility).
 Compatible Models V2 data updates reach installed Desktop in the background.
+For ChatGPT Subscription changes, run the [Codex discovery checklist](../ai-models/SKILL.md#codex-discovery-checklist)
+against both the bundled snapshot and a refreshed catalogue.
 
 ## Release order
 

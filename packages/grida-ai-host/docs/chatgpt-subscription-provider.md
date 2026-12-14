@@ -179,36 +179,129 @@ checking the offline seed and compatibility projections.
 
 ### Update the discovery version
 
-Grida assigns each installed subscription adapter a stable ID. At startup
-and hourly, Main reads [the mapping on Grida main](https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json)
-independently of Models V2. Only the matching schema 1 entry can set the
-three-part numeric `client_version` on the fixed discovery GET. Failed
-downloads, unknown revisions and invalid entries leave the last validated
-value in effect. First launch without a valid cache uses the bundled value.
+Desktop checks Models V2 at startup and hourly. Main sends one numeric
+`client_version` for the entire account inventory. It comes from
+`agents["openai-codex"].client_version.version` in the active snapshot.
+The parser checks the three numeric parts and the matching official release
+URL. Major, minor and patch releases all qualify. A selector’s
+`minimal_client_version` is diagnostic only.
 
-Check the Main log for `[grida] ChatGPT model discovery` after opening the
-picker. It reports the adapter, effective version, source, policy refresh
-result, catalogue version and account discovery status. A policy failure
-identifies download, validation or cache write. Resolve sign-in or discovery
-failures before diagnosing missing models. `aboveVersion` lists public
-selectors whose optional `minimal_client_version` exceeds the effective
-version. Missing minima are unknown. A gap is a reason to investigate,
-never proof of account access or a required Desktop update.
+A failed catalogue download leaves the current snapshot in place. If the
+snapshot lacks a valid Codex release, Main uses the release in the bundled
+snapshot. A failed account request does not trigger a version downgrade.
+Desktop 0.16.0 still reads the [legacy mapping](../../../data/ai/codex-compatibility.json)
+from Grida main. Keep it available while those clients are supported.
+Current clients use only the Models catalogue for version selection.
 
-1. Compare current and candidate discovery on the same eligible account
-   using the installed adapter. Verify the existing default and each new
-   target with a streamed response and a tool call followed by its result.
-   Record differences and unverified selectors without raw account data.
-2. For a compatible adapter, change only its entry in
-   [the mapping](../../../data/ai/codex-compatibility.json) in a reviewed PR.
-   Merging to main publishes it. Retain entries for supported older adapters.
-   Reopen Home and workspace pickers after refresh and check the full list.
-3. To roll back, restore the prior value for the same key on main. Deleting
-   the key leaves cached values active. Verify the next refresh and restart.
-4. If authentication, request encoding, streamed events or tool semantics
-   require new code, keep the existing mapping and ship a new adapter ID
-   and bundled fallback with Desktop. A version change alone cannot supply
-   new protocol support.
+Run the live checks below before publishing a new Codex version in Models,
+before merging a Grida seed that adopts it and before merging a new value in
+the Desktop 0.16.0 mapping, including a mapping-only change. Installed clients
+can pick up either change on their next refresh. A [rollback](#recovery) to a
+previously verified mapping can proceed immediately.
+
+#### Stage the candidate
+
+From the Grida root on macOS or Linux, create a private test profile for
+each build. For a bundled seed, follow the [generation steps](../../../data/ai/README.md#generated-compatibility-data)
+and skip the cache step below.
+
+```sh
+stage=$(mktemp -d) || exit 1
+mkdir -m 700 "$stage/home" "$stage/agent" "$stage/browser" || exit 1
+```
+
+For an unpublished snapshot, stage the assets for the normal
+[cache reader](../src/model-catalogue.ts) using Python 3.12. Use a clean,
+reviewed `../models` checkout with the catalogue regenerated and release
+tags up to date. The candidate must be newer than the build's bundled seed.
+These commands preserve the release bytes for hash verification and publish
+nothing.
+
+```sh
+tag=$(python3 ../models/scripts/release.py version) || exit 1
+python3 ../models/scripts/release.py build --version "$tag" --out "$stage/assets" || exit 1
+python3 - "$stage" <<'PY' || exit 1
+import json, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+cache = root / "browser" / "model-catalogue"
+cache.mkdir()
+
+def read(name):
+    return (root / "assets" / name).read_bytes().decode("utf-8")
+
+manifest = read("manifest.json")
+release = {
+    "version": json.loads(manifest)["version"].removeprefix("v"),
+    "manifest": manifest,
+    "models": read("models.v2.json"),
+    "agents": read("agents.v2.json"),
+}
+with (cache / "catalogue-v2.json").open("x") as file:
+    json.dump(release, file, ensure_ascii=False)
+PY
+```
+
+For a mapping-only change, use the assets from the matching
+[published release](https://github.com/gridaco/models/releases/latest)
+in `$stage/assets` and run just the Python cache writer. For any legacy
+test, also copy the proposed `data/ai/codex-compatibility.json` to
+`$stage/browser/model-catalogue/codex-desktop-responses-v1.json`.
+
+Choose the [launch profile](../../../desktop/README.md#launch-profiles) for
+the build under test. Run the command below in the shell that created
+`$stage`.
+
+- **Source build.** Start the [local editor](../../../CONTRIBUTING.md#authenticated-local-development)
+  on port 3000 in a separate terminal. Use a local test account and workspace.
+- **Packaged stable 0.16.0.** Replace `pnpm --dir desktop dev --` with the
+  path to the 0.16.0 executable. Keep the environment and browser path.
+  This build uses [grida.co](https://grida.co) for sign-in and hosted APIs.
+  Use an authorized hosted test account and workspace. The local editor
+  and its seeded account are unnecessary for this launch.
+
+```sh
+GRIDA_HOME="$stage/home" GRIDA_AGENT_USER_DATA="$stage/agent" \
+  GRIDA_AGENT_DISABLE_MODELS_FETCH=1 \
+  pnpm --dir desktop dev -- --user-data-dir="$stage/browser"
+```
+
+Disabling catalogue downloads still allows signed-in discovery. Connect
+the authorized ChatGPT subscription through the app and sign out after testing.
+
+#### Live checks
+
+1. Open the picker and check
+   `[grida] ChatGPT model discovery` in the Main log. Match `clientVersion`,
+   its source (`catalogue` for staged V2, `bundled` for the seed or `cached`
+   for the staged legacy mapping) and the catalogue version to the candidate.
+   Stop if the reader fell back or the versions differ. Check
+   `accountDiscovery` for sign-in or request failures. A selector in
+   `aboveVersion` has a declared minimum above the effective version.
+   Even a version meeting the minimum can omit a model.
+2. Compare the full lists on Home and in a workspace against the baseline
+   and after reopening both pickers.
+   Use the same authorized, eligible account for live discovery. For the
+   default and each new selector, verify a streamed tool call, return its
+   result with the matching call ID and check that the streamed reply uses
+   that result and completes.
+3. Record the exact Models and Codex versions, selectors and outcomes without
+   saving account data. If the live checks fail or cannot run, defer the
+   version change. A simulated offer or a test of a previous patch cannot
+   establish compatibility with the candidate.
+
+#### Recovery
+
+- For clients that follow Models, correct bad release metadata in Models
+  and publish a newer verified V2 snapshot. If the service changes its
+  discovery, streaming or tool protocol, update the adapter and ship Desktop.
+- For Desktop 0.16.0, restore the previous verified value of
+  `adapters["desktop-responses-v1"]` in the [legacy mapping](../../../data/ai/codex-compatibility.json)
+  on Grida `main`. A Models update cannot change this client's discovery
+  version. Deleting the mapping leaves the cached value in use. After a
+  successful startup or hourly refresh, check the Main log for the restored
+  version and compare both pickers. Restart with only the mapping download
+  unavailable and verify the cached version and account choices again.
 
 ## Network authority
 

@@ -90,12 +90,12 @@ OpenRouter and Vercel AI Gateway list compatible models for that provider once
 you add its key. Grida Gateway and your configured endpoints supply their own
 model lists. [Set up an OpenAI project key](./desktop-settings.md#openai-api-project-key)
 
-Desktop checks for new model data in the background. You can open the picker
-using the last verified catalog, or the copy included with Desktop on first
-launch. A compatible model can therefore appear without a Desktop update.
-For ChatGPT Subscription, Desktop also checks for an updated discovery
-version at launch and hourly. Reopen **Show all models** and search for the
-model after refresh. OpenAI still needs to offer it to your signed-in account.
+Desktop checks for new model data at launch and hourly. You can open the
+picker using the last verified catalog or the copy included with Desktop.
+The catalog also tells Desktop which Codex version to use when asking ChatGPT
+for your available models. A compatible model can appear without an app
+update. After a refresh, reopen **Show all models** and search for it.
+OpenAI still needs to offer it to your signed-in account.
 A model can be available on Grida Gateway while absent from that list.
 If the account check fails, new subscription choices are unavailable until
 it succeeds. Changes to how Desktop sends requests or reads replies can

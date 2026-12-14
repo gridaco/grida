@@ -9,6 +9,6 @@ export {
 } from "./grida/tiers";
 export { default } from "./models";
 export { ChatModels } from "./chat-models";
-export { bundledModelCatalogue } from "./bundled-models";
+export { bundledModelCatalogue, codexClientVersion } from "./bundled-models";
 export { isChatModelIdentifier } from "./chat-model-identifier.mjs";
 export { VisualModels } from "./visual-models";

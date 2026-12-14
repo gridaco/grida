@@ -78,8 +78,10 @@ the default recommendation does not replace that saved choice.
 
 Main performs authenticated model discovery. The picker receives eligible
 choices and connection status. Raw account responses and credentials stay in
-Main. Desktop refreshes the discovery version for its installed adapter at
-startup and hourly. See [verification and rollback](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version).
+Main. Desktop checks Models V2 at startup and hourly. Main reads the Codex
+release from the active catalogue for discovery and uses the bundled
+catalogue's release if that field is missing or invalid.
+See [verification and troubleshooting](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version).
 
 Text, tools, supported reasoning settings, attached images and image-tool
 results use the restricted Responses adapter. Grida compacts context through

@@ -66,6 +66,8 @@ export type CatalogueVisualModels = Readonly<
 
 export interface ModelCatalogueSnapshot {
   readonly version: string;
+  /** Stable Codex CLI release, independent of each selector's minimum. */
+  readonly codexClientVersion?: string;
   readonly text: Readonly<Record<string, CatalogueTextModel>>;
   readonly visual?: CatalogueVisualModels;
   readonly agents: Readonly<
@@ -260,6 +262,20 @@ function visualModels(
   return Object.freeze(result);
 }
 
+// GRIDA-SEC-008 — compare the release tag locally. Only the bounded number
+// enters discovery. Ignore malformed optional metadata in otherwise valid cards.
+function parseCodexRelease(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { version, source_url } = record(value);
+  if (
+    typeof version === "string" &&
+    /^(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}$/.test(version) &&
+    source_url ===
+      `https://github.com/openai/codex/releases/tag/rust-v${version}`
+  )
+    return version;
+}
+
 /** Both inputs must come from the same version. Ignore fields outside the installed interface. */
 export function parseModelCatalogue(
   version: string,
@@ -282,10 +298,14 @@ export function parseModelCatalogue(
     string,
     Readonly<Record<string, CatalogueAgentSelector>>
   > = Object.create(null);
+  let codexClientVersion: string | undefined;
   for (const [agent, value] of Object.entries(record(selections.agents))) {
+    const card = record(value);
+    if (agent === "openai-codex")
+      codexClientVersion = parseCodexRelease(card.client_version);
     const agentModels: Record<string, CatalogueAgentSelector> =
       Object.create(null);
-    for (const [key, entry] of Object.entries(record(record(value).models))) {
+    for (const [key, entry] of Object.entries(record(card.models))) {
       const selector = record(entry);
       const canonicalModelId = token(selector.canonical_model_id);
       if (!Object.hasOwn(text, canonicalModelId))
@@ -316,5 +336,6 @@ export function parseModelCatalogue(
       video: visualModels(facts["video.models"]),
     }),
     agents: Object.freeze(agentsById),
+    ...(codexClientVersion && { codexClientVersion }),
   });
 }

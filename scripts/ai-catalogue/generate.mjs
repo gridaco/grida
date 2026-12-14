@@ -71,6 +71,10 @@ const profile = JSON.parse(
 validatePolicy(presets, profile);
 const service = { ...presets, definitions: installedDefinitions(presets) };
 const snapshot = parseModelCatalogue(release, publicModels, publicAgents);
+if (!snapshot.codexClientVersion)
+  throw Error(
+    "The bundled Models release must include a valid Codex client version"
+  );
 const subscription = projectChatGptSubscription(snapshot, profile);
 writeGenerated(
   path.join(root, "crates/grida-agent-master/data/economy-model.txt"),

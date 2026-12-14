@@ -48,6 +48,27 @@ OpenRouter PNG projection checks exact binding capabilities and exclusions.
 Supervised launches carry the current binding's image permission.
 [Catalogue ownership](../../../packages/grida-ai/src/catalogue/README.md#models-v2-in-desktop)
 
+## Codex discovery checklist
+
+Use the [discovery runbook](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
+for every ChatGPT Subscription selector or Codex client release, including patch-only changes.
+
+- Check the stable Codex CLI release and npm version against the agent-level
+  `client_version` in Models. Keep selector minima diagnostic. Desktop follows
+  the active V2 snapshot across major, minor and patch releases. Keep Codex
+  versions out of application code. Desktop 0.16.0 alone needs the legacy mapping.
+- Check that the bundled snapshot supplies a valid version. Exercise cache
+  restore, absent or malformed metadata, late responses and account changes.
+  Preserve explicit selections and queued bindings across refreshes.
+- Before publishing a Codex version change in Models, merging its Grida
+  seed or introducing a new legacy mapping value, [stage the candidate](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#stage-the-candidate)
+  and verify it on an authorized account. A rollback to a previously verified
+  mapping can proceed immediately. Compare Home and workspace choices.
+  For the default and each new selector,
+  verify live discovery, a streamed tool call and a completed streamed reply
+  that uses its result. Record both versions and outcomes. Defer the version
+  change if live verification fails or cannot run.
+
 ## Updating the public dependency or product presets
 
 Read [`data/ai/README.md`](../../../data/ai/README.md) and inspect the full old/new

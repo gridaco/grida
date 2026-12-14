@@ -13,7 +13,7 @@ This directory contains only Grida-owned choices and executable native contracts
 | --- | --- |
 | `presets.json` | Defaults, tiers, explicit chat exclusions, media request settings, feature subsets and Library storage pins. |
 | `chatgpt-subscription.json` | Preferred subscription default and historical saved identities. |
-| [`codex-compatibility.json`](./codex-compatibility.json) | One discovery version per installed subscription adapter. Follow the [verification and rollback procedure](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version). |
+| [`codex-compatibility.json`](./codex-compatibility.json) | Legacy discovery mapping for Desktop 0.16.0. Current clients [read the Codex release from Models V2](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version). |
 | `native-inputs.json` | Input schemas implemented by the native/BYOK client adapters. GG operation schemas remain GG-owned. |
 | `schemas/presets.schema.json` | Validates product policy during generation. |
 | `schemas/chatgpt-subscription.schema.json` | Validates the subscription default and retired IDs during generation. |

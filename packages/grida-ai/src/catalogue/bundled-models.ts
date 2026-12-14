@@ -13,3 +13,8 @@ const snapshot: ModelCatalogueSnapshot = freeze(seed);
 export function bundledModelCatalogue(): ModelCatalogueSnapshot {
   return snapshot;
 }
+
+/** GRIDA-SEC-008 — a single discovery version for the signed-in account. */
+export function codexClientVersion(active?: ModelCatalogueSnapshot): string {
+  return active?.codexClientVersion ?? seed.codexClientVersion;
+}

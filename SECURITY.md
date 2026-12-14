@@ -3216,12 +3216,13 @@ trusted merely because it is “local.”
 5. **Pinned provider traffic.** Desktop grants, through a Main-only provider
    grant the sidecar never receives, only the exact OpenAI token
    endpoint and ChatGPT Responses endpoint for POST, and the fixed
-   subscription models endpoint and compatibility-version query for GET.
-   Main builds this query locally. Only the numeric three-part version can
-   vary. A separate anonymous, bounded HTTPS read of Grida's fixed public
-   mapping can set this value for the installed adapter. It cannot supply
-   a URL, headers, scopes or model access. Main retains the last validated
-   value per adapter and falls back to the bundled value on a cold start.
+   subscription models endpoint and `client_version` query for GET.
+   Main builds this query locally. Only the bounded three-part numeric
+   version can vary. The Models V2 parser requires the exact upstream
+   Codex tag URL for that version and never requests the URL. Main uses
+   the bundled catalogue's version if the active record is missing or
+   invalid. Catalogue data cannot set the destination, headers, scopes
+   or model access.
    Discovery results are scoped to the connection and effective version.
    These are authenticated provider requests. No grant reaches the asset
    download lane. The captured native transport
@@ -3359,10 +3360,12 @@ platform credential store is a separate hardening step.
   bind one private launch to an exact OAuth connection and the fixed Responses
   route. [Process fixtures](desktop/src/main/native-provider-egress.test.ts)
   exercise the ceremony and scoped continuation with synthetic responses.
-- [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) retrieves
-  the [public mapping](data/ai/codex-compatibility.json).
-  [Adapter compatibility](packages/grida-ai-host/src/codex-compatibility.ts)
-  validates and caches the version. The [native host](desktop/src/main/native-chatgpt-host.ts)
+- [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) verifies
+  the public Models V2 assets before updating the cache. The
+  [parser](packages/grida-ai/src/catalogue/public-models.mts) validates the
+  Codex version and source. The [version resolver](packages/grida-ai/src/catalogue/bundled-models.ts)
+  supplies the bundled fallback.
+  The [native host](desktop/src/main/native-chatgpt-host.ts)
   and [network host](desktop/src/main/provider-network-host.ts) enforce the
   fixed GET destination independently of those public assets.
 - [Subscription model discovery](packages/grida-ai-host/src/providers/chatgpt-models.ts)

@@ -8,6 +8,7 @@ import { createMediaDaemon } from "./media-server";
 import { DaemonTransport } from "@grida/daemon/transport";
 import {
   bundledModelCatalogue,
+  codexClientVersion,
   ChatModels,
   VisualModels,
 } from "@grida/ai/catalogue";
@@ -26,12 +27,20 @@ const nextVersion = seedVersion.replace(/\d+$/, (iteration) =>
 );
 const resolver =
   "https://data.jsdelivr.com/v1/packages/npm/@grida/ai-models/resolved?specifier=2";
+
 function release(
   version: string,
-  canonical = "lab/new-chat",
-  agentCanonical = canonical,
-  imageBinding?: string
+  {
+    agentCanonical = "lab/new-chat",
+    imageBinding,
+    clientVersion,
+  }: {
+    agentCanonical?: string;
+    imageBinding?: string;
+    clientVersion?: unknown;
+  } = {}
 ) {
+  const canonical = "lab/new-chat";
   const models = JSON.stringify({
     $schema: "https://grida.co/schemas/ai-model-facts-v2.json",
     ...(imageBinding && {
@@ -96,6 +105,7 @@ function release(
     $schema: "https://grida.co/schemas/ai-agents-v2.json",
     agents: {
       "openai-codex": {
+        client_version: clientVersion,
         models: {
           "agent-selector": {
             canonical_model_id: agentCanonical,
@@ -140,89 +150,76 @@ function transport(assets: Map<string, string>) {
   });
 }
 
-it("refreshes the adapter independently, retaining a valid mapping across failures, restart and rollback", async () => {
-  const policy =
-    "https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json";
-  const codex = { adapter: "desktop-responses-v1", bundledVersion: "0.170.0" };
-  const assets = release(nextVersion);
+function codexRelease(version: string) {
+  return {
+    version,
+    source_url: "https://github.com/openai/codex/releases/tag/rust-v" + version,
+  };
+}
+
+it("uses the client release from the newest verified snapshot across release lines and offline", async () => {
+  const assets = new Map<string, string>();
   const request = transport(assets);
-  const store = new ModelCatalogueStore({ directory, codex, fetch: request });
-  const publish = (version: string) =>
-    assets.set(
-      policy,
-      JSON.stringify({
-        schema: 1,
-        adapters: { [codex.adapter]: version },
-      })
-    );
-
-  await store.refresh();
-  expect(store.view().version).toBe(nextVersion);
-  // The selector minimum alone cannot promote a client.
-  expect(store.codex?.version).toBe("0.170.0");
+  const store = new ModelCatalogueStore({ directory, fetch: request });
+  const bundled = bundledModelCatalogue().codexClientVersion;
+  expect(bundled).toBeDefined();
+  expect(codexClientVersion(store.view())).toBe(bundled);
+  // A newer Models snapshot may also correct a previously published release.
+  for (const version of ["7.0.0", "7.1.0", "7.1.1", "7.1.0"]) {
+    const next = store
+      .view()
+      .version.replace(/\d+$/, (n) => String(Number(n) + 1));
+    assets.clear();
+    for (const [url, body] of release(next, {
+      clientVersion: codexRelease(version),
+    }))
+      assets.set(url, body);
+    expect(await store.refresh()).toBe(true);
+    expect(codexClientVersion(store.view())).toBe(version);
+  }
+  // Each refresh reads only the resolver and three catalogue files.
+  expect(request).toHaveBeenCalledTimes(16);
   assets.clear();
-  publish("0.177.0");
-  request.mockClear();
-  await Promise.all([store.refresh(), store.refresh()]);
-  expect(request.mock.calls.filter(([url]) => url === policy)).toHaveLength(1);
-  expect(store.codex?.version).toBe("0.177.0");
+  expect(await store.refresh()).toBe(false);
+  expect(codexClientVersion(store.view())).toBe("7.1.0");
+  store.dispose();
 
-  for (const invalid of [
-    "{}",
-    "invalid",
-    "x".repeat(8193),
-    JSON.stringify({ schema: 1, adapters: { other: "1.0.0" } }),
-    JSON.stringify({
-      schema: 1,
-      adapters: { [codex.adapter]: "0.177.0&key=x" },
-    }),
-  ]) {
-    assets.set(policy, invalid);
-    await store.refresh();
-    expect(store.codex?.version).toBe("0.177.0");
-  }
-
-  const offline = new ModelCatalogueStore({
-    directory,
-    codex,
-    offline: true,
-    fetch: request,
-  });
-  request.mockClear();
+  const offline = new ModelCatalogueStore({ directory, offline: true });
   await offline.start();
-  expect(offline.codex?.version).toBe("0.177.0");
-  const other = new ModelCatalogueStore({
-    directory,
-    codex: { ...codex, adapter: "other" },
-    offline: true,
-    fetch: request,
-  });
-  await other.start();
-  expect(other.codex?.version).toBe("0.170.0");
-  expect(request).not.toHaveBeenCalled();
-
-  publish("0.99.0");
-  await store.refresh();
-  expect(store.codex?.version).toBe("0.99.0");
-  const log = vi.spyOn(console, "info").mockImplementation(() => {});
-  try {
-    store.codex!.report(store.view(), "available");
-    expect(JSON.parse(log.mock.calls[0][1])).toEqual({
-      adapter: codex.adapter,
-      clientVersion: "0.99.0",
-      catalogue: nextVersion,
-      policyRefresh: "refreshed",
-      source: "remote",
-      accountDiscovery: "available",
-      aboveVersion: ["agent-selector"],
-    });
-  } finally {
-    log.mockRestore();
-    store.dispose();
-    offline.dispose();
-    other.dispose();
-  }
+  expect(codexClientVersion(offline.view())).toBe("7.1.0");
+  offline.dispose();
 });
+
+it.each([
+  undefined,
+  null,
+  "7.0.0",
+  codexRelease("7.0.0-beta"),
+  codexRelease("7.0.0&other=1"),
+  codexRelease("7.0.10000"),
+  codexRelease("7.00.0"),
+  { version: "7.0.0" },
+  { version: "7.0.0", source_url: "https://example.org/release" },
+  { ...codexRelease("7.0.0"), version: "7.0.1" },
+])(
+  "uses the bundled client version and retains live selectors for missing or invalid metadata %j",
+  async (clientVersion) => {
+    const store = new ModelCatalogueStore({
+      directory,
+      fetch: transport(release(nextVersion, { clientVersion })),
+    });
+    expect(await store.refresh()).toBe(true);
+    const snapshot = store.view();
+    expect(snapshot.codexClientVersion).toBeUndefined();
+    expect(codexClientVersion(snapshot)).toBe(
+      bundledModelCatalogue().codexClientVersion
+    );
+    expect(
+      snapshot.agents["openai-codex"]?.["agent-selector"].minimalClientVersion
+    ).toBe("0.177.0");
+    store.dispose();
+  }
+);
 
 it("updates a seed to one exact release, coalesces readers and restores validated facts after restart", async () => {
   const request = transport(release(nextVersion));
@@ -307,11 +304,9 @@ it.each([
     if (failure === "unsupported-major")
       assets.set(resolver, '{"version":"3.20261122.0"}');
     if (failure === "broken-reference") {
-      for (const [url, data] of release(
-        nextVersion,
-        "lab/new-chat",
-        "lab/missing"
-      ))
+      for (const [url, data] of release(nextVersion, {
+        agentCanonical: "lab/missing",
+      }))
         assets.set(url, data);
     }
     const store = new ModelCatalogueStore({
@@ -408,7 +403,7 @@ it("uses one verified runtime snapshot for media listing and a real sidecar imag
   const main = new ModelCatalogueStore({
     directory: catalogue,
     fetch: transport(
-      release(nextVersion, undefined, undefined, "fixture/exact-selector")
+      release(nextVersion, { imageBinding: "fixture/exact-selector" })
     ),
   });
   const request = vi.fn<typeof fetch>(async () =>
