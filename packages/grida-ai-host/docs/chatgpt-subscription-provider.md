@@ -248,10 +248,17 @@ in `$stage/assets` and run just the Python cache writer. For any legacy
 test, also copy the proposed `data/ai/codex-compatibility.json` to
 `$stage/browser/model-catalogue/codex-desktop-responses-v1.json`.
 
-With the [local editor running](../../../CONTRIBUTING.md#authenticated-local-development),
-start [ordinary Desktop](../../../desktop/README.md#launch-profiles) in the
-same shell. For a legacy test replace `pnpm --dir desktop dev --` with the
-0.16.0 executable. Keep the environment and browser path.
+Choose the [launch profile](../../../desktop/README.md#launch-profiles) for
+the build under test. Run the command below in the shell that created
+`$stage`.
+
+- **Source build.** Start the [local editor](../../../CONTRIBUTING.md#authenticated-local-development)
+  on port 3000 in a separate terminal. Use a local test account and workspace.
+- **Packaged stable 0.16.0.** Replace `pnpm --dir desktop dev --` with the
+  path to the 0.16.0 executable. Keep the environment and browser path.
+  This build uses [grida.co](https://grida.co) for sign-in and hosted APIs.
+  Use an authorized hosted test account and workspace. The local editor
+  and its seeded account are unnecessary for this launch.
 
 ```sh
 GRIDA_HOME="$stage/home" GRIDA_AGENT_USER_DATA="$stage/agent" \
@@ -259,8 +266,8 @@ GRIDA_HOME="$stage/home" GRIDA_AGENT_USER_DATA="$stage/agent" \
   pnpm --dir desktop dev -- --user-data-dir="$stage/browser"
 ```
 
-Disabling catalogue downloads still allows signed-in discovery. Sign in
-through the app, use a test workspace and sign out after testing.
+Disabling catalogue downloads still allows signed-in discovery. Connect
+the authorized ChatGPT subscription through the app and sign out after testing.
 
 #### Live checks
 
