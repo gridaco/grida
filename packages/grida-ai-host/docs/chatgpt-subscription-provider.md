@@ -193,21 +193,40 @@ Desktop 0.16.0 still reads the [legacy mapping](../../../data/ai/codex-compatibi
 from Grida main. Keep it available while those clients are supported.
 Current clients use only the Models catalogue for version selection.
 
-1. Open the picker and check `[grida] ChatGPT model discovery` in the Main
-   log. Compare `clientVersion`, its source and the catalogue version with
-   the [published Models snapshot](https://github.com/gridaco/models/releases/latest).
-   Check `accountDiscovery` for sign-in or request failures. A selector in
+Verify the exact candidate before publishing a Codex version change in Models
+and before merging a Grida change that bundles it. Installed clients can
+pick up a [published Models snapshot](https://github.com/gridaco/models/releases/latest)
+on their next refresh. A valid CLI release alone cannot establish protocol
+compatibility.
+
+1. Load the candidate snapshot. Open the picker and check
+   `[grida] ChatGPT model discovery` in the Main log. Match `clientVersion`,
+   its source and the catalogue version to the candidate. Check
+   `accountDiscovery` for sign-in or request failures. A selector in
    `aboveVersion` has a declared minimum above the effective version.
    Even a version meeting the minimum can omit a model.
-2. Compare the full lists on Home and in a workspace on the same eligible
-   account before and after refresh. Test a streamed reply and a tool call
-   through its result on the default and new targets when authorized.
-   Record versions, differences and gaps without saving account data.
-   A simulated offer checks client behavior only.
-3. If the published release metadata is wrong, correct it in Models and
-   publish a newer V2 snapshot. If the service changes its discovery,
-   streaming or tool protocol, update the adapter and ship Desktop.
-   A valid CLI version alone cannot guarantee protocol compatibility.
+2. Compare the full lists on Home and in a workspace before and after refresh.
+   Use the same authorized, eligible account for live discovery. For the
+   default and each new selector, verify a streamed tool call, return its
+   result with the matching call ID and check that the streamed reply uses
+   that result and completes.
+3. Record the exact Models and Codex versions, selectors and outcomes without
+   saving account data. If the live checks fail or cannot run, defer the
+   version change. A simulated offer or a test of a previous patch cannot
+   establish compatibility with the candidate.
+
+#### Recovery
+
+- For clients that follow Models, correct bad release metadata in Models
+  and publish a newer verified V2 snapshot. If the service changes its
+  discovery, streaming or tool protocol, update the adapter and ship Desktop.
+- For Desktop 0.16.0, restore the previous verified value of
+  `adapters["desktop-responses-v1"]` in the [legacy mapping](../../../data/ai/codex-compatibility.json)
+  on Grida `main`. A Models update cannot change this client's discovery
+  version. Deleting the mapping leaves the cached value in use. After a
+  successful startup or hourly refresh, check the Main log for the restored
+  version and compare both pickers. Restart with only the mapping download
+  unavailable and verify the cached version and account choices again.
 
 ## Network authority
 
