@@ -1,4 +1,6 @@
 // GRIDA-SEC-008 — native Desktop subscription authority and private launch.
+import { bundledModelCatalogue, codexClientVersion } from "@grida/ai/catalogue";
+import type { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import {
   ChatGptSubscriptionHost,
   type ChatGptModelBinding,
@@ -6,7 +8,6 @@ import {
 import {
   CHATGPT_RESPONSES_URL,
   chatGptModelsUrl,
-  BUNDLED_CODEX_VERSION,
   CHATGPT_SUBSCRIPTION_CONFIG,
   CHATGPT_TOKEN_URL,
 } from "../chatgpt-configuration";
@@ -15,6 +16,7 @@ import type { NativeProviderNetwork } from "./native-provider-egress";
 
 export class NativeChatGptHost {
   private readonly owner: ChatGptSubscriptionHost;
+  private lastDiscoveryReport?: string;
 
   constructor(
     userDataPath: string,
@@ -22,8 +24,10 @@ export class NativeChatGptHost {
     turnPreferences?: ConstructorParameters<
       typeof ChatGptSubscriptionHost
     >[0]["turnPreferences"],
-    catalogClientVersion: () => string = () => BUNDLED_CODEX_VERSION
+    private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">
   ) {
+    const catalogClientVersion = () =>
+      codexClientVersion(modelCatalogue?.view());
     this.owner = new ChatGptSubscriptionHost({
       userDataPath,
       turnPreferences,
@@ -81,8 +85,38 @@ export class NativeChatGptHost {
     return this.owner.scope();
   }
 
-  inventory() {
-    return this.owner.inventory();
+  async inventory() {
+    const snapshot = this.modelCatalogue?.view();
+    const offer = await this.owner.inventory();
+    if (!snapshot || this.modelCatalogue?.view() !== snapshot) return offer;
+
+    // Selector minima explain discovery gaps but never authorize model access.
+    const clientVersion = codexClientVersion(snapshot);
+    const aboveVersion = Object.entries(snapshot.agents["openai-codex"] ?? {})
+      .filter(
+        ([, { minimalClientVersion }]) =>
+          minimalClientVersion &&
+          minimalClientVersion.localeCompare(clientVersion, "en", {
+            numeric: true,
+          }) > 0
+      )
+      .map(([selector]) => selector);
+    const details = JSON.stringify({
+      clientVersion,
+      catalogue: snapshot.version,
+      source:
+        snapshot.codexClientVersion &&
+        snapshot.version !== bundledModelCatalogue().version
+          ? "catalogue"
+          : "bundled",
+      accountDiscovery: offer.status,
+      aboveVersion,
+    });
+    if (details !== this.lastDiscoveryReport) {
+      this.lastDiscoveryReport = details;
+      console.info("[grida] ChatGPT model discovery", details);
+    }
+    return offer;
   }
 
   async launch(

@@ -179,54 +179,35 @@ checking the offline seed and compatibility projections.
 
 ### Update the discovery version
 
-At startup and hourly, Main refreshes [the adapter policy](https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json)
-and Models V2 independently. The fixed discovery GET uses one numeric
-`client_version` for the entire account inventory.
+Desktop checks Models V2 at startup and hourly. Main sends one numeric
+`client_version` for the entire account inventory. It comes from
+`agents["openai-codex"].client_version.version` in the active snapshot.
+The parser checks the three numeric parts and the matching official release
+URL. Major, minor and patch releases all qualify. A selector’s
+`minimal_client_version` is diagnostic only.
 
-- The schema 1 `adapters` entry is the baseline. Desktop 0.16.0 always uses
-  this exact value and ignores additional fields.
-- A reader supporting `follow_patches` can use the stable CLI release in
-  `agents.openai-codex.client_version` when its adapter ID is listed.
-  The release must have the matching official Codex tag URL and a higher
-  patch on the same major and minor line. If the field is absent, invalid
-  or on another line, the baseline applies. Selector minima never set the query.
-- Main caches the effective version. If the policy read fails, that version
-  stays in effect even if a newer catalogue arrives. On first launch without
-  a valid policy, the bundled version applies. The signed-in offer still
-  determines which compatible models appear.
+A failed catalogue download leaves the current snapshot in place. If the
+snapshot lacks a valid Codex release, Main uses the release in the bundled
+snapshot. A failed account request does not trigger a version downgrade.
+Desktop 0.16.0 still reads the [legacy mapping](../../../data/ai/codex-compatibility.json)
+from Grida main. Keep it available while those clients are supported.
+Current clients use only the Models catalogue for version selection.
 
-Check the Main log for `[grida] ChatGPT model discovery` after opening the
-picker. It reports the adapter, effective version, published CLI version
-when present, source, policy refresh
-result, catalogue version and account discovery status. A policy failure
-identifies download, validation or cache write. Resolve sign-in or discovery
-failures before diagnosing missing models. `aboveVersion` lists public
-selectors whose optional `minimal_client_version` exceeds the effective
-version. Missing minima are unknown. A gap is a reason to investigate,
-never proof of account access or a required Desktop update.
-
-Before adopting a new line or publishing a patch that opted-in adapters can use:
-
-1. Check the exact stable Codex CLI patch and its release source in
-   [Models](https://github.com/gridaco/models/blob/main/agents/openai-codex.toml).
-   Compare discovery on the same eligible account with the installed adapter
-   at the current and candidate versions. Check the full list for each target
-   and for lost choices. A declared minimum can still omit a model.
-2. Verify the existing default and each new target with a streamed reply
-   and a tool call followed by its result. Record the versions, differences
-   and any unverified cases without raw account data. A simulated offer
-   covers client behavior only.
-3. A compatible patch reaches opted-in readers through the Models release.
-   For an unverified or incompatible patch, pin the adapter before that
-   publication. To approve another line or update older clients, edit the
-   baseline in [the mapping](../../../data/ai/codex-compatibility.json).
-   Merging to main publishes it. If the protocol changes, ship a new adapter
-   ID and bundled fallback with Desktop and keep older adapters pinned.
-4. To pin or roll back, remove the adapter ID from `follow_patches` and set
-   its `adapters` entry to the last verified version. Keep the key so cached
-   policies are replaced. After refresh and restart, verify the effective
-   version and full picker on Home and in a workspace. Confirm a late offer
-   cannot restore a withdrawn choice and queued work keeps its selector.
+1. Open the picker and check `[grida] ChatGPT model discovery` in the Main
+   log. Compare `clientVersion`, its source and the catalogue version with
+   the [published Models snapshot](https://github.com/gridaco/models/releases/latest).
+   Check `accountDiscovery` for sign-in or request failures. A selector in
+   `aboveVersion` has a declared minimum above the effective version.
+   Even a version meeting the minimum can omit a model.
+2. Compare the full lists on Home and in a workspace on the same eligible
+   account before and after refresh. Test a streamed reply and a tool call
+   through its result on the default and new targets when authorized.
+   Record versions, differences and gaps without saving account data.
+   A simulated offer checks client behavior only.
+3. If the published release metadata is wrong, correct it in Models and
+   publish a newer V2 snapshot. If the service changes its discovery,
+   streaming or tool protocol, update the adapter and ship Desktop.
+   A valid CLI version alone cannot guarantee protocol compatibility.
 
 ## Network authority
 

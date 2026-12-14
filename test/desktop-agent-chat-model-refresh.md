@@ -7,7 +7,7 @@ tags: [agent-chat, models, providers, settings, focus]
 status: untested
 severity: medium
 date: 2026-11-15
-updated: 2026-11-15
+updated: 2026-12-14
 automatable: false
 covered_by:
   - editor/scaffolds/desktop/workbench/native-chat-controls.test.tsx
@@ -84,14 +84,15 @@ list view. Without a known current connection, the full list appears.
     Confirm the chat and draft remain in their original window. Select Manage
     models again and confirm the existing Settings window is focused rather
     than duplicated. Compare with Cmd+Comma; it should focus that same window.
-17. With a controlled subscription fixture, opt the adapter into `follow_patches`.
-    Publish a newer Codex patch in Models V2 with the selector minima unchanged.
-    Offer one additional compatible selector only at the new patch. After
-    refresh, reopen Show all models on Home and in a workspace. Confirm the
-    new model appears in both and a public model absent from the account
-    stays hidden. Check the adapter and version in the Main discovery log.
-18. Remove the adapter from `follow_patches`, keeping the baseline and Models
-    snapshot unchanged. Restore the prior account offer, refresh and restart offline
-    from the public catalogue while keeping the account fixture available.
-    Confirm the prior list returns, a late response cannot restore the added
-    choice and queued messages retain their original account and selector.
+17. With a controlled subscription fixture, keep a message queued and delay
+    the current account response. Serve a newer Models V2 snapshot with a
+    different Codex minor or major version and unchanged selector minima.
+    Offer one additional compatible selector only at the new version. After
+    refresh, reopen Show all models on Home and in a workspace. Verify the
+    new choice appears in both, an unoffered model stays hidden and releasing
+    the delayed response leaves the new choices intact.
+18. Restart with public catalogue downloads disabled and the account fixture
+    reachable. Verify the added choice persists from the cached snapshot.
+    Re-enable downloads and serve a newer snapshot without the Codex version.
+    Verify the account query uses the bundled version and the additional
+    choice disappears. The queued message must keep its account and selector.

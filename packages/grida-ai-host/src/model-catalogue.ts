@@ -1,10 +1,9 @@
-// GRIDA-SEC-008 — subscription discovery accepts a version from a fixed public resource.
+// GRIDA-SEC-008 — verify the Models snapshot before using its discovery metadata.
 // Node host owner of the public, credential-free V2 snapshot.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CodexCompatibility } from "./codex-compatibility";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import {
   isModelCatalogueVersion,
@@ -74,7 +73,6 @@ function newer(version: string, current: string): boolean {
 type CatalogueFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export class ModelCatalogueStore {
-  readonly codex?: CodexCompatibility;
   private current = bundledModelCatalogue();
   private readonly path: string;
   private readonly request: CatalogueFetch;
@@ -90,14 +88,10 @@ export class ModelCatalogueStore {
       directory: string;
       fetch?: CatalogueFetch;
       offline?: boolean;
-      codex?: { adapter: string; bundledVersion: string };
     }
   ) {
     this.path = join(options.directory, "catalogue-v2.json");
     this.request = options.fetch ?? globalThis.fetch;
-    if (options.codex) {
-      this.codex = new CodexCompatibility(options.directory, options.codex);
-    }
   }
 
   view(): ModelCatalogueSnapshot {
@@ -127,29 +121,13 @@ export class ModelCatalogueStore {
   refresh(): Promise<boolean> {
     if (this.lifetime.signal.aborted) return Promise.resolve(false);
     if (this.options.offline) return this.load().then(() => false);
-    return (this.pending ??= this.refreshSources().finally(() => {
-      this.pending = undefined;
-    }));
-  }
-
-  private async refreshSources(): Promise<boolean> {
-    await this.load();
-    if (this.lifetime.signal.aborted) return false;
-    const previousVersion = this.codex?.version;
-    const update = this.update().catch(() => false);
-    const [updated] = await Promise.all([
-      update,
-      this.codex?.refresh(
-        (url, limit) =>
-          this.download(
-            url,
-            limit,
-            AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(10_000)])
-          ),
-        update.then(() => this.current)
-      ),
-    ]);
-    return updated || this.codex?.version !== previousVersion;
+    return (this.pending ??= this.load()
+      .then(() =>
+        this.lifetime.signal.aborted ? false : this.update().catch(() => false)
+      )
+      .finally(() => {
+        this.pending = undefined;
+      }));
   }
 
   dispose(): void {
@@ -158,10 +136,7 @@ export class ModelCatalogueStore {
   }
 
   private load(): Promise<void> {
-    return (this.loaded ??= Promise.all([
-      this.restore().catch(() => {}),
-      this.codex?.restore(),
-    ]).then(() => {}));
+    return (this.loaded ??= this.restore().catch(() => {}));
   }
 
   private async restore(): Promise<void> {

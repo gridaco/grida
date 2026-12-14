@@ -66,10 +66,8 @@ export type CatalogueVisualModels = Readonly<
 
 export interface ModelCatalogueSnapshot {
   readonly version: string;
-  /** Published client releases, independent of each selector's minimum. */
-  readonly agentClientVersions?: Readonly<
-    Record<string, Readonly<{ version: string; sourceUrl: string }> | undefined>
-  >;
+  /** Stable Codex CLI release, independent of each selector's minimum. */
+  readonly codexClientVersion?: string;
   readonly text: Readonly<Record<string, CatalogueTextModel>>;
   readonly visual?: CatalogueVisualModels;
   readonly agents: Readonly<
@@ -264,6 +262,20 @@ function visualModels(
   return Object.freeze(result);
 }
 
+// GRIDA-SEC-008 — compare the release tag locally. Only the bounded number
+// enters discovery. Ignore malformed optional metadata in otherwise valid cards.
+function parseCodexRelease(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { version, source_url } = record(value);
+  if (
+    typeof version === "string" &&
+    /^(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}$/.test(version) &&
+    source_url ===
+      `https://github.com/openai/codex/releases/tag/rust-v${version}`
+  )
+    return version;
+}
+
 /** Both inputs must come from the same version. Ignore fields outside the installed interface. */
 export function parseModelCatalogue(
   version: string,
@@ -286,24 +298,11 @@ export function parseModelCatalogue(
     string,
     Readonly<Record<string, CatalogueAgentSelector>>
   > = Object.create(null);
-  const clients: Record<string, { version: string; sourceUrl: string }> =
-    Object.create(null);
+  let codexClientVersion: string | undefined;
   for (const [agent, value] of Object.entries(record(selections.agents))) {
     const card = record(value);
-    const client = card.client_version;
-    // GRIDA-SEC-008 — only bounded numeric versions can inform discovery.
-    // Invalid optional metadata must not hide otherwise usable selectors.
-    if (client && typeof client === "object" && !Array.isArray(client)) {
-      const { version, source_url } = record(client);
-      if (
-        typeof version === "string" &&
-        /^(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}$/.test(version) &&
-        typeof source_url === "string" &&
-        source_url.startsWith("https://")
-      ) {
-        clients[agent] = Object.freeze({ version, sourceUrl: source_url });
-      }
-    }
+    if (agent === "openai-codex")
+      codexClientVersion = parseCodexRelease(card.client_version);
     const agentModels: Record<string, CatalogueAgentSelector> =
       Object.create(null);
     for (const [key, entry] of Object.entries(record(card.models))) {
@@ -337,8 +336,6 @@ export function parseModelCatalogue(
       video: visualModels(facts["video.models"]),
     }),
     agents: Object.freeze(agentsById),
-    ...(Object.keys(clients).length && {
-      agentClientVersions: Object.freeze(clients),
-    }),
+    ...(codexClientVersion && { codexClientVersion }),
   });
 }

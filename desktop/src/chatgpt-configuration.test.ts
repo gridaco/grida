@@ -1,5 +1,6 @@
 // GRIDA-SEC-008 — authorization URL origin, query, and attempt correlation.
 import { describe, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
 import {
   CHATGPT_SUBSCRIPTION_DEFAULT_MODEL_ID,
   CHATGPT_SUBSCRIPTION_MODEL_IDS,
@@ -40,6 +41,18 @@ function authorizationUrl(overrides: Record<string, string> = {}): string {
   }
   return url.toString();
 }
+
+it("keeps the published discovery mapping readable by Desktop 0.16.0", async () => {
+  const file = new URL(
+    "../../data/ai/codex-compatibility.json",
+    import.meta.url
+  );
+  const policy = JSON.parse(await readFile(file, "utf8"));
+  expect(policy.schema).toBe(1);
+  expect(policy.adapters["desktop-responses-v1"]).toMatch(
+    /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
+  );
+});
 
 describe("validateChatGptAuthorizationUrl", () => {
   it("uses the current offered subscription default", () => {

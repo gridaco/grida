@@ -1,7 +1,6 @@
 // GRIDA-SEC-004 / GRIDA-SEC-008 — ordinary model selection keeps subscription custody and chat funding bound.
 import { AuthStore } from "@grida/daemon/server";
 import { bundledModelCatalogue, TIER_MODEL_IDS } from "@grida/ai/catalogue";
-import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 import { ProviderCredentialStore } from "@grida/auth/providers";
@@ -11,7 +10,6 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-  CODEX_ADAPTER,
   CHATGPT_RESPONSES_URL,
   CHATGPT_TOKEN_URL,
   CHATGPT_SUBSCRIPTION_CONFIG,
@@ -363,77 +361,85 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "picks up a published version and a newly listed model on Home and in the workspace",
+  "uses a new Codex release from Models on Home and in the workspace only for account-offered selectors",
   async () => {
-    const directory = await fs.mkdtemp(
-      path.join(os.tmpdir(), "grida-compatibility-")
-    );
-    const policy = JSON.parse(
-      await fs.readFile(
-        new URL("../../../data/ai/codex-compatibility.json", import.meta.url),
-        "utf8"
-      )
-    );
-    const published = policy.adapters[CODEX_ADAPTER];
-    const store = new ModelCatalogueStore({
-      directory,
-      codex: { adapter: CODEX_ADAPTER, bundledVersion: "0.0.0" },
-      fetch: async (url) =>
-        url.endsWith("codex-compatibility.json")
-          ? Response.json(policy)
-          : new Response(null, { status: 404 }),
-    });
-    const f = await subscriptionDesktop(store.codex);
+    const seed = bundledModelCatalogue();
+    const f = await subscriptionDesktop();
     try {
       const initial = await f.agent.welcomeProfiles();
       expect(initial.choices.map(({ model }) => model)).not.toContain(
-        "GPT-6.2 Astra"
+        "GPT-6.3 Astra"
       );
-      expect(await store.refresh()).toBe(true);
+      f.publish({
+        ...seed,
+        version: "2.20990101.0",
+        codexClientVersion: "7.0.0",
+      });
       f.getModels.mockResolvedValueOnce(
         Response.json({
-          models: [{ slug: "gpt-6.2-astra", visibility: "list" }],
+          models: [{ slug: "gpt-6.3-astra", visibility: "list" }],
         })
       );
       const welcome = await f.agent.welcomeProfiles();
       expect(welcome.choices.map(({ model }) => model)).toEqual([
-        "GPT-6.2 Astra",
+        "GPT-6.3 Astra",
       ]);
       expect((await f.agent.profiles(f.workspace.id)).choices).toEqual(
         welcome.choices
       );
       expect(f.getModels.mock.calls.map((call) => call[2])).toEqual([
-        "0.0.0",
-        published,
+        seed.codexClientVersion,
+        "7.0.0",
       ]);
       expect(f.dispatch).not.toHaveBeenCalled();
     } finally {
       await f.close();
-      store.dispose();
-      await fs.rm(directory, { recursive: true, force: true });
     }
   }
 );
 
-it("rechecks subscription choices when the adapter version changes and discards a late offer after rollback", async () => {
-  const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "grida-compatibility-")
-  );
-  let version = "0.177.0";
-  const store = new ModelCatalogueStore({
-    directory,
-    codex: { adapter: CODEX_ADAPTER, bundledVersion: "0.170.0" },
-    fetch: async (url) =>
-      url.endsWith("codex-compatibility.json")
-        ? Response.json({ schema: 1, adapters: { [CODEX_ADAPTER]: version } })
-        : new Response(null, { status: 404 }),
-  });
-  const f = await subscriptionDesktop(store.codex);
+it("excludes selectors withdrawn during discovery even if the Codex version stays the same", async () => {
+  const f = await subscriptionDesktop();
+  const seed = bundledModelCatalogue();
+  try {
+    f.getModels.mockImplementationOnce(async () => {
+      f.publish({
+        ...seed,
+        version: "2.20990101.0",
+        agents: { ...seed.agents, "openai-codex": {} },
+      });
+      return Response.json({
+        models: [{ slug: "gpt-6.3-astra", visibility: "list" }],
+      });
+    });
+    expect((await f.agent.welcomeProfiles()).choices).toEqual([]);
+    expect(f.getModels).toHaveBeenCalledOnce();
+  } finally {
+    await f.close();
+  }
+});
+
+it("follows Codex across release lines and discards a late offer after falling back to the bundled version", async () => {
+  const f = await subscriptionDesktop();
+  const { codexClientVersion, ...facts } = bundledModelCatalogue();
   try {
     const initial = await f.agent.welcomeProfiles();
-    expect(f.getModels.mock.calls[0][2]).toBe("0.170.0");
-    const baseline = initial.choices[0];
-    await store.refresh();
+    expect(codexClientVersion).toBeDefined();
+    expect(f.getModels.mock.calls[0][2]).toBe(codexClientVersion);
+
+    f.publish({
+      ...facts,
+      version: "2.20990101.0",
+      codexClientVersion: "7.0.0",
+    });
+    expect((await f.agent.welcomeProfiles()).choices).toEqual(initial.choices);
+    expect(f.getModels.mock.lastCall![2]).toBe("7.0.0");
+
+    f.publish({
+      ...facts,
+      version: "2.20990102.0",
+      codexClientVersion: "7.1.0",
+    });
     const started = Promise.withResolvers<void>();
     const late = Promise.withResolvers<Response>();
     f.getModels.mockImplementationOnce(async () => {
@@ -442,23 +448,21 @@ it("rechecks subscription choices when the adapter version changes and discards 
     });
     const pending = f.agent.welcomeProfiles();
     await started.promise;
-    expect(f.getModels.mock.lastCall![2]).toBe("0.177.0");
-    version = "0.170.0";
-    await store.refresh();
+    expect(f.getModels.mock.lastCall![2]).toBe("7.1.0");
+
+    f.publish({ ...facts, version: "2.20990103.0" });
     const restored = await f.agent.welcomeProfiles();
-    expect(restored.choices[0]).toEqual(baseline);
-    expect(f.getModels.mock.lastCall![2]).toBe("0.170.0");
+    expect(restored.choices).toEqual(initial.choices);
+    expect(f.getModels.mock.lastCall![2]).toBe(codexClientVersion);
     late.resolve(
-      Response.json({ models: [{ slug: "gpt-6.2-astra", visibility: "list" }] })
+      Response.json({ models: [{ slug: "gpt-6.3-astra", visibility: "list" }] })
     );
     expect((await pending).choices).toEqual([]);
     expect((await f.agent.welcomeProfiles()).choices).toEqual(initial.choices);
-    expect(f.getModels).toHaveBeenCalledTimes(3);
+    expect(f.getModels).toHaveBeenCalledTimes(4);
     expect(f.dispatch).not.toHaveBeenCalled();
   } finally {
     await f.close();
-    store.dispose();
-    await fs.rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -470,7 +474,12 @@ it("distinguishes an empty subscription offer, a discovery outage and an expired
     expect(empty.choices).toEqual([]);
     expect(empty).not.toHaveProperty("subscriptionIssue");
 
-    await f.seed({ lineage: "outage" });
+    // An upstream failure must not silently retry with the bundled version.
+    f.publish({
+      ...bundledModelCatalogue(),
+      version: "2.20990101.0",
+      codexClientVersion: "7.0.0",
+    });
     f.getModels.mockResolvedValueOnce(new Response(null, { status: 503 }));
     expect(await f.agent.welcomeProfiles()).toMatchObject({
       choices: [],
@@ -481,6 +490,7 @@ it("distinguishes an empty subscription offer, a discovery outage and an expired
       subscriptionIssue: "unavailable",
     });
     expect(f.getModels).toHaveBeenCalledTimes(2);
+    expect(f.getModels.mock.lastCall![2]).toBe("7.0.0");
     expect(f.prepare).not.toHaveBeenCalled();
 
     await f.seed({ lineage: "revoked", expires: 1 });
@@ -511,9 +521,14 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const png =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPg/88AAAIvAQ+3s0AMAAAAAElFTkSuQmCC";
     const source = seed.text["openai/gpt-6.2-sol"]!;
-    const publish = (selector: string, version: string) =>
+    const publish = (
+      selector: string,
+      version: string,
+      codexClientVersion: string
+    ) =>
       f.publish({
         version,
+        codexClientVersion,
         text: {
           ...seed.text,
           [model]: {
@@ -548,7 +563,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         })
       );
       expect((await f.agent.welcomeProfiles()).choices).toEqual([]);
-      publish(first, "2.20990101.1");
+      publish(first, "2.20990101.1", "7.0.0");
       const { choices } = await f.agent.welcomeProfiles();
       expect(choices).toHaveLength(1);
       const [choice] = choices;
@@ -599,7 +614,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         selectionRevision: 1,
         effort: "high",
       });
-      publish(second, "2.20990102.1");
+      publish(second, "2.20990102.1", "7.1.0");
       release?.();
       const wait = (id: string) =>
         vi.waitFor(
@@ -637,7 +652,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(JSON.stringify(requests[1].input)).toContain(
         `data:image/png;base64,${png}`
       );
-      expect(f.getModels).toHaveBeenCalledTimes(1);
+      expect(f.getModels.mock.calls.map((call) => call[2])).toEqual([
+        seed.codexClientVersion,
+        "7.0.0",
+        "7.1.0",
+      ]);
       expect((await f.agent.profiles(f.workspace.id)).saved).toContainEqual({
         ...choice,
         available: true,
@@ -1626,7 +1645,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
   30_000
 );
 
-async function subscriptionDesktop(codex?: ModelCatalogueStore["codex"]) {
+async function subscriptionDesktop() {
   const base = await fs.mkdtemp(
     path.join(await fs.realpath(os.tmpdir()), "grida-subscription-picker-")
   );
@@ -1716,10 +1735,7 @@ async function subscriptionDesktop(codex?: ModelCatalogueStore["codex"]) {
   const workspace = await workspaces.openSelected(root);
   sidecar.findWorkspace.mockImplementation((id) => workspaces.find(id));
   let catalogue = bundledModelCatalogue();
-  const modelCatalogue = {
-    codex,
-    view: () => catalogue,
-  };
+  const modelCatalogue = { view: () => catalogue };
   const launch = async () => {
     const { NativeDesktopAgent } = await import("./native-desktop-agent");
     return NativeDesktopAgent.prepareOrdinary(

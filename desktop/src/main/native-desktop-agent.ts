@@ -117,7 +117,7 @@ type LaunchOptions = Readonly<{
   ) => ImageReferenceReview;
   mcp?: NativeMcpLaunch;
   selectableProfiles?: boolean;
-  modelCatalogue?: Pick<ModelCatalogueStore, "view" | "codex">;
+  modelCatalogue?: Pick<ModelCatalogueStore, "view">;
   /**
    * Title untitled chats from their first request. The app always does; the
    * option keeps scripted test providers free of the extra request.
@@ -278,7 +278,6 @@ export class NativeDesktopAgent {
     if (options && (options.provider === "chatgpt" || ordinaryWorkspaceChat)) {
       const { userDataPath, network } = await nativeAgentSubscriptionSettings();
       const { NativeChatGptHost } = await import("./native-chatgpt-host");
-      const codex = options.modelCatalogue?.codex;
       const host = new NativeChatGptHost(
         userDataPath,
         network,
@@ -289,7 +288,7 @@ export class NativeDesktopAgent {
             }),
             () => ({ webSearchAllowed: false })
           ),
-        codex && (() => codex.version)
+        options.modelCatalogue
       );
       const oauth = createChatGptOAuthCoordinator({
         ceremony: host,
@@ -1225,7 +1224,7 @@ export class NativeDesktopAgent {
     const settings = nativeAgentGatewayApiKeySettings();
     const [subscription, { builtIn, openAiIssue }, configured, gatewayApiKey] =
       await Promise.all([
-        this.subscriptionProfiles(snapshot),
+        this.subscriptionProfiles(),
         this.builtInProfiles(snapshot),
         servicesSidecarClient
           .listProviderEndpoints()
@@ -1286,9 +1285,7 @@ export class NativeDesktopAgent {
     return { builtIn, openAiIssue };
   }
 
-  private async subscriptionProfiles(
-    snapshot: ModelCatalogueSnapshot
-  ): Promise<{
+  private async subscriptionProfiles(): Promise<{
     choices: NativeChatProfiles.Saved[];
     subscriptionIssue?: "unavailable" | "reauthenticationRequired";
   }> {
@@ -1307,13 +1304,13 @@ export class NativeDesktopAgent {
     const offer = await host.inventory();
     if (this.closed || generation !== this.accountGeneration)
       return { choices: [] };
-    this.modelCatalogue?.codex?.report(snapshot, offer.status);
     if (offer.status !== "available")
       return { choices: [], subscriptionIssue: offer.status };
     return {
       choices: NativeChatProfiles.subscriptionChoices(
         offer.scope,
-        ChatModels.list(snapshot, {
+        // The catalogue may have refreshed while resolving the account offer.
+        ChatModels.list(this.modelFacts(), {
           provider: "chatgpt",
           selectors: offer.selectors,
         })

@@ -2,6 +2,5 @@
   "schema": 1,
   "adapters": {
     "desktop-responses-v1": "0.177.3"
-  },
-  "follow_patches": ["desktop-responses-v1"]
+  }
 }

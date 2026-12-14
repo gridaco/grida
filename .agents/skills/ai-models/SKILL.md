@@ -53,16 +53,16 @@ Supervised launches carry the current binding's image permission.
 Use the [discovery runbook](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
 for every ChatGPT Subscription selector or Codex client release, including patch-only changes.
 
-- Compare the stable CLI release and npm version with Models' agent-level
-  `client_version`. Check the upstream selector and `minimal_client_version`
-  separately. A selector may require a later patch in live discovery.
-- Check which installed adapters follow that patch line. Before promotion,
-  compare the current and proposed inventory on the same eligible account.
-  Require a live offer, streamed reply and completed tool round trip for
-  the default and each new target. Record missing evidence explicitly.
-- Verify Home and workspace after refresh, then test pinning the previous
-  version, offline restart and late responses. Preserve existing selections
-  and queued bindings. Retain exact baselines for legacy readers.
+- Check the stable Codex CLI release and npm version against the agent-level
+  `client_version` in Models. Keep selector minima diagnostic. Desktop follows
+  the active V2 snapshot across major, minor and patch releases. Keep Codex
+  versions out of application code. Desktop 0.16.0 alone needs the legacy mapping.
+- Check that the bundled snapshot supplies a valid version. Exercise cache
+  restore, absent or malformed metadata, late responses and account changes.
+  Preserve explicit selections and queued bindings across refreshes.
+- Compare Home and workspace choices on the same eligible account. When
+  authorized, verify streaming and a tool call through its result for the
+  default and new targets. Record any gaps in live verification.
 
 ## Updating the public dependency or product presets
 
