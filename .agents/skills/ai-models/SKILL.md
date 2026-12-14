@@ -48,6 +48,22 @@ OpenRouter PNG projection checks exact binding capabilities and exclusions.
 Supervised launches carry the current binding's image permission.
 [Catalogue ownership](../../../packages/grida-ai/src/catalogue/README.md#models-v2-in-desktop)
 
+## Codex discovery checklist
+
+Use the [discovery runbook](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
+for every ChatGPT Subscription selector or Codex client release, including patch-only changes.
+
+- Compare the stable CLI release and npm version with Models' agent-level
+  `client_version`. Check the upstream selector and `minimal_client_version`
+  separately. A selector may require a later patch in live discovery.
+- Check which installed adapters follow that patch line. Before promotion,
+  compare the current and proposed inventory on the same eligible account.
+  Require a live offer, streamed reply and completed tool round trip for
+  the default and each new target. Record missing evidence explicitly.
+- Verify Home and workspace after refresh, then test pinning the previous
+  version, offline restart and late responses. Preserve existing selections
+  and queued bindings. Retain exact baselines for legacy readers.
+
 ## Updating the public dependency or product presets
 
 Read [`data/ai/README.md`](../../../data/ai/README.md) and inspect the full old/new

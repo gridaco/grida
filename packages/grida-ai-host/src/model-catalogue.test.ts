@@ -26,12 +26,21 @@ const nextVersion = seedVersion.replace(/\d+$/, (iteration) =>
 );
 const resolver =
   "https://data.jsdelivr.com/v1/packages/npm/@grida/ai-models/resolved?specifier=2";
+const policy =
+  "https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json";
 function release(
   version: string,
-  canonical = "lab/new-chat",
-  agentCanonical = canonical,
-  imageBinding?: string
+  {
+    agentCanonical = "lab/new-chat",
+    imageBinding,
+    clientVersion,
+  }: {
+    agentCanonical?: string;
+    imageBinding?: string;
+    clientVersion?: unknown;
+  } = {}
 ) {
+  const canonical = "lab/new-chat";
   const models = JSON.stringify({
     $schema: "https://grida.co/schemas/ai-model-facts-v2.json",
     ...(imageBinding && {
@@ -96,6 +105,7 @@ function release(
     $schema: "https://grida.co/schemas/ai-agents-v2.json",
     agents: {
       "openai-codex": {
+        client_version: clientVersion,
         models: {
           "agent-selector": {
             canonical_model_id: agentCanonical,
@@ -141,8 +151,6 @@ function transport(assets: Map<string, string>) {
 }
 
 it("refreshes the adapter independently, retaining a valid mapping across failures, restart and rollback", async () => {
-  const policy =
-    "https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json";
   const codex = { adapter: "desktop-responses-v1", bundledVersion: "0.170.0" };
   const assets = release(nextVersion);
   const request = transport(assets);
@@ -172,6 +180,11 @@ it("refreshes the adapter independently, retaining a valid mapping across failur
     "invalid",
     "x".repeat(8193),
     JSON.stringify({ schema: 1, adapters: { other: "1.0.0" } }),
+    JSON.stringify({
+      schema: 1,
+      adapters: { [codex.adapter]: "0.177.3" },
+      follow_patches: codex.adapter,
+    }),
     JSON.stringify({
       schema: 1,
       adapters: { [codex.adapter]: "0.177.0&key=x" },
@@ -223,6 +236,105 @@ it("refreshes the adapter independently, retaining a valid mapping across failur
     other.dispose();
   }
 });
+
+function codexRelease(version: string) {
+  return {
+    version,
+    source_url: "https://github.com/openai/codex/releases/tag/rust-v" + version,
+  };
+}
+
+it("adopts a patch-only publication and persists a rollback even when the baseline stays the same", async () => {
+  const codex = { adapter: "desktop-responses-v1", bundledVersion: "0.177.0" };
+  const pin = { schema: 1, adapters: { [codex.adapter]: "0.177.3" } };
+  const follow = JSON.stringify({ ...pin, follow_patches: [codex.adapter] });
+  const assets = release(nextVersion, {
+    clientVersion: codexRelease("0.177.4"),
+  });
+  const fetch = transport(assets);
+  const store = new ModelCatalogueStore({ directory, codex, fetch });
+  async function restored() {
+    const offline = new ModelCatalogueStore({
+      directory,
+      codex,
+      offline: true,
+    });
+    await offline.start();
+    offline.dispose();
+    return offline.codex!.version;
+  }
+
+  // A catalogue alone cannot opt an adapter into following patches.
+  await store.refresh();
+  expect(store.codex!.version).toBe("0.177.0");
+  assets.set(policy, follow);
+  expect(await store.refresh()).toBe(true);
+  expect(store.codex!.version).toBe("0.177.4");
+  expect(await restored()).toBe("0.177.4");
+  const newer = nextVersion.replace(/\d+$/, (n) => String(Number(n) + 1));
+  assets.clear();
+  for (const [url, body] of release(newer, {
+    clientVersion: codexRelease("0.177.10"),
+  })) {
+    assets.set(url, body);
+  }
+  // The policy host might be serving a rollback. A failed read must not
+  // authorize a newly published patch from the previous opt-in.
+  await store.refresh();
+  expect(store.view().version).toBe(newer);
+  expect(store.codex!.version).toBe("0.177.4");
+  expect(await restored()).toBe("0.177.4");
+  assets.set(policy, follow);
+  expect(await store.refresh()).toBe(true);
+  expect(store.codex!.version).toBe("0.177.10");
+  expect(await restored()).toBe("0.177.10");
+  assets.set(policy, JSON.stringify(pin));
+  expect(await store.refresh()).toBe(true);
+  expect(store.codex!.version).toBe("0.177.3");
+  expect(await restored()).toBe("0.177.3");
+  store.dispose();
+});
+
+it.each([
+  undefined,
+  codexRelease("0.177.2"),
+  codexRelease("0.178.0"),
+  codexRelease("0.1770.4"),
+  codexRelease("0.177.4-beta"),
+  codexRelease("0.177.4&other=1"),
+  codexRelease("0.177.10000"),
+  { version: "0.177.4" },
+  { ...codexRelease("0.177.3"), version: "0.177.4" },
+])(
+  "keeps the reviewed version and selectors for an ineligible client release %j",
+  async (clientVersion) => {
+    const codex = {
+      adapter: "desktop-responses-v1",
+      bundledVersion: "0.177.0",
+    };
+    const assets = release(nextVersion, { clientVersion });
+    assets.set(
+      policy,
+      JSON.stringify({
+        schema: 1,
+        adapters: { [codex.adapter]: "0.177.3" },
+        follow_patches: [codex.adapter],
+      })
+    );
+    const store = new ModelCatalogueStore({
+      directory,
+      codex,
+      fetch: transport(assets),
+    });
+    await store.refresh();
+    expect(
+      store.view().agents["openai-codex"]?.["agent-selector"]
+        .minimalClientVersion
+    ).toBe("0.177.0");
+    expect(store.codex!.version).toBe("0.177.3");
+    store.dispose();
+  }
+);
 
 it("updates a seed to one exact release, coalesces readers and restores validated facts after restart", async () => {
   const request = transport(release(nextVersion));
@@ -307,11 +419,9 @@ it.each([
     if (failure === "unsupported-major")
       assets.set(resolver, '{"version":"3.20261122.0"}');
     if (failure === "broken-reference") {
-      for (const [url, data] of release(
-        nextVersion,
-        "lab/new-chat",
-        "lab/missing"
-      ))
+      for (const [url, data] of release(nextVersion, {
+        agentCanonical: "lab/missing",
+      }))
         assets.set(url, data);
     }
     const store = new ModelCatalogueStore({
@@ -408,7 +518,7 @@ it("uses one verified runtime snapshot for media listing and a real sidecar imag
   const main = new ModelCatalogueStore({
     directory: catalogue,
     fetch: transport(
-      release(nextVersion, undefined, undefined, "fixture/exact-selector")
+      release(nextVersion, { imageBinding: "fixture/exact-selector" })
     ),
   });
   const request = vi.fn<typeof fetch>(async () =>

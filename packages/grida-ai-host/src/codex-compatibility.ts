@@ -18,7 +18,26 @@ function newerMinimum(minimum: string, current: string) {
   return false;
 }
 
-/** Main owns the last verified mapping. The signed-in offer still owns visibility. */
+function matchingPatch(snapshot: ModelCatalogueSnapshot, baseline: string) {
+  const client = snapshot.agentClientVersions?.["openai-codex"];
+  // The tag is evidence only. Never request this URL.
+  if (
+    !client ||
+    client.sourceUrl !==
+      `https://github.com/openai/codex/releases/tag/rust-v${client.version}`
+  )
+    return;
+  const [major, minor, patch] = client.version.split(".");
+  const [allowedMajor, allowedMinor, minimum] = baseline.split(".");
+  if (
+    major === allowedMajor &&
+    minor === allowedMinor &&
+    Number(patch) > Number(minimum)
+  )
+    return client.version;
+}
+
+/** Main caches the effective version. The signed-in offer still owns visibility. */
 export class CodexCompatibility {
   private readonly path: string;
   private current: string;
@@ -40,16 +59,25 @@ export class CodexCompatibility {
     return this.current;
   }
 
-  private parse(raw: string): string {
+  private parse(raw: string) {
     const policy = JSON.parse(raw);
     const version = policy?.adapters?.[this.config.adapter];
     if (
       policy?.schema !== 1 ||
       typeof version !== "string" ||
-      !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version)
+      !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ||
+      (policy.follow_patches !== undefined &&
+        (!Array.isArray(policy.follow_patches) ||
+          !policy.follow_patches.every(
+            (id: unknown) => typeof id === "string"
+          )))
     )
       throw new Error("invalid_codex_compatibility");
-    return version;
+    return {
+      version,
+      followPatches:
+        policy.follow_patches?.includes(this.config.adapter) === true,
+    };
   }
 
   async restore() {
@@ -63,7 +91,7 @@ export class CodexCompatibility {
         if (!stat.isFile() || stat.size > MAX_BYTES) return;
         const bytes = Buffer.alloc(stat.size);
         await file.read(bytes);
-        this.current = this.parse(bytes.toString("utf8"));
+        this.current = this.parse(bytes.toString("utf8")).version;
         this.source = "cached";
       } finally {
         await file.close();
@@ -73,12 +101,20 @@ export class CodexCompatibility {
     }
   }
 
-  async refresh(download: (url: string, limit: number) => Promise<string>) {
+  async refresh(
+    download: (url: string, limit: number) => Promise<string>,
+    catalogue: Promise<ModelCatalogueSnapshot>
+  ) {
     let failure = "downloadFailed";
     try {
       const raw = await download(POLICY, MAX_BYTES);
       failure = "invalidMapping";
-      const next = this.parse(raw);
+      const { version, followPatches } = this.parse(raw);
+      // Never authorize a newly published patch from a cached opt-in.
+      const patch = followPatches
+        ? matchingPatch(await catalogue, version)
+        : undefined;
+      const next = patch ?? version;
       // A lower version can be an intentional rollback for this same adapter.
       if (this.source === "bundled" || next !== this.current) {
         failure = "cacheWriteFailed";
@@ -91,7 +127,7 @@ export class CodexCompatibility {
         );
       }
       this.current = next;
-      this.source = "remote";
+      this.source = patch ? "catalogue" : "remote";
       this.refreshResult = "refreshed";
     } catch {
       this.refreshResult = failure;
@@ -116,6 +152,8 @@ export class CodexCompatibility {
       catalogue: snapshot.version,
       policyRefresh: this.refreshResult,
       source: this.source,
+      publishedClientVersion:
+        snapshot.agentClientVersions?.["openai-codex"]?.version,
       accountDiscovery,
       aboveVersion,
     });

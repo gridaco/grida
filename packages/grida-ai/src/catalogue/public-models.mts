@@ -66,6 +66,10 @@ export type CatalogueVisualModels = Readonly<
 
 export interface ModelCatalogueSnapshot {
   readonly version: string;
+  /** Published client releases, independent of each selector's minimum. */
+  readonly agentClientVersions?: Readonly<
+    Record<string, Readonly<{ version: string; sourceUrl: string }> | undefined>
+  >;
   readonly text: Readonly<Record<string, CatalogueTextModel>>;
   readonly visual?: CatalogueVisualModels;
   readonly agents: Readonly<
@@ -282,10 +286,27 @@ export function parseModelCatalogue(
     string,
     Readonly<Record<string, CatalogueAgentSelector>>
   > = Object.create(null);
+  const clients: Record<string, { version: string; sourceUrl: string }> =
+    Object.create(null);
   for (const [agent, value] of Object.entries(record(selections.agents))) {
+    const card = record(value);
+    const client = card.client_version;
+    // GRIDA-SEC-008 — only bounded numeric versions can inform discovery.
+    // Invalid optional metadata must not hide otherwise usable selectors.
+    if (client && typeof client === "object" && !Array.isArray(client)) {
+      const { version, source_url } = record(client);
+      if (
+        typeof version === "string" &&
+        /^(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}$/.test(version) &&
+        typeof source_url === "string" &&
+        source_url.startsWith("https://")
+      ) {
+        clients[agent] = Object.freeze({ version, sourceUrl: source_url });
+      }
+    }
     const agentModels: Record<string, CatalogueAgentSelector> =
       Object.create(null);
-    for (const [key, entry] of Object.entries(record(record(value).models))) {
+    for (const [key, entry] of Object.entries(record(card.models))) {
       const selector = record(entry);
       const canonicalModelId = token(selector.canonical_model_id);
       if (!Object.hasOwn(text, canonicalModelId))
@@ -316,5 +337,8 @@ export function parseModelCatalogue(
       video: visualModels(facts["video.models"]),
     }),
     agents: Object.freeze(agentsById),
+    ...(Object.keys(clients).length && {
+      agentClientVersions: Object.freeze(clients),
+    }),
   });
 }

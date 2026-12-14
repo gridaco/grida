@@ -84,12 +84,14 @@ list view. Without a known current connection, the full list appears.
     Confirm the chat and draft remain in their original window. Select Manage
     models again and confirm the existing Settings window is focused rather
     than duplicated. Compare with Cmd+Comma; it should focus that same window.
-17. With a controlled subscription fixture, change the discovery version for
-    the installed adapter and offer one additional compatible selector. After
+17. With a controlled subscription fixture, opt the adapter into `follow_patches`.
+    Publish a newer Codex patch in Models V2 with the selector minima unchanged.
+    Offer one additional compatible selector only at the new patch. After
     refresh, reopen Show all models on Home and in a workspace. Confirm the
     new model appears in both and a public model absent from the account
     stays hidden. Check the adapter and version in the Main discovery log.
-18. Revert the mapping and account offer, then refresh and restart offline
+18. Remove the adapter from `follow_patches`, keeping the baseline and Models
+    snapshot unchanged. Restore the prior account offer, refresh and restart offline
     from the public catalogue while keeping the account fixture available.
     Confirm the prior list returns, a late response cannot restore the added
     choice and queued messages retain their original account and selector.

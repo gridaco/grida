@@ -3218,10 +3218,14 @@ trusted merely because it is “local.”
    endpoint and ChatGPT Responses endpoint for POST, and the fixed
    subscription models endpoint and compatibility-version query for GET.
    Main builds this query locally. Only the numeric three-part version can
-   vary. A separate anonymous, bounded HTTPS read of Grida's fixed public
-   mapping can set this value for the installed adapter. It cannot supply
-   a URL, headers, scopes or model access. Main retains the last validated
-   value per adapter and falls back to the bundled value on a cold start.
+   vary. Anonymous, bounded reads of Grida's fixed mapping and verified
+   Models V2 catalogue supply the adapter baseline and optional patch.
+   Only adapters explicitly listed in `follow_patches` accept a newer
+   patch on the baseline's major and minor line. Main compares the source
+   string to the exact upstream tag and never requests that URL. Neither
+   asset can set the destination, headers, scopes or model access. Main
+   retains the last accepted version per adapter and falls back to the
+   bundled version without one. A cached version cannot authorize a new patch.
    Discovery results are scoped to the connection and effective version.
    These are authenticated provider requests. No grant reaches the asset
    download lane. The captured native transport
@@ -3362,7 +3366,9 @@ platform credential store is a separate hardening step.
 - [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) retrieves
   the [public mapping](data/ai/codex-compatibility.json).
   [Adapter compatibility](packages/grida-ai-host/src/codex-compatibility.ts)
-  validates and caches the version. The [native host](desktop/src/main/native-chatgpt-host.ts)
+  validates the policy, caches the effective version and checks the release from the
+  [Models V2 parser](packages/grida-ai/src/catalogue/public-models.mts).
+  The [native host](desktop/src/main/native-chatgpt-host.ts)
   and [network host](desktop/src/main/provider-network-host.ts) enforce the
   fixed GET destination independently of those public assets.
 - [Subscription model discovery](packages/grida-ai-host/src/providers/chatgpt-models.ts)

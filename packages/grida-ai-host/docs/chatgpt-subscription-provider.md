@@ -179,15 +179,25 @@ checking the offline seed and compatibility projections.
 
 ### Update the discovery version
 
-Grida assigns each installed subscription adapter a stable ID. At startup
-and hourly, Main reads [the mapping on Grida main](https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json)
-independently of Models V2. Only the matching schema 1 entry can set the
-three-part numeric `client_version` on the fixed discovery GET. Failed
-downloads, unknown revisions and invalid entries leave the last validated
-value in effect. First launch without a valid cache uses the bundled value.
+At startup and hourly, Main refreshes [the adapter policy](https://raw.githubusercontent.com/gridaco/grida/main/data/ai/codex-compatibility.json)
+and Models V2 independently. The fixed discovery GET uses one numeric
+`client_version` for the entire account inventory.
+
+- The schema 1 `adapters` entry is the baseline. Desktop 0.16.0 always uses
+  this exact value and ignores additional fields.
+- A reader supporting `follow_patches` can use the stable CLI release in
+  `agents.openai-codex.client_version` when its adapter ID is listed.
+  The release must have the matching official Codex tag URL and a higher
+  patch on the same major and minor line. If the field is absent, invalid
+  or on another line, the baseline applies. Selector minima never set the query.
+- Main caches the effective version. If the policy read fails, that version
+  stays in effect even if a newer catalogue arrives. On first launch without
+  a valid policy, the bundled version applies. The signed-in offer still
+  determines which compatible models appear.
 
 Check the Main log for `[grida] ChatGPT model discovery` after opening the
-picker. It reports the adapter, effective version, source, policy refresh
+picker. It reports the adapter, effective version, published CLI version
+when present, source, policy refresh
 result, catalogue version and account discovery status. A policy failure
 identifies download, validation or cache write. Resolve sign-in or discovery
 failures before diagnosing missing models. `aboveVersion` lists public
@@ -195,20 +205,28 @@ selectors whose optional `minimal_client_version` exceeds the effective
 version. Missing minima are unknown. A gap is a reason to investigate,
 never proof of account access or a required Desktop update.
 
-1. Compare current and candidate discovery on the same eligible account
-   using the installed adapter. Verify the existing default and each new
-   target with a streamed response and a tool call followed by its result.
-   Record differences and unverified selectors without raw account data.
-2. For a compatible adapter, change only its entry in
-   [the mapping](../../../data/ai/codex-compatibility.json) in a reviewed PR.
-   Merging to main publishes it. Retain entries for supported older adapters.
-   Reopen Home and workspace pickers after refresh and check the full list.
-3. To roll back, restore the prior value for the same key on main. Deleting
-   the key leaves cached values active. Verify the next refresh and restart.
-4. If authentication, request encoding, streamed events or tool semantics
-   require new code, keep the existing mapping and ship a new adapter ID
-   and bundled fallback with Desktop. A version change alone cannot supply
-   new protocol support.
+Before adopting a new line or publishing a patch that opted-in adapters can use:
+
+1. Check the exact stable Codex CLI patch and its release source in
+   [Models](https://github.com/gridaco/models/blob/main/agents/openai-codex.toml).
+   Compare discovery on the same eligible account with the installed adapter
+   at the current and candidate versions. Check the full list for each target
+   and for lost choices. A declared minimum can still omit a model.
+2. Verify the existing default and each new target with a streamed reply
+   and a tool call followed by its result. Record the versions, differences
+   and any unverified cases without raw account data. A simulated offer
+   covers client behavior only.
+3. A compatible patch reaches opted-in readers through the Models release.
+   For an unverified or incompatible patch, pin the adapter before that
+   publication. To approve another line or update older clients, edit the
+   baseline in [the mapping](../../../data/ai/codex-compatibility.json).
+   Merging to main publishes it. If the protocol changes, ship a new adapter
+   ID and bundled fallback with Desktop and keep older adapters pinned.
+4. To pin or roll back, remove the adapter ID from `follow_patches` and set
+   its `adapters` entry to the last verified version. Keep the key so cached
+   policies are replaced. After refresh and restart, verify the effective
+   version and full picker on Home and in a workspace. Confirm a late offer
+   cannot restore a withdrawn choice and queued work keeps its selector.
 
 ## Network authority
 

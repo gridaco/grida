@@ -35,7 +35,7 @@ export const CHATGPT_RESPONSES_URL =
   "https://chatgpt.com/backend-api/codex/responses" as const;
 
 export const CODEX_ADAPTER = "desktop-responses-v1";
-export const BUNDLED_CODEX_VERSION = "0.177.0";
+export const BUNDLED_CODEX_VERSION = "0.177.3";
 
 export function chatGptModelsUrl(version: string): string {
   if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version))

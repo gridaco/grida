@@ -136,14 +136,17 @@ export class ModelCatalogueStore {
     await this.load();
     if (this.lifetime.signal.aborted) return false;
     const previousVersion = this.codex?.version;
+    const update = this.update().catch(() => false);
     const [updated] = await Promise.all([
-      this.update().catch(() => false),
-      this.codex?.refresh((url, limit) =>
-        this.download(
-          url,
-          limit,
-          AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(10_000)])
-        )
+      update,
+      this.codex?.refresh(
+        (url, limit) =>
+          this.download(
+            url,
+            limit,
+            AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(10_000)])
+          ),
+        update.then(() => this.current)
       ),
     ]);
     return updated || this.codex?.version !== previousVersion;
