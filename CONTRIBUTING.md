@@ -117,6 +117,18 @@ For the Videos editor on Apple Silicon, see
 [`supabase/seed.md`](./supabase/seed.md) documents the other seeded personas
 for multi-tenant and no-organization testing.
 
+### Test the Google sign-in redirect locally
+
+In `editor/.env.local`, unset `NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH` to show
+the default `/sign-in` page. Also unset `NEXT_PUBLIC_URL` so the Google
+callback points to `http://localhost:3000/auth/callback`. The example value
+`grida.co` sends the callback to the hosted editor.
+
+Restart the editor dev server, then run
+`pnpm --filter editor exec playwright test e2e/google-sign-in.spec.ts`.
+The test intercepts the authorization request before it leaves the browser
+and checks that the callback preserves `next`. It needs no Google credentials.
+
 ### Develop Desktop with a local FX checkout
 
 On macOS or Linux, install the FX build prerequisites and dependencies. With
