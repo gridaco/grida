@@ -107,6 +107,22 @@ and independent forks stay in place. A chat with running, paused, queued or
 uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
 after you confirm.
 
+## Jump to an earlier request
+
+Widen the chat pane until there’s room beside the messages. In conversations
+with at least two requests, a column of short lines appears in the left
+margin. The darker line follows your reading position.
+
+Hover over a line to preview a request and its answer, when available.
+Click to jump to the request. In a long conversation, use the scroll wheel
+over the lines to step through individual requests. You can scroll through
+the replies from there or use **Scroll to latest message** to return.
+
+With the keyboard, press **Tab** until **Conversation navigator** has focus.
+Use the arrow keys to preview requests, **Home** or **End** for the first or
+last request, and **Enter** to jump. **Escape** dismisses the preview.
+Your draft stays in place.
+
 ## Find text in a chat
 
 Click in the conversation or its composer and press **⌘F** on macOS or

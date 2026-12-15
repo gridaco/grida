@@ -475,6 +475,70 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
     }
   });
 
+  it.each([1, null, 2])(
+    "only seeks with negotiated transcript previews (%s)",
+    async (version) => {
+      const capability = "co.grida/session/transcript-outline";
+      const test = fixture(
+        `
+      const success = result => send({id:request.id,result});
+      if (request.method === 'session/new') return success({sessionId:'chat'});
+      if (requested['${capability}'] !== 1 || request.params.sessionId !== 'chat') throw Error('bad request');
+      if (request.method === '_${capability}') {
+        const entry = {messageId:'prompt',turnId:'turn',prompt:'Saved',answer:'Answer',anchor:{seek:1},unrelated:'private'};
+        return success({view:2,older:{prior:2},entries:[entry]});
+      }
+      const read = request.params._meta?.['${TRANSCRIPT_WINDOW}'];
+      if (request.method !== 'session/load' || read?.before?.seek !== 1) throw Error('unexpected replay');
+      success({_meta:{['${TRANSCRIPT_WINDOW}']:{requestId:read.requestId,view:2,older:null,newer:{next:2}}}});
+      `,
+        1,
+        { [capability]: version }
+      );
+      const chat = await NativeAgentChat.start({
+        ...test.options,
+        cwd: fs.realpathSync(test.root),
+      });
+      try {
+        const session = await chat.create();
+        const outline = await chat.transcriptOutline(session);
+        const expected = {
+          view: 2,
+          older: '{"prior":2}',
+          entries: [
+            {
+              messageId: "prompt",
+              turnId: "turn",
+              prompt: "Saved",
+              answer: "Answer",
+              anchor: '{"seek":1}',
+            },
+          ],
+        };
+        expect(outline).toEqual(version === 1 ? expected : null);
+        if (!outline) return;
+        const page = await chat.transcriptPage(
+          session,
+          outline.entries[0].anchor
+        );
+        expect(page.newer).toBe('{"next":2}');
+        for (const cursor of [
+          { cwd: "/tmp" },
+          "x".repeat(1025),
+          "[]",
+          "invalid",
+        ]) {
+          await expect(chat.transcriptOutline(session, cursor)).rejects.toThrow(
+            "native_chat_transcript_cursor_invalid"
+          );
+        }
+      } finally {
+        await chat.close();
+        test.close();
+      }
+    }
+  );
+
   it("preserves retained message and individual call order across live chunks, replay and older pages", async () => {
     const test = fixture(
       `
@@ -4012,6 +4076,26 @@ it.runIf(Boolean(packaged) && process.platform !== "win32")(
         await vi.waitFor(() => expect(requests).toHaveLength(2));
         expect(requests[1]).toContain("Sleep interrupted by new input.");
         expect(requests[1]).toContain("Continue now.");
+        await vi.waitFor(async () => {
+          expect((await active.observe(session)).latest?.status).toBe(
+            "succeeded"
+          );
+        });
+        const outline = await active.transcriptOutline(session);
+        expect(outline?.entries).toMatchObject([
+          {
+            turnId: accepted.turnId,
+            prompt: "Wait a minute.",
+            answer: "Finished tool fixture.",
+          },
+        ]);
+        const entry = outline!.entries[0];
+        const page = await active.transcriptPage(session, entry.anchor);
+        expect(page.messages[0]).toMatchObject({
+          messageId: entry.messageId,
+          text: entry.prompt,
+        });
+        expect(requests).toHaveLength(2);
       } finally {
         unsubscribe();
       }

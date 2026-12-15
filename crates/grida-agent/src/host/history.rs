@@ -19,6 +19,9 @@ use grida_agent_master::history::{model_context, project};
 use grida_agent_master::side_chat::inherited_records;
 use std::borrow::Cow;
 
+mod outline;
+pub(crate) use outline::{TranscriptOutline, read_catalog_outline};
+
 const HISTORY_PAGE: usize = 128;
 const HISTORY_PREVIEW_BYTES: usize = 256;
 const MAX_HISTORY_OFFSET: usize = 4096;
@@ -1305,6 +1308,19 @@ fn history_message(
             preview: "Editor context".into(),
         });
     }
+    Some(HistoryMessage {
+        anchor,
+        role: message.role,
+        editable: editable
+            && message
+                .content
+                .iter()
+                .all(|part| matches!(part, Content::Text(_))),
+        preview: message_preview(message)?,
+    })
+}
+
+fn message_preview(message: &Message) -> Option<String> {
     let mut text = message.content.iter().filter_map(|part| match part {
         Content::Text(value) if !value.is_empty() => Some(Cow::Borrowed(value.as_str())),
         Content::Media(media) if is_retained_image(media) => {
@@ -1326,16 +1342,7 @@ fn history_message(
             break;
         }
     }
-    Some(HistoryMessage {
-        anchor,
-        role: message.role,
-        editable: editable
-            && message
-                .content
-                .iter()
-                .all(|part| matches!(part, Content::Text(_))),
-        preview,
-    })
+    Some(preview)
 }
 
 fn revision_text(parts: &[PromptPart]) -> String {

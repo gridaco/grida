@@ -281,20 +281,13 @@ impl Catalog {
         )
     }
 
-    fn transcript(
+    fn read_transcript<T>(
         &self,
         cwd: PathBuf,
-        session: SessionId,
-        before: Option<ReplayCursor>,
-    ) -> HostResult<(crate::host::TranscriptPage, bool)> {
+        read: impl FnOnce(&Workspace) -> HostResult<T>,
+    ) -> HostResult<T> {
         let scope = self.visible(Some(&cwd))?.pop().unwrap();
-        let page = crate::host::read_catalog_transcript(
-            &scope.state_dir,
-            &scope.cwd,
-            session,
-            before,
-            projection::visible_record_bytes,
-        )?;
+        let page = read(&scope)?;
         if self.visible(Some(&cwd))?.first() != Some(&scope) {
             return Err(problem("catalog_scope_changed"));
         }
@@ -324,6 +317,7 @@ use serde_json::Value;
 const WATCH: &str = "co.grida/catalog/watch";
 const QUERY: &str = "co.grida/session/catalog-query";
 const TRANSCRIPT: &str = "co.grida/catalog/transcript";
+const TRANSCRIPT_OUTLINE: &str = "co.grida/catalog/transcript-outline";
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method="_co.grida/catalog/subscribe",response=Value)]
@@ -344,6 +338,15 @@ struct ReadTranscript {
     cwd: PathBuf,
     session_id: agent_client_protocol::v1::schema::SessionId,
     request_id: ChangeId,
+    before: Option<ReplayCursor>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_co.grida/catalog/transcript-outline", response = Value)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadOutline {
+    cwd: PathBuf,
+    session_id: agent_client_protocol::v1::schema::SessionId,
     before: Option<ReplayCursor>,
 }
 
@@ -394,6 +397,8 @@ async fn connect_catalog(
     let watch_service = catalog.clone();
     let transcript_service = catalog.clone();
     let transcript_session = session.clone();
+    let outline_service = catalog.clone();
+    let outline_session = session.clone();
     let transcript_delivery = delivery.clone();
     let cancel = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<()>>));
     let replace = cancel.clone();
@@ -408,6 +413,7 @@ async fn connect_catalog(
                     Some(QUERY),
                     Some(READ_STATE),
                     private_stdio.then_some(TRANSCRIPT),
+                    private_stdio.then_some(TRANSCRIPT_OUTLINE),
                 ];
                 let mut state = init.lock().unwrap();
                 if state.initialized {
@@ -568,13 +574,55 @@ async fn connect_catalog(
     }
     catalog
         .on_receive_request(
+            async move |request: ReadOutline, responder, _| {
+                let result = async {
+                    require(&outline_session, TRANSCRIPT)?;
+                    require(&outline_session, TRANSCRIPT_OUTLINE)?;
+                    let session = session_id(&request.session_id)?;
+                    let service = outline_service.clone();
+                    let page = tokio::task::spawn_blocking(move || {
+                        service.read_transcript(request.cwd, |scope| {
+                            crate::host::read_catalog_outline(
+                                &scope.state_dir,
+                                &scope.cwd,
+                                session,
+                                request.before,
+                            )
+                        })
+                    })
+                    .await
+                    .map_err(|_| unavailable("catalog_worker_unavailable"))?
+                    .map_err(host_error)?;
+                    projection::outline_response(page)
+                }
+                .await;
+                responder.respond_with_result(result)
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
             async move |request: ReadTranscript, responder, connection| {
                 let result = async {
                     require(&transcript_session, TRANSCRIPT)?;
+                    if request
+                        .before
+                        .as_ref()
+                        .is_some_and(ReplayCursor::is_forward)
+                    {
+                        require(&transcript_session, TRANSCRIPT_OUTLINE)?;
+                    }
                     let session = session_id(&request.session_id)?;
                     let service = transcript_service.clone();
                     let (page, archived) = tokio::task::spawn_blocking(move || {
-                        service.transcript(request.cwd, session, request.before)
+                        service.read_transcript(request.cwd, |scope| {
+                            crate::host::read_catalog_transcript(
+                                &scope.state_dir,
+                                &scope.cwd,
+                                session,
+                                request.before,
+                                projection::visible_record_bytes,
+                            )
+                        })
                     })
                     .await
                     .map_err(|_| unavailable("catalog_worker_unavailable"))?

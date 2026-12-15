@@ -1520,6 +1520,18 @@ const bridge: DesktopBridge = {
       ),
     transcript: (attachmentId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT, attachmentId),
+    transcriptOutline: (attachmentId, before) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT_OUTLINE,
+        attachmentId,
+        before
+      ),
+    retainedTranscriptOutline: (sessionId, before) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE,
+        sessionId,
+        before
+      ),
     transcriptPage: (attachmentId, before) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT_PAGE,

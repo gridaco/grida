@@ -74,6 +74,10 @@ import {
 } from "./side-chat-placement";
 import { NativeTurnArtifacts } from "./native-turn-summary";
 import { NativeEarlierMessages } from "./native-earlier-messages";
+import {
+  NativeConversationNavigator,
+  NativeNewerMessages,
+} from "./native-conversation-navigator";
 import { NativeChatFind } from "./native-chat-find";
 import { DeferredTranscript } from "./deferred-transcript";
 import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
@@ -1019,6 +1023,11 @@ function NativeChatPane({
   const conversationPane = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const earlierAnchor = useRef<number | null>(null);
+  const [navigationTarget, setNavigationTarget] = useState<string>();
+  const revealRequest = useCallback((key?: string) => {
+    if (key) setFind(null);
+    setNavigationTarget(key);
+  }, []);
   const deferred = useMemo(
     () => new DeferredTranscript(),
     [state.scope, state.selected]
@@ -1164,6 +1173,18 @@ function NativeChatPane({
     ]
   );
   const records = new Map<string, (typeof state.turnRecords)[number]>();
+  const gap = state.newerMessages;
+  const gapAt = gap
+    ? state.messages.findIndex((m) => m.messageId === state.transcriptGapBefore)
+    : -1;
+  const gapMessage = state.messages[gapAt];
+  const splitTurn =
+    gapAt > 0 && gapMessage?.turnId === state.messages[gapAt - 1].turnId
+      ? gapMessage.turnId
+      : undefined;
+  const newer = gap && (
+    <NativeNewerMessages controller={controller} gap={gap} />
+  );
   for (const record of state.turnRecords)
     if (!records.has(record.turnId)) records.set(record.turnId, record);
   // A turn's actions sit under its final answer only, once it settles.
@@ -1411,77 +1432,93 @@ function NativeChatPane({
                     message.messageId === state.revisionDraft?.messageId
                 ) &&
                 revisionEditor}
-              {deferred.render(blocks, finding?.reveal, (block) =>
-                block.kind === "turn" ? (
-                  <Fragment key={block.turnId}>
-                    <NativeTurnActivity
-                      block={block}
-                      reveal={
-                        finding?.reveal
-                          ? {
-                              messageId: finding.reveal,
-                              dismiss: () => setFind(null),
-                            }
-                          : undefined
-                      }
-                      compactionDurations={state.liveCompactionDurations}
-                      showModelChanges={!controller.fixedSession}
-                      approvalReviews={
-                        records.get(block.turnId)?.approvalReviews
-                      }
-                      onReconsider={
-                        controller.canReconsiderDenials
-                          ? (reviewId) =>
-                              void controller.reconsiderDenial(
-                                block.turnId,
-                                reviewId
-                              )
-                          : undefined
-                      }
-                      renderMessage={renderMessage}
-                      loadAttachmentPreview={loadAttachmentPreview}
-                      loadToolImage={loadToolImage}
-                      loadGeneratedMedia={loadGeneratedMedia}
-                      collectFxResult={
-                        controller.canCollectFxResult
-                          ? controller.collectFxResult
-                          : undefined
-                      }
-                      openFxResult={
-                        canReadPreviews ? controller.openFxResult : undefined
-                      }
-                      subagentEvents={subagentActivity?.events.filter(
-                        (event) => event.parentTurnId === block.turnId
+              {deferred.render(
+                blocks,
+                navigationTarget ?? finding?.reveal,
+                (block) =>
+                  block.kind === "turn" ? (
+                    <Fragment key={block.turnId}>
+                      {!splitTurn &&
+                        block.turnId === gapMessage?.turnId &&
+                        newer}
+                      <NativeTurnActivity
+                        block={block}
+                        missingWork={block.turnId === splitTurn && newer}
+                        reveal={
+                          finding?.reveal
+                            ? {
+                                messageId: finding.reveal,
+                                dismiss: () => setFind(null),
+                              }
+                            : undefined
+                        }
+                        compactionDurations={state.liveCompactionDurations}
+                        showModelChanges={!controller.fixedSession}
+                        approvalReviews={
+                          records.get(block.turnId)?.approvalReviews
+                        }
+                        onReconsider={
+                          controller.canReconsiderDenials
+                            ? (reviewId) =>
+                                void controller.reconsiderDenial(
+                                  block.turnId,
+                                  reviewId
+                                )
+                            : undefined
+                        }
+                        renderMessage={renderMessage}
+                        loadAttachmentPreview={loadAttachmentPreview}
+                        loadToolImage={loadToolImage}
+                        loadGeneratedMedia={loadGeneratedMedia}
+                        collectFxResult={
+                          controller.canCollectFxResult
+                            ? controller.collectFxResult
+                            : undefined
+                        }
+                        openFxResult={
+                          canReadPreviews ? controller.openFxResult : undefined
+                        }
+                        subagentEvents={subagentActivity?.events.filter(
+                          (event) => event.parentTurnId === block.turnId
+                        )}
+                        onOpenSubagent={
+                          subagentPlacement
+                            ? (childId, inputId) =>
+                                void state.subagents?.openChild(
+                                  childId,
+                                  inputId
+                                )
+                            : undefined
+                        }
+                      />
+                      {failureSummary?.turnId === block.turnId && (
+                        <p
+                          role="status"
+                          className="text-xs text-muted-foreground"
+                        >
+                          {failureSummary.text}
+                        </p>
                       )}
-                      onOpenSubagent={
-                        subagentPlacement
-                          ? (childId, inputId) =>
-                              void state.subagents?.openChild(childId, inputId)
-                          : undefined
-                      }
+                    </Fragment>
+                  ) : block.kind === "compaction" ? (
+                    <CompactionNotice
+                      key={block.compactionId}
+                      summary={block.summary}
+                      failed={block.failed}
+                      elapsedMs={state.liveCompactionDurations?.get(
+                        block.compactionId
+                      )}
                     />
-                    {failureSummary?.turnId === block.turnId && (
-                      <p
-                        role="status"
-                        className="text-xs text-muted-foreground"
-                      >
-                        {failureSummary.text}
-                      </p>
-                    )}
-                  </Fragment>
-                ) : block.kind === "compaction" ? (
-                  <CompactionNotice
-                    key={block.compactionId}
-                    summary={block.summary}
-                    failed={block.failed}
-                    elapsedMs={state.liveCompactionDurations?.get(
-                      block.compactionId
-                    )}
-                  />
-                ) : (
-                  renderMessage(block.message)
-                )
+                  ) : gapMessage?.messageId === block.message.messageId ? (
+                    <Fragment key={block.message.messageId}>
+                      {newer}
+                      {renderMessage(block.message)}
+                    </Fragment>
+                  ) : (
+                    renderMessage(block.message)
+                  )
               )}
+              {!gapMessage && newer}
               {homeInput && (
                 <OutgoingMessage
                   text={homeInput.text}
@@ -1556,6 +1593,16 @@ function NativeChatPane({
                 />
               )}
             </ConversationContent>
+            {findEnabled && state.selected && (
+              <NativeConversationNavigator
+                key={state.scope}
+                controller={controller}
+                state={state}
+                earlierAnchor={earlierAnchor}
+                reveal={navigationTarget}
+                onReveal={revealRequest}
+              />
+            )}
             <ConversationScrollButton working={stillWorking || compacting} />
             {finding && conversationPane.current && (
               <NativeChatFind

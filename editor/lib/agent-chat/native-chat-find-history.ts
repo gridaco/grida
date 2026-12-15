@@ -9,6 +9,7 @@ type Coverage = Readonly<{
 type Boundary = {
   scope: number;
   view?: number;
+  jumpPages?: readonly NativeChatTranscriptPage[];
   before: string | null;
   waiting: boolean;
   incomplete: boolean;
@@ -45,6 +46,15 @@ export class NativeChatFindHistory {
   }
 
   readonly read = () => this.snapshot;
+
+  get jump() {
+    const pages = this.boundary.jumpPages;
+    if (!pages || !this.snapshot.pages.length) return;
+    const prefix = new Set<string>();
+    for (const page of pages)
+      for (const message of page.messages) prefix.add(message.messageId);
+    return { prefix, scanned: (id: string) => this.byMessage.has(id) };
+  }
 
   /** Connection recovery and an unconfirmed seam belong to the chat. */
   get canRetry(): boolean {

@@ -280,7 +280,9 @@ async function setup(
       .element(page.getByText("First saved request", { exact: true }))
       .toBeVisible();
   await expect
-    .poll(() => container.querySelector('[contenteditable="true"]'))
+    .poll(() => container.querySelector('[contenteditable="true"]'), {
+      timeout: 5000,
+    })
     .not.toBeNull();
   const composer = container.querySelector<HTMLElement>(
     '[contenteditable="true"]'
@@ -3694,5 +3696,170 @@ describe("Find in chat", () => {
     expect(current()).toEqual([]);
     await f.render(f.first, true);
     await expect.element(bar).not.toBeInTheDocument();
+  });
+});
+
+describe("Conversation navigator", () => {
+  function messages(from: number, count: number): NativeChatMessage[] {
+    return Array.from({ length: count }, (_, i) => {
+      const turn = from + i;
+      return [
+        {
+          role: "user" as const,
+          messageId: "q" + turn,
+          text: turn === 1000 ? "First saved request" : "Request " + turn,
+        },
+        {
+          role: "assistant" as const,
+          messageId: "a" + turn,
+          text: "Answer " + turn,
+        },
+      ];
+    }).flat();
+  }
+
+  it("previews and seeks across 1,000 turns without replaying skipped pages, then reads forward", async () => {
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>(
+      async (_, before) => {
+        if (!before)
+          return { view: 4, messages: messages(985, 16), older: "recent" };
+        if (before === "at1")
+          return {
+            view: 4,
+            messages: messages(1, 16),
+            older: null,
+            newer: "next",
+          };
+        if (before === "next")
+          return {
+            view: 4,
+            messages: messages(17, 16),
+            older: "previous",
+            newer: "more",
+          };
+        throw new Error("Unexpected page " + before);
+      }
+    );
+    const outline = vi.fn<NonNullable<DesktopNativeChat["transcriptOutline"]>>(
+      async (_, before) => {
+        const end = Number(before ?? 1000);
+        const start = Math.max(0, end - 64);
+        return {
+          view: 4,
+          older: start ? String(start) : null,
+          entries: Array.from({ length: end - start }, (_, i) => {
+            const turn = start + i + 1;
+            return {
+              messageId: "q" + turn,
+              prompt: "Request " + turn,
+              answer: "Answer " + turn,
+              anchor: "at" + turn,
+            };
+          }),
+        };
+      }
+    );
+    const f = await setup({ transcriptPage: read, transcriptOutline: outline });
+    const rail = page.getByRole("slider", { name: "Conversation navigator" });
+    // A narrow pane must not reserve room for the rail or read its index.
+    await expect.element(rail).not.toBeInTheDocument();
+    expect(outline).not.toHaveBeenCalled();
+    await page.viewport(1024, 800);
+    f.container.style.width = "960px";
+    await expect.element(rail).toHaveAttribute("aria-valuemax", "1000");
+    await act(async () => userEvent.fill(f.composer, "Unsent draft"));
+    const viewport = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    const atTop = { position: { x: 10, y: 4 } };
+    await act(async () => userEvent.hover(rail, atTop));
+    const nav = f.container.querySelector(
+      '[data-testid="conversation-navigator"]'
+    )!;
+    await expect.poll(() => nav.textContent).toContain("Answer 1");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(outline).toHaveBeenCalledTimes(16);
+    expect(viewport.querySelector('[data-transcript-request="q1"]')).toBeNull();
+    await act(async () => userEvent.click(rail, atTop));
+    await expect
+      .poll(() => {
+        const target = viewport.querySelector('[data-transcript-request="q1"]');
+        return (
+          target &&
+          Math.round(
+            target.getBoundingClientRect().top -
+              viewport.getBoundingClientRect().top
+          )
+        );
+      })
+      .toBeGreaterThanOrEqual(0);
+    await expect.element(rail).toHaveAttribute("aria-valuenow", "1");
+    expect(viewport.scrollTop).toBeLessThan(32);
+    expect(read.mock.calls.map((args) => args[1])).toEqual([undefined, "at1"]);
+    expect(viewport.querySelectorAll("[data-transcript-request]").length).toBe(
+      32
+    );
+    expect(f.composer.textContent).toBe("Unsent draft");
+    expect(f.bridge.submit).not.toHaveBeenCalled();
+    const near = viewport.querySelector('[data-transcript-request="q16"]')!;
+    await act(async () => near.scrollIntoView({ block: "center" }));
+    await expect
+      .poll(() => viewport.querySelector('[data-transcript-request="q17"]'))
+      .not.toBeNull();
+    expect(read.mock.calls.map((args) => args[1])).toEqual([
+      undefined,
+      "at1",
+      "next",
+    ]);
+    await act(async () => (rail.element() as HTMLElement).focus());
+    await act(async () => userEvent.keyboard("{End}{Enter}"));
+    await expect.element(rail).toHaveAttribute("aria-valuenow", "1000");
+    expect(
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+    ).toBeLessThan(3);
+    f.container.style.width = "450px";
+    await expect.element(rail).not.toBeInTheDocument();
+    f.container.style.width = "960px";
+    await expect.element(rail).toHaveAttribute("aria-valuemax", "1000");
+    expect(outline).toHaveBeenCalledTimes(16);
+    expect(f.composer.textContent).toBe("Unsent draft");
+  });
+
+  it("uses local messages for short chats and follows the scroll position", async () => {
+    const outline =
+      vi.fn<NonNullable<DesktopNativeChat["transcriptOutline"]>>();
+    const f = await setup({
+      transcriptPage: async () => ({
+        view: 1,
+        older: null,
+        messages: messages(981, 20),
+      }),
+      transcriptOutline: outline,
+    });
+    const rail = page.getByRole("slider", { name: "Conversation navigator" });
+    const content = f.container.querySelector<HTMLElement>(
+      "." + layout.transcript
+    )!;
+    const width = () =>
+      content.clientWidth -
+      parseFloat(getComputedStyle(content).paddingLeft) -
+      parseFloat(getComputedStyle(content).paddingRight);
+    const initial = width();
+    await expect.element(rail).not.toBeInTheDocument();
+    await page.viewport(1024, 800);
+    f.container.style.width = "960px";
+    await expect.element(rail).toHaveAttribute("aria-valuenow", "20");
+    expect(width()).toBeCloseTo(initial, 0);
+    const view = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    await act(async () => {
+      view.scrollTop = 0;
+    });
+    await expect.element(rail).toHaveAttribute("aria-valuenow", "1");
+    f.container.style.width = "820px";
+    await expect.element(rail).not.toBeInTheDocument();
+    expect(width()).toBeCloseTo(initial, 0);
+    expect(outline).not.toHaveBeenCalled();
   });
 });

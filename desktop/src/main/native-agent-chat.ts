@@ -36,6 +36,7 @@ import type {
   NativeChatSkillReference,
   NativeChatMessageAttachment,
   NativeChatRetainedTranscriptPage,
+  NativeChatTranscriptOutline,
   NativeChatTranscriptPage,
   NativeChatTurnRecord,
   NativeChatOperatingRegime,
@@ -2980,6 +2981,20 @@ export class NativeAgentChat {
     return capture.result;
   }
 
+  async transcriptOutline(
+    session: NativeChatSession,
+    before?: unknown
+  ): Promise<NativeChatTranscriptOutline | null> {
+    const id = this.requireAttached(session);
+    if (!this.process.acceptsTranscriptOutline) return null;
+    const raw = await this.process.request(
+      "_co.grida/session/transcript-outline",
+      TranscriptOutline.request(id, before)
+    );
+    this.requireAttached(session);
+    return TranscriptOutline.read(raw);
+  }
+
   async transcriptPage(
     session: NativeChatSession,
     before?: unknown
@@ -4051,6 +4066,45 @@ export class NativeAgentChat {
   }
 }
 
+/** Standalone, bounded previews. These responses never capture session updates. */
+export class TranscriptOutline {
+  static request(sessionId: string, before?: unknown) {
+    return {
+      sessionId,
+      ...(before !== undefined && { before: transcriptCursor(before) }),
+    };
+  }
+
+  static read(raw: unknown): NativeChatTranscriptOutline {
+    const page = object(raw);
+    if (!Array.isArray(page.entries) || page.entries.length > 64)
+      throw invalidResponse();
+    const seen = new Set<string>();
+    const preview = (value: unknown) => {
+      if (typeof value !== "string" || Buffer.byteLength(value) > 256)
+        throw invalidResponse();
+      return value;
+    };
+    return {
+      view: revision(page.view),
+      older: page.older === null ? null : encodeTranscriptCursor(page.older),
+      entries: page.entries.map((item) => {
+        const entry = object(item);
+        const messageId = identity(entry.messageId);
+        if (seen.has(messageId)) throw invalidResponse();
+        seen.add(messageId);
+        return {
+          messageId,
+          ...(entry.turnId !== undefined && { turnId: identity(entry.turnId) }),
+          prompt: preview(entry.prompt),
+          ...(entry.answer !== undefined && { answer: preview(entry.answer) }),
+          anchor: encodeTranscriptCursor(entry.anchor),
+        };
+      }),
+    };
+  }
+}
+
 /** Decode a bounded display page from the providerless, request-correlated replay. */
 export class RetainedTranscriptReplay {
   readonly requestId = randomUUID();
@@ -4116,13 +4170,12 @@ function transcriptPageResult(
   if (capture.invalidActivityOrder)
     throw new Error("native_chat_activity_order_invalid");
   if (capture.overflow) throw new Error("native_chat_transcript_too_large");
-  const older = page.older === null ? null : JSON.stringify(object(page.older));
-  if (older !== null) transcriptCursor(older);
   return {
     view: revision(page.view),
     messages: [...capture.messages.values()],
     turns: turnRecords(page.turns, reconsideration, compactionItems),
-    older,
+    older: page.older === null ? null : encodeTranscriptCursor(page.older),
+    ...(page.newer != null && { newer: encodeTranscriptCursor(page.newer) }),
   };
 }
 
@@ -4223,6 +4276,12 @@ function captureTranscriptUpdate(
         svgSelection: true,
       }),
   });
+}
+
+function encodeTranscriptCursor(value: unknown): string {
+  const encoded = JSON.stringify(object(value));
+  if (Buffer.byteLength(encoded) > 1024) throw invalidResponse();
+  return encoded;
 }
 
 function transcriptCursor(value: unknown): Record<string, unknown> {

@@ -193,6 +193,7 @@ export type ActiveNativeChat = Readonly<{
     | "answerQuestion"
     | "transcript"
     | "transcriptPage"
+    | "transcriptOutline"
     | "pause"
     | "stop"
     | "resume"
@@ -4251,6 +4252,20 @@ export class NativeChatIpc {
     const messages = await owner.active.chat.transcript(attachment.session);
     this.revalidate(owner, attachment);
     return messages;
+  }
+
+  async transcriptOutline(
+    event: IpcMainInvokeEvent,
+    attachmentId: string,
+    before?: unknown
+  ) {
+    const { owner, attachment } = this.requireAttachment(event, attachmentId);
+    const page = await owner.active.chat.transcriptOutline(
+      attachment.session,
+      before
+    );
+    this.revalidate(owner, attachment);
+    return page;
   }
 
   async transcriptPage(

@@ -9,6 +9,8 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
 const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
+const OUTLINE: &str = "co.grida/session/transcript-outline";
+const READ_OUTLINE: &str = "_co.grida/session/transcript-outline";
 
 async fn client(url: &str, history: bool) -> SharedSocket {
     let mut socket = connect_shared(url, Some(SERVER_TOKEN), None, None)
@@ -179,13 +181,23 @@ async fn transcript_windows_require_opt_in_and_keep_standard_replay() {
         denied["error"]["data"],
         "transcript_window_capability_required"
     );
+    let denied = plain
+        .request(READ_OUTLINE, json!({"sessionId":session}))
+        .await;
+    assert_eq!(denied["error"]["code"], -32601);
     plain.close().await;
 
     let mut observer = PrivateStdio::from_child(serve(&endpoint.url));
     let mut capabilities = extension_initialize();
     capabilities["clientCapabilities"]["_meta"][CAPABILITY] = 1.into();
+    capabilities["clientCapabilities"]["_meta"][OUTLINE] = 1.into();
     let ready = observer.request("initialize", capabilities).await;
     assert_eq!(ready["result"]["agentCapabilities"]["_meta"][CAPABILITY], 1);
+    assert_eq!(ready["result"]["agentCapabilities"]["_meta"][OUTLINE], 1);
+    let denied = observer
+        .request(READ_OUTLINE, json!({"sessionId":session}))
+        .await;
+    assert_eq!(denied["error"]["data"], "session_setup_required");
     load["_meta"] = read.clone();
     let denied = observer.request("session/load", load.clone()).await;
     assert_eq!(denied["error"]["data"], "session_setup_required");
@@ -1179,6 +1191,7 @@ async fn repeated_revision_replays_original_tool_turns_across_pages_and_reopen()
     let mut host = launch();
     let mut init = extension_initialize();
     init["clientCapabilities"]["_meta"][TRANSCRIPT_WINDOW] = 1.into();
+    init["clientCapabilities"]["_meta"][OUTLINE] = 1.into();
     init["clientCapabilities"]["_meta"]["co.grida/session/revision-target"] = 1.into();
     let ready = host.request("initialize", init.clone()).await;
     assert_eq!(
@@ -1224,6 +1237,34 @@ async fn repeated_revision_replays_original_tool_turns_across_pages_and_reopen()
         .flat_map(|(page, _)| page["turns"].as_array().unwrap())
         .collect();
     assert_eq!(old_turns.len(), TOTAL);
+    let (outline, updates) =
+        super::live_catalog::stdio_replay(&mut host, READ_OUTLINE, json!({"sessionId":session}))
+            .await;
+    assert!(updates.is_empty());
+    let entries = outline["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), TOTAL);
+    let first = &entries[0];
+    assert_eq!(first["prompt"], "Retained input 0.");
+    assert_eq!(first["answer"], "Saved tool answer.");
+    assert_eq!(first["turnId"], old_turns[0]["turnId"]);
+    let (window, updates) = read_revision_transcript(
+        &mut host,
+        workspace,
+        session,
+        first["anchor"].clone(),
+        false,
+    )
+    .await;
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["update"]["messageId"] == first["messageId"])
+    );
+    let newer = &window["result"]["_meta"][TRANSCRIPT_WINDOW]["newer"];
+    assert!(newer.is_object(), "{window}");
+    let (next, updates) =
+        read_revision_transcript(&mut host, workspace, session, newer.clone(), false).await;
+    assert!(next["result"].is_object() && !updates.is_empty(), "{next}");
     let old_updates: Vec<_> = old_pages
         .iter()
         .rev()
@@ -1321,6 +1362,28 @@ async fn repeated_revision_replays_original_tool_turns_across_pages_and_reopen()
         "{stale}"
     );
     assert!(updates.is_empty());
+    let (stale_anchor, updates) = read_revision_transcript(
+        &mut host,
+        workspace,
+        session,
+        first["anchor"].clone(),
+        false,
+    )
+    .await;
+    assert_eq!(
+        stale_anchor["error"]["data"],
+        "history_replay_window_changed"
+    );
+    assert!(updates.is_empty());
+    let revised = host
+        .request(READ_OUTLINE, json!({"sessionId":session}))
+        .await;
+    let entries = revised["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), KEPT + 1);
+    assert_eq!(
+        entries.last().unwrap()["prompt"],
+        "Second replacement prompt."
+    );
     host.close().await;
 
     let manifest = fixture.profile.with_file_name("revision-catalog.json");

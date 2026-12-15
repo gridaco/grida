@@ -346,7 +346,7 @@ export function ChatMessageView({
         (part as { type: string }).type in chat_vocabulary.CONTEXT_MARKERS
     );
     return (
-      <Message from="user" ref={ref}>
+      <Message from="user" ref={ref} data-transcript-request={message.id}>
         {(svgSelection || svgTextSelection) && !edit && (
           <EditorSelectionIndicator
             label={svgSelection ? "Selection" : "Text selection"}

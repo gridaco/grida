@@ -65,7 +65,10 @@ pub use compaction::{CompactRequest, CompactionReport, CompactionStatus};
 pub use goals::{GoalAction, GoalControl, GoalInspection, GoalRequest, GoalView};
 pub(crate) use history::RevisionTarget;
 pub use history::{ConversationDerivation, HistoryPage, HistoryQuery};
-pub(crate) use history::{TranscriptInputFacts, TranscriptPage, read_catalog_transcript};
+pub(crate) use history::{
+    TranscriptInputFacts, TranscriptOutline, TranscriptPage, read_catalog_outline,
+    read_catalog_transcript,
+};
 pub(crate) use image_tools::{CropArtifact, CropArtifacts};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use images::MAX_IMAGE_BYTES;

@@ -31,6 +31,7 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
  */
 export function NativeTurnActivity({
   block,
+  missingWork,
   reveal,
   renderMessage,
   showModelChanges = false,
@@ -46,6 +47,8 @@ export function NativeTurnActivity({
   loadGeneratedMedia,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
+  /** A direct jump and the live tail can cover opposite ends of a long turn. */
+  missingWork?: ReactNode;
   reveal?: { messageId: string; dismiss(): void };
   showModelChanges?: boolean;
   approvalReviews?: NativeChatTurnRecord["approvalReviews"];
@@ -153,6 +156,7 @@ export function NativeTurnActivity({
         <TurnTimeDivider atMs={block.timeDividerAtMs} />
       )}
       {block.requests.map((message) => renderMessage(message))}
+      {missingWork}
       {(turn_activity.showsHeader({ ...block, work: timeline.work }) ||
         (block.finished &&
           (subagentEvents.length > 0 || !!visibleReviews?.length))) && (

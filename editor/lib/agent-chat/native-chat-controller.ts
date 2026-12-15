@@ -342,6 +342,8 @@ export type NativeChatView = Readonly<{
   liveCompactionDurations?: ReadonlyMap<string, number>;
   /** First message after an unconfirmed boundary between cached history pages. */
   transcriptGapBefore?: string;
+  /** After a direct jump, the intervening pages are read only on approach. */
+  newerMessages?: { cursor: string; loading?: boolean; failed?: boolean };
   /** Older pages exist above the loaded messages. */
   canReadEarlier: boolean;
   /**
@@ -558,6 +560,7 @@ type Scope = {
   earlierPages: NativeChatTranscriptPage[];
   /** The recent window boundary used to load the newest cached earlier page. */
   earlierBoundary?: { cursor: string; turnId?: string };
+  newerMessages?: NativeChatView["newerMessages"];
   earlierRead?: Promise<void>;
   live: Map<string, NativeChatMessage & { turnId: string; bytes: number }>;
   liveCompactions?: Map<string, { turnId: string; item: NativeChatCompaction }>;
@@ -3023,6 +3026,9 @@ export class NativeChatController {
       durable: previous.durable,
       earlierPages: previous.earlierPages,
       earlierBoundary: previous.earlierBoundary,
+      newerMessages: previous.newerMessages && {
+        cursor: previous.newerMessages.cursor,
+      },
       recentWindow: previous.recentWindow,
       live: new Map(),
       progressRevision: 0,
@@ -3073,6 +3079,7 @@ export class NativeChatController {
       queueLoading: false,
       readingEarlier: false,
       earlierError: null,
+      newerMessages: next.newerMessages,
       ...(revision && {
         revisionDraft: { ...revision, reviewExpired: true },
         revisionSubmitting: false,
@@ -3414,6 +3421,7 @@ export class NativeChatController {
       messages: retained?.messages ?? [],
       turnRecords: retained?.turnRecords ?? [],
       transcriptGapBefore: retained?.transcriptGapBefore,
+      newerMessages: undefined,
       loading: this.remembersSelection || sessionId !== null || !!this.fixed,
     });
     const attachmentReady = Promise.withResolvers<void>();
@@ -8333,6 +8341,114 @@ export class NativeChatController {
     }
   }
 
+  /** Only the attached window can resolve an anchor into a transcript page. */
+  get outlineSource() {
+    const scope = this.scope;
+    const recent = scope?.recentWindow;
+    if (
+      !scope?.attachment ||
+      !recent?.older ||
+      this.presentation ||
+      !this.canReadTranscriptPreviews ||
+      !this.bridge.transcriptOutline
+    )
+      return;
+    const { attachmentId } = scope.attachment;
+    return {
+      view: recent.view,
+      attachmentId,
+      before: recent.older,
+    };
+  }
+
+  async readOutline(view: number, before?: string) {
+    const source = this.outlineSource;
+    if (source?.view !== view) return;
+    const page = await this.bridge.transcriptOutline?.(
+      source.attachmentId,
+      before
+    );
+    if (
+      page?.view === view &&
+      this.outlineSource?.attachmentId === source.attachmentId &&
+      this.outlineSource?.view === view
+    )
+      return page;
+  }
+
+  /** Reuse the replay gate. Never append skipped pages or replace the live tail. */
+  async jumpToRequest(
+    view: number,
+    messageId: string,
+    anchor: string,
+    current: () => boolean
+  ): Promise<boolean> {
+    const scope = this.scope;
+    if (!scope || this.outlineSource?.view !== view) return false;
+    const page = await this.readEarlierPage(scope, () =>
+      current() && this.outlineSource?.view === view ? anchor : null
+    );
+    if (
+      !page ||
+      !current() ||
+      !this.owns(scope) ||
+      !page.messages.some((m) => m.messageId === messageId && m.role === "user")
+    )
+      return false;
+    this.joinNavigationPage(scope, page, true);
+    return true;
+  }
+
+  async loadNewerMessages(): Promise<void> {
+    const scope = this.scope;
+    const gap = scope?.newerMessages;
+    if (!scope || !gap || gap.loading) return;
+    const pending = { cursor: gap.cursor, loading: true };
+    scope.newerMessages = pending;
+    this.update({ newerMessages: pending });
+    try {
+      const page = await this.readEarlierPage(scope, () =>
+        scope.newerMessages === pending ? pending.cursor : null
+      );
+      if (page && this.owns(scope) && scope.newerMessages === pending) {
+        this.joinNavigationPage(scope, page, false);
+        return;
+      }
+    } catch {
+      // Keep both ends readable and allow an explicit retry.
+    }
+    if (this.owns(scope) && scope.newerMessages === pending) {
+      scope.newerMessages = { cursor: gap.cursor, failed: true };
+      this.update({ newerMessages: scope.newerMessages });
+    }
+  }
+
+  private joinNavigationPage(
+    scope: Scope,
+    page: NativeChatTranscriptPage,
+    replace: boolean
+  ) {
+    // A forward page may cross the head of the latest replay. Retain the
+    // current copy of overlapping messages, including newer activity updates.
+    const tail = new Set(scope.durable.map((m) => m.messageId));
+    // Live text can still change and does not prove continuity with replay.
+    const messages = page.messages.filter(
+      (m) => !tail.has(m.messageId) && !scope.live.has(m.messageId)
+    );
+    scope.newerMessages =
+      page.newer && !page.messages.some((m) => tail.has(m.messageId))
+        ? { cursor: page.newer }
+        : undefined;
+    const older = scope.recentWindow?.older;
+    scope.earlierBoundary =
+      !scope.newerMessages && older
+        ? { cursor: older, turnId: scope.durable[0]?.turnId }
+        : undefined;
+    if (replace) scope.earlierPages = [];
+    scope.earlierPages.push({ ...page, messages });
+    this.publishMessages(scope, { earlierError: null });
+  }
+
   /** A retained startup preview has no attached history cursor yet. */
   createFindHistory(): NativeChatFindHistory {
     return new NativeChatFindHistory({
@@ -8344,13 +8460,19 @@ export class NativeChatController {
         return {
           scope: state.scope,
           view: attached ? scope?.recentWindow?.view : undefined,
-          before: attached && scope ? this.earlierCursor(scope) : null,
+          jumpPages: state.newerMessages ? scope?.earlierPages : undefined,
+          before:
+            attached && scope
+              ? scope.newerMessages
+                ? (scope.recentWindow?.older ?? null)
+                : this.earlierCursor(scope)
+              : null,
           waiting:
             state.readingEarlier ||
             (!attached &&
               (state.loading || state.connectionRecovery === "reconnecting")),
           incomplete:
-            !!state.transcriptGapBefore ||
+            (!!state.transcriptGapBefore && !state.newerMessages) ||
             !!state.repairing ||
             !!state.connectionRecovery ||
             (!attached && !!state.selected),
@@ -8362,7 +8484,15 @@ export class NativeChatController {
         return this.readEarlierPage(scope, () => (current() ? before : null));
       },
       prepend: (pages) => {
-        if (this.scope) this.prependPages(this.scope, pages);
+        const scope = this.scope;
+        if (!scope) return;
+        if (scope.newerMessages) {
+          // Find scans from the live tail across any jump. Its prefix now
+          // supplies a continuous window through the selected match.
+          scope.earlierPages = [];
+          scope.newerMessages = undefined;
+        }
+        this.prependPages(scope, pages);
       },
     });
   }
@@ -8381,7 +8511,13 @@ export class NativeChatController {
       scope.earlierBoundary = { cursor, turnId: scope.durable[0]?.turnId };
     // A cursor can overlap the newer window. Keep the displayed copy,
     // including any text that arrived while Find scanned older messages.
-    const displayed = new Set(this.view.messages.map((m) => m.messageId));
+    const displayed = new Set(
+      [
+        ...scope.earlierPages.flatMap((p) => p.messages),
+        ...scope.durable,
+        ...scope.live.values(),
+      ].map((m) => m.messageId)
+    );
     const prefix = pages.map((page) => {
       const messages = page.messages.filter((m) => !displayed.has(m.messageId));
       return messages.length === page.messages.length
@@ -8414,6 +8550,7 @@ export class NativeChatController {
         return;
       if (
         page.view !== latest.view ||
+        page.newer === older ||
         page.older === older ||
         scope.recentWindow !== latest
       )
@@ -8469,6 +8606,7 @@ export class NativeChatController {
       ) {
         scope.earlierPages = [];
         scope.earlierBoundary = undefined;
+        scope.newerMessages = undefined;
         this.publishMessages(scope);
       }
       this.update({
@@ -11589,6 +11727,36 @@ export class NativeChatController {
     return scope.refreshing;
   }
 
+  /** Keep a joined transcript continuous as new turns push the recent
+   * window forward. Only move the prefix when a shared message proves that
+   * the windows overlap in the same view. */
+  private advanceEarlierBoundary(scope: Scope, page: NativeChatTranscriptPage) {
+    const previous = scope.recentWindow;
+    const head = page.messages[0];
+    if (
+      !head ||
+      !previous?.older ||
+      !page.older ||
+      previous.older === page.older ||
+      scope.earlierBoundary?.cursor !== previous.older
+    )
+      return;
+    const index = scope.durable.findIndex(
+      (m) => m.messageId === head.messageId
+    );
+    if (index < 0) return;
+    if (index > 0) {
+      const messages = scope.durable.slice(0, index);
+      const turns = new Set(messages.map((m) => m.turnId));
+      scope.earlierPages.push({
+        ...previous,
+        messages,
+        turns: previous.turns?.filter((turn) => turns.has(turn.turnId)),
+      });
+    }
+    scope.earlierBoundary = { cursor: page.older, turnId: head.turnId };
+  }
+
   private async readRecentTranscript(
     scope: Scope,
     attachment: NativeChatAttachment,
@@ -11622,12 +11790,13 @@ export class NativeChatController {
     if (page && scope.recentWindow?.view !== page.view) {
       scope.earlierPages = [];
       scope.earlierBoundary = undefined;
+      scope.newerMessages = undefined;
       scope.reconsiderations = undefined;
       if (scope.recentWindow) {
         scope.liveCompactions?.clear();
         scope.liveCompactionDurations = undefined;
       }
-    }
+    } else if (page) this.advanceEarlierBoundary(scope, page);
     scope.recentWindow = page && {
       view: page.view,
       older: page.older,
@@ -12287,7 +12456,7 @@ export class NativeChatController {
     ].filter((message, index) => {
       if (seen.has(message.messageId)) return false;
       seen.add(message.messageId);
-      if (seamUnconfirmed && index >= earlier.length)
+      if ((seamUnconfirmed || scope.newerMessages) && index >= earlier.length)
         transcriptGapBefore ??= message.messageId;
       return true;
     });
@@ -12351,6 +12520,7 @@ export class NativeChatController {
       turnRecords: turns.size ? [...turns.values()] : EMPTY_TURNS,
       liveCompactionDurations: scope.liveCompactionDurations,
       transcriptGapBefore,
+      newerMessages: scope.newerMessages,
       canReadEarlier: !!(pages[0] ?? scope.recentWindow)?.older,
       repairing: scope.gaps.size > 0,
       ...changes,

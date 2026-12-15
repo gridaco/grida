@@ -4,6 +4,7 @@ import type {
   NativeChatTranscriptPage,
 } from "@grida/desktop-bridge";
 import { TranscriptFind } from "./transcript-find";
+import { NativeChatFindHistory } from "./native-chat-find-history";
 import { transcript_find_text } from "./transcript-find-text";
 import { turn_activity } from "./turn-activity";
 
@@ -190,4 +191,93 @@ describe("TranscriptFind", () => {
       project.mockRestore();
     }
   });
+});
+
+it("keeps matches in reading order as the scan crosses a direct jump", () => {
+  const find = new TranscriptFind();
+  const text = (id: string) => message(id, "needle");
+  const visible = blocks(text("2"), text("3"), text("6"));
+  for (const scan of [
+    ["4", "5"],
+    ["3", "4", "5"],
+    ["1", "2", "3", "4", "5"],
+  ]) {
+    find.update("needle", visible, [page(...scan.map(text))], undefined, {
+      prefix: new Set(["2", "3"]),
+      scanned: (id) => scan.includes(id),
+    });
+    const matches = Array.from({ length: find.total }, (_, i) => {
+      find.select(i);
+      return find.active?.id;
+    });
+    expect(matches).toEqual(
+      scan.includes("1")
+        ? ["1", "2", "3", "4", "5", "6"]
+        : ["2", "3", "4", "5", "6"]
+    );
+    expect(find.needsPage("3")).toBe(false);
+    expect(find.needsPage("4")).toBe(true);
+  }
+});
+
+it("orders gap results before the recent answer when the recent window starts with a tool call", async () => {
+  const find = new TranscriptFind();
+  const turnId = "recent";
+  const first = message("jump", "needle", "user");
+  const transcript = turn_activity.group(
+    [
+      first,
+      {
+        ...message("tool", ""),
+        turnId,
+        activity: [
+          {
+            callId: "call",
+            title: "needle",
+            kind: "read",
+            outcome: "succeeded",
+          },
+        ],
+      },
+      { ...message("latest", "needle"), turnId, phase: "answer" },
+    ],
+    [{ turnId, status: "succeeded", startedAtMs: 1 }],
+    null,
+    undefined,
+    "tool"
+  );
+  const middle = message("middle", "needle");
+  const history = new NativeChatFindHistory({
+    boundary: () => ({
+      scope: 1,
+      view: 1,
+      jumpPages: [page(first)],
+      before: "middle",
+      waiting: false,
+      incomplete: false,
+    }),
+    subscribe: () => () => {},
+    page: async (cursor) =>
+      cursor === "middle" ? { ...page(middle), older: "start" } : page(first),
+    prepend: () => {},
+  });
+  try {
+    for (const status of ["more", "complete"]) {
+      await history.next();
+      expect(history.read().status).toBe(status);
+      find.update(
+        "needle",
+        transcript,
+        history.read().pages,
+        undefined,
+        history.jump
+      );
+      expect(find.total).toBe(3);
+      expect(find.row("jump")?.first).toBe(0);
+      expect(find.row("middle")?.first).toBe(1);
+      expect(find.row("latest")?.first).toBe(2);
+    }
+  } finally {
+    history.dispose();
+  }
 });

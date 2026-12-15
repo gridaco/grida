@@ -12,6 +12,8 @@ const HAS_UNREAD_CHATS: &str = "co.grida/hasUnreadChats";
 const CHANGED: &str = "_co.grida/catalog/changed";
 const TRANSCRIPT: &str = "co.grida/catalog/transcript";
 const READ_TRANSCRIPT: &str = "_co.grida/catalog/transcript";
+const OUTLINE: &str = "co.grida/catalog/transcript-outline";
+const READ_OUTLINE: &str = "_co.grida/catalog/transcript-outline";
 const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
 
 pub(super) fn registry(path: &Path, workspaces: &[(&Path, &Path)]) {
@@ -31,7 +33,7 @@ async fn catalog_connection(url: &str) -> SharedSocket {
         .await
         .unwrap();
     let mut init = extension_initialize();
-    for key in [WATCH, READ, QUERY, TRANSCRIPT] {
+    for key in [WATCH, READ, QUERY, TRANSCRIPT, OUTLINE] {
         init["clientCapabilities"]["_meta"][key] = json!(1);
     }
     let reply = ws_rpc(&mut socket, 1, "initialize", init).await;
@@ -44,6 +46,11 @@ async fn catalog_connection(url: &str) -> SharedSocket {
             .get(TRANSCRIPT)
             .is_none(),
         "{reply}"
+    );
+    assert!(
+        reply["result"]["agentCapabilities"]["_meta"]
+            .get(OUTLINE)
+            .is_none()
     );
     socket
 }
@@ -435,6 +442,7 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
     let mut init = extension_initialize();
     for key in [
         TRANSCRIPT_WINDOW,
+        "co.grida/session/transcript-outline",
         "co.grida/side-chat/open",
         "co.grida/side-chat/close",
         "co.grida/session/organize",
@@ -459,6 +467,18 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
     assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
     let _ = endpoint.request().await;
 
+    let (attached_outline, updates) = stdio_replay(
+        &mut writer,
+        "_co.grida/session/transcript-outline",
+        json!({"sessionId":session}),
+    )
+    .await;
+    assert!(updates.is_empty());
+    assert_eq!(
+        attached_outline["result"]["entries"][0]["prompt"],
+        "Saved prompt."
+    );
+    let outline_params = json!({"cwd":cwd,"sessionId":session});
     let params = json!({"cwd":cwd,"sessionId":session,"requestId":"catalog-page"});
     let (attached, expected_updates) = stdio_replay(
         &mut writer,
@@ -489,11 +509,19 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
     let (denied, updates) = stdio_replay(&mut unnegotiated, READ_TRANSCRIPT, params.clone()).await;
     assert_eq!(denied["error"]["data"], "catalog_capability_unavailable");
     assert!(updates.is_empty());
+    let denied = unnegotiated
+        .request(READ_OUTLINE, outline_params.clone())
+        .await;
+    assert_eq!(denied["error"]["data"], "catalog_capability_unavailable");
     unnegotiated.close().await;
 
     let mut catalog = stdio_catalog(&manifest);
-    let init = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{TRANSCRIPT:1}}});
+    let init = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{TRANSCRIPT:1,OUTLINE:1}}});
     let initialized = catalog.request("initialize", init).await;
+    assert_eq!(
+        initialized["result"]["agentCapabilities"]["_meta"][OUTLINE],
+        1
+    );
     assert_eq!(
         initialized["result"]["agentCapabilities"]["_meta"][TRANSCRIPT], 1,
         "{initialized}"
@@ -555,6 +583,10 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
         .request("_co.grida/side-chat/open", json!({"sessionId":session}))
         .await;
     let side = side["result"]["sideChatId"].as_str().unwrap();
+    let denied = catalog
+        .request(READ_OUTLINE, json!({"cwd":cwd,"sessionId":side}))
+        .await;
+    assert!(denied["error"].is_object(), "{denied}");
     let (denied, updates) = stdio_replay(
         &mut catalog,
         READ_TRANSCRIPT,
@@ -575,6 +607,9 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
     writer.close().await;
     let database = state.join("agent.sqlite");
     let before = fs::read(&database).unwrap();
+    let (outline, updates) = stdio_replay(&mut catalog, READ_OUTLINE, outline_params.clone()).await;
+    assert_eq!(outline["result"], attached_outline["result"]);
+    assert!(updates.is_empty());
     let (page, updates) = stdio_replay(&mut catalog, READ_TRANSCRIPT, params.clone()).await;
     assert_eq!(
         page["result"]["_meta"][TRANSCRIPT_WINDOW],
@@ -584,6 +619,8 @@ async fn providerless_transcript_matches_attached_replay_and_respects_workspace_
     assert_eq!(fs::read(&database).unwrap(), before);
 
     registry(&manifest, &[]);
+    let denied = catalog.request(READ_OUTLINE, outline_params).await;
+    assert_eq!(denied["error"]["data"], "session_catalog_scope_mismatch");
     let (denied, updates) = stdio_replay(&mut catalog, READ_TRANSCRIPT, params).await;
     assert_eq!(denied["error"]["data"], "session_catalog_scope_mismatch");
     assert!(updates.is_empty());

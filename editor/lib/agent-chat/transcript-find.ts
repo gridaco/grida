@@ -95,7 +95,8 @@ export class TranscriptFind {
     input: string,
     blocks: readonly turn_activity.Block[],
     pages: readonly NativeChatTranscriptPage[],
-    editing?: string
+    editing?: string,
+    jump?: { prefix: ReadonlySet<string>; scanned(id: string): boolean }
   ) {
     const query = transcript_find_text.normalize(input);
     if (query !== this.query) {
@@ -137,6 +138,19 @@ export class TranscriptFind {
       this.byId.set(id, row);
       this.total += count;
     };
+    // A direct jump mounts two windows. Find scans back from the recent
+    // one, first filling the gap and then crossing the earlier window.
+    // A tool-only record can start the recent window without appearing in
+    // searchable text, so identify the earlier messages by their own IDs.
+    const jumped = new Map<string, NativeChatMessage>();
+    if (jump && pages.length) {
+      for (const message of mounted) {
+        if (!jump.prefix.has(message.messageId)) continue;
+        if (jump.scanned(message.messageId))
+          jumped.set(message.messageId, message);
+        else add(message);
+      }
+    }
     for (const page of pages) {
       let messages = this.older.get(page);
       if (!messages) {
@@ -152,8 +166,11 @@ export class TranscriptFind {
         );
         this.older.set(page, messages);
       }
-      for (const message of messages)
-        if (!this.loaded.has(message.messageId)) add(message);
+      for (const message of messages) {
+        const visible = jumped.get(message.messageId);
+        if (visible) add(visible);
+        else if (!this.loaded.has(message.messageId)) add(message);
+      }
     }
     for (const message of mounted) add(message);
     if (

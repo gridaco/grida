@@ -329,6 +329,19 @@ settled while browsing. The [controller case](../../../editor/lib/agent-chat/nat
 holds an earlier read across settlement. The [Main case](../../../desktop/src/main/native-agent-process.test.ts)
 exercises overlapping replay requests and delayed chunks.
 
+The [conversation navigator](../../../docs/agent/history.md#jump-to-an-earlier-request)
+must leave the text width, draft and read position alone while previewing.
+The [browser cases](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
+exercise both sides of the width threshold, a direct jump over 1,000 turns
+and forward paging. [Store coverage](../../agent-kit-store-sqlite/tests/store/history_lineage.rs)
+checks bounded replay and revised history. The [attached](../tests/process/history.rs)
+and [catalog](../tests/process/live_catalog.rs) process cases exercise the
+negotiated reads. Find must keep results in transcript order even when a
+gap ends at a tool record with no searchable text. As new turns arrive,
+the [controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts)
+must preserve live text and keep joined pages continuous when the recent
+window advances.
+
 A macOS ARM64 Desktop preview build exercised the rendered workbench, packaged
 preload, Main, and the native child together with a saved OpenRouter profile
 and synthetic upstream responses. Two files named `same.png` reached the

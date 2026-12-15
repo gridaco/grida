@@ -105,7 +105,13 @@ class FindSession {
     }
     this.preparing = undefined;
     this.lastHistory = coverage;
-    this.find.update(this.query, this.blocks, coverage.pages, this.editing);
+    this.find.update(
+      this.query,
+      this.blocks,
+      coverage.pages,
+      this.editing,
+      this.history.jump
+    );
     this.highlights.update(false);
     if (this.find.total && !this.find.active)
       this.go(this.highlights.initial());

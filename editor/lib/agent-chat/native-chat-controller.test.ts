@@ -15161,3 +15161,194 @@ it("keeps an original preview read valid across an equivalent transcript refresh
   await expect(reading).resolves.toMatchObject({ type: "image/jpeg", size: 2 });
   f.controller.disconnect();
 });
+
+describe("Transcript navigation windows", () => {
+  it("keeps ordinary paging available on a bridge without outline support", async () => {
+    const { bridge, controller } = fixture();
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>();
+    read
+      .mockResolvedValueOnce(page(["latest"], "previous"))
+      .mockResolvedValueOnce(page(["early"], null));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    try {
+      expect(controller.outlineSource).toBeUndefined();
+      expect(await controller.readOutline(1)).toBeUndefined();
+      expect(
+        await controller.jumpToRequest(1, "early", "anchor", () => true)
+      ).toBe(false);
+      await controller.loadEarlierMessages();
+      expect(controller.read().messages.map((m) => m.messageId)).toEqual([
+        "early",
+        "latest",
+      ]);
+      expect(read.mock.calls.map((args) => args[1])).toEqual([
+        undefined,
+        "previous",
+      ]);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  function page(
+    ids: string[],
+    older: string | null,
+    newer?: string
+  ): NativeChatTranscriptPage {
+    return {
+      view: 1,
+      older,
+      newer,
+      messages: ids.map((id) => ({ role: "user", messageId: id, text: id })),
+    };
+  }
+  function navigator() {
+    const { bridge, controller, running, updates } = fixture();
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>();
+    read.mockResolvedValueOnce(page(["latest"], "recent"));
+    bridge.transcriptPage = read;
+    bridge.transcriptOutline = async () => null;
+    const ids = () => controller.read().messages.map((m) => m.messageId);
+    return { controller, read, ids, running, updates };
+  }
+
+  it("keeps streaming text live without treating it as a durable page overlap", async () => {
+    const { controller, read, running, updates } = navigator();
+    running.add("chat");
+    read.mockResolvedValueOnce({
+      ...page([], null, "next"),
+      messages: [...page(["early"], null).messages, message("chat", "stale")],
+    });
+    await controller.select("chat");
+    try {
+      const live = updates.get("chat")!;
+      live(text("chat", "Read", 0));
+      await controller.jumpToRequest(1, "early", "anchor", () => true);
+      live(text("chat", "ing", 4));
+      expect(controller.read().newerMessages?.cursor).toBe("next");
+      expect(controller.read().messages.map((m) => m.text)).toEqual([
+        "early",
+        "latest",
+        "Reading",
+      ]);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("retains the joined prefix and its turn metadata as the recent window advances", async () => {
+    const { controller, read, running, ids } = navigator();
+    const turn = { turnId: "b", startedAtMs: 1, status: "succeeded" } as const;
+    read
+      .mockReset()
+      .mockResolvedValueOnce({
+        ...page(["b", "c"], "before-b"),
+        messages: page(["b", "c"], null).messages.map((m) => ({
+          ...m,
+          turnId: m.messageId,
+        })),
+        turns: [turn],
+      })
+      .mockResolvedValueOnce(page(["a", "b"], null, "next"))
+      .mockResolvedValue(page(["c", "d"], "before-c"));
+    await controller.select("chat");
+    try {
+      await controller.jumpToRequest(1, "a", "anchor", () => true);
+      expect(ids()).toEqual(["a", "b", "c"]);
+      running.add("chat");
+      controller.checkObservation();
+      await vi.waitFor(() => expect(ids()).toEqual(["a", "b", "c", "d"]));
+      expect(controller.read().turnRecords).toContainEqual(turn);
+      expect(controller.read().transcriptGapBefore).toBeUndefined();
+      const history = controller.createFindHistory();
+      expect(history.read().status).toBe("complete");
+      history.dispose();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("joins a selected window to recent history without duplicate or skipped messages", async () => {
+    const { controller, read, ids } = navigator();
+    read
+      .mockResolvedValueOnce(page(["early"], "past", "next"))
+      .mockResolvedValueOnce(page(["older"], null))
+      .mockResolvedValueOnce(page([], "back", "forward"))
+      .mockResolvedValueOnce(page(["middle", "latest"], "back"));
+    await controller.select("chat");
+    try {
+      expect(
+        await controller.jumpToRequest(1, "early", "anchor", () => true)
+      ).toBe(true);
+      expect(controller.read().transcriptGapBefore).toBe("latest");
+      await controller.loadEarlierMessages();
+      await controller.loadNewerMessages();
+      expect(controller.read().newerMessages?.cursor).toBe("forward");
+      await controller.loadNewerMessages();
+      expect(ids()).toEqual(["older", "early", "middle", "latest"]);
+      expect(controller.read().newerMessages).toBeUndefined();
+      expect(controller.read().transcriptGapBefore).toBeUndefined();
+      expect(read.mock.calls.map((args) => args[1])).toEqual([
+        undefined,
+        "anchor",
+        "past",
+        "next",
+        "forward",
+      ]);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("does not apply a cancelled selection or replay a stale history view", async () => {
+    const { controller, read, ids } = navigator();
+    await controller.select("chat");
+    try {
+      expect(
+        await controller.jumpToRequest(0, "early", "old", () => true)
+      ).toBe(false);
+      const wait = Promise.withResolvers<NativeChatTranscriptPage>();
+      read.mockImplementationOnce(() => wait.promise);
+      let current = true;
+      const jumping = controller.jumpToRequest(
+        1,
+        "early",
+        "anchor",
+        () => current
+      );
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      current = false;
+      wait.resolve(page(["early"], null, "next"));
+      expect(await jumping).toBe(false);
+      expect(ids()).toEqual(["latest"]);
+      expect(controller.read().newerMessages).toBeUndefined();
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  it("scans the skipped range on Find and keeps the live page when revealing a match", async () => {
+    const { controller, read, ids } = navigator();
+    read
+      .mockResolvedValueOnce(page(["early"], null, "next"))
+      .mockResolvedValueOnce(page(["middle"], "past"))
+      .mockResolvedValueOnce(page(["early"], null));
+    await controller.select("chat");
+    try {
+      await controller.jumpToRequest(1, "early", "anchor", () => true);
+      const history = controller.createFindHistory();
+      await history.next();
+      await history.next();
+      expect(history.read().status).toBe("complete");
+      expect(history.reveal("middle")).toBe(true);
+      expect(ids()).toEqual(["middle", "latest"]);
+      expect(controller.read().newerMessages).toBeUndefined();
+      expect(history.reveal("early")).toBe(true);
+      expect(ids()).toEqual(["early", "middle", "latest"]);
+      history.dispose();
+    } finally {
+      controller.disconnect();
+    }
+  });
+});

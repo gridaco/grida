@@ -18,6 +18,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod index;
+pub(super) use index::read_history_index;
+pub use index::{HistoryIndex, IndexProjection, IndexSource, IndexedRecords};
+
 /// Which history view of a session a read selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistorySelection {
@@ -118,8 +122,22 @@ const MAX_REPLAY_RECORD_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayCursor {
+    // Preserve the original backwards-only cursor on the wire. Index,
+    // seek and forward continuations bind to their originating session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<SessionId>,
     view: SessionRevision,
     boundary: ReplayBoundary,
+}
+
+impl ReplayCursor {
+    /// A direct seek or continuation towards the newest record.
+    pub fn is_forward(&self) -> bool {
+        matches!(
+            self.boundary,
+            ReplayBoundary::ForwardTurn { .. } | ReplayBoundary::ForwardSeed { .. }
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +149,25 @@ enum ReplayBoundary {
     },
     Seed {
         before: usize,
+    },
+    ForwardTurn {
+        ordinal: i64,
+        start: Option<ReplayStart>,
+    },
+    ForwardSeed {
+        from: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ReplayStart {
+    Message {
+        id: agent_kit_core::MessageId,
+    },
+    Offset {
+        from: usize,
+        position: JournalPosition,
     },
 }
 
@@ -148,6 +185,8 @@ pub struct ReplayWindow {
     /// Turns that contributed records, in history order.
     pub turns: Vec<ReplayTurn>,
     pub older: Option<ReplayCursor>,
+    /// Continuation of a seek towards the live end, if more records remain.
+    pub newer: Option<ReplayCursor>,
 }
 
 /// Reads for one turn participating in a transcript page. Every read sees the
@@ -580,33 +619,86 @@ pub(super) fn read_replay_window(
     mut enrich: impl FnMut(&TurnState, ReplayTurnSource<'_>) -> Result<()>,
 ) -> Result<ReplayWindow> {
     load_session(connection, session)?;
-    let (view, _) = select_view(connection, session, HistorySelection::Current)?;
-    if cursor.as_ref().is_some_and(|cursor| cursor.view != view.id) {
+    let (mut view, _) = select_view(connection, session, HistorySelection::Current)?;
+    let forward = cursor.as_ref().is_some_and(ReplayCursor::is_forward);
+    if cursor.as_ref().is_some_and(|cursor| {
+        cursor.view != view.id || cursor.session.as_ref() != forward.then_some(session)
+    }) {
         return Err(replay_changed());
     }
-    let mut window = ReverseWindow::default();
+    let mut window = WindowBuilder {
+        forward,
+        ..WindowBuilder::default()
+    };
     let boundary = cursor.map(|cursor| cursor.boundary);
-    if !matches!(&boundary, Some(ReplayBoundary::Seed { .. })) {
-        let (upper, mut cut) = match &boundary {
-            Some(ReplayBoundary::Turn { ordinal, cut })
-                if view.spans.iter().any(|span| span.contains(*ordinal)) =>
-            {
-                (*ordinal, cut.clone())
+    let mut lower = 0;
+    let mut upper = i64::MAX;
+    let mut reverse_cut = None;
+    let mut forward_start = None;
+    match boundary.clone() {
+        Some(ReplayBoundary::Turn { ordinal, cut }) => {
+            upper = ordinal;
+            reverse_cut = cut;
+        }
+        Some(ReplayBoundary::ForwardTurn { ordinal, start }) => {
+            if ordinal <= 0 {
+                return Err(replay_changed());
             }
-            Some(ReplayBoundary::Turn { .. }) => return Err(replay_changed()),
-            _ => (i64::MAX, None),
-        };
+            lower = ordinal;
+            forward_start = start;
+        }
+        Some(ReplayBoundary::ForwardSeed { from }) => {
+            let records = view
+                .seed
+                .take()
+                .map(|seed| replayed_seed(seed, &seed_start))
+                .transpose()?
+                .unwrap_or_default();
+            if from >= records.len() {
+                return Err(replay_changed());
+            }
+            window.older = (from > 0).then_some(ReplayBoundary::Seed { before: from });
+            if let Some(from) = window.collect(None, records, Some(from), measure)? {
+                return Ok(window.finish(
+                    session,
+                    view.id,
+                    Some(ReplayBoundary::ForwardSeed { from }),
+                ));
+            }
+        }
+        _ => {}
+    }
+    if !matches!(&boundary, Some(ReplayBoundary::Seed { .. })) {
+        let mut spans: Vec<_> = view
+            .clipped_through(upper)
+            .filter(|span| span.end.is_some_and(|end| end >= lower))
+            .collect();
+        if forward {
+            if lower > 0 && !spans.first().is_some_and(|span| span.contains(lower)) {
+                return Err(replay_changed());
+            }
+            if let Some(first) = spans.first_mut() {
+                first.after = first.after.max(lower.saturating_sub(1));
+            }
+        } else {
+            if !spans.last().is_some_and(|span| span.contains(upper)) && upper != i64::MAX {
+                return Err(replay_changed());
+            }
+            spans.reverse();
+        }
+        // Both orders walk the (session, ordinal) index from the chosen boundary.
+        let order = if forward { "ASC" } else { "DESC" };
         let mut query = connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT ordinal,id,head,started_ms,settled_ms,stored_bytes,
                         EXISTS(SELECT 1 FROM context_replacements WHERE turn_ordinal=turns.ordinal)
                  FROM turns WHERE session=?1 AND ordinal>?2 AND ordinal<=?3
-                 ORDER BY ordinal DESC LIMIT ?4",
-            )
+                 ORDER BY ordinal {order} LIMIT ?4",
+            ))
             .map_err(database_error)?;
         let mut scanned_turns = 0;
         let mut scanned_bytes = 0;
-        for span in view.clipped_through(upper).rev() {
+        for span in spans {
             let mut rows = query
                 .query(params![
                     session.as_str(),
@@ -626,9 +718,15 @@ pub(super) fn read_replay_window(
                 if scanned_turns == REPLAY_PAGE_TURNS
                     || (scanned_turns > 0 && scanned_bytes + stored > MAX_HISTORY_BYTES)
                 {
-                    return Ok(
-                        window.finish(view.id, Some(ReplayBoundary::Turn { ordinal, cut: None }))
-                    );
+                    let next = if forward {
+                        ReplayBoundary::ForwardTurn {
+                            ordinal,
+                            start: None,
+                        }
+                    } else {
+                        ReplayBoundary::Turn { ordinal, cut: None }
+                    };
+                    return Ok(window.finish(session, view.id, Some(next)));
                 }
                 let turn = TurnId::new(row.get::<_, String>(1).map_err(database_error)?)?;
                 let state = decode_turn(connection, head, session, &turn)?;
@@ -638,10 +736,55 @@ pub(super) fn read_replay_window(
                     .is_empty()
                     .then(|| state.outcome().and_then(|outcome| outcome.account.clone()))
                     .flatten();
-                let before = match cut.take() {
-                    Some(cut) if ordinal == upper && cut.position == position => Some(cut.before),
-                    Some(_) => return Err(replay_changed()),
-                    None => None,
+                let offset = if forward && scanned_turns == 0 && lower != 0 {
+                    if ordinal != lower {
+                        return Err(replay_changed());
+                    }
+                    let from = match forward_start.take() {
+                        Some(ReplayStart::Message { id }) => records
+                            .iter()
+                            .position(|HistoryRecord::Message(item)| item.id == id)
+                            .ok_or_else(replay_changed)?,
+                        Some(ReplayStart::Offset {
+                            from,
+                            position: expected,
+                        }) if position == expected && from < records.len() => from,
+                        Some(_) => return Err(replay_changed()),
+                        None => 0,
+                    };
+                    window.older = if from > 0 {
+                        Some(ReplayBoundary::Turn {
+                            ordinal,
+                            cut: Some(ReplayCut {
+                                before: from,
+                                position,
+                            }),
+                        })
+                    } else if let Some((_, previous, _)) =
+                        latest_in_spans(connection, session, &view.spans, Some(ordinal))?
+                    {
+                        Some(ReplayBoundary::Turn {
+                            ordinal: previous,
+                            cut: None,
+                        })
+                    } else {
+                        let before = view
+                            .seed
+                            .take()
+                            .map(|seed| replayed_seed(seed, &seed_start))
+                            .transpose()?
+                            .map_or(0, |records| records.len());
+                        (before > 0).then_some(ReplayBoundary::Seed { before })
+                    };
+                    Some(from)
+                } else {
+                    match reverse_cut.take() {
+                        Some(cut) if ordinal == upper && cut.position == position => {
+                            Some(cut.before)
+                        }
+                        Some(_) => return Err(replay_changed()),
+                        None => None,
+                    }
                 };
                 let started_ms = unsigned(row.get(3).map_err(database_error)?)?;
                 let settled_ms = row
@@ -657,10 +800,10 @@ pub(super) fn read_replay_window(
                     context_tokens: context_tokens(&state),
                     silent_account,
                     context_replaced: row.get(6).map_err(database_error)?,
-                    tail: before.is_none(),
+                    tail: forward || offset.is_none(),
                 };
                 let previous_count = window.turns.len();
-                let remaining = window.collect(Some(facts), records, before, measure)?;
+                let remaining = window.collect(Some(facts), records, offset, measure)?;
                 if window.turns.len() != previous_count {
                     enrich(
                         &state,
@@ -672,22 +815,33 @@ pub(super) fn read_replay_window(
                         },
                     )?;
                 }
-                if let Some(before) = remaining {
-                    return Ok(window.finish(
-                        view.id,
-                        Some(ReplayBoundary::Turn {
+                if let Some(at) = remaining {
+                    let next = if forward {
+                        ReplayBoundary::ForwardTurn {
                             ordinal,
-                            cut: Some(ReplayCut { before, position }),
-                        }),
-                    ));
+                            start: Some(ReplayStart::Offset { from: at, position }),
+                        }
+                    } else {
+                        ReplayBoundary::Turn {
+                            ordinal,
+                            cut: Some(ReplayCut {
+                                before: at,
+                                position,
+                            }),
+                        }
+                    };
+                    return Ok(window.finish(session, view.id, Some(next)));
                 }
                 scanned_turns += 1;
                 scanned_bytes += stored;
             }
         }
-        if cut.is_some() {
+        if reverse_cut.is_some() || (lower > 0 && scanned_turns == 0) {
             return Err(replay_changed());
         }
+    }
+    if forward {
+        return Ok(window.finish(session, view.id, None));
     }
     let before = match boundary {
         Some(ReplayBoundary::Seed { before }) => Some(before),
@@ -701,25 +855,31 @@ pub(super) fn read_replay_window(
     let older = window
         .collect(None, seed, before, measure)?
         .map(|before| ReplayBoundary::Seed { before });
-    Ok(window.finish(view.id, older))
+    Ok(window.finish(session, view.id, older))
 }
 
 #[derive(Default)]
-struct ReverseWindow {
+struct WindowBuilder {
+    forward: bool,
+    older: Option<ReplayBoundary>,
     records: Vec<ReplayRecord>,
     turns: Vec<ReplayTurn>,
     bytes: usize,
 }
 
-impl ReverseWindow {
+impl WindowBuilder {
     fn collect(
         &mut self,
-        turn: Option<ReplayTurn>,
+        mut turn: Option<ReplayTurn>,
         mut records: Vec<HistoryRecord>,
-        before: Option<usize>,
+        offset: Option<usize>,
         measure: fn(&HistoryRecord) -> usize,
     ) -> Result<Option<usize>> {
-        if let Some(before) = before {
+        let total = records.len();
+        if self.forward {
+            records.drain(..offset.unwrap_or(0));
+            records.reverse();
+        } else if let Some(before) = offset {
             if before == 0 || before > records.len() {
                 return Err(replay_changed());
             }
@@ -737,7 +897,15 @@ impl ReverseWindow {
                 && (self.records.len() == REPLAY_WINDOW_RECORDS
                     || self.bytes.saturating_add(bytes) > REPLAY_WINDOW_BYTES)
             {
-                result = Ok(Some(records.len() + 1));
+                let boundary = records.len() + 1;
+                result = Ok(Some(if self.forward {
+                    if let Some(turn) = &mut turn {
+                        turn.tail = false;
+                    }
+                    total - boundary
+                } else {
+                    boundary
+                }));
                 break;
             }
             if bytes > MAX_REPLAY_RECORD_BYTES {
@@ -756,14 +924,33 @@ impl ReverseWindow {
         result
     }
 
-    fn finish(mut self, view: SessionRevision, older: Option<ReplayBoundary>) -> ReplayWindow {
-        self.records.reverse();
-        self.turns.reverse();
+    fn finish(
+        mut self,
+        session: &SessionId,
+        view: SessionRevision,
+        next: Option<ReplayBoundary>,
+    ) -> ReplayWindow {
+        let (older, newer) = if self.forward {
+            (self.older, next)
+        } else {
+            self.records.reverse();
+            self.turns.reverse();
+            (next, None)
+        };
         ReplayWindow {
             view,
             records: self.records,
             turns: self.turns,
-            older: older.map(|boundary| ReplayCursor { view, boundary }),
+            older: older.map(|boundary| ReplayCursor {
+                session: None,
+                view,
+                boundary,
+            }),
+            newer: newer.map(|boundary| ReplayCursor {
+                session: Some(session.clone()),
+                view,
+                boundary,
+            }),
         }
     }
 }

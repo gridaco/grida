@@ -142,6 +142,7 @@ export namespace ipc_admission {
         if (
           channel === IPC_CHANNELS.NATIVE_CHAT_TURN_CAPABILITIES ||
           channel === IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE ||
           channel === IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW ||
           channel === IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS ||
           channel === IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE ||

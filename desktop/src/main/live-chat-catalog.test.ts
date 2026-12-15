@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeAgentProcess, TRANSCRIPT_WINDOW } from "./native-agent-process";
-import { NativeAgentChat, RetainedTranscriptReplay } from "./native-agent-chat";
+import {
+  NativeAgentChat,
+  RetainedTranscriptReplay,
+  TranscriptOutline,
+} from "./native-agent-chat";
 import { LiveChatCatalog } from "./live-chat-catalog";
 
 const roots: string[] = [];
@@ -24,6 +28,7 @@ async function fixture() {
     async () => locations
   );
   const readTranscript = vi.fn<(params: unknown) => Promise<unknown>>();
+  const readOutline = vi.fn<(params: unknown) => Promise<unknown>>();
   const locate = async (id: string) => {
     const match = locations.find((l) => l.id === id);
     if (!match) throw new Error("revoked");
@@ -38,6 +43,7 @@ async function fixture() {
     return {
       connected: true,
       acceptsCatalogTranscript: true,
+      acceptsTranscriptOutline: true,
       terminated: end.promise,
       changed,
       sessionUpdate,
@@ -74,7 +80,9 @@ async function fixture() {
               }
             : method === "_co.grida/catalog/transcript"
               ? readTranscript(_params)
-              : {}
+              : method === "_co.grida/catalog/transcript-outline"
+                ? readOutline(_params)
+                : {}
       ),
     };
   }
@@ -97,6 +105,7 @@ async function fixture() {
     directory,
     listLocations,
     readTranscript,
+    readOutline,
     locations: [a, b],
     revokeA: () => {
       locations = [b];
@@ -165,6 +174,50 @@ it("replays the exact admitted transcript while full catalog admission is waitin
   pending.resolve({});
   await expect(revoked).rejects.toThrow("revoked");
   await catalog.reset(true);
+});
+
+it("reads saved previews without replay and discards replies for revoked workspace roots", async () => {
+  const { catalog, a, readTranscript, readOutline, revokeA } = await fixture();
+  const page = {
+    view: 3,
+    older: null,
+    entries: [{ messageId: "saved", prompt: "한글", anchor: { seek: 1 } }],
+  };
+  readOutline.mockResolvedValueOnce(page);
+  const read = () =>
+    catalog.transcriptOutline(a.id, "sess", '{"prior":2}', () => {});
+  await expect(read()).resolves.toEqual({
+    view: 3,
+    older: null,
+    entries: [{ messageId: "saved", prompt: "한글", anchor: '{"seek":1}' }],
+  });
+  expect(readOutline).toHaveBeenCalledExactlyOnceWith({
+    cwd: a.cwd,
+    sessionId: "sess",
+    before: { prior: 2 },
+  });
+  expect(readTranscript).not.toHaveBeenCalled();
+  readOutline.mockImplementationOnce(async () => {
+    revokeA();
+    return page;
+  });
+  await expect(read()).rejects.toThrow("revoked");
+  await catalog.reset(true);
+});
+
+it("rejects malformed, duplicated and unbounded native transcript previews", () => {
+  const entry = { messageId: "prompt", prompt: "Saved", anchor: { seek: 1 } };
+  for (const entries of [
+    [entry, entry],
+    Array.from({ length: 65 }, (_, i) => ({ ...entry, messageId: String(i) })),
+    [{ ...entry, prompt: "한".repeat(86) }],
+    [{ ...entry, anchor: { seek: "z".repeat(1024) } }],
+    [{ ...entry, answer: { text: "hidden" } }],
+  ]) {
+    expect(() =>
+      TranscriptOutline.read({ view: 1, older: null, entries })
+    ).toThrow("native_chat_invalid_protocol_value");
+  }
 });
 
 it("preserves unknown archive state from older workers and validates correlated replies", () => {
@@ -408,6 +461,11 @@ it.runIf(Boolean(resources))(
           action: "markUnread",
         });
         await seen.promise;
+        const outline = await worker.transcriptOutline(chat);
+        expect(outline).toMatchObject({ entries: [], older: null });
+        expect(
+          await first.transcriptOutline(id, session, undefined, () => {})
+        ).toEqual(outline);
         expect((await worker.catalogEntry(chat)).readState?.unread).toBe(true);
       } finally {
         await external?.close();

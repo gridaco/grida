@@ -646,6 +646,57 @@ pub(crate) fn read_facts(
     })
 }
 
+/// Read one committed history part through the two primary keys. Index
+/// reads need neither the middle of a turn nor assembled operations (whose
+/// inference requests may repeat the entire preceding conversation).
+pub(super) fn indexed_record(
+    connection: &Connection,
+    session: &SessionId,
+    turn: &TurnId,
+    index: u64,
+    bytes: &mut usize,
+) -> Result<agent_kit_core::history::HistoryRecord> {
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+    enum Reference {
+        Message(String),
+    }
+    let invalid = || error(ErrorKind::InvalidState, "stored_data_invalid");
+    let part: Vec<u8> = connection
+        .prepare_cached("SELECT body FROM turn_parts WHERE session=?1 AND turn=?2 AND key=?3")
+        .map_err(database_error)?
+        .query_row(
+            params![
+                session.as_str(),
+                turn.as_str(),
+                format!("{RECORD}{index:08}")
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .ok_or_else(invalid)?;
+    let Reference::Message(reference) = decode(&part)?;
+    let digest = Fingerprint::from_hex(&reference).ok_or_else(invalid)?;
+    let body: Vec<u8> = connection
+        .prepare_cached("SELECT body FROM turn_messages WHERE session=?1 AND digest=?2")
+        .map_err(database_error)?
+        .query_row(
+            params![session.as_str(), digest.bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .ok_or_else(invalid)?;
+    if <[u8; 32]>::from(Sha256::digest(&body)) != *digest.bytes() {
+        return Err(invalid());
+    }
+    *bytes += part.len() + body.len();
+    Ok(agent_kit_core::history::HistoryRecord::Message(decode(
+        &body,
+    )?))
+}
+
 /// Assemble a turn from its head row as read from `turns.head`.
 pub(crate) fn read(
     connection: &Connection,
