@@ -31,6 +31,7 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
  */
 export function NativeTurnActivity({
   block,
+  reveal,
   renderMessage,
   showModelChanges = false,
   subagentEvents = [],
@@ -45,6 +46,7 @@ export function NativeTurnActivity({
   loadGeneratedMedia,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
+  reveal?: { messageId: string; dismiss(): void };
   showModelChanges?: boolean;
   approvalReviews?: NativeChatTurnRecord["approvalReviews"];
   compactionDurations?: ReadonlyMap<string, number>;
@@ -74,7 +76,14 @@ export function NativeTurnActivity({
   // A stopped turn shows its partial work as is; there is no answer to keep
   // apart from it.
   const stopped = block.outcome === "cancelled";
-  const open = !block.finished || stopped || expanded;
+  const revealing =
+    reveal &&
+    block.work.some(
+      (item) =>
+        item.kind === "commentary" &&
+        item.message.messageId === reveal.messageId
+    );
+  const open = !block.finished || stopped || expanded || !!revealing;
   const timeline = turn_activity.merge(
     block.work,
     subagentEvents,
@@ -153,7 +162,10 @@ export function NativeTurnActivity({
               type="button"
               aria-expanded={open}
               className="text-muted-foreground hover:text-foreground flex cursor-pointer items-center gap-1 text-xs"
-              onClick={() => setExpanded((value) => !value)}
+              onClick={() => {
+                if (revealing) reveal.dismiss();
+                setExpanded(!open);
+              }}
             >
               {turn_activity.header(block.outcome, block.durationMs)}
               {open ? (
@@ -211,6 +223,7 @@ export function NativeTurnActivity({
         ) : item.kind === "commentary" ? (
           <ChatMessageView
             key={item.message.messageId}
+            revealText={reveal?.messageId === item.message.messageId}
             // A turn's actions sit under its final answer only.
             actions={{ hidden: true }}
             loadAttachmentPreview={loadAttachmentPreview}

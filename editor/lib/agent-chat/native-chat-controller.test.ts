@@ -2883,6 +2883,344 @@ it.each(["switch chats", "replace the attachment"] as const)(
   }
 );
 
+describe("transcript Find history", () => {
+  type Reader = NonNullable<DesktopNativeChat["transcriptPage"]>;
+
+  function page(
+    id: string | null,
+    older: string | null,
+    view = 1
+  ): NativeChatTranscriptPage {
+    return {
+      view,
+      older,
+      messages: id
+        ? [{ messageId: id, role: "assistant", text: id, turnId: id }]
+        : [],
+    };
+  }
+
+  it("scans past empty pages offscreen, then mounts through the chosen hit without reading twice", async () => {
+    const { bridge, controller } = fixture();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "c"))
+      .mockResolvedValueOnce(page(null, "b"))
+      .mockResolvedValueOnce(page("middle", "a"))
+      .mockResolvedValueOnce(page("first", null));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    const mounted = controller.read();
+    const change = vi.fn<() => void>();
+    const stop = history.subscribe(change);
+    try {
+      expect(history.read().status).toBe("more");
+      await history.next();
+      expect(history.read().status).toBe("more");
+      await history.next();
+      await history.next();
+      expect(history.read()).toEqual({
+        pages: [page("first", null), page("middle", "a"), page(null, "b")],
+        status: "complete",
+      });
+      expect(controller.read()).toBe(mounted);
+      expect(change).toHaveBeenCalled();
+      expect(history.reveal("missing")).toBe(false);
+      expect(history.reveal("middle")).toBe(true);
+      expect(controller.read().messages.map((m) => m.messageId)).toEqual([
+        "middle",
+        "latest",
+      ]);
+      expect(history.read()).toEqual({
+        pages: [page("first", null)],
+        status: "complete",
+      });
+      expect(history.reveal("first")).toBe(true);
+      expect(controller.read().messages.map((m) => m.messageId)).toEqual([
+        "first",
+        "middle",
+        "latest",
+      ]);
+      expect(history.read()).toEqual({ pages: [], status: "complete" });
+      expect(controller.read().canReadEarlier).toBe(false);
+      expect(controller.read().progressRevision).toBe(mounted.progressRevision);
+      expect(read.mock.calls).toEqual([
+        ["chat"],
+        ["chat", "c"],
+        ["chat", "b"],
+        ["chat", "a"],
+      ]);
+    } finally {
+      stop();
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("keeps the newest text across overlapping pages when jumping to an older hit", async () => {
+    const { bridge, controller } = fixture();
+    const latest = {
+      messageId: "latest",
+      role: "assistant" as const,
+      text: "hit and hit",
+    };
+    const middle = { ...latest, messageId: "middle" };
+    const first = { ...latest, messageId: "first" };
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce({ view: 1, older: "b", messages: [latest] })
+      .mockResolvedValueOnce({
+        view: 1,
+        older: "a",
+        messages: [middle, { ...latest, text: "hit" }],
+      })
+      .mockResolvedValueOnce({
+        view: 1,
+        older: null,
+        messages: [first, { ...middle, text: "hit" }],
+      });
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      await history.next();
+      await history.next();
+      expect(history.reveal("first")).toBe(true);
+      expect(controller.read().messages).toEqual([first, middle, latest]);
+    } finally {
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("does not report a complete transcript from a startup preview", async () => {
+    const { bridge, controller } = fixture();
+    const attached = Promise.withResolvers<NativeChatTranscriptPage>();
+    bridge.retainedTranscriptPage = async () => page("preview", "before");
+    bridge.transcriptPage = vi.fn<Reader>(() => attached.promise);
+    const opening = controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      await vi.waitFor(() =>
+        expect(controller.read().messages).toEqual(
+          page("preview", "before").messages
+        )
+      );
+      expect(history.read().status).toBe("loading");
+      expect(history.canRetry).toBe(false);
+      await history.next();
+      expect(bridge.transcriptPage).toHaveBeenCalledOnce();
+      attached.resolve(page("attached", "before"));
+      await opening;
+      expect(history.read().status).toBe("more");
+    } finally {
+      attached.resolve(page("attached", "before"));
+      await opening;
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it.each(["close", "switch"] as const)(
+    "ignores an in-flight page after %s",
+    async (action) => {
+      const { bridge, controller } = fixture();
+      const delayed = Promise.withResolvers<NativeChatTranscriptPage>();
+      const read = vi.fn<Reader>();
+      read
+        .mockResolvedValueOnce(page("latest", "older"))
+        .mockReturnValueOnce(delayed.promise)
+        .mockResolvedValueOnce(page("other", null));
+      bridge.transcriptPage = read;
+      await controller.select("chat");
+      const history = controller.createFindHistory();
+      try {
+        const pending = history.next();
+        await history.next();
+        expect(read).toHaveBeenCalledTimes(2);
+        if (action === "close") history.dispose();
+        else await controller.select("other-chat");
+        delayed.resolve(page("late", null));
+        await pending;
+        expect(history.read().pages).toEqual([]);
+        expect(history.reveal("late")).toBe(false);
+        expect(controller.read().messages[0]?.messageId).toBe(
+          action === "close" ? "latest" : "other"
+        );
+      } finally {
+        history.dispose();
+        controller.disconnect();
+      }
+    }
+  );
+
+  it("keeps a failed scan separate from scroll errors and retries from the last valid page", async () => {
+    const { bridge, controller } = fixture();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "b"))
+      .mockResolvedValueOnce(page("middle", "a"))
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValueOnce(page("cycle", "b"))
+      .mockResolvedValueOnce(page("first", null));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      await history.next();
+      await history.next();
+      expect(history.read().status).toBe("incomplete");
+      expect(history.canRetry).toBe(true);
+      expect(controller.read().earlierError).toBeNull();
+      await history.next();
+      expect(history.read()).toEqual({
+        pages: [page("middle", "a")],
+        status: "incomplete",
+      });
+      await history.next();
+      expect(read).toHaveBeenLastCalledWith("chat", "a");
+      expect(history.read().status).toBe("complete");
+      expect(history.canRetry).toBe(false);
+    } finally {
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("clears a failed scroll's retry row when Find reveals the missing page", async () => {
+    const { bridge, controller } = fixture();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "a"))
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValueOnce(page("first", null));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      await controller.loadEarlierMessages();
+      expect(controller.read().earlierError).toBeTruthy();
+      await history.next();
+      expect(controller.read().earlierError).toBeTruthy();
+      expect(history.reveal("first")).toBe(true);
+      expect(controller.read()).toMatchObject({
+        earlierError: null,
+        canReadEarlier: false,
+      });
+    } finally {
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("retires stale Find pages as soon as their cursor is rejected, before replay completes", async () => {
+    const { bridge, controller } = fixture();
+    const replay = Promise.withResolvers<NativeChatTranscriptPage>();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "b"))
+      .mockResolvedValueOnce(page("middle", "a"))
+      .mockRejectedValueOnce(new Error("history_replay_window_changed"))
+      .mockReturnValueOnce(replay.promise);
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      await history.next();
+      expect(history.read().pages).toEqual([page("middle", "a")]);
+      await history.next();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+      expect(history.read()).toEqual({ pages: [], status: "incomplete" });
+      expect(history.reveal("middle")).toBe(false);
+      expect(controller.read().messages).toEqual(page("latest", "b").messages);
+      replay.resolve(page("replacement", null, 2));
+      await vi.waitFor(() => expect(history.read().status).toBe("complete"));
+    } finally {
+      replay.resolve(page("replacement", null, 2));
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("serializes a scroll behind Find and drops the scanned page once it is on screen", async () => {
+    const { bridge, controller } = fixture();
+    const delayed = Promise.withResolvers<NativeChatTranscriptPage>();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "b"))
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(page("middle", "a"))
+      .mockResolvedValueOnce(page("first", null));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      const scanning = history.next();
+      const scroll = controller.loadEarlierMessages();
+      expect(read).toHaveBeenCalledTimes(2);
+      delayed.resolve(page("middle", "a"));
+      await Promise.all([scanning, scroll]);
+      expect(controller.read().messages.map((m) => m.messageId)).toEqual([
+        "middle",
+        "latest",
+      ]);
+      expect(history.read()).toEqual({ status: "more", pages: [] });
+      await history.next();
+      expect(read).toHaveBeenLastCalledWith("chat", "a");
+      expect(history.read()).toEqual({
+        status: "complete",
+        pages: [page("first", null)],
+      });
+    } finally {
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+
+  it("lets a turn settle between reads and discards matches from the previous history view", async () => {
+    const { bridge, controller, running } = fixture();
+    running.add("chat");
+    const delayed = Promise.withResolvers<NativeChatTranscriptPage>();
+    const read = vi.fn<Reader>();
+    read
+      .mockResolvedValueOnce(page("latest", "b"))
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(page("edited", "new", 2))
+      .mockResolvedValueOnce(page("first", null, 2));
+    bridge.transcriptPage = read;
+    await controller.select("chat");
+    const history = controller.createFindHistory();
+    try {
+      const scanning = history.next();
+      running.delete("chat");
+      controller.checkObservation();
+      await vi.waitFor(() =>
+        expect(controller.read().observation?.snapshot.current).toBeNull()
+      );
+      expect(read).toHaveBeenCalledTimes(2);
+      delayed.resolve(page("retired", "a"));
+      await scanning;
+      await history.next();
+      await vi.waitFor(() =>
+        expect(controller.read().messages[0]?.messageId).toBe("edited")
+      );
+      expect(history.reveal("retired")).toBe(false);
+      if (history.read().status === "more") await history.next();
+      expect(read.mock.calls).toEqual([
+        ["chat"],
+        ["chat", "b"],
+        ["chat"],
+        ["chat", "new"],
+      ]);
+      expect(history.read().pages).toEqual([page("first", null, 2)]);
+    } finally {
+      history.dispose();
+      controller.disconnect();
+    }
+  });
+});
+
 it("streams turn activity live and adopts recorded turns from each page", async () => {
   const { bridge, controller, running, updates } = fixture();
   running.add("chat-a");
@@ -3084,10 +3422,12 @@ it.each([
       .mockResolvedValueOnce(page("earlier", "a", null))
       .mockResolvedValue(page("newest", recentTurn, "new-boundary"));
     bridge.transcriptPage = read;
+    const history = controller.createFindHistory();
     try {
       await controller.select("chat-a");
       await controller.loadEarlierMessages();
       expect(controller.read().transcriptGapBefore).toBeUndefined();
+      expect(history.read().status).toBe("complete");
       running.add("chat-a");
       controller.checkObservation();
       await vi.waitFor(() => {
@@ -3098,7 +3438,12 @@ it.each([
         ]);
         expect(state.transcriptGapBefore).toBe(transcriptGapBefore);
       });
+      expect(history.read().status).toBe(
+        transcriptGapBefore ? "incomplete" : "complete"
+      );
+      expect(history.canRetry).toBe(false);
     } finally {
+      history.dispose();
       controller.disconnect();
     }
   }

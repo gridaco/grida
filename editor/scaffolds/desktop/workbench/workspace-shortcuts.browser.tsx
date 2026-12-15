@@ -7,6 +7,11 @@ import { DESKTOP_BRIDGE_PROTOCOL } from "@grida/desktop-bridge";
 import { ComposerContent, ComposerProvider } from "@/kits/composer";
 import { welcome_message } from "@/lib/desktop/welcome-message";
 import { AgentPane } from "./agent-pane";
+import { EditorGroup } from "./editor-group";
+import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
+import { WorkbenchPanels } from "./workbench-panels";
+import { WorkbenchTab } from "./workbench-tab";
+import { WorkspaceBrowserTabs } from "./workspace-browser-tabs";
 import { WorkspaceWorkbench } from "./workspace-workbench";
 import "@/app/ui.css";
 
@@ -26,6 +31,8 @@ vi.mock("../shared/agent-library-attachment-picker", () => ({
 }));
 
 // Keep the document viewers out of this keyboard interaction fixture.
+vi.mock("./editor-pane-tab", () => ({ EditorPaneTab: () => null }));
+vi.mock("./editor-tab-preview", () => ({ EditorTabPreview: () => null }));
 vi.mock("./editor-pane", () => ({
   EditorPane: ({ titleBarLeading }: { titleBarLeading?: React.ReactNode }) => (
     <div>
@@ -94,6 +101,139 @@ it("lets the composer claim Bold before the workspace toggles the file tree", as
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+  }
+});
+
+// Exercise the real browser-tab shortcut listener only in the Find fixture.
+const { EditorPane } =
+  await vi.importActual<typeof import("./editor-pane")>("./editor-pane");
+
+it("routes Find to the focused chat before the active browser tab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const group = new EditorGroup();
+  const tab = WorkbenchTab.browser("website");
+  group.open(tab);
+  const browsers = new WorkspaceBrowserTabs("workspace", group);
+  const browserFind = vi.spyOn(browsers, "findActive").mockReturnValue(true);
+  const chatFind = vi.fn<() => void>();
+  const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+  const find = () => userEvent.keyboard(`{${modifier}>}f{/${modifier}}`);
+  const noop = () => {};
+  try {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <section
+            ref={(node) =>
+              node ? bindChatFindShortcut(node, chatFind) : undefined
+            }
+          >
+            <p>Plain transcript text</p>
+            <ComposerProvider catalog={{ commands: [], mentions: [] }}>
+              <ComposerContent />
+            </ComposerProvider>
+          </section>
+          <EditorPane
+            workspace={{
+              id: "workspace",
+              name: "Workspace",
+              root: "/workspace",
+              opened_at: 0,
+              pinned: false,
+            }}
+            panels={new WorkbenchPanels(group)}
+            browsers={browsers}
+            openTabs={[tab]}
+            activeTab={tab}
+            dirtyPaths={new Set()}
+            onTabDirtyChange={noop}
+            onSelectTab={noop}
+            onMoveTab={noop}
+            onCloseTab={noop}
+            onReopenClosedTab={noop}
+            showStart={false}
+            onOpenFileExplorer={noop}
+            onCreateCanvas={async () => {}}
+            treeVisible={false}
+            onToggleTree={noop}
+          />
+        </TooltipProvider>
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>("[data-composer-editor]")!.focus();
+      await find();
+      await page.getByText("Plain transcript text").click();
+      await find();
+    });
+    expect(chatFind).toHaveBeenCalledTimes(2);
+    expect(browserFind).not.toHaveBeenCalled();
+
+    await act(async () => {
+      page.getByRole("button", { name: "New tab" }).element().focus();
+      await find();
+    });
+    expect(chatFind).toHaveBeenCalledTimes(2);
+    expect(browserFind).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves Find to the last active transcript and defers to composition and dialogs", () => {
+  const main = document.createElement("section");
+  const side = document.createElement("section");
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  side.append(dialog);
+  document.body.append(main, side);
+  const openMain = vi.fn<() => void>();
+  const openSide = vi.fn<() => void>();
+  const detachMain = bindChatFindShortcut(main, openMain);
+  const detachSide = bindChatFindShortcut(side, openSide);
+  const touch = (target: HTMLElement) =>
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  const find = (options: KeyboardEventInit = {}) =>
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "f",
+        code: "KeyF",
+        ...(/Mac/.test(navigator.platform)
+          ? { metaKey: true }
+          : { ctrlKey: true }),
+        ...options,
+      })
+    );
+  try {
+    touch(main);
+    touch(side);
+    expect(find({ isComposing: true })).toBe(true);
+    expect(find({ shiftKey: true })).toBe(true);
+    side.inert = true;
+    expect(find()).toBe(true);
+    side.inert = false;
+    side.setAttribute("aria-hidden", "true");
+    expect(find()).toBe(true);
+    side.removeAttribute("aria-hidden");
+    expect(find()).toBe(false);
+    touch(dialog);
+    expect(find()).toBe(true);
+    touch(document.body);
+    expect(find()).toBe(true);
+    expect(openMain).not.toHaveBeenCalled();
+    expect(openSide).toHaveBeenCalledOnce();
+  } finally {
+    detachMain();
+    detachSide();
+    main.remove();
+    side.remove();
   }
 });
 

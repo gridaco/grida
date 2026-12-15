@@ -1,3 +1,22 @@
+@reference "../../../app/ui.css";
+
+.transcript {
+  padding-block-start: calc(1rem + var(--chat-find-inset, 0px));
+}
+
+.transcript ::highlight(grida-chat-find) {
+  @apply bg-workbench-accent-yellow text-foreground;
+}
+
+.transcript ::highlight(grida-chat-current) {
+  @apply bg-workbench-accent-orange text-foreground;
+}
+
+:global(.dark) .transcript ::highlight(grida-chat-find),
+:global(.dark) .transcript ::highlight(grida-chat-current) {
+  @apply text-background;
+}
+
 @property --chat-list-visibility {
   syntax: "<number>";
   inherits: true;

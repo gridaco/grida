@@ -107,6 +107,24 @@ and independent forks stay in place. A chat with running, paused, queued or
 uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
 after you confirm.
 
+## Find text in a chat
+
+Click in the conversation or its composer and press **⌘F** on macOS or
+**Ctrl+F** on Linux. You can also choose **Chat options → Find in chat**.
+Type a word or phrase. Find ignores capitalization and searches your sent
+messages, replies, code and commentary, including text behind **Show more**
+and **Worked**. Drafts, tool details and attachment contents stay out of the
+results.
+
+The current match is orange. Other matches are yellow. Use **Enter** or
+the down arrow button for the next match and **Shift+Enter** or the up
+arrow button for the previous one. **Escape** closes Find and returns
+focus to where you were working.
+
+In long conversations, you can use the first results while Find checks
+earlier messages. The count can change as more text arrives. **Incomplete**
+means some history couldn't be checked. Choose **Retry** if offered.
+
 ## Open a chat in its own window
 
 Pop-out and Return are available in recent native Desktop builds. Update

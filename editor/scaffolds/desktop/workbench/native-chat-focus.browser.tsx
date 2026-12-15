@@ -3255,3 +3255,444 @@ describe("Native chat archive navigation", () => {
     expect(f.bridge.createFromDraft).not.toHaveBeenCalled();
   });
 });
+
+describe("Find in chat", () => {
+  const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+  const shortcut = () =>
+    act(async () => userEvent.keyboard(`{${modifier}>}f{/${modifier}}`));
+  const bar = page.getByRole("search", { name: "Find in chat" });
+  const input = bar.getByRole("textbox", { name: "Find in chat" });
+  const current = () =>
+    Array.from(CSS.highlights.get("grida-chat-current") ?? [], String);
+
+  const highlighted = () =>
+    Array.from(CSS.highlights.get("grida-chat-current") ?? [])[0] as
+      | Range
+      | undefined;
+
+  it("jumps across nine pages without mounting skipped messages or reading them twice", async () => {
+    let invalidate!: () => void;
+    const receipt = vi.fn<NonNullable<DesktopNativeChat["setReadState"]>>();
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>(
+      async (_, before) => {
+        const n = Number(before ?? "0");
+        return {
+          view: 1,
+          older: n < 8 ? String(n + 1) : null,
+          messages: Array.from({ length: 32 }, (_, i) => ({
+            role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+            text:
+              n === 0 && i === 0
+                ? "First saved request"
+                : n === 8 && i === 0
+                  ? "Earliest annotation"
+                  : "A **message** about design, under revision " +
+                    (n * 32 + i),
+            messageId: String(n * 32 + i),
+          })),
+        };
+      }
+    );
+    const f = await setup({
+      transcriptPage: read,
+      observeCatalog: async (notify) => {
+        invalidate = notify;
+        return () => {};
+      },
+      setReadState: receipt,
+    });
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await act(async () => input.fill("unknown"));
+    await expect
+      .element(bar.getByRole("status"), { timeout: 5000 })
+      .toHaveTextContent("No matches");
+    const rendered = () =>
+      f.container.querySelectorAll("[data-transcript-text]").length;
+    expect(rendered()).toBe(32);
+    expect(read).toHaveBeenCalledTimes(9);
+    await act(async () => input.fill("Earliest"));
+    await expect.poll(current, { timeout: 6000 }).toEqual(["Earliest"]);
+    // Allow extra groups to enter the viewport on taller screens.
+    expect(rendered()).toBeLessThan(96);
+    expect(
+      f.container.querySelector('[data-transcript-text="120"]')
+    ).toBeNull();
+    // A newer reply becomes unread while the reader is in older history.
+    // Neither searching nor restoring focus should acknowledge it offscreen.
+    await act(async () => {
+      f.entries.set(f.first, {
+        ...f.entries.get(f.first)!,
+        readState: { replyId: "31", unread: true, revision: 2 },
+      });
+      invalidate();
+    });
+    await act(async () => input.fill("revision 120"));
+    await expect.poll(current).toEqual(["revision 120"]);
+    const view = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    await expect
+      .poll(() => {
+        const range = highlighted()!.getBoundingClientRect();
+        return (
+          range.top >= bar.element().getBoundingClientRect().bottom &&
+          range.bottom <= view.getBoundingClientRect().bottom
+        );
+      })
+      .toBe(true);
+    await act(async () => userEvent.keyboard("{Escape}"));
+    expect(
+      f.container.querySelector('[data-transcript-text="120"]')
+    ).not.toBeNull();
+    // Ordinary scrolling can read through the gap after closing Find.
+    const count = rendered();
+    await act(async () => {
+      view.scrollTop = view.scrollHeight * 0.75;
+    });
+    await expect.poll(rendered).toBeGreaterThan(count);
+    expect(read).toHaveBeenCalledTimes(9);
+    expect(receipt).not.toHaveBeenCalled();
+  }, 15000);
+
+  it("keeps a long paste searchable without creating a live range for every occurrence", async () => {
+    const f = await setup(
+      {
+        transcript: async () => [
+          { messageId: "paste", role: "user", text: "word ".repeat(10000) },
+        ],
+      },
+      { waitForHistory: false }
+    );
+    await expect
+      .element(page.getByRole("button", { name: "Show more" }))
+      .toBeVisible();
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await act(async () => input.fill("word"));
+    await expect.poll(current).toEqual(["word"]);
+    const count = bar.getByRole("status");
+    await expect.element(count).toHaveTextContent("1 / 10000 results");
+    await act(async () => userEvent.keyboard("{Shift>}{Enter}{/Shift}"));
+    await expect.element(count).toHaveTextContent("10000 / 10000 results");
+    await expect.poll(() => highlighted()?.startOffset).toBe(49995);
+    expect(CSS.highlights.get("grida-chat-find")!.size).toBeLessThan(2000);
+  });
+
+  it("distinguishes failed history from a miss and honors Previous while retrying", async () => {
+    const response = Promise.withResolvers<void>();
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>();
+    read
+      .mockResolvedValueOnce({
+        view: 1,
+        older: "cursor",
+        messages: [
+          { messageId: "request", role: "user", text: "First saved request" },
+          {
+            messageId: "notes",
+            role: "assistant",
+            text: "Line.\n\n".repeat(60) + "Recent match.",
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(async () => {
+        await response.promise;
+        return {
+          view: 1,
+          older: null,
+          messages: [
+            { messageId: "old", role: "user", text: "Earlier MATCH." },
+          ],
+        };
+      });
+    const f = await setup({ transcriptPage: read });
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await act(async () => input.fill("missing"));
+    const status = bar.getByRole("status");
+    await expect.element(status).toHaveTextContent("Search incomplete");
+    await act(async () => input.fill("match"));
+    await expect.element(status).toHaveTextContent("1 / 1 · Incomplete");
+    await act(async () => bar.getByRole("button", { name: "Retry" }).click());
+    await expect.element(input).toHaveFocus();
+    await expect.element(status).toHaveTextContent("Searching");
+    await click("Previous match");
+    await act(async () => response.resolve());
+    await expect.element(status).toHaveTextContent("1 / 2 results");
+    await expect.poll(current).toEqual(["MATCH"]);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("scans older messages without mounting misses and reveals a distant hit under Worked", async () => {
+    const earlier = Promise.withResolvers<void>();
+    const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>(
+      async (_, before) => {
+        if (!before)
+          return {
+            view: 1,
+            older: "earlier",
+            messages: [
+              {
+                messageId: "recent",
+                role: "user",
+                text: "First saved request",
+              },
+              {
+                messageId: "notes",
+                role: "assistant",
+                text: Array.from({ length: 60 }, (_, i) => "Note " + i).join(
+                  "\n\n"
+                ),
+              },
+            ],
+          };
+        await earlier.promise;
+        return {
+          view: 1,
+          older: null,
+          turns: [
+            {
+              turnId: "past",
+              status: "succeeded",
+              startedAtMs: 1000,
+              settledAtMs: 4000,
+            },
+          ],
+          messages: [
+            {
+              messageId: "old",
+              role: "user",
+              turnId: "past",
+              text: "Older request",
+            },
+            {
+              messageId: "hidden",
+              role: "assistant",
+              turnId: "past",
+              phase: "progress",
+              text: "Visit the **museum** today.",
+            },
+            {
+              messageId: "answer",
+              role: "assistant",
+              turnId: "past",
+              phase: "answer",
+              text: "Finished.",
+            },
+          ],
+        };
+      }
+    );
+    const f = await setup({ transcriptPage: read });
+    const view = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    await expect.poll(() => view.scrollTop).toBeGreaterThan(700);
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await act(async () => input.fill("absent"));
+    const status = bar.getByRole("status");
+    await expect
+      .element(status)
+      .toHaveTextContent("Searching earlier messages");
+    await expect.poll(() => read.mock.calls.length).toBe(2);
+    const top = view.scrollTop;
+    await act(async () => earlier.resolve());
+    await expect.element(status).toHaveTextContent("No matches");
+    expect(view.scrollTop).toBe(top);
+    expect(view.querySelectorAll("[data-transcript-text]")).toHaveLength(2);
+    await act(async () => input.fill("museum"));
+    await expect.poll(current).toEqual(["museum"]);
+    await expect.element(status).toHaveTextContent("1 / 1 result");
+    await expect
+      .poll(() => highlighted()!.getBoundingClientRect().top)
+      .toBeGreaterThanOrEqual(view.getBoundingClientRect().top);
+    expect(highlighted()!.getBoundingClientRect().bottom).toBeLessThan(
+      view.getBoundingClientRect().bottom
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect
+      .element(page.getByRole("button", { name: /Worked for/ }))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(f.bridge.submit).not.toHaveBeenCalled();
+  });
+
+  it("reveals the clipped part of a long request and keeps the overlay clear on a narrow pane", async () => {
+    const f = await setup(
+      {
+        transcript: async () => [
+          {
+            messageId: "paste",
+            role: "user",
+            text:
+              "Start here. " +
+              "This is a long line. ".repeat(140) +
+              "Final phrase.",
+          },
+          {
+            messageId: "reply",
+            role: "assistant",
+            text: "\u0060\u0060\u0060ts\nconst example = 42;\n\u0060\u0060\u0060",
+          },
+        ],
+      },
+      { waitForHistory: false }
+    );
+    f.container.style.width = "320px";
+    await expect
+      .element(page.getByRole("button", { name: "Show more" }))
+      .toBeVisible();
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await act(async () => input.fill("Final phrase"));
+    await expect.poll(current).toEqual(["Final phrase"]);
+    await expect
+      .element(page.getByRole("button", { name: "Show more" }))
+      .not.toBeInTheDocument();
+    const panel = bar.element().getBoundingClientRect();
+    expect(panel.width).toBeLessThanOrEqual(320);
+    expect(panel.left).toBeGreaterThanOrEqual(
+      f.container.getBoundingClientRect().left
+    );
+    const view = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    await expect
+      .poll(() => highlighted()!.getBoundingClientRect().bottom)
+      .toBeLessThanOrEqual(view.getBoundingClientRect().bottom);
+    await act(async () => input.fill("Start here"));
+    await expect.poll(current).toEqual(["Start here"]);
+    await expect
+      .poll(() => {
+        const box = bar.element().getBoundingClientRect();
+        const rect = highlighted()!.getBoundingClientRect();
+        return rect.top >= box.bottom || rect.bottom <= box.top;
+      })
+      .toBe(true);
+    await act(async () => input.fill("const example"));
+    await expect.poll(current).toEqual(["const example"]);
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect
+      .element(page.getByRole("button", { name: "Show more" }))
+      .toBeVisible();
+  });
+
+  it("wraps between a request and formatted reply and returns to the unsent draft's caret", async () => {
+    const { composer, bridge } = await setup(
+      {
+        transcript: async () => [
+          { messageId: "request", role: "user", text: "Please find the file." },
+          {
+            messageId: "reply",
+            role: "assistant",
+            text: "**Fi**nd it<br/>here.",
+          },
+        ],
+      },
+      { waitForHistory: false }
+    );
+    await expect.element(page.getByText("Please find the file.")).toBeVisible();
+    // A third occurrence in the draft must stay outside the search.
+    const draft = "Unsent find!";
+    await act(async () => {
+      await userEvent.fill(composer, draft);
+      await userEvent.keyboard("{ArrowLeft}");
+    });
+    await expect
+      .poll(() => window.getSelection()?.focusOffset)
+      .toBe(draft.length - 1);
+    await shortcut();
+    await expect.element(input).toHaveFocus();
+    await act(async () => input.fill("find"));
+    const count = bar.getByRole("status");
+    await expect.element(count).toHaveTextContent("1 / 2 results");
+    await expect.poll(current).toEqual(["find"]);
+    await expect
+      .poll(() => CSS.highlights.get("grida-chat-find")?.size)
+      .toBe(2);
+
+    // The workbench accents stay bright in both themes. A CSS module
+    // must target the global dark class to keep their text legible.
+    const body = highlighted()!.startContainer.parentElement!;
+    const style = (name: string) =>
+      getComputedStyle(body, "::highlight(" + name + ")");
+    const foreground = getComputedStyle(body)
+      .getPropertyValue("--foreground")
+      .trim();
+    const active = style("grida-chat-current").backgroundColor;
+    const normal = style("grida-chat-find").backgroundColor;
+    expect(active).not.toBe(normal);
+    const pane = bar.element().parentElement!;
+    pane.classList.add("dark");
+    expect(style("grida-chat-current").color).toBe(foreground);
+    expect(style("grida-chat-find").color).toBe(foreground);
+    pane.classList.remove("dark");
+
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.element(count).toHaveTextContent("2 / 2 results");
+    await expect.poll(current).toEqual(["Find"]);
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.poll(current).toEqual(["find"]);
+    await act(async () => userEvent.keyboard("{Shift>}{Enter}{/Shift}"));
+    await expect.poll(current).toEqual(["Find"]);
+    await click("Next match");
+    await expect.poll(current).toEqual(["find"]);
+    await click("Previous match");
+    await expect.poll(current).toEqual(["Find"]);
+
+    await shortcut();
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("find");
+    await act(async () => input.fill("it here"));
+    await expect.element(count).toHaveTextContent("1 / 1 result");
+    await expect
+      .poll(() => highlighted()?.cloneContents().querySelector("br"))
+      .toBeTruthy();
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect.element(bar).not.toBeInTheDocument();
+    await expect.element(composer).toHaveFocus();
+    expect(composer.textContent).toBe(draft);
+    expect(window.getSelection()?.focusOffset).toBe(draft.length - 1);
+    expect(current()).toEqual([]);
+    expect(CSS.highlights.has("grida-chat-find")).toBe(false);
+    expect(bridge.submit).not.toHaveBeenCalled();
+    expect(bridge.control).not.toHaveBeenCalled();
+  });
+
+  it("opens from Chat options and drops highlights when switching chats", async () => {
+    const f = await setup();
+    await click("Chat options");
+    await act(async () =>
+      page.getByRole("menuitem", { name: "Find in chat" }).click()
+    );
+    await expect.element(input).toHaveFocus();
+    await act(async () => input.fill("First"));
+    await expect.poll(current).toEqual(["First"]);
+    await f.render(f.second);
+    await expect.element(page.getByText("Second saved request")).toBeVisible();
+    await expect.element(bar).not.toBeInTheDocument();
+    expect(current()).toEqual([]);
+    await expectComposerFocus(f.composer, "");
+    await shortcut();
+    await expect.element(input).toHaveValue("");
+    await click("Close find");
+    await expect.element(bar).not.toBeInTheDocument();
+    await expectComposerFocus(f.composer, "");
+    expect(f.bridge.submit).not.toHaveBeenCalled();
+  });
+
+  it("closes Find when a mounted side chat is hidden", async () => {
+    const f = await setup({}, { sideChat: true });
+    await act(async () => f.composer.focus());
+    await shortcut();
+    await expect.element(input).toHaveFocus();
+    await act(async () => input.fill("First"));
+    await expect.poll(current).toEqual(["First"]);
+    await f.render(f.first, false);
+    expect(current()).toEqual([]);
+    await f.render(f.first, true);
+    await expect.element(bar).not.toBeInTheDocument();
+  });
+});

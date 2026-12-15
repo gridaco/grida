@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { useConversationContext } from "@app/ui/ai-elements/conversation";
 
 /** How far above the top edge the next page starts loading. */
@@ -12,12 +12,15 @@ const PRELOAD_MARGIN_PX = 400;
  * See test/desktop-agent-chat-transcript-history.md.
  */
 export function NativeEarlierMessages({
+  anchor,
   canLoad,
   loading,
   error,
   count,
   onLoad,
 }: {
+  /** Distance from the bottom when loading started. A Find jump cancels it. */
+  anchor: RefObject<number | null>;
   canLoad: boolean;
   loading: boolean;
   error: string | null;
@@ -25,10 +28,8 @@ export function NativeEarlierMessages({
   count: number;
   onLoad: () => void;
 }) {
-  const { scrollRef } = useConversationContext();
+  const { scrollRef, state } = useConversationContext();
   const sentinel = useRef<HTMLDivElement>(null);
-  // Distance from the bottom when a load started.
-  const anchor = useRef<number | null>(null);
   const load = useRef(onLoad);
   load.current = onLoad;
 
@@ -39,6 +40,17 @@ export function NativeEarlierMessages({
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (!entry?.isIntersecting) return;
+        // On mount the sentinel can intersect before the initial follow
+        // reaches the latest message. That isn't a request for older history.
+        if (
+          state.isAtBottom &&
+          (state.lastScrollTop === undefined ||
+            state.animation ||
+            state.resizeDifference) &&
+          root.scrollHeight - root.clientHeight >
+            PRELOAD_MARGIN_PX + target.offsetHeight
+        )
+          return;
         anchor.current = root.scrollHeight - root.scrollTop;
         load.current();
       },
@@ -46,14 +58,14 @@ export function NativeEarlierMessages({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [scrollRef, canLoad, loading, error]);
+  }, [scrollRef, state, canLoad, loading, error, anchor]);
 
   useLayoutEffect(() => {
     const root = scrollRef.current;
     if (!root || anchor.current === null || loading) return;
     root.scrollTop = root.scrollHeight - anchor.current;
     anchor.current = null;
-  }, [scrollRef, count, loading]);
+  }, [scrollRef, count, loading, anchor]);
 
   if (!canLoad && !error) return null;
   return (

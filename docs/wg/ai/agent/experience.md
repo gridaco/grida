@@ -666,6 +666,14 @@ preserves conversation identity. Archiving changes organization and keeps the
 history available to reopen. Execution status and controls remain distinct from
 these presentation changes.
 
+A person can find a remembered phrase within the current conversation,
+including earlier messages and commentary inside a finished turn. The
+selected occurrence stays visible as the person moves between results.
+Loading older messages or receiving new output preserves the selected
+occurrence if it still exists. An incomplete search is distinguishable
+from an exhaustive search with no matches. Searching does not send a
+request, interrupt work, change a draft or mark an unseen reply as read.
+
 Deletion identifies the history, owned working data, children, and scheduled
 continuations it covers. The system accounts for active work before reclaiming
 its state. Independently retained or shared artifacts follow their own ownership

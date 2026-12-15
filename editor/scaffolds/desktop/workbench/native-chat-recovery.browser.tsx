@@ -509,6 +509,38 @@ it("preserves user message formatting through send confirmation", async () => {
     .toBeVisible();
 });
 
+it("keeps Find on the selected earlier reply as new matching output streams", async () => {
+  const f = await setup({ runningReply: "Checking the final slide." });
+  await expect.poll(composer).not.toBeNull();
+  const viewport = document.querySelector<HTMLElement>(
+    '[role="log"] [data-slot="scroll-area-viewport"]'
+  )!;
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(100);
+  const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+  await act(async () => {
+    composer()!.focus();
+    await userEvent.keyboard(`{${modifier}>}f{/${modifier}}`);
+  });
+  const bar = page.getByRole("search", { name: "Find in chat" });
+  const input = bar.getByRole("textbox");
+  await act(async () => input.fill("note 3."));
+  const current = () =>
+    Array.from(CSS.highlights.get("grida-chat-current") ?? [], String);
+  await expect.poll(current).toEqual(["note 3."]);
+  await expect.poll(() => viewport.scrollTop).toBeLessThan(300);
+  const top = viewport.scrollTop;
+  await act(async () => f.partial("I also checked note 3."));
+  await expect
+    .element(bar.getByRole("status"))
+    .toHaveTextContent("1 / 2 results");
+  expect(viewport.scrollTop).toBe(top);
+  expect(current()).toEqual(["note 3."]);
+  await act(async () => userEvent.keyboard("{Escape}"));
+  expect(f.control).not.toHaveBeenCalled();
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(viewport.scrollTop).toBe(top);
+});
+
 it("holds the bottom still when Thinking appears after opening a running chat", async () => {
   const runningReply = "I am checking the last slide.";
   const f = await setup({ runningReply });

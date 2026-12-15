@@ -93,6 +93,7 @@ import { NativeSubagentController } from "./native-subagent-controller";
 import { NativeBackgroundProcessController } from "./native-background-process-controller";
 import { NativeChatOutgoing } from "./native-chat-outgoing";
 import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
+import { NativeChatFindHistory } from "./native-chat-find-history";
 import { AttachmentBatch } from "./attachment-batch";
 import { LibraryReferenceDisplay } from "./library-reference-display";
 import { SkillMentions } from "./skill-mentions";
@@ -557,7 +558,7 @@ type Scope = {
   earlierPages: NativeChatTranscriptPage[];
   /** The recent window boundary used to load the newest cached earlier page. */
   earlierBoundary?: { cursor: string; turnId?: string };
-  earlierRead?: object;
+  earlierRead?: Promise<void>;
   live: Map<string, NativeChatMessage & { turnId: string; bytes: number }>;
   liveCompactions?: Map<string, { turnId: string; item: NativeChatCompaction }>;
   liveCompactionDurations?: Map<string, number>;
@@ -8332,62 +8333,152 @@ export class NativeChatController {
     }
   }
 
-  /** Load the page before the oldest loaded message, above it in the scroll. */
-  async loadEarlierMessages(): Promise<void> {
-    const scope = this.scope;
+  /** A retained startup preview has no attached history cursor yet. */
+  createFindHistory(): NativeChatFindHistory {
+    return new NativeChatFindHistory({
+      subscribe: this.subscribe,
+      boundary: () => {
+        const scope = this.scope;
+        const state = this.read();
+        const attached = this.canReadTranscriptPreviews && !this.presentation;
+        return {
+          scope: state.scope,
+          view: attached ? scope?.recentWindow?.view : undefined,
+          before: attached && scope ? this.earlierCursor(scope) : null,
+          waiting:
+            state.readingEarlier ||
+            (!attached &&
+              (state.loading || state.connectionRecovery === "reconnecting")),
+          incomplete:
+            !!state.transcriptGapBefore ||
+            !!state.repairing ||
+            !!state.connectionRecovery ||
+            (!attached && !!state.selected),
+        };
+      },
+      page: async (before, current) => {
+        const scope = this.scope;
+        if (!scope || !current()) return;
+        return this.readEarlierPage(scope, () => (current() ? before : null));
+      },
+      prepend: (pages) => {
+        if (this.scope) this.prependPages(this.scope, pages);
+      },
+    });
+  }
+
+  private earlierCursor(scope: Scope): string | null {
+    return (scope.earlierPages[0] ?? scope.recentWindow)?.older ?? null;
+  }
+
+  private prependPages(
+    scope: Scope,
+    pages: readonly NativeChatTranscriptPage[]
+  ): void {
+    const cursor = this.earlierCursor(scope);
+    if (!cursor) return;
+    if (!scope.earlierPages.length)
+      scope.earlierBoundary = { cursor, turnId: scope.durable[0]?.turnId };
+    // A cursor can overlap the newer window. Keep the displayed copy,
+    // including any text that arrived while Find scanned older messages.
+    const displayed = new Set(this.view.messages.map((m) => m.messageId));
+    const prefix = pages.map((page) => {
+      const messages = page.messages.filter((m) => !displayed.has(m.messageId));
+      return messages.length === page.messages.length
+        ? page
+        : { ...page, messages };
+    });
+    scope.earlierPages = [...prefix, ...scope.earlierPages];
+    this.publishMessages(scope, { earlierError: null });
+  }
+
+  /**
+   * The attached host accepts a single replay. Yield to a pending recent
+   * window between older pages, whether requested by scrolling or Find.
+   */
+  private async readEarlierPage(scope: Scope, cursor: () => string | null) {
     const read = this.bridge.transcriptPage;
-    if (!scope?.attachment || !read || this.view.readingEarlier) return;
-    this.update({ readingEarlier: true, earlierError: null });
+    if (!read) return;
+    while (this.owns(scope) && (scope.refreshing || scope.earlierRead))
+      await (scope.earlierRead ?? scope.refreshing);
+    if (!this.owns(scope) || scope.retiredAttachment) return;
+    const older = cursor();
+    const latest = scope.recentWindow;
+    if (!latest || !older) return;
+    const attachment = this.attachment(scope);
+    const gate = Promise.withResolvers<void>();
+    scope.earlierRead = gate.promise;
     try {
-      await scope.refreshing;
-      const attachment = this.attachment(scope);
-      const latest = scope.recentWindow;
-      const older = (scope.earlierPages[0] ?? latest)?.older;
-      if (!latest || !older) return;
-      const token = {};
-      scope.earlierRead = token;
       const page = await read.call(this.bridge, attachment.attachmentId, older);
-      if (!this.owns(scope) || scope.earlierRead !== token) return;
+      if (!this.owns(scope) || scope.retiredAttachment || cursor() !== older)
+        return;
       if (
         page.view !== latest.view ||
         page.older === older ||
         scope.recentWindow !== latest
       )
         throw new Error("history_replay_window_changed");
-      if (!scope.earlierPages.length) {
-        scope.earlierBoundary = {
-          cursor: older,
-          turnId: scope.durable[0]?.turnId,
-        };
+      return page;
+    } catch (error) {
+      if (!this.owns(scope) || cursor() !== older) return;
+      if (deletedAttachment(error)) {
+        this.forgetDeletedChat(scope);
+        return;
       }
-      scope.earlierPages = [page, ...scope.earlierPages];
-      this.publishMessages(scope);
+      if (
+        error instanceof Error &&
+        error.message.includes("history_replay_window_changed")
+      )
+        scope.replay = true;
+      throw error;
+    } finally {
+      scope.earlierRead = undefined;
+      gate.resolve();
+      if (scope.replay && this.owns(scope)) {
+        // The refresh which deferred its replay can still be finishing. A
+        // refresh requested before it settles would only join that same call.
+        if (scope.refreshing)
+          void scope.refreshing.then(() => {
+            if (scope.replay) void this.refresh(scope);
+          });
+        else void this.refresh(scope);
+      }
+    }
+  }
+
+  /** Load the page before the oldest loaded message, above it in the scroll. */
+  async loadEarlierMessages(): Promise<void> {
+    const scope = this.scope;
+    if (
+      !scope?.attachment ||
+      !this.bridge.transcriptPage ||
+      this.view.readingEarlier
+    )
+      return;
+    this.update({ readingEarlier: true, earlierError: null });
+    try {
+      const page = await this.readEarlierPage(scope, () =>
+        this.earlierCursor(scope)
+      );
+      if (page && this.owns(scope)) this.prependPages(scope, [page]);
     } catch (error) {
       if (!this.owns(scope)) return;
-      if (deletedAttachment(error)) this.forgetDeletedChat(scope);
-      else {
-        if (
-          error instanceof Error &&
-          error.message.includes("history_replay_window_changed")
-        ) {
-          scope.earlierPages = [];
-          scope.earlierBoundary = undefined;
-          scope.replay = true;
-          this.publishMessages(scope);
-        }
-        this.update({
-          earlierError: describe(
-            error,
-            "Couldn't load earlier messages. Try again."
-          ),
-        });
+      if (
+        error instanceof Error &&
+        error.message.includes("history_replay_window_changed")
+      ) {
+        scope.earlierPages = [];
+        scope.earlierBoundary = undefined;
+        this.publishMessages(scope);
       }
+      this.update({
+        earlierError: describe(
+          error,
+          "Couldn't load earlier messages. Try again."
+        ),
+      });
     } finally {
-      if (this.owns(scope)) {
-        scope.earlierRead = undefined;
-        this.update({ readingEarlier: false });
-        if (scope.replay) void this.refresh(scope);
-      }
+      if (this.owns(scope)) this.update({ readingEarlier: false });
     }
   }
 
@@ -11940,7 +12031,7 @@ export class NativeChatController {
       scope.liveCompactions?.clear();
       scope.gaps.clear();
       scope.replay = true;
-      this.publishMessages(scope, true);
+      this.publishMessages(scope, { repairing: true });
       if (update.kind === "closed") this.requestObservationRecovery(scope);
       else void this.refresh(scope);
       return;
@@ -12170,7 +12261,10 @@ export class NativeChatController {
     }
   }
 
-  private publishMessages(scope: Scope, repairing = scope.gaps.size > 0): void {
+  private publishMessages(
+    scope: Scope,
+    changes: Partial<Pick<NativeChatView, "repairing" | "earlierError">> = {}
+  ): void {
     const pages = scope.earlierPages;
     const earlier = pages.flatMap((page) => page.messages);
     const anchor = scope.earlierBoundary;
@@ -12258,7 +12352,8 @@ export class NativeChatController {
       liveCompactionDurations: scope.liveCompactionDurations,
       transcriptGapBefore,
       canReadEarlier: !!(pages[0] ?? scope.recentWindow)?.older,
-      repairing,
+      repairing: scope.gaps.size > 0,
+      ...changes,
     });
   }
 
