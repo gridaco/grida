@@ -116,6 +116,14 @@ been exercised.
 | R15 — plan with a folder that Act may change                     | With a command-capable workspace, Plan can find, search and read files through a confined command while project files stay unchanged. Desktop’s default launch permits ordinary disk reads outside the project. A narrow profile limits those reads to its existing grants. Requested writes and command networking are denied even when the chat uses Full access. Eligible new Act and Plan turns use the shell for exploration. A disk-read profile reads ordinary files directly. A narrow profile can also supply one independently granted file. Restricted commands keep the global agent configuration protected. A replaced outside-project file needs fresh approval. A queued or interrupted turn retains its accepted tools and permissions through queue edits and restart. Acting on the plan takes a new Act submission. | [Native command cases](../tests/process/approvals.rs) cover workspace exploration, broad and narrow Plan reads, separately granted file input, global configuration protection, and read-only confinement. [Operating-regime cases](../tests/process/operating_regime.rs) cover retained Plan work and the separate Act transition.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | R16 — find a saved chat by local activity                        | A saved-chat list can report the latest retained local turn’s start or first settlement time without opening the chat, reading its transcript or starting work. A chat without local turns has no date. Rename, archive, restore, retries and reopen preserve that fact; turn timing preserves creation order and grants no mutation authority.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | [Store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs) establish retained timing, ordinal selection, bounded indexed reads, scope, cursors and unchanged mutation preconditions. [Native catalog process tests](../tests/process/catalog.rs) compare standard/archived ACP metadata, organization entry reads, live Settings archives and the detached command through start, Stop, rename/archive retries and reopen; they require absent fields without turns and refuse timestamp write inputs. Providers are synthetic. Calendar formatting and composed Desktop interaction need their own evidence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
+Within an open chat, searching older messages must preserve the reader's
+position until a match is revealed. [Controller cases](../../../editor/lib/agent-chat/native-chat-controller.test.ts)
+cover interrupted reads, concurrent scrolling and incomplete history.
+[Desktop Find cases](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
+exercise focus, keyboard navigation, formatted text and disclosure.
+[Streaming cases](../../../editor/scaffolds/desktop/workbench/native-chat-recovery.browser.tsx)
+check that new output does not pull the reader away from a selected match.
+
 For message-ordered discovery, an old chat outside the first creation-order
 page must become the most recent across workspaces when it receives a new
 reply. A filter for its own workspace includes it, a different workspace
@@ -320,6 +328,26 @@ show their own messages, and returning to the latest page includes work that
 settled while browsing. The [controller case](../../../editor/lib/agent-chat/native-chat-controller.test.ts)
 holds an earlier read across settlement. The [Main case](../../../desktop/src/main/native-agent-process.test.ts)
 exercises overlapping replay requests and delayed chunks.
+
+The [conversation navigator](../../../docs/agent/history.md#jump-to-an-earlier-request)
+must leave the text width, draft and read position alone while previewing.
+The [browser cases](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
+exercise both sides of the width threshold, scrolling through 1,000 requests
+without moving the conversation, a direct jump and forward paging.
+The [rail tests](../../../editor/scaffolds/desktop/workbench/conversation-navigator.browser.tsx)
+require a separate mark for each request. Only the marks that fit in the
+available height, up to 64, should be mounted. The edges fade where more
+requests are available and the rail shows no scrollbar. After a resize the
+preview must match the request under the pointer. Moving the pointer away
+must leave a keyboard selection intact while the rail has focus.
+[Store coverage](../../agent-kit-store-sqlite/tests/store/history_lineage.rs)
+checks bounded replay and revised history. The [attached](../tests/process/history.rs)
+and [catalog](../tests/process/live_catalog.rs) process cases exercise the
+negotiated reads. Find must keep results in transcript order even when a
+gap ends at a tool record with no searchable text. As new turns arrive,
+the [controller](../../../editor/lib/agent-chat/native-chat-controller.test.ts)
+must preserve live text and keep joined pages continuous when the recent
+window advances.
 
 A macOS ARM64 Desktop preview build exercised the rendered workbench, packaged
 preload, Main, and the native child together with a saved OpenRouter profile

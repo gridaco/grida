@@ -3,7 +3,8 @@
 use super::transport::Delivery;
 use super::unavailable;
 use crate::host::{
-    TranscriptInputFacts, TranscriptPage, command_actions, library, message_context,
+    TranscriptInputFacts, TranscriptOutline, TranscriptPage, command_actions, library,
+    message_context,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -32,7 +33,12 @@ use std::sync::Arc;
 
 const MAX_CHUNK_BYTES: usize = 8 * 1024;
 pub(super) const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
+pub(super) const TRANSCRIPT_OUTLINE: &str = "co.grida/session/transcript-outline";
 pub(super) const ACTIVITY_ORDER: &str = "co.grida/session/activity-order";
+
+pub(super) fn outline_response(page: TranscriptOutline) -> Result<Value> {
+    serde_json::to_value(page).map_err(|_| unavailable("transcript_outline_unavailable"))
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -102,12 +108,16 @@ pub(super) async fn send_transcript_page(
             facts
         })
         .collect();
-    Ok(json!({
+    let mut receipt = json!({
         "requestId": request_id,
         "view": window.view,
         "older": window.older,
         "turns": turns,
-    }))
+    });
+    if let Some(newer) = window.newer {
+        receipt["newer"] = json!(newer);
+    }
+    Ok(receipt)
 }
 
 pub(super) struct Projection {

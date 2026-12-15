@@ -1495,6 +1495,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     nativeChat.transcript(event, id)
   );
   guarded(
+    IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT_OUTLINE,
+    (event, id: string, before?: unknown) =>
+      nativeChat.transcriptOutline(event, id, before)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE,
+    (event, sessionId: unknown, before?: unknown) =>
+      catalogIpc.transcriptOutline(event, sessionId, before)
+  );
+  guarded(
     IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT_PAGE,
     (event, id: string, before?: unknown) =>
       nativeChat.transcriptPage(event, id, before)

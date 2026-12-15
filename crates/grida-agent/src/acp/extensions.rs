@@ -279,6 +279,7 @@ fn capability_keys(
         .chain(reviewer.then_some(MESSAGE_CONTEXT))
         .chain(reviewer.then_some(EXTENSION_SYSTEM_INSTRUCTIONS))
         .chain(reviewer.then_some(super::projection::TRANSCRIPT_WINDOW))
+        .chain(reviewer.then_some(super::projection::TRANSCRIPT_OUTLINE))
         .chain(reviewer.then_some(super::projection::ACTIVITY_ORDER))
         .chain(reviewer.then_some(compaction::ITEMS))
 }

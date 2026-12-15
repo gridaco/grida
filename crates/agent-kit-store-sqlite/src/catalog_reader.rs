@@ -395,6 +395,34 @@ impl CatalogReader {
         Ok((page, has_unread))
     }
 
+    fn history_bucket(tx: &Transaction<'_>, group: &str, session: &SessionId) -> Result<u8> {
+        tx.query_row(
+            "SELECT bucket FROM sessions WHERE id=?1 AND conversation_group=?2",
+            params![session.as_str(), group],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))
+    }
+
+    /// A lightweight projection under the same workspace admission and
+    /// transaction as the corresponding rich transcript read.
+    pub fn history_index<T>(
+        &mut self,
+        group: &str,
+        session: SessionId,
+        before: Option<ReplayCursor>,
+        seed_start: impl Fn(&HistorySeed) -> Result<usize>,
+        project: history::IndexProjection<T>,
+    ) -> Result<history::HistoryIndex<T>> {
+        let tx = self.connection.transaction().map_err(database_error)?;
+        Self::history_bucket(&tx, group, &session)?;
+        let page = history::read_history_index(&tx, &session, before, seed_start, project)?;
+        tx.commit().map_err(database_error)?;
+        Ok(page)
+    }
+
     /// Observe retained history for a session in the requested conversation
     /// group. The bucket, page and enrichment come from one read transaction,
     /// including while a normal writer is active.
@@ -411,15 +439,7 @@ impl CatalogReader {
         mut enrich: impl FnMut(&mut T, &TurnState, ReplayTurnSource<'_>) -> Result<()>,
     ) -> Result<(ReplayWindow, T, u8)> {
         let tx = self.connection.transaction().map_err(database_error)?;
-        let bucket = tx
-            .query_row(
-                "SELECT bucket FROM sessions WHERE id=?1 AND conversation_group=?2",
-                params![session.as_str(), group],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(database_error)?
-            .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))?;
+        let bucket = Self::history_bucket(&tx, group, &session)?;
         let window = read_replay_window(
             &tx,
             &session,

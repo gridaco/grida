@@ -107,6 +107,44 @@ and independent forks stay in place. A chat with running, paused, queued or
 uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
 after you confirm.
 
+## Jump to an earlier request
+
+Widen the chat pane until there’s room beside the messages. In conversations
+with at least two requests, a column of short lines appears in the left
+margin. Each line represents one request. The darker line follows your
+reading position.
+
+Hover over a line to preview a request and its answer, when available.
+In a long conversation, the lines fade at the top or bottom when more
+requests are available in that direction. Scroll over the lines to browse
+those requests without moving the conversation. Click to jump to a request.
+You can scroll through the replies from there or use **Scroll to latest
+message** to return.
+
+With the keyboard, press **Tab** until **Conversation navigator** has focus.
+Use the arrow keys to preview requests or **Page Up** and **Page Down** to
+move a page at a time. **Home** and **End** preview the first and last
+requests. **Enter** jumps to the preview. **Escape** dismisses it.
+Your draft stays in place.
+
+## Find text in a chat
+
+Click in the conversation or its composer and press **⌘F** on macOS or
+**Ctrl+F** on Linux. You can also choose **Chat options → Find in chat**.
+Type a word or phrase. Find ignores capitalization and searches your sent
+messages, replies, code and commentary, including text behind **Show more**
+and **Worked**. Drafts, tool details and attachment contents stay out of the
+results.
+
+The current match is orange. Other matches are yellow. Use **Enter** or
+the down arrow button for the next match and **Shift+Enter** or the up
+arrow button for the previous one. **Escape** closes Find and returns
+focus to where you were working.
+
+In long conversations, you can use the first results while Find checks
+earlier messages. The count can change as more text arrives. **Incomplete**
+means some history couldn't be checked. Choose **Retry** if offered.
+
 ## Open a chat in its own window
 
 Pop-out and Return are available in recent native Desktop builds. Update

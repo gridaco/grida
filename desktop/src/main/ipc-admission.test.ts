@@ -355,6 +355,7 @@ describe("ipc_admission", () => {
     ).toEqual(nativeChat);
     const deck = allowedFor("main", "/desktop/file");
     expect(deck).toContain(IPC_CHANNELS.NATIVE_CHAT_STATUS);
+    expect(deck).toContain(IPC_CHANNELS.NATIVE_CHAT_TRANSCRIPT_OUTLINE);
     expect(deck).not.toContain(IPC_CHANNELS.NATIVE_CHAT_START_WORKSPACE);
     expect(deck).toContain(IPC_CHANNELS.NATIVE_CHAT_SUBMIT);
     for (const channel of [
@@ -461,6 +462,8 @@ describe("ipc_admission", () => {
   });
 
   it.each([
+    IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE,
+    IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE,
     IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW,
     IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE,
     IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS,

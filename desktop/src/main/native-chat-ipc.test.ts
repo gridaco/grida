@@ -1088,6 +1088,9 @@ function setup(
     async transcriptPage() {
       return { view: 0, messages: [], older: null };
     },
+    async transcriptOutline() {
+      return { view: 0, entries: [], older: null };
+    },
     async stop(session, observed, requestId) {
       return this.pause(session, observed, requestId);
     },
@@ -1756,6 +1759,34 @@ describe("native chat IPC", () => {
     );
     first.contents.emit("did-start-navigation", { isMainFrame: true });
     reply.resolve(new ArrayBuffer(3));
+    await expect(pending).rejects.toThrow("attachment_unavailable");
+  });
+
+  it("reads prompt previews only for the owning attachment and drops them after navigation", async () => {
+    const { ipc, first, second, chat } = setup();
+    const opened = await ipc.create(first.event);
+    const reply =
+      Promise.withResolvers<
+        Awaited<ReturnType<typeof chat.transcriptOutline>>
+      >();
+    const read = vi
+      .spyOn(chat, "transcriptOutline")
+      .mockReturnValueOnce(reply.promise);
+    await expect(
+      ipc.transcriptOutline(second.event, opened.attachmentId)
+    ).rejects.toThrow("attachment_unavailable");
+    expect(read).not.toHaveBeenCalled();
+    const pending = ipc.transcriptOutline(
+      first.event,
+      opened.attachmentId,
+      '{"prior":1}'
+    );
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      { id: opened.sessionId },
+      '{"prior":1}'
+    );
+    first.contents.emit("did-start-navigation", { isMainFrame: true });
+    reply.resolve({ view: 1, older: null, entries: [] });
     await expect(pending).rejects.toThrow("attachment_unavailable");
   });
 

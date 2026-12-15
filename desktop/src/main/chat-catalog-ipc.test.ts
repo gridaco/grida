@@ -152,3 +152,33 @@ it("only returns a retained transcript to its originating workspace document", a
   );
   expect(sender.listenerCount("did-start-navigation")).toBe(0);
 });
+
+it("binds retained outlines to the originating workspace and rejects path or oversized arguments", async () => {
+  const { event, sender } = workspaceEvent();
+  const transcriptOutline = vi.fn<LiveChatCatalog["transcriptOutline"]>(
+    async () => {
+      sender.emit("did-start-navigation", { isMainFrame: true });
+      return { view: 1, older: null, entries: [] };
+    }
+  );
+  const catalog = {
+    live: { transcriptOutline },
+  } as unknown as ConstructorParameters<typeof DesktopChatCatalogIpc>[0];
+  const ipc = new DesktopChatCatalogIpc(catalog, () => true);
+  for (const cursor of [{ cwd: "/tmp" }, "x".repeat(1025)]) {
+    await expect(ipc.transcriptOutline(event, "chat", cursor)).rejects.toThrow(
+      "chat_catalog_query_invalid"
+    );
+  }
+  expect(transcriptOutline).not.toHaveBeenCalled();
+  await expect(ipc.transcriptOutline(event, "chat", undefined)).rejects.toThrow(
+    "chat_catalog_unavailable"
+  );
+  expect(transcriptOutline).toHaveBeenCalledExactlyOnceWith(
+    "abcd1234abcd1234",
+    "chat",
+    undefined,
+    expect.any(Function)
+  );
+  expect(sender.listenerCount("did-start-navigation")).toBe(0);
+});

@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "grida-cli"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "agent-client-protocol",
  "agent-kit-core",

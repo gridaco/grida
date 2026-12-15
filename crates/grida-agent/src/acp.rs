@@ -616,7 +616,17 @@ async fn serve_connection(
                             .await
                             .map_err(host_error)?;
                         if let Some(projection::ReplayRequest::Read { request_id, before }) = mode {
-                            load_sessions.lock().unwrap().ensure_attached(&id)?;
+                            {
+                                let sessions = load_sessions.lock().unwrap();
+                                sessions.ensure_attached(&id)?;
+                                if before.as_ref().is_some_and(|cursor| cursor.is_forward())
+                                    && !sessions.negotiated.contains(projection::TRANSCRIPT_OUTLINE)
+                                {
+                                    return Err(unavailable(
+                                        "transcript_outline_capability_required",
+                                    ));
+                                }
+                            }
                             let page = load_host
                                 .transcript_page(
                                     id.clone(),

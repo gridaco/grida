@@ -161,17 +161,20 @@ release.
 For a local candidate, run `pnpm make --arch=arm64` on Apple Silicon or
 `pnpm make --arch=x64` on native Windows or Linux x64 from `desktop/`. Forge
 verifies the staged Film runtime and its native dependencies outside `app.asar`.
-The package verification workflow runs a Film playback, scrub, and autosave
-smoke test on Windows x64 and Apple Silicon. Install the signed and notarized
-macOS candidate on a clean Mac and try the Linux package on a supported
-distribution. Open **Videos**, play and scrub a film with audio, and verify a
-saved edit after reopening from Recents.
+On Windows x64 and Apple Silicon, the package workflow checks playback,
+scrubbing, and marker placement after reopening from Recents. Pressing **M**
+over an empty V2 above a trimmed V1 shot should save a marker on V1 at the
+source frame. A gap across both tracks should get a ruler marker.
+Install the signed and notarized macOS candidate on a clean Mac and try the
+Linux package on a supported distribution. Open **Videos**, play and scrub a
+film with audio, and verify a saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
 For runtimes that ship `n4`, verify that `n4` and `grida-fx` resolve in the
 agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 check`
-on a film under the default permissions. Verify a media-backed render in an
-environment with GPU access. On macOS, the default shell sandbox does not
-provide Metal.
+on a film under the default permissions. With GPU access, run `n4 render`
+from Film Chat on a frame that uses media and inspect the result. On an
+Apple Silicon Mac with Metal, this should work under the default permissions.
+[Packaged Film Chat checks](https://github.com/gridaco/grida/blob/main/desktop/src/main/film-command.packaged.test.ts)
 
 Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
 for source launches.

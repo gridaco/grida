@@ -74,6 +74,13 @@ import {
 } from "./side-chat-placement";
 import { NativeTurnArtifacts } from "./native-turn-summary";
 import { NativeEarlierMessages } from "./native-earlier-messages";
+import {
+  NativeConversationNavigator,
+  NativeNewerMessages,
+} from "./native-conversation-navigator";
+import { NativeChatFind } from "./native-chat-find";
+import { DeferredTranscript } from "./deferred-transcript";
+import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
 import { NativeDisplayedReply } from "./native-displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
@@ -784,8 +791,9 @@ export function NativeAgentPane({
       draftRef={draft}
       windowHandoff={draftOpening || draftClosing}
       subagentPlacement={subagentPlacement}
-      header={(state) => (
+      header={(state, onFind) => (
         <NativeChatHeader
+          onFind={onFind}
           controller={controller}
           state={state}
           workspaceId={workspaceId}
@@ -895,7 +903,7 @@ function NativeChatPane({
   unavailableNotice?: ReactNode;
   firstMessage?: NativeFirstMessage;
   draftRef: RefObject<AgentComposerDraft | null>;
-  header: (state: NativeChatView) => ReactNode;
+  header: (state: NativeChatView, onFind: () => void) => ReactNode;
   autofocus?: boolean;
   testId?: string;
   subagentPlacement?: NativeSubagentPlacement;
@@ -1013,6 +1021,63 @@ function NativeChatPane({
     readWorkspaceDirectory,
   ]);
   const conversationPane = useRef<HTMLDivElement>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const earlierAnchor = useRef<number | null>(null);
+  const [navigationTarget, setNavigationTarget] = useState<string>();
+  const revealRequest = useCallback((key?: string) => {
+    if (key) setFind(null);
+    setNavigationTarget(key);
+  }, []);
+  const deferred = useMemo(
+    () => new DeferredTranscript(),
+    [state.scope, state.selected]
+  );
+  const [find, setFind] = useState<{
+    scope: number;
+    session: string | null;
+    restore: HTMLElement | null;
+    reveal?: string;
+  } | null>(null);
+  const findEnabled =
+    panelPresented &&
+    !activityOpen &&
+    !windowHandoff &&
+    !(unavailableNotice && !state.messages.length);
+  const openFind = useCallback(() => {
+    const pane = conversationPane.current;
+    if (!pane || pane.closest("[inert]")) return;
+    const input = findInput.current;
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.select();
+      return;
+    }
+    const active = pane.ownerDocument.activeElement;
+    setFind({
+      scope: state.scope,
+      session: state.selected,
+      restore:
+        active instanceof HTMLElement && pane.contains(active) ? active : null,
+    });
+  }, [state.scope, state.selected]);
+  useEffect(() => {
+    const pane = conversationPane.current;
+    if (pane && findEnabled) return bindChatFindShortcut(pane, openFind);
+  }, [findEnabled, openFind]);
+  const finding =
+    findEnabled &&
+    find?.scope === state.scope &&
+    find.session === state.selected
+      ? find
+      : null;
+  useLayoutEffect(() => {
+    if (find && !finding) setFind(null);
+  }, [find, finding]);
+  const revealMatch = useCallback((reveal?: string) => {
+    setFind((current) =>
+      current && current.reveal !== reveal ? { ...current, reveal } : current
+    );
+  }, []);
   const attachmentId = controller.presentedAttachmentId;
   useEffect(() => {
     if (!attachmentId || !bridge.setPresented) return;
@@ -1090,14 +1155,36 @@ function NativeChatPane({
     state.questionError ??
     controller.turnOptionsError;
 
-  const blocks = turn_activity.group(
-    state.messages,
-    state.turnRecords,
-    snapshot?.current,
-    snapshot?.latest,
-    state.transcriptGapBefore
+  const blocks = useMemo(
+    () =>
+      turn_activity.group(
+        state.messages,
+        state.turnRecords,
+        snapshot?.current,
+        snapshot?.latest,
+        state.transcriptGapBefore
+      ),
+    [
+      state.messages,
+      state.turnRecords,
+      snapshot?.current,
+      snapshot?.latest,
+      state.transcriptGapBefore,
+    ]
   );
   const records = new Map<string, (typeof state.turnRecords)[number]>();
+  const gap = state.newerMessages;
+  const gapAt = gap
+    ? state.messages.findIndex((m) => m.messageId === state.transcriptGapBefore)
+    : -1;
+  const gapMessage = state.messages[gapAt];
+  const splitTurn =
+    gapAt > 0 && gapMessage?.turnId === state.messages[gapAt - 1].turnId
+      ? gapMessage.turnId
+      : undefined;
+  const newer = gap && (
+    <NativeNewerMessages controller={controller} gap={gap} />
+  );
   for (const record of state.turnRecords)
     if (!records.has(record.turnId)) records.set(record.turnId, record);
   // A turn's actions sit under its final answer only, once it settles.
@@ -1163,6 +1250,7 @@ function NativeChatPane({
     return (
       <ChatMessageView
         key={message.messageId}
+        revealText={finding?.reveal === message.messageId}
         ref={replyId === message.messageId ? bindReply : undefined}
         loadAttachmentPreview={loadAttachmentPreview}
         loadToolImage={loadToolImage}
@@ -1250,7 +1338,7 @@ function NativeChatPane({
         inert={activityOpen}
         className="relative flex min-h-0 flex-1 flex-col"
       >
-        <div className="min-w-0 shrink-0">{header(state)}</div>
+        <div className="min-w-0 shrink-0">{header(state, openFind)}</div>
         {unavailableNotice}
         {(state.profileError ||
           state.catalogEntryError ||
@@ -1306,7 +1394,7 @@ function NativeChatPane({
             {/* See test/desktop-agent-chat-scrollbar.md. */}
             <ConversationContent
               scrollbar="custom"
-              className={`gap-4 py-4 ${layout.contentInset}`}
+              className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
               scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4"
             >
               {sessionId && readState && (
@@ -1328,6 +1416,7 @@ function NativeChatPane({
                 />
               )}
               <NativeEarlierMessages
+                anchor={earlierAnchor}
                 canLoad={state.canReadEarlier}
                 loading={state.readingEarlier}
                 error={state.earlierError}
@@ -1343,69 +1432,93 @@ function NativeChatPane({
                     message.messageId === state.revisionDraft?.messageId
                 ) &&
                 revisionEditor}
-              {blocks.map((block) =>
-                block.kind === "turn" ? (
-                  <Fragment key={block.turnId}>
-                    <NativeTurnActivity
-                      block={block}
-                      compactionDurations={state.liveCompactionDurations}
-                      showModelChanges={!controller.fixedSession}
-                      approvalReviews={
-                        records.get(block.turnId)?.approvalReviews
-                      }
-                      onReconsider={
-                        controller.canReconsiderDenials
-                          ? (reviewId) =>
-                              void controller.reconsiderDenial(
-                                block.turnId,
-                                reviewId
-                              )
-                          : undefined
-                      }
-                      renderMessage={renderMessage}
-                      loadAttachmentPreview={loadAttachmentPreview}
-                      loadToolImage={loadToolImage}
-                      loadGeneratedMedia={loadGeneratedMedia}
-                      collectFxResult={
-                        controller.canCollectFxResult
-                          ? controller.collectFxResult
-                          : undefined
-                      }
-                      openFxResult={
-                        canReadPreviews ? controller.openFxResult : undefined
-                      }
-                      subagentEvents={subagentActivity?.events.filter(
-                        (event) => event.parentTurnId === block.turnId
+              {deferred.render(
+                blocks,
+                navigationTarget ?? finding?.reveal,
+                (block) =>
+                  block.kind === "turn" ? (
+                    <Fragment key={block.turnId}>
+                      {!splitTurn &&
+                        block.turnId === gapMessage?.turnId &&
+                        newer}
+                      <NativeTurnActivity
+                        block={block}
+                        missingWork={block.turnId === splitTurn && newer}
+                        reveal={
+                          finding?.reveal
+                            ? {
+                                messageId: finding.reveal,
+                                dismiss: () => setFind(null),
+                              }
+                            : undefined
+                        }
+                        compactionDurations={state.liveCompactionDurations}
+                        showModelChanges={!controller.fixedSession}
+                        approvalReviews={
+                          records.get(block.turnId)?.approvalReviews
+                        }
+                        onReconsider={
+                          controller.canReconsiderDenials
+                            ? (reviewId) =>
+                                void controller.reconsiderDenial(
+                                  block.turnId,
+                                  reviewId
+                                )
+                            : undefined
+                        }
+                        renderMessage={renderMessage}
+                        loadAttachmentPreview={loadAttachmentPreview}
+                        loadToolImage={loadToolImage}
+                        loadGeneratedMedia={loadGeneratedMedia}
+                        collectFxResult={
+                          controller.canCollectFxResult
+                            ? controller.collectFxResult
+                            : undefined
+                        }
+                        openFxResult={
+                          canReadPreviews ? controller.openFxResult : undefined
+                        }
+                        subagentEvents={subagentActivity?.events.filter(
+                          (event) => event.parentTurnId === block.turnId
+                        )}
+                        onOpenSubagent={
+                          subagentPlacement
+                            ? (childId, inputId) =>
+                                void state.subagents?.openChild(
+                                  childId,
+                                  inputId
+                                )
+                            : undefined
+                        }
+                      />
+                      {failureSummary?.turnId === block.turnId && (
+                        <p
+                          role="status"
+                          className="text-xs text-muted-foreground"
+                        >
+                          {failureSummary.text}
+                        </p>
                       )}
-                      onOpenSubagent={
-                        subagentPlacement
-                          ? (childId, inputId) =>
-                              void state.subagents?.openChild(childId, inputId)
-                          : undefined
-                      }
+                    </Fragment>
+                  ) : block.kind === "compaction" ? (
+                    <CompactionNotice
+                      key={block.compactionId}
+                      summary={block.summary}
+                      failed={block.failed}
+                      elapsedMs={state.liveCompactionDurations?.get(
+                        block.compactionId
+                      )}
                     />
-                    {failureSummary?.turnId === block.turnId && (
-                      <p
-                        role="status"
-                        className="text-xs text-muted-foreground"
-                      >
-                        {failureSummary.text}
-                      </p>
-                    )}
-                  </Fragment>
-                ) : block.kind === "compaction" ? (
-                  <CompactionNotice
-                    key={block.compactionId}
-                    summary={block.summary}
-                    failed={block.failed}
-                    elapsedMs={state.liveCompactionDurations?.get(
-                      block.compactionId
-                    )}
-                  />
-                ) : (
-                  renderMessage(block.message)
-                )
+                  ) : gapMessage?.messageId === block.message.messageId ? (
+                    <Fragment key={block.message.messageId}>
+                      {newer}
+                      {renderMessage(block.message)}
+                    </Fragment>
+                  ) : (
+                    renderMessage(block.message)
+                  )
               )}
+              {!gapMessage && newer}
               {homeInput && (
                 <OutgoingMessage
                   text={homeInput.text}
@@ -1480,7 +1593,40 @@ function NativeChatPane({
                 />
               )}
             </ConversationContent>
+            {findEnabled && state.selected && (
+              <NativeConversationNavigator
+                key={state.scope}
+                controller={controller}
+                state={state}
+                earlierAnchor={earlierAnchor}
+                reveal={navigationTarget}
+                onReveal={revealRequest}
+              />
+            )}
             <ConversationScrollButton working={stillWorking || compacting} />
+            {finding && conversationPane.current && (
+              <NativeChatFind
+                earlierAnchor={earlierAnchor}
+                deferred={deferred}
+                input={findInput}
+                pane={conversationPane.current}
+                controller={controller}
+                blocks={blocks}
+                editing={state.revisionDraft?.messageId}
+                onReveal={revealMatch}
+                onClose={() => {
+                  setFind(null);
+                  if (finding.restore?.isConnected)
+                    finding.restore.focus({ preventScroll: true });
+                  else
+                    conversationPane.current
+                      ?.querySelector<HTMLElement>(
+                        '[data-slot="scroll-area-viewport"]'
+                      )
+                      ?.focus({ preventScroll: true });
+                }}
+              />
+            )}
           </Conversation>
         </workspace_links.Opener.Provider>
         {!state.revisionDraft && state.revisionSubmitting ? (

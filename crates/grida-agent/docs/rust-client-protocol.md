@@ -529,6 +529,32 @@ visible messages and still have an older cursor. When a cursor's view or its
 active-turn boundary changes, restart from the latest page. Reading starts
 no work. `session/load` without this metadata retains full ACP replay.
 
+#### List requests and jump to a message
+
+For an attached session, also negotiate `co.grida/session/transcript-outline`
+version 1 and call `_co.grida/session/transcript-outline` with
+`{sessionId, before?}`. The providerless catalog equivalent requires both
+`co.grida/catalog/transcript` and `co.grida/catalog/transcript-outline`
+version 1. Call `_co.grida/catalog/transcript-outline` with
+`{cwd, sessionId, before?}` on that connection.
+
+The reply is `{view, entries, older}`. Start without `before` and pass the
+opaque `older` cursor to the same outline method until it returns null.
+Each page contains up to 64 entries in chronological order. An empty page
+can still have an earlier page. Each entry contains
+`{messageId, turnId?, prompt, answer?, anchor}`. It represents the opening
+request, with an optional final answer. Previews are limited to 256 UTF-8
+bytes apiece. Inherited requests can omit the turn ID. Reading an outline
+emits no transcript updates and leaves the reply read position unchanged.
+
+To display a request, pass its opaque `anchor` as `before` in the corresponding
+transcript **read**. This returns a bounded window starting at the request.
+Pass the resulting `newer` cursor as `before` to continue forward, or use
+`older` to page backward. An absent `newer` ends forward paging. Keep the
+latest copy of overlapping messages by ID. Discard cursors when the session
+or history view changes. On `history_replay_window_changed`, refresh the
+current window and outline before trying another jump.
+
 For a main chat, `latest` in the negotiated `_co.grida/session/snapshot`
 response is the last turn in the active transcript. A replacement held in the
 queue leaves `latest` at the end of the retained prefix, or `null` if the

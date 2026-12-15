@@ -26,6 +26,8 @@ messages.map((m, i) => (
 - **User text** → renders the composer’s formatting, such as bold, lists,
   links, quotes, and code. Unsupported Markdown such as headings and tables
   appears as source text. Answers to question prompts use the same treatment.
+  Set `revealText` to show a match inside a clipped message. Clearing it
+  restores the reader’s previous **Show more** or **Show less** choice.
 - **Assistant text** → `MessageResponse` (Streamdown Markdown). Web links share the
   composer's blue style and destination icons. Grida, GitHub, Figma, Linear,
   Slack, and Notion have their own marks. Google Docs, Sheets, and Drive share

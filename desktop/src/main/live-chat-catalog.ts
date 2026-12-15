@@ -7,10 +7,12 @@ import type {
   DesktopChatCatalogQuery,
   NativeChatReadChange,
   NativeChatRetainedTranscriptPage,
+  NativeChatTranscriptOutline,
 } from "@grida/desktop-bridge";
 import {
   readNativeSessionList,
   RetainedTranscriptReplay,
+  TranscriptOutline,
 } from "./native-agent-chat";
 import { NativeAgentProcess } from "./native-agent-process";
 import { ChatStartupTiming } from "./chat-startup-timing";
@@ -20,7 +22,12 @@ type Connection = Pick<
   NativeAgentProcess,
   "connected" | "request" | "close" | "terminated"
 > &
-  Partial<Pick<NativeAgentProcess, "acceptsCatalogTranscript">>;
+  Partial<
+    Pick<
+      NativeAgentProcess,
+      "acceptsCatalogTranscript" | "acceptsTranscriptOutline"
+    >
+  >;
 type Options = {
   directory: string;
   locations(): Promise<Location[]>;
@@ -47,6 +54,7 @@ export class LiveChatCatalog {
   private registryWrite = Promise.resolve();
   private fullSync?: Promise<void>;
   private readonly transcripts = new Map<string, RetainedTranscriptReplay>();
+  private transcriptReads = 0;
   private connection?: Connection;
   private subscribed?: Connection;
   private observation = Promise.resolve();
@@ -429,6 +437,43 @@ export class LiveChatCatalog {
     before: string | undefined,
     check: () => void
   ): Promise<NativeChatRetainedTranscriptPage | null> {
+    return this.readTranscript(workspaceId, check, async (child, cwd) => {
+      const replay = new RetainedTranscriptReplay(sessionId);
+      const request = replay.request(cwd, before);
+      this.transcripts.set(replay.requestId, replay);
+      try {
+        const raw = await child.request(
+          "_co.grida/catalog/transcript",
+          request
+        );
+        return () => replay.finish(raw);
+      } finally {
+        this.transcripts.delete(replay.requestId);
+      }
+    });
+  }
+
+  async transcriptOutline(
+    workspaceId: string,
+    sessionId: string,
+    before: string | undefined,
+    check: () => void
+  ): Promise<NativeChatTranscriptOutline | null> {
+    return this.readTranscript(workspaceId, check, async (child, cwd) => {
+      if (!child.acceptsTranscriptOutline) return null;
+      const raw = await child.request("_co.grida/catalog/transcript-outline", {
+        cwd,
+        ...TranscriptOutline.request(sessionId, before),
+      });
+      return () => TranscriptOutline.read(raw);
+    });
+  }
+
+  private async readTranscript<T>(
+    workspaceId: string,
+    check: () => void,
+    read: (child: Connection, cwd: string) => Promise<(() => T) | null>
+  ): Promise<T | null> {
     if (this.unsupported) return null;
     const { cwd, generation } = await ChatStartupTiming.measure(
       "catalog-admission",
@@ -442,13 +487,12 @@ export class LiveChatCatalog {
     if (this.closed || generation !== this.generation)
       throw new Error("chat_catalog_unavailable");
     check();
-    if (this.transcripts.size >= 16) return null;
-    const replay = new RetainedTranscriptReplay(sessionId);
-    const request = replay.request(cwd, before);
-    this.transcripts.set(replay.requestId, replay);
+    if (this.transcriptReads >= 16) return null;
+    this.transcriptReads++;
     try {
-      const raw = await ChatStartupTiming.measure("catalog-transcript", () =>
-        child.request("_co.grida/catalog/transcript", request)
+      // Drop the response before decoding it if this workspace was revoked.
+      const finish = await ChatStartupTiming.measure("catalog-transcript", () =>
+        read(child, cwd)
       );
       if (
         this.closed ||
@@ -458,9 +502,9 @@ export class LiveChatCatalog {
       )
         throw new Error("chat_catalog_unavailable");
       check();
-      return replay.finish(raw);
+      return finish ? finish() : null;
     } finally {
-      this.transcripts.delete(replay.requestId);
+      this.transcriptReads--;
     }
   }
 

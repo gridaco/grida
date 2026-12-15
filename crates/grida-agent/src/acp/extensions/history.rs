@@ -1,10 +1,11 @@
 //! Negotiated conversation history anchors and derivation controls.
 //! GRIDA-SEC-004 binds access to an attached source session.
 
+use super::super::projection::{self, TRANSCRIPT_OUTLINE, TRANSCRIPT_WINDOW};
 use super::*;
 use crate::host::{ConversationDerivation, HistoryPage, HistoryQuery, RevisionTarget};
 use agent_kit_core::MessageId;
-use agent_kit_store_sqlite::history::HistoryBasis;
+use agent_kit_store_sqlite::history::{HistoryBasis, ReplayCursor};
 use grida_agent_master::conversation_seed::ConversationAnchor;
 
 const HISTORY: &str = "co.grida/session/history";
@@ -27,6 +28,14 @@ struct History {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
 #[serde(transparent)]
 struct HistoryResponse(HistoryPage);
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_co.grida/session/transcript-outline", response = Value)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadOutline {
+    session_id: SessionId,
+    before: Option<ReplayCursor>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method = "_co.grida/session/fork", response = ForkResponse)]
@@ -87,9 +96,27 @@ struct ReviseResponse {
 
 pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>) -> RequestRoutes {
     let history = (host.clone(), sessions.clone());
+    let outline = (host.clone(), sessions.clone());
     let fork = (host.clone(), sessions.clone());
     let target = (host.clone(), sessions.clone());
     RequestRoutes::default()
+        .on_receive_request(
+            async move |request: ReadOutline, responder, _| {
+                let result = async {
+                    require(&outline.1, TRANSCRIPT_WINDOW, Some(&request.session_id))?;
+                    require(&outline.1, TRANSCRIPT_OUTLINE, None)?;
+                    let page = outline
+                        .0
+                        .transcript_outline(request.session_id, request.before)
+                        .await
+                        .map_err(host_error)?;
+                    projection::outline_response(page)
+                }
+                .await;
+                responder.respond_with_result(result)
+            },
+            on_receive_request!(),
+        )
         .on_receive_request(
             async move |request: History, responder, _| {
                 let result = async {

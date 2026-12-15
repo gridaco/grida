@@ -264,6 +264,23 @@ export class DesktopChatCatalogIpc {
     sessionId: unknown,
     before: unknown
   ) {
+    return this.readTranscript(event, sessionId, before, "transcriptPage");
+  }
+
+  async transcriptOutline(
+    event: IpcMainInvokeEvent,
+    sessionId: unknown,
+    before: unknown
+  ) {
+    return this.readTranscript(event, sessionId, before, "transcriptOutline");
+  }
+
+  private async readTranscript(
+    event: IpcMainInvokeEvent,
+    sessionId: unknown,
+    before: unknown,
+    method: "transcriptPage" | "transcriptOutline"
+  ) {
     const workspaceId = currentWorkspace(event);
     if (
       !workspaceId ||
@@ -275,7 +292,7 @@ export class DesktopChatCatalogIpc {
       throw new Error("chat_catalog_query_invalid");
     const { check, release } = frameLease(event, this.admitted);
     try {
-      const page = await this.catalog?.live.transcriptPage(
+      const page = await this.catalog?.live[method](
         workspaceId,
         sessionId,
         before,

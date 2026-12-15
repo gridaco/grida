@@ -350,3 +350,21 @@ read fails with `history_replay_window_changed`; restart from the latest
 window. `open_history_replay` instead captures the current view once and
 yields its seed from `seed_start`, settled turns in pages, and the projected
 active turn last.
+
+## Index and seek through history
+
+`history_index` reads the current view in pages of up to 64 turns. It checks
+the accumulated record bytes against the 8 MiB history budget between turns.
+Its projection can read the first and last committed records by key, skipping
+intermediate tool results, operation requests, checkpoints and receipts.
+The projection selects at most one message per local turn. A separate seed
+projection sees the displayed portion of the inherited records. The catalog
+reader checks the conversation group in the same transaction.
+
+Each entry carries an opaque cursor for `history_replay_window`. This read
+starts at the selected message and returns a bounded window in history order.
+Use `older` to read the preceding window or `newer` to continue toward the
+live end. The index and forward cursors belong to one session and view. A
+changed view, missing target or changed mid-turn position requires a fresh
+read. The index cursor used for paging and the message cursor used for a jump
+serve different reads.

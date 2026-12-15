@@ -301,6 +301,9 @@ export const IPC_CHANNELS = {
   NATIVE_CHAT_ANSWER_LIBRARY_SELECTION:
     "grida:native-chat:answer-library-selection",
   NATIVE_CHAT_TRANSCRIPT: "grida:native-chat:transcript",
+  NATIVE_CHAT_TRANSCRIPT_OUTLINE: "grida:native-chat:transcript-outline",
+  NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE:
+    "grida:native-chat:retained-transcript-outline",
   NATIVE_CHAT_TRANSCRIPT_PAGE: "grida:native-chat:transcript-page",
   NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE:
     "grida:native-chat:retained-transcript-page",

@@ -1923,6 +1923,34 @@ async fn an_earlier_window_cannot_mix_changed_records_within_an_active_turn() {
         .await
         .unwrap();
     assert_eq!(plain(&latest.records), records[4..]);
+    let index = store
+        .history_index(session(), None, |_| Ok(0), history_lineage::first_record)
+        .await
+        .unwrap();
+    let start = store
+        .history_replay_window(
+            session(),
+            Some(index.entries[0].0.clone()),
+            project,
+            measure,
+            |_| Ok(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain(&start.records), records[..128]);
+    assert!(start.older.is_none());
+    assert!(!start.turns[0].tail);
+    let tail = store
+        .history_replay_window(session(), start.newer.clone(), project, measure, |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(plain(&tail.records), records[128..]);
+    assert!(tail.turns[0].tail && tail.newer.is_none());
+    let previous = store
+        .history_replay_window(session(), tail.older, project, measure, |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(plain(&previous.records), records[..128]);
     // A running turn has a recorded start and no outcome or finish.
     assert_eq!(latest.turns.len(), 1);
     assert_eq!(latest.turns[0].status, None);
@@ -1945,6 +1973,13 @@ async fn an_earlier_window_cannot_mix_changed_records_within_an_active_turn() {
     assert_error(
         store
             .history_replay_window(session(), latest.older, project, measure, |_| Ok(0))
+            .await,
+        ErrorKind::Conflict,
+        "history_replay_window_changed",
+    );
+    assert_error(
+        store
+            .history_replay_window(session(), start.newer, project, measure, |_| Ok(0))
             .await,
         ErrorKind::Conflict,
         "history_replay_window_changed",
@@ -2277,6 +2312,51 @@ async fn a_replay_shows_the_seed_from_its_start() {
         .unwrap();
     assert_eq!(plain(&older.records), seed[10..13]);
     assert!(older.older.is_none());
+
+    let mut before = None;
+    let mut indexed = Vec::new();
+    loop {
+        let page = store
+            .history_index(
+                destination.clone(),
+                before,
+                wide,
+                history_lineage::first_record,
+            )
+            .await
+            .unwrap();
+        assert!(page.entries.len() <= 64);
+        indexed.splice(0..0, page.entries);
+        before = page.older;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(indexed.len(), 131);
+    assert_eq!(indexed[0].1.as_str(), "seed-10");
+    let selected = store
+        .history_replay_window(
+            destination.clone(),
+            Some(indexed[1].0.clone()),
+            project,
+            measure,
+            wide,
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain(&selected.records), seed[11..139]);
+    let prior = store
+        .history_replay_window(destination.clone(), selected.older, project, measure, wide)
+        .await
+        .unwrap();
+    assert_eq!(plain(&prior.records), seed[10..11]);
+    assert!(prior.older.is_none());
+    let tail = store
+        .history_replay_window(destination.clone(), selected.newer, project, measure, wide)
+        .await
+        .unwrap();
+    assert_eq!(plain(&tail.records), vec![seed[139].clone(), own.clone()]);
+    assert!(tail.newer.is_none());
 
     let mut replay = store
         .open_history_replay(destination.clone(), project, start)

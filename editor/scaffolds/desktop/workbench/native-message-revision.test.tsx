@@ -31,6 +31,9 @@ describe("Native message revision presentation", () => {
   it("replaces the bubble with one multiline editor and explains the edit's effect", async () => {
     const html = await render();
     expect(html.match(/<form\b/g)).toHaveLength(1);
+    expect(html.match(/data-transcript-request="[^"]*"/g)).toEqual([
+      `data-transcript-request="${draft.messageId}"`,
+    ]);
     expect(html).toContain('aria-label="Replacement message"');
     expect(html).toContain(draft.text);
     expect(html).toContain("and 2 later messages");

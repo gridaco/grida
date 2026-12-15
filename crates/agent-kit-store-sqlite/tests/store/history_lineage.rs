@@ -1,5 +1,5 @@
 use super::*;
-use agent_kit_store_sqlite::history::HistoryRevised;
+use agent_kit_store_sqlite::history::{HistoryRevised, IndexSource};
 use rusqlite::params;
 
 fn project(state: &agent_kit_core::turn::TurnState) -> Vec<HistoryRecord> {
@@ -8,6 +8,192 @@ fn project(state: &agent_kit_core::turn::TurnState) -> Vec<HistoryRecord> {
 
 fn measure(_: &HistoryRecord) -> usize {
     1
+}
+
+pub(super) fn first_record(source: IndexSource<'_>) -> Result<Vec<(MessageId, MessageId)>> {
+    match source {
+        IndexSource::Turn { mut records, .. } => Ok(records
+            .next()
+            .transpose()?
+            .into_iter()
+            .map(|HistoryRecord::Message(m)| (m.id.clone(), m.id))
+            .collect()),
+        IndexSource::Seed { records, limit, .. } => Ok(records
+            [records.len().saturating_sub(limit)..]
+            .iter()
+            .map(|HistoryRecord::Message(m)| (m.id.clone(), m.id.clone()))
+            .collect()),
+    }
+}
+
+#[tokio::test]
+async fn indexed_replay_seeks_directly_and_pages_both_ways_through_edited_views() {
+    let (_directory, store) = store().await;
+    let mut expected = Vec::new();
+    for i in 0..75 {
+        let name = format!("turn-{i}");
+        let record = history_message(&name, "repeated prompt");
+        finish_history_turn(&store, session(), &name, vec![record.clone()]).await;
+        expected.push(record);
+    }
+    let latest = store
+        .history_index(session(), None, |_| Ok(0), first_record)
+        .await
+        .unwrap();
+    assert_eq!(latest.entries.len(), 64);
+    let first = store
+        .history_index(session(), latest.older.clone(), |_| Ok(0), first_record)
+        .await
+        .unwrap();
+    assert_eq!(first.entries.len(), 11);
+    assert!(first.older.is_none());
+    let (anchor, key) = &first.entries[4];
+    assert_eq!(key.as_str(), "turn-4");
+    assert!(anchor.is_forward());
+    // A seek cannot silently turn into a read from the start of another
+    // session, a missing ordinal, or a different message in the chosen turn.
+    let encoded = serde_json::to_value(anchor).unwrap();
+    for (pointer, value) in [
+        ("/session", serde_json::json!("another-session")),
+        ("/boundary/ordinal", serde_json::json!(0)),
+        ("/boundary/start/id", serde_json::json!("absent")),
+    ] {
+        let mut invalid = encoded.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let cursor = serde_json::from_value(invalid).unwrap();
+        assert_error(
+            store
+                .history_replay_window(session(), Some(cursor), project, measure, |_| Ok(0))
+                .await,
+            ErrorKind::Conflict,
+            "history_replay_window_changed",
+        );
+    }
+    let page = store
+        .history_replay_window(
+            session(),
+            Some(anchor.clone()),
+            |state| {
+                let ordinal: usize = state
+                    .binding()
+                    .turn
+                    .as_str()
+                    .strip_prefix("turn-")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!(
+                    (4..36).contains(&ordinal),
+                    "unexpected rich replay of turn {ordinal}"
+                );
+                project(state)
+            },
+            measure,
+            |_| Ok(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain(&page.records), expected[4..36]);
+    let earlier = store
+        .history_replay_window(session(), page.older, project, measure, |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(plain(&earlier.records), expected[..4]);
+    let next = store
+        .history_replay_window(session(), page.newer.clone(), project, measure, |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(plain(&next.records), expected[36..68]);
+    let last = store
+        .history_replay_window(session(), next.newer, project, measure, |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(plain(&last.records), expected[68..]);
+    assert!(last.newer.is_none());
+
+    let (request, _) = edit(&store, "change", &TurnId::new("turn-38").unwrap()).await;
+    let (_, replacement) = settle_revision(&store, &request, "new-end").await;
+    assert_error(
+        store
+            .history_index(session(), latest.older, |_| Ok(0), first_record)
+            .await,
+        ErrorKind::Conflict,
+        "history_replay_window_changed",
+    );
+    for cursor in [Some(anchor.clone()), page.newer] {
+        assert_error(
+            store
+                .history_replay_window(session(), cursor, project, measure, |_| Ok(0))
+                .await,
+            ErrorKind::Conflict,
+            "history_replay_window_changed",
+        );
+    }
+    let revised = store
+        .history_index(session(), None, |_| Ok(0), first_record)
+        .await
+        .unwrap();
+    assert_eq!(revised.entries.len(), 39);
+    let tail = store
+        .history_replay_window(
+            session(),
+            Some(revised.entries[37].0.clone()),
+            project,
+            measure,
+            |_| Ok(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        plain(&tail.records),
+        vec![expected[37].clone(), replacement]
+    );
+    assert!(tail.newer.is_none());
+}
+
+#[tokio::test]
+async fn indexed_replay_skips_large_intermediate_bodies_and_checks_the_endpoints() {
+    let (directory, store) = store().await;
+    let mut records = vec![history_message("open", "prompt")];
+    let large = "x".repeat(128 * 1024);
+    for i in 0..24 {
+        records.push(history_message(&format!("work-{i}"), &large));
+    }
+    records.push(history_message("finish", "final answer"));
+    finish_history_turn(&store, session(), "large", records).await;
+
+    // Prove that the projection never fetches or verifies any of the 3 MiB
+    // of intermediate messages. Corrupting a selected body must still fail.
+    let database = rusqlite::Connection::open(directory.path().join("sessions.sqlite")).unwrap();
+    let corrupt = |large: bool| {
+        database
+            .execute(
+                "UPDATE turn_messages SET body=x'00' WHERE (length(body)>100000)=?1",
+                [large],
+            )
+            .unwrap()
+    };
+    assert_eq!(corrupt(true), 24);
+    let ends = |source: IndexSource<'_>| -> Result<Vec<(MessageId, MessageId)>> {
+        let IndexSource::Turn { mut records, .. } = source else {
+            unreachable!()
+        };
+        let HistoryRecord::Message(first) = records.next().unwrap()?;
+        let HistoryRecord::Message(last) = records.next_back().unwrap()?;
+        assert_eq!(first.id.as_str(), "open");
+        Ok(vec![(first.id, last.id)])
+    };
+    let page = store
+        .history_index(session(), None, |_| Ok(0), ends)
+        .await
+        .unwrap();
+    assert_eq!(page.entries[0].1.as_str(), "finish");
+    assert!(corrupt(false) >= 2);
+    assert_error(
+        store.history_index(session(), None, |_| Ok(0), ends).await,
+        ErrorKind::InvalidState,
+        "stored_data_invalid",
+    );
 }
 
 async fn edit(

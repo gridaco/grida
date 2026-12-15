@@ -93,6 +93,7 @@ const LIBRARY_SELECTION_CAPABILITIES = {
 } as const;
 const CATALOG_QUERY = "co.grida/session/catalog-query";
 const CATALOG_TRANSCRIPT = "co.grida/catalog/transcript";
+const CATALOG_TRANSCRIPT_OUTLINE = "co.grida/catalog/transcript-outline";
 export const QUESTION_BATCHES = {
   list: "co.grida/session/questions-v2",
   answer: "co.grida/session/answer-question-v2",
@@ -105,6 +106,7 @@ const QUESTION_ADMISSION_METHODS = new Set([
   "_co.grida/goal/start",
 ]);
 export const TRANSCRIPT_WINDOW = "co.grida/session/transcript-window";
+const TRANSCRIPT_OUTLINE = "co.grida/session/transcript-outline";
 export const EXTENSION_SYSTEM_INSTRUCTIONS =
   "co.grida/session/extension-system-instructions";
 export const COMPACTION_ITEMS = "co.grida/session/compaction-items";
@@ -275,6 +277,7 @@ export class NativeAgentProcess {
   private agentEffort = false;
   private historyRevision = false;
   private transcriptWindow = false;
+  private transcriptOutline = false;
   private catalogTranscript = false;
   private activityOrder = false;
   private compactionItems = false;
@@ -556,6 +559,10 @@ export class NativeAgentProcess {
 
   get acceptsTranscriptWindow(): boolean {
     return this.connected && this.transcriptWindow;
+  }
+
+  get acceptsTranscriptOutline(): boolean {
+    return this.connected && this.transcriptOutline;
   }
 
   get acceptsCatalogTranscript(): boolean {
@@ -905,7 +912,10 @@ export class NativeAgentProcess {
         [CATALOG_QUERY]: 1,
         "co.grida/catalog/watch": 1,
         "co.grida/session/read-state": 1,
-        ...(onSessionUpdate && { [CATALOG_TRANSCRIPT]: 1 }),
+        ...(onSessionUpdate && {
+          [CATALOG_TRANSCRIPT]: 1,
+          [CATALOG_TRANSCRIPT_OUTLINE]: 1,
+        }),
       };
       const reply = object(
         await owner.request(
@@ -925,6 +935,9 @@ export class NativeAgentProcess {
       }
       owner.catalogTranscript =
         !!onSessionUpdate && advertised?.[CATALOG_TRANSCRIPT] === 1;
+      owner.transcriptOutline =
+        owner.catalogTranscript &&
+        advertised?.[CATALOG_TRANSCRIPT_OUTLINE] === 1;
       owner.ready = true;
       return owner;
     } catch (error) {
@@ -1253,6 +1266,7 @@ export class NativeAgentProcess {
                 [NativeQueuedMessages.replaceTextCapability]: 1,
                 [NativeSelectedImages.capability]: 1,
                 [TRANSCRIPT_WINDOW]: 1,
+                [TRANSCRIPT_OUTLINE]: 1,
                 [COMPACTION_ITEMS]: 1,
                 [CATALOG_QUERY]: 1,
                 [QUESTION_BATCHES.list]: 1,
@@ -1290,6 +1304,8 @@ export class NativeAgentProcess {
         !!permissionProfile &&
         advertised?.[NativeAgentPermissions.reconsideration] === 1;
       processOwner.transcriptWindow = advertised?.[TRANSCRIPT_WINDOW] === 1;
+      processOwner.transcriptOutline =
+        processOwner.transcriptWindow && advertised?.[TRANSCRIPT_OUTLINE] === 1;
       processOwner.compactionItems = advertised?.[COMPACTION_ITEMS] === 1;
       processOwner.catalogQuery = advertised?.[CATALOG_QUERY] === 1;
       processOwner.optionalQuestions =

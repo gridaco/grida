@@ -915,6 +915,25 @@ export type NativeChatTranscriptPage = Readonly<{
   /** Turns that contributed messages, in history order. */
   turns?: readonly NativeChatTurnRecord[];
   older: string | null;
+  /** Continuation toward newer messages after seeking to an outline entry. */
+  newer?: string | null;
+}>;
+
+export type NativeChatTranscriptOutlineEntry = Readonly<{
+  messageId: string;
+  turnId?: string;
+  prompt: string;
+  answer?: string;
+  /** Pass unchanged to the corresponding transcript page reader. */
+  anchor: string;
+}>;
+
+export type NativeChatTranscriptOutline = Readonly<{
+  view: number;
+  /** A bounded page of prompt previews in transcript order. */
+  entries: readonly NativeChatTranscriptOutlineEntry[];
+  /** Opaque cursor for an earlier outline page in this view. */
+  older: string | null;
 }>;
 
 export type NativeChatRetainedTranscriptPage = NativeChatTranscriptPage &
@@ -1875,6 +1894,16 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     answer: NativeChatLibrarySelectionAnswer
   ): Promise<NativeChatControlReceipt>;
   transcript(attachmentId: string): Promise<readonly NativeChatMessage[]>;
+  /** Read previews without replaying messages. Null when unsupported. */
+  transcriptOutline?(
+    attachmentId: string,
+    before?: string
+  ): Promise<NativeChatTranscriptOutline | null>;
+  /** Read saved previews without attaching an agent or acknowledging replies. */
+  retainedTranscriptOutline?(
+    sessionId: string,
+    before?: string
+  ): Promise<NativeChatTranscriptOutline | null>;
   transcriptPage?(
     attachmentId: string,
     before?: string

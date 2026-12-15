@@ -240,7 +240,9 @@ export function EditorPane({
       ) {
         if (
           event.key.toLowerCase() === "f" &&
+          !event.defaultPrevented &&
           !event.isComposing &&
+          event.keyCode !== 229 &&
           activeTab &&
           WorkbenchTab.parse(activeTab).kind === "browser" &&
           browsers?.findActive()

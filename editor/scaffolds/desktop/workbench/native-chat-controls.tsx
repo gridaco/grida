@@ -295,6 +295,7 @@ export function NativeChatHeader({
   workingDirectory,
   disabled = false,
   onChatSelected,
+  onFind,
   onOpenWindow,
   onOpenDraftWindow,
 }: {
@@ -304,6 +305,7 @@ export function NativeChatHeader({
   workingDirectory?: string;
   disabled?: boolean;
   onChatSelected?: () => void;
+  onFind?: () => void;
   onOpenWindow?: (attachmentId: string) => Promise<void>;
   onOpenDraftWindow?: () => Promise<void>;
 }) {
@@ -326,6 +328,7 @@ export function NativeChatHeader({
   const selecting = useRef(false);
   const listRename = useRef<string | null>(null);
   const renaming = useRef(false);
+  const openingFind = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const title = state.selected
     ? controller.chatTitle(state.selected)
@@ -347,7 +350,7 @@ export function NativeChatHeader({
     !!controller.windowDraftId;
   const showOptions =
     state.selected !== null &&
-    (entry || state.catalogEntryError || canOpenWindow);
+    (entry || state.catalogEntryError || canOpenWindow || onFind);
   useEffect(() => {
     if (disabled) return;
     const visible = () => pickerOpen.current && !document.hidden;
@@ -878,6 +881,11 @@ export function NativeChatHeader({
             align="end"
             className="w-52"
             onCloseAutoFocus={(e) => {
+              if (openingFind.current) {
+                openingFind.current = false;
+                // Let Radix restore the trigger before Find captures focus.
+                if (onFind) queueMicrotask(onFind);
+              }
               // Hand focus to the title field a rename just opened, with the
               // whole title selected.
               if (renaming.current) {
@@ -888,6 +896,16 @@ export function NativeChatHeader({
               renaming.current = false;
             }}
           >
+            {onFind && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  openingFind.current = true;
+                }}
+              >
+                <SearchIcon aria-hidden />
+                Find in chat
+              </DropdownMenuItem>
+            )}
             <ChatMenuItems
               controller={controller}
               state={state}

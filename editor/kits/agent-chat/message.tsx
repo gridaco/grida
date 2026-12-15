@@ -264,6 +264,7 @@ function isQuestionBatchReply(
 export function ChatMessageView({
   ref,
   message,
+  revealText,
   isStreaming,
   actions,
   edit,
@@ -274,6 +275,8 @@ export function ChatMessageView({
 }: {
   ref?: Ref<HTMLDivElement>;
   message: ChatMessage;
+  /** Temporarily show the entire text without changing the reader's choice. */
+  revealText?: boolean;
   isStreaming?: boolean;
   /** Per-turn affordances under a message. User bubbles show copy without them. */
   actions?: ChatMessageActions;
@@ -343,7 +346,7 @@ export function ChatMessageView({
         (part as { type: string }).type in chat_vocabulary.CONTEXT_MARKERS
     );
     return (
-      <Message from="user" ref={ref}>
+      <Message from="user" ref={ref} data-transcript-request={message.id}>
         {(svgSelection || svgTextSelection) && !edit && (
           <EditorSelectionIndicator
             label={svgSelection ? "Selection" : "Text selection"}
@@ -372,7 +375,7 @@ export function ChatMessageView({
               role="group"
               aria-label="Message text"
             >
-              <CollapsibleBubbleBody>
+              <CollapsibleBubbleBody messageId={message.id} reveal={revealText}>
                 {questionReplies ? (
                   <div className="space-y-3">
                     {questionReplies.map((reply) => (
@@ -463,7 +466,10 @@ export function ChatMessageView({
     .join("\n\n");
   return (
     <Message from="assistant" ref={ref} className="w-full max-w-none">
-      <MessageContent className={`w-full max-w-full ${CHAT_TEXT}`}>
+      <MessageContent
+        data-transcript-text={message.id}
+        className={`w-full max-w-full ${CHAT_TEXT}`}
+      >
         {groups.map((group) => {
           if (group.type === "text") {
             return <AssistantMessageText key={group.key} text={group.text} />;
@@ -479,6 +485,7 @@ export function ChatMessageView({
         })}
         {sources.length > 0 && (
           <ul
+            data-transcript-ignore=""
             aria-label="Sources"
             className="flex flex-wrap gap-2 text-xs text-muted-foreground"
           >
@@ -769,7 +776,15 @@ const useIsomorphicLayoutEffect =
  * reads as the text dissolving into the bubble rather than a separate band. It
  * is `pointer-events-none` so text selection underneath still works.
  */
-function CollapsibleBubbleBody({ children }: { children: ReactNode }) {
+function CollapsibleBubbleBody({
+  children,
+  messageId,
+  reveal,
+}: {
+  children: ReactNode;
+  messageId: string;
+  reveal?: boolean;
+}) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -788,7 +803,7 @@ function CollapsibleBubbleBody({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, []);
 
-  const collapsed = overflowing && !expanded;
+  const collapsed = overflowing && !expanded && !reveal;
 
   return (
     <div className="flex flex-col gap-1">
@@ -797,6 +812,8 @@ function CollapsibleBubbleBody({ children }: { children: ReactNode }) {
           element are one and the same — no separate inner wrapper needed. */}
       <div
         ref={contentRef}
+        data-transcript-text={messageId}
+        data-transcript-overflow={overflowing ? "" : undefined}
         className={cn(
           "relative flex flex-col gap-2",
           collapsed && "overflow-hidden"
@@ -813,7 +830,7 @@ function CollapsibleBubbleBody({ children }: { children: ReactNode }) {
           />
         )}
       </div>
-      {overflowing && (
+      {overflowing && !reveal && (
         <button
           type="button"
           aria-expanded={expanded}
