@@ -35,6 +35,13 @@ text in the preview and ask for more contrast, or point to a cut and ask for a
 different rhythm. You can also adjust the cut yourself and pick up the
 conversation from there.
 
+For animation, ask the agent to edit the `.nothing` scene files. Try “Delay
+only the second character’s wave by six frames” or “Reveal the brush stroke
+without stretching the ink.” Play the shot again to check the timing.
+See N4’s guides to
+[character motion](https://nothing.graphics/docs/n4/character-motion) and
+[brush strokes](https://nothing.graphics/docs/format/spec/brush-strokes).
+
 ## Try Videos in Grida Desktop
 
 Choose **Videos** from Desktop Home. Videos is a **Technical Preview**.

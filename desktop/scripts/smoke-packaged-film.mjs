@@ -26,7 +26,7 @@ const resources = path.resolve(
   process.platform === "darwin" ? "../Resources" : "resources"
 );
 const projectName = "Packaged Film Smoke";
-const marker = ".n4-timeline-marker:not(.n4-timeline-marker-draft)";
+const marker = '[data-role="timeline-marker"]';
 const preview = `document.querySelector('[data-role="preview"]')`;
 const playback = `document.querySelector('[data-role="playback"]')`;
 const rendererOrigin = "grida-app://desktop";
@@ -202,8 +202,16 @@ try {
     ],
     { timeout: 30_000, stdio: "pipe" }
   );
-  const original =
-    "#timeline 0.9\ncomposition fps 24/1 size 160x90\n[0,96) V1 colors.mov\n";
+  await writeFile(
+    path.join(project, "outro.nothing"),
+    '<scene background="#FFFFFFFF"/>'
+  );
+  const original = `#timeline 0.9
+composition fps 24/1 size 160x90
+[0,48) V1 colors.mov in 8
+[64,96) V1 colors.mov in 64
+[88,96) V2 outro.nothing
+`;
   await writeFile(timeline, original);
   fixture = await hostedFixture(scratch);
 
@@ -388,6 +396,42 @@ try {
       "the marker autosave",
       async () => (await readFile(timeline, "utf8")) !== original
     );
+
+    // Keep focus in Grida's toolbar so M takes the host shortcut. Skim the
+    // empty V2 row first over the trimmed V1 shot, then over a gap on both.
+    await evaluate(`document.querySelector('[data-role="playback"]').focus()`);
+    const row = await evaluate(
+      `document.querySelector('[data-timeline-row="lane/V2"]').getBoundingClientRect().toJSON()`
+    );
+    for (const at of [33, 56]) {
+      const before = await readFile(timeline, "utf8");
+      // The fitted N4 plot starts eight CSS pixels in. Aim at the frame center.
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: left + 8 + ((width - 8) * (at + 0.5)) / 96,
+        y: row.top + row.height / 2,
+      });
+      await waitFor(
+        `V2 skim at frame ${at}`,
+        async () =>
+          (await frame()) === at &&
+          (await evaluate(
+            `!!document.querySelector('[data-role="add-marker"]:enabled')`
+          ))
+      );
+      for (const type of ["keyDown", "keyUp"]) {
+        await send("Input.dispatchKeyEvent", {
+          type,
+          key: "m",
+          code: "KeyM",
+          windowsVirtualKeyCode: 77,
+        });
+      }
+      await waitFor(
+        `M autosave at frame ${at}`,
+        async () => (await readFile(timeline, "utf8")) !== before
+      );
+    }
     assert(JSON.parse(await readFile(recentFile, "utf8"))[0].opened_at > 1);
     console.log(
       "Timeline scrub showed a different decoded frame and saved the marker."
@@ -395,11 +439,22 @@ try {
   });
 
   await launch(async (evaluate) => {
-    await waitFor("the saved marker after reopening from Recents", () =>
-      evaluate(`document.querySelector(${JSON.stringify(marker)}) !== null`)
+    await waitFor("three saved markers after reopening from Recents", () =>
+      evaluate(`document.querySelectorAll('${marker}').length === 3`)
+    );
+    const saved = await readFile(timeline, "utf8");
+    assert.match(saved, /^\[0,48\) V1 colors\.mov in 8\n  marker \S+ at 41f$/m);
+    assert.match(saved, /^marker \S+ at 56f$/m);
+    assert.equal(
+      await evaluate(
+        `document.querySelectorAll('${marker}[data-on-clip]').length`
+      ),
+      2
     );
   });
-  console.log("Packaged Film reopened from Recents with the saved edit.");
+  console.log(
+    "Packaged Film restored the trimmed clip marker and gap ruler marker."
+  );
 } finally {
   fixture?.server.closeAllConnections();
   fixture?.server.close();
