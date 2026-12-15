@@ -253,7 +253,7 @@ function NavigatorContent({
       <ConversationNavigator
         entries={entries}
         activeKey={activeKey}
-        pendingKey={pending}
+        pendingKey={pending ?? reveal}
         onNavigate={jump}
       />
       {failed && (

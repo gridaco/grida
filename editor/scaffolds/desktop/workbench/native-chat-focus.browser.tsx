@@ -3718,7 +3718,7 @@ describe("Conversation navigator", () => {
     }).flat();
   }
 
-  it("previews and seeks across 1,000 turns without replaying skipped pages, then reads forward", async () => {
+  it("scrolls 1,000 request marks independently, seeks only on selection, then reads forward", async () => {
     const read = vi.fn<NonNullable<DesktopNativeChat["transcriptPage"]>>(
       async (_, before) => {
         if (!before)
@@ -3771,12 +3771,33 @@ describe("Conversation navigator", () => {
     const viewport = f.container.querySelector<HTMLElement>(
       '[role="log"] [data-slot="scroll-area-viewport"]'
     )!;
+    const track = () => rail.element() as HTMLElement;
+    const remaining = (element: HTMLElement) =>
+      element.scrollHeight - element.scrollTop - element.clientHeight;
+    await expect.poll(() => remaining(viewport)).toBeLessThan(20);
+    await expect.poll(() => track().scrollHeight).toBe(1000 * 10);
+    await expect.poll(() => remaining(track())).toBeLessThan(2);
+    expect(track().clientHeight).toBeLessThanOrEqual(64 * 10);
+    const transcriptTop = viewport.scrollTop;
     const atTop = { position: { x: 10, y: 4 } };
+    const firstVisible =
+      Math.floor((track().scrollTop + atTop.position.y) / 10) + 1;
+    expect(firstVisible).toBeGreaterThan(1000 - 64);
     await act(async () => userEvent.hover(rail, atTop));
     const nav = f.container.querySelector(
       '[data-testid="conversation-navigator"]'
     )!;
-    await expect.poll(() => nav.textContent).toContain("Answer 1");
+    await expect
+      .poll(() => nav.textContent)
+      .toContain("Answer " + firstVisible);
+    // A stationary pointer previews the mark that scrolls beneath it.
+    await act(async () => {
+      track().scrollTop = 0;
+      track().dispatchEvent(new Event("scroll"));
+    });
+    await expect.element(rail).toHaveAttribute("aria-valuenow", "1");
+    await expect.poll(() => nav.textContent).toMatch(/Answer 1\b/);
+    expect(viewport.scrollTop).toBe(transcriptTop);
     expect(read).toHaveBeenCalledTimes(1);
     expect(outline).toHaveBeenCalledTimes(16);
     expect(viewport.querySelector('[data-transcript-request="q1"]')).toBeNull();
@@ -3811,16 +3832,19 @@ describe("Conversation navigator", () => {
       "at1",
       "next",
     ]);
-    await act(async () => (rail.element() as HTMLElement).focus());
-    await act(async () => userEvent.keyboard("{End}{Enter}"));
+    await act(async () => track().focus());
+    await act(async () => userEvent.keyboard("{End}"));
     await expect.element(rail).toHaveAttribute("aria-valuenow", "1000");
-    expect(
-      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-    ).toBeLessThan(3);
+    await expect.poll(() => remaining(track())).toBeLessThan(2);
+    expect(remaining(viewport)).toBeGreaterThan(3);
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.poll(() => remaining(viewport)).toBeLessThan(3);
+    await expect.poll(() => remaining(track())).toBeLessThan(2);
     f.container.style.width = "450px";
     await expect.element(rail).not.toBeInTheDocument();
     f.container.style.width = "960px";
     await expect.element(rail).toHaveAttribute("aria-valuemax", "1000");
+    await expect.poll(() => remaining(track())).toBeLessThan(2);
     expect(outline).toHaveBeenCalledTimes(16);
     expect(f.composer.textContent).toBe("Unsent draft");
   });

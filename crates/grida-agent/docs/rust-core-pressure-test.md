@@ -332,8 +332,15 @@ exercises overlapping replay requests and delayed chunks.
 The [conversation navigator](../../../docs/agent/history.md#jump-to-an-earlier-request)
 must leave the text width, draft and read position alone while previewing.
 The [browser cases](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
-exercise both sides of the width threshold, a direct jump over 1,000 turns
-and forward paging. [Store coverage](../../agent-kit-store-sqlite/tests/store/history_lineage.rs)
+exercise both sides of the width threshold, scrolling through 1,000 requests
+without moving the conversation, a direct jump and forward paging.
+The [rail tests](../../../editor/scaffolds/desktop/workbench/conversation-navigator.browser.tsx)
+require a separate mark for each request. Only the marks that fit in the
+available height, up to 64, should be mounted. The edges fade where more
+requests are available and the rail shows no scrollbar. After a resize the
+preview must match the request under the pointer. Moving the pointer away
+must leave a keyboard selection intact while the rail has focus.
+[Store coverage](../../agent-kit-store-sqlite/tests/store/history_lineage.rs)
 checks bounded replay and revised history. The [attached](../tests/process/history.rs)
 and [catalog](../tests/process/live_catalog.rs) process cases exercise the
 negotiated reads. Find must keep results in transcript order even when a

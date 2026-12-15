@@ -111,16 +111,20 @@ after you confirm.
 
 Widen the chat pane until there’s room beside the messages. In conversations
 with at least two requests, a column of short lines appears in the left
-margin. The darker line follows your reading position.
+margin. Each line represents one request. The darker line follows your
+reading position.
 
 Hover over a line to preview a request and its answer, when available.
-Click to jump to the request. In a long conversation, use the scroll wheel
-over the lines to step through individual requests. You can scroll through
-the replies from there or use **Scroll to latest message** to return.
+In a long conversation, the lines fade at the top or bottom when more
+requests are available in that direction. Scroll over the lines to browse
+those requests without moving the conversation. Click to jump to a request.
+You can scroll through the replies from there or use **Scroll to latest
+message** to return.
 
 With the keyboard, press **Tab** until **Conversation navigator** has focus.
-Use the arrow keys to preview requests, **Home** or **End** for the first or
-last request, and **Enter** to jump. **Escape** dismisses the preview.
+Use the arrow keys to preview requests or **Page Up** and **Page Down** to
+move a page at a time. **Home** and **End** preview the first and last
+requests. **Enter** jumps to the preview. **Escape** dismisses it.
 Your draft stays in place.
 
 ## Find text in a chat
