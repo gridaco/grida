@@ -1601,6 +1601,12 @@ following cases constrain that adapter before compatibility can be claimed.
 | A replay follows process loss                                    | Follow the negotiated replay rules and Grida's durable receipts/cursors. Connection-local or optional upstream IDs cannot replace them. |
 | A settings UI changes an advertised session selector             | Apply that session scope. Persistent numeric defaults come from the global file and apply after host startup or explicit reload.        |
 
+The [standard cancellation case](../tests/process.rs) waits for streamed text,
+sends `session/cancel`, checks the prompt response and inspects the recorded
+outcome from a new process. Run the built executable on the default Windows
+main stack as well as on macOS and Linux. A closed transport or a provider
+disconnect alone cannot establish a durable stop.
+
 The [independent catalog process case](../tests/process/live_catalog.rs)
 uses two workspace writers and two subscribers. It checks that an unseen chat
 can move onto the first page, a filtered observer receives only its workspace,

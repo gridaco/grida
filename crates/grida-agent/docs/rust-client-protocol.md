@@ -484,6 +484,11 @@ Use standard ACP for session setup, prompts, message/thought streams, tool
 activity, plans, commands, permissions, and supported session configuration.
 Optional capabilities are advertised only when their end-to-end behavior works.
 
+For an active streaming prompt, `session/cancel` targets the turn observed
+by that client. When cancellation wins, the host records the stop before
+returning `cancelled` on the prompt. The transport remains usable and a
+fresh process can inspect the cancelled outcome.
+
 | Experience                            | Data and responsibility                                                                                                       |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Streaming answer and progress         | ACP message/thought content. Desktop decides grouping, reveal behavior, typography, and layout.                               |

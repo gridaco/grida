@@ -1274,14 +1274,15 @@ async fn standard_session_cancel_waits_for_durable_stop() {
             }),
     )
     .await
-    .unwrap()
     .unwrap();
     let child = finish_child(child).await;
     assert!(
         child.status.success(),
-        "{}",
+        "host exited with {}: {}",
+        child.status,
         String::from_utf8_lossy(&child.stderr)
     );
+    let session = session.unwrap();
     endpoint.request().await;
     endpoint.done().await;
     let inspected = timeout(
