@@ -232,10 +232,18 @@ mod tests {
             "write": {"action": "send", "threadId": session, "message": "Follow up."}
         }))
         .unwrap();
-        assert_eq!(
-            host.prepare_chat(&request).await.unwrap()["status"],
-            "prepared"
-        );
+        // Archive ordering is portable. Delivery also needs the private
+        // selection ledger, which is available only on macOS and Linux.
+        let has_ledger = cfg!(any(target_os = "macos", target_os = "linux"));
+        let prepared = host.prepare_chat(&request).await;
+        if has_ledger {
+            assert_eq!(prepared.unwrap()["status"], "prepared");
+        } else {
+            assert_eq!(
+                prepared.unwrap_err().code,
+                "chat_selection_storage_unavailable"
+            );
+        }
 
         // Another input has passed its last eligibility check. Queue the
         // archive, then the next input, without relying on scheduler timing.
@@ -251,8 +259,15 @@ mod tests {
         );
         assert!(is_archived(&archive.await.unwrap().entry));
         drop(later.await);
-        let refusal = host.commit_chat(request, session.clone()).await.unwrap();
-        assert_eq!(refusal["error"], "chat_archived_restore_required");
+        let delivery = host.commit_chat(request, session.clone()).await;
+        if has_ledger {
+            assert_eq!(delivery.unwrap()["error"], "chat_archived_restore_required");
+        } else {
+            assert_eq!(
+                delivery.unwrap_err().code,
+                "chat_selection_storage_unavailable"
+            );
+        }
         let view = host.store.inspect(session).await.unwrap();
         assert!(view.current.is_none() && view.queued.is_empty());
         host.shutdown().await.unwrap();

@@ -5,6 +5,9 @@ use agent_client_protocol::v1::schema::{ContentChunk, SessionUpdate, ToolCall, T
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Map, json};
 
+const FIRST_FOLDER: &str = if cfg!(windows) { "C:/one" } else { "/one" };
+const SECOND_FOLDER: &str = if cfg!(windows) { "C:/two" } else { "/two" };
+
 fn event(update: SessionUpdate, key: &str, meta: Value) -> SessionNotification {
     SessionNotification::new("example", update).meta(Map::from_iter([(key.to_owned(), meta)]))
 }
@@ -26,7 +29,7 @@ fn text(app: &App, width: u16, height: u16) -> String {
 
 #[test]
 fn delivery_keeps_its_attribution_and_spacing_on_restart_without_touching_the_draft() {
-    let origin = json!({"owner":"mine","workspace":"/one","session":"source-id","delivery":"message-id","label":"Lighting","temporary":false});
+    let origin = json!({"owner":"mine","workspace":FIRST_FOLDER,"session":"source-id","delivery":"message-id","label":"Lighting","temporary":false});
     let body = "**Keep** the colour.\n\n- Blue\n- [Gold](https://example.org) 🌗";
     let chunk = |id: &str, key: &str, delivery: Option<Value>| {
         let mut meta = json!({"turnId":"t","requestId":"window","replace":true,"offsetBytes":0});
@@ -259,8 +262,8 @@ fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
     let pending = json!({
         "sessionId":"example","turnId":"active","controlRevision":7,
         "approvals":[{"waitId":"approve","request":{"session":"example","turn":"active","operation":"call",
-        "action":"a".repeat(64),"scope":"b".repeat(64),"root":"/one","directory":"chats/owner",
-        "effect":{"kind":"chat_delivery","tool":"send_message_to_thread","cwd":"/two","thread_id":"target",
+        "action":"a".repeat(64),"scope":"b".repeat(64),"root":FIRST_FOLDER,"directory":"chats/owner",
+        "effect":{"kind":"chat_delivery","tool":"send_message_to_thread","cwd":SECOND_FOLDER,"thread_id":"target",
         "message":"quoted\n\u{202e}untrusted\u{1b}","model":"example-model","reasoning_effort":"high"}}}]
     });
     let mut reviewing = pending.clone();
@@ -276,7 +279,7 @@ fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
         "target",
         "example-model",
         "high",
-        "/two",
+        SECOND_FOLDER,
         "Ctrl+Y Allow once",
         "Ctrl+N Decline",
         "quoted\\n",
@@ -321,7 +324,7 @@ fn received(body: &str, key: &str, temporary: bool) -> SessionNotification {
         ),
         key,
         json!({"turnId":"t","requestId":"window","replace":true,"offsetBytes":0,
-            "delivery":{"owner":"other", "session":TARGET, "workspace":"/two", "temporary":temporary, "delivery":"message-id","label":"**A** \u{202e} [x](url)"}
+            "delivery":{"owner":"other", "session":TARGET, "workspace":SECOND_FOLDER, "temporary":temporary, "delivery":"message-id","label":"**A** \u{202e} [x](url)"}
         }),
     )
 }
@@ -333,7 +336,9 @@ fn received_markdown_wraps_by_cell_with_literal_attribution_in_live_and_replay()
     app.state.ordinary = "do not replace".into();
     app.note(received(body, protocol::LIVE, false));
     let check = |app: &App| {
-        let links = app.transcript.links(&[PathBuf::from("/two")], "example");
+        let links = app
+            .transcript
+            .links(&[PathBuf::from(SECOND_FOLDER)], "example");
         let doc = app.transcript.document(18, &links);
         assert!(doc.lines.iter().all(|line| line.width() <= 18));
         let lines = doc
@@ -382,7 +387,7 @@ fn received_markdown_wraps_by_cell_with_literal_attribution_in_live_and_replay()
 fn only_exact_links_to_unambiguous_admitted_chat_owners_are_interactive() {
     let mut app = App::default();
     app.note(received("A decision.", protocol::LIVE, false));
-    let roots = [PathBuf::from("/one"), PathBuf::from("/two")];
+    let roots = [PathBuf::from(FIRST_FOLDER), PathBuf::from(SECOND_FOLDER)];
     assert!(
         app.transcript
             .links(&roots[..1], "example")
@@ -423,7 +428,7 @@ fn only_exact_links_to_unambiguous_admitted_chat_owners_are_interactive() {
     assert_eq!(clicks[0].1.id, TARGET);
     assert_eq!(clicks[0].1.owner, "other");
     let mut duplicate = links.entries[0].clone();
-    duplicate.cwd = "/one".into();
+    duplicate.cwd = FIRST_FOLDER.into();
     duplicate.owner = "mine".into();
     let both = transcript_links::Links::collect(
         [&links.entries[0], &duplicate].into_iter(),
@@ -442,10 +447,10 @@ fn only_exact_links_to_unambiguous_admitted_chat_owners_are_interactive() {
 fn dropping_one_folder_cannot_retarget_an_ambiguous_markdown_link_on_replay() {
     let mut app = App::default();
     app.note(received("A decision.", protocol::LIVE, false));
-    let roots = [PathBuf::from("/two")];
+    let roots = [PathBuf::from(SECOND_FOLDER)];
     let active = app.transcript.links(&roots, "example").entries.remove(0);
     let mut old = active.clone();
-    old.cwd = "/previous".into();
+    old.cwd = PathBuf::from(FIRST_FOLDER).join("previous");
     old.owner = "previous-owner".into();
     for observed in [[&active, &old], [&old, &active]] {
         let links = transcript_links::Links::collect(observed.into_iter(), &roots, "example");
@@ -468,7 +473,9 @@ fn only_host_attribution_can_render_the_sender_marker_at_the_margin() {
     let label = "• Sent by Grida from Lighting";
     let markup = format!("Note.\n\n[{label}](grida://threads/{TARGET})\n\n> {label}");
     app.note(received(&markup, protocol::LIVE, false));
-    let links = app.transcript.links(&[PathBuf::from("/two")], "example");
+    let links = app
+        .transcript
+        .links(&[PathBuf::from(SECOND_FOLDER)], "example");
     let mut doc = app.transcript.document(100, &links);
     doc.markdown(&markup, false);
     doc.message("Agent:", &format!("Note.\n{label}"));
@@ -507,7 +514,7 @@ fn compact_wait_uses_target_order_for_identity_and_observed_owner_only_for_links
     let output = json!({"structured":{
         "observations":[{"targetIndex":0,"threadId":TARGET,"ownerId":"a","status":"uncertain"},
                         {"targetIndex":1,"threadId":TARGET,"ownerId":"b","status":"running"}],
-        "workspaces":{"a":"/one"},
+        "workspaces":{"a":FIRST_FOLDER},
         "errors":[{"targetIndex":2,"threadId":TARGET}],
         "unobserved":[{"targetIndex":3,"threadId":TARGET}],
         "truncated":true
@@ -520,9 +527,9 @@ fn compact_wait_uses_target_order_for_identity_and_observed_owner_only_for_links
     )
     .unwrap();
     assert_eq!(shown.links.len(), 1);
-    assert_eq!(shown.links[&1].cwd, PathBuf::from("/one"));
+    assert_eq!(shown.links[&1].cwd, PathBuf::from(FIRST_FOLDER));
     for (i, suffix) in [
-        "/one · Result uncertain",
+        format!("{FIRST_FOLDER} · Result uncertain").as_str(),
         "Still working",
         "Unavailable",
         "Not observed",
@@ -563,9 +570,9 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
                 "session/new" => json!({"sessionId":SOURCE}),
                 "_co.grida/chat/query" => {
                     let (id, folder, owner) = if seen.len() < 5 {
-                        (TARGET, "/two", "other")
+                        (TARGET, SECOND_FOLDER, "other")
                     } else {
-                        (SOURCE, "/one", "mine")
+                        (SOURCE, FIRST_FOLDER, "mine")
                     };
                     assert_eq!(params["cwd"], folder);
                     assert_eq!(
@@ -577,9 +584,9 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
                 "session/load" => {
                     assert!(matches!(seen.len(), 4 | 6));
                     let (id, folder) = if seen.len() == 4 {
-                        (TARGET, "/two")
+                        (TARGET, SECOND_FOLDER)
                     } else {
-                        (SOURCE, "/one")
+                        (SOURCE, FIRST_FOLDER)
                     };
                     assert_eq!(params["sessionId"], id);
                     assert_eq!(params["cwd"], folder);
@@ -601,9 +608,9 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
     ) -> Result<()> {
         let mut session = Session::attach(
             connection,
-            "/one".into(),
+            FIRST_FOLDER.into(),
             None,
-            vec!["/one".into(), "/two".into()],
+            vec![FIRST_FOLDER.into(), SECOND_FOLDER.into()],
         )
         .await?;
         let mut app = App {
@@ -626,7 +633,7 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
         assert_eq!(app.state.ordinary, "first draft");
         assert!(app.navigate(&session, &jobs, KeyCode::F(1).into()));
         let picker = text(&app, 90, 22);
-        assert!(picker.contains("Linked chats") && picker.contains("/two"));
+        assert!(picker.contains("Linked chats") && picker.contains(SECOND_FOLDER));
         assert!(app.navigate(&session, &jobs, KeyCode::Enter.into()));
         let Some(Completed::Navigation(result)) = jobs.next().await else {
             panic!("missing switch")
@@ -635,8 +642,8 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
         assert_eq!(session.id, TARGET);
         assert!(app.state.ordinary.is_empty());
         app.state.ordinary = "second draft".into();
-        let catalog = json!({"ownerId":"mine", "cwd":"/one", "threads":[{"threadId":SOURCE,"title":"Original"}]});
-        let wait = json!({"observations":[{"ownerId":"mine","cwd":"/one","threadId":SOURCE,"status":"running"}]});
+        let catalog = json!({"ownerId":"mine", "cwd":FIRST_FOLDER, "threads":[{"threadId":SOURCE,"title":"Original"}]});
+        let wait = json!({"observations":[{"ownerId":"mine","cwd":FIRST_FOLDER,"threadId":SOURCE,"status":"running"}]});
         for (name, result) in [("list_threads", catalog), ("wait_threads", wait)] {
             let call = ToolCall::new(name, name)
                 .raw_output(json!({"structured":result}))
