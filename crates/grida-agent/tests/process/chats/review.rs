@@ -357,22 +357,38 @@ async fn incomplete_delivery_evidence_hands_off_once_and_decline_survives_restar
 #[tokio::test]
 #[ignore = "requires the native permission profile helper identity"]
 async fn full_access_skips_the_review_but_a_peer_message_still_cannot_authorize_a_reply() {
+    check_peer_reply(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the native permission profile helper identity"]
+async fn a_later_human_steer_cannot_authorize_a_reply_proposed_from_a_peer_message() {
+    check_peer_reply(true).await;
+}
+
+async fn check_peer_reply(steer: bool) {
     let fixture = crate::full_access::fixture(true);
     let mut profile: Value =
         serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
     profile["initialPermissionMode"] = json!("full_access");
     std::fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
     let params = Arc::new(std::sync::OnceLock::<Value>::new());
+    let (release, held) = tokio::sync::oneshot::channel();
+    let held = Arc::new(Mutex::new(Some(held)));
     let respond = || {
         let params = params.clone();
+        let held = held.clone();
         Reply::Choose(Box::new(move |req| {
             if results(req).next().is_some() {
                 Reply::Finished("Sent.")
             } else {
-                Reply::Tools(vec![(
-                    "send_message_to_thread",
-                    params.get().unwrap().clone(),
-                )])
+                Reply::After(
+                    held.lock().unwrap().take().unwrap(),
+                    Box::new(Reply::Tools(vec![(
+                        "send_message_to_thread",
+                        params.get().unwrap().clone(),
+                    )])),
+                )
             }
         }))
     };
@@ -406,15 +422,32 @@ async fn full_access_skips_the_review_but_a_peer_message_still_cannot_authorize_
         .find_map(|r| r.get("structured").cloned())
         .unwrap();
     assert_eq!(receipt["status"], "accepted");
-    let denied = results(&endpoint.request().await).last().unwrap();
+    let target = receipt["threadId"].as_str().unwrap();
+    let before = settled(&mut client, &source).await;
+    load(&mut client, &fixture.primary, target).await;
+    if steer {
+        let change = crate::waits::steer(&mut client, target, "Use cobalt for the sky.").await;
+        assert_eq!(change["turnId"], receipt["turnId"]);
+    }
+    release.send(()).unwrap();
+    let continuation = endpoint.request().await;
+    if steer {
+        assert!(
+            continuation["messages"]
+                .to_string()
+                .contains("Use cobalt for the sky.")
+        );
+    }
+    let denied = results(&continuation).last().unwrap();
     assert!(
         denied.to_string().contains("chat_direct_request_required"),
         "{denied}"
     );
-    settled(&mut client, &source).await;
-    let target = receipt["threadId"].as_str().unwrap();
-    load(&mut client, &fixture.primary, target).await;
     settled(&mut client, target).await;
+    assert_eq!(
+        snapshot(&mut client, &source).await["sessionRevision"],
+        before["sessionRevision"]
+    );
     client.close().await;
     endpoint.done().await;
 }

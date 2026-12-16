@@ -594,7 +594,9 @@ its turn, operation and admitted directories. The destination owner checks
 the canonical workspace, chat identity, state and captured settings. Reading
 or waiting creates no target work. Replies carry typed origin. Neither
 retrieved text nor an incoming delivery can authorize another delivery or
-supply a human approval. Each delivery requires a direct human instruction.
+supply a human approval. Each delivery requires a direct human instruction
+present in the model request that proposed it. A later correction cannot
+authorize an earlier proposal.
 The sending turn's captured mode determines whether the person or the scoped
 reviewer decides that exact action, or Full access skips review. Earlier
 manual-only turns retain their original decisions. A temporary side can send only

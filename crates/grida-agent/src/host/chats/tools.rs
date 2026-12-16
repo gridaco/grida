@@ -198,9 +198,9 @@ impl Access {
         }
     }
 
-    /// An answer can clarify this turn's direct request only when the exact
-    /// question receipt reached the inference proposing the delivery. Never
-    /// look through a peer message or into a previous turn for authority.
+    /// The proposing inference must have received the direct request and any
+    /// clarification. A steer appended while it was running cannot authorize
+    /// its response. Never reach past a peer message or into a previous turn.
     fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
         let mut inputs = state
             .history()
@@ -212,12 +212,6 @@ impl Access {
         let Some(latest) = inputs.next() else {
             return false;
         };
-        if !is_answer_contribution(latest) {
-            return latest.provenance.kind == ProvenanceKind::Supplied;
-        }
-        if self.surface == Surface::LegacyManual {
-            return false;
-        }
         let Some(OperationInput::Inference(source)) = state
             .operations()
             .get(operation)
@@ -228,6 +222,12 @@ impl Access {
             return false;
         };
         let messages = &source.request().messages;
+        if !is_answer_contribution(latest) {
+            return latest.provenance.kind == ProvenanceKind::Supplied && messages.contains(latest);
+        }
+        if self.surface == Surface::LegacyManual {
+            return false;
+        }
         for input in std::iter::once(latest).chain(inputs) {
             if !is_answer_contribution(input) {
                 return input.provenance.kind == ProvenanceKind::Supplied

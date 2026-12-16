@@ -952,6 +952,9 @@ Allow one creation and one correction from a single instruction. Check
 both exact review inputs and each recipient turn. A denial leaves the
 target unchanged. A genuine handoff survives restart. Ask requires an
 individual decision. Full access still rejects relayed authorization.
+Hold the model response to a peer message while the person adds an unrelated
+correction. A proposed reply must fail without changing the destination.
+The next model request must still include the person's correction.
 Stop during review and exhaust the reviewer’s technical retries separately.
 Neither may create a chat. Verify that a [same-turn answer](../tests/process/chats/review/clarify.rs)
 can identify which of two matching chats the person meant. A peer’s
