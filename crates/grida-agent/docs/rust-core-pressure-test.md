@@ -969,7 +969,8 @@ receives the earlier accepted restriction. Neither the rejected input nor
 an explanation from before the rejection can supply consent.
 Exhaust the reviewer's context and decline a delivery manually. Repeat
 the same action in a new operation. The person must retain the decision.
-A separate destination remains eligible for Auto.
+Add and remove a remote owner pin on retry. Neither change can override
+the decline. A separate destination remains eligible for Auto.
 Stop during review and exhaust the reviewer’s technical retries separately.
 Neither may create a chat. Verify that a [same-turn answer](../tests/process/chats/review/clarify.rs)
 can identify which of two matching chats the person meant. A peer’s
@@ -1003,6 +1004,8 @@ across exact retries and restart. Check that the turn finishes once, the
 chat stays archived and changed text cannot reuse the receipt.
 
 Supersede a prepared delivery by changing the recipient's settings.
+Race concurrent preparations of an identical send. Check for one setting
+revision, one accepted input and a stable receipt after a later manual edit.
 Repeat beyond the pending receipt limit. Reopen and check the original
 intent, changed text and newer settings. An accepted input still wins.
 Check that a full record of superseded deliveries cannot prevent a manual

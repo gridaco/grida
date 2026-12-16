@@ -364,6 +364,14 @@ impl Host {
         session: SessionId,
     ) -> Result<SelectionSnapshot> {
         let _admission = self.configuration_admission.lock().await;
+        self.chat_selection_locked(cwd, session).await
+    }
+
+    pub(super) async fn chat_selection_locked(
+        &self,
+        cwd: PathBuf,
+        session: SessionId,
+    ) -> Result<SelectionSnapshot> {
         let cwd = self.selection_scope(&session, &cwd).await?;
         let store = SelectionStore::new(self)?;
         if let Some(ledger) = store.read(&session)? {
@@ -461,12 +469,11 @@ impl Host {
         self.commit_selection(request, None).await
     }
 
-    pub(super) async fn update_delivery_selection(
+    pub(super) async fn update_delivery_selection_locked(
         &self,
         request: SelectionUpdate,
         intent: Fingerprint,
     ) -> Result<SelectionReceipt> {
-        let _admission = self.configuration_admission.lock().await;
         self.require_unarchived_delivery(&request.session_id)
             .await?;
         self.commit_selection(request, Some(intent)).await
@@ -1135,10 +1142,12 @@ mod tests {
         host.organize_session(id.clone(), 0, None, true)
             .await
             .unwrap();
+        let guard = host.configuration_admission.lock().await;
         let error = host
-            .update_delivery_selection(change, intent)
+            .update_delivery_selection_locked(change, intent)
             .await
             .unwrap_err();
+        drop(guard);
         assert_eq!(error.code, "chat_archived_restore_required");
         assert_eq!(host.chat_selection(cwd, id).await.unwrap().revision, 0);
         host.shutdown().await.unwrap();
@@ -1562,10 +1571,12 @@ mod tests {
         saved.pending.clear();
         store.write(&saved).unwrap();
         let edit = manual(saved.head.revision);
+        let guard = host.configuration_admission.lock().await;
         let error = host
-            .update_delivery_selection(edit.clone(), intent(999))
+            .update_delivery_selection_locked(edit.clone(), intent(999))
             .await
             .unwrap_err();
+        drop(guard);
         assert_eq!(error.code, "chat_selection_receipt_limit");
         host.update_chat_selection(edit).await.unwrap();
         assert!(matches!(lookup(0).unwrap(), DeliverySelection::Superseded));

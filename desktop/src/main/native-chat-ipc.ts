@@ -4711,7 +4711,7 @@ export class NativeChatIpc {
       (tool !== "create_thread" && tool !== "send_message_to_thread");
     for (const [id, previous] of attachment.approvals)
       if (!canDisplay(previous.review)) attachment.approvals.delete(id);
-    const visible = reviews.slice(0, MAX_REVIEWS).filter(canDisplay);
+    const visible = reviews.filter(canDisplay).slice(0, MAX_REVIEWS);
     return visible.map((review) => {
       const declineOnly =
         review.tool === "exec_command" &&

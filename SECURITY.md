@@ -609,9 +609,10 @@ in the receiving journal. Stop before publication leaves the receipt
 without a queued request or a new source of authority.
 
 After a human decline, a new operation proposing the same delivery in that
-turn still requires a person. The sending turn's captured mode determines
-whether the person or the scoped
-reviewer decides that exact action, or Full access skips review. Earlier
+turn still requires a person. Adding or omitting a remote owner pin cannot
+clear the refusal. The supervisor checks the actual owner independently.
+The sending turn's captured mode determines whether the person or the
+scoped reviewer decides that exact action, or Full access skips review. Earlier
 manual-only turns retain their original decisions. A temporary side can send only
 to its recorded immediate parent. Its title can contain private prompt
 text, so the receiver rejects a temporary delivery with a title. Main

@@ -4091,6 +4091,29 @@ describe("native chat IPC", () => {
       revised,
       "approve_once"
     );
+
+    // Delivery reviews hidden from this client must not consume its page.
+    list.mockResolvedValue([
+      ...Array.from({ length: 16 }, (_, i) => ({
+        ...review,
+        waitId: `delivery-${i}`,
+      })),
+      {
+        sessionId: one.sessionId,
+        turnId: "turn",
+        waitId: "read",
+        sessionRevision: basis.snapshot.sessionRevision,
+        controlRevision: basis.snapshot.current!.controlRevision,
+        directory: "additional",
+        root: "/fixture/chosen",
+        tool: "read_file",
+        relativePath: "note.txt",
+      },
+    ]);
+    expect(await legacy()).toMatchObject([
+      { tool: "read_file", relativePath: "note.txt" },
+    ]);
+    expect(await show()).toHaveLength(16);
   });
 
   it("issues stable exact approval tokens only to their observing attachment", async () => {

@@ -903,6 +903,28 @@ fn denial_limit_reached(outcomes: &[bool]) -> bool {
     outcomes.ends_with(&[true; 3]) || recent >= 10
 }
 
+/// Only for keeping a refusal manual. The supervisor still checks the original
+/// send, including its owner pin. An omitted pin may name the same remote chat.
+fn repeats_declined_delivery(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
+    if let (
+        ApprovalEffect::ChatDelivery {
+            thread_id: Some(_),
+            owner_id: previous,
+            ..
+        },
+        ApprovalEffect::ChatDelivery {
+            thread_id: Some(_),
+            owner_id: current,
+            ..
+        },
+    ) = (&mut declined, proposed)
+        && (previous.is_none() || current.is_none())
+    {
+        previous.clone_from(current);
+    }
+    &declined == proposed
+}
+
 /// A fresh operation ID cannot undo a person's refusal of this exact delivery.
 /// Keep that retry with the user without disclosing prior messages to Auto.
 fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> Result<bool> {
@@ -914,11 +936,11 @@ fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> 
         let prior = read_approval(wait)?;
         if prior.session == delivery.session
             && prior.turn == delivery.turn
-            && prior.effect == delivery.effect
             && matches!(
                 crate::permissions::bound_approval_decision(wait, &prior)?,
                 Some((ApprovalDecision::Decline, None))
             )
+            && repeats_declined_delivery(prior.effect, &delivery.effect)
         {
             return Ok(true);
         }
@@ -1315,6 +1337,29 @@ fn reviewable_environment(names: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_send_does_not_match_two_different_explicit_owners_or_changed_targets() {
+        let send = |owner: Option<&str>, thread: &str, cwd: &str| ApprovalEffect::ChatDelivery {
+            tool: agent_kit_core::ToolId::new("send_message_to_thread").unwrap(),
+            cwd: cwd.into(),
+            thread_id: Some(SessionId::new(thread).unwrap()),
+            owner_id: owner.map(|id| agent_kit_core::ConversationOwnerId::new(id).unwrap()),
+            title: None,
+            message: "Use cobalt.".into(),
+            model: None,
+            reasoning_effort: None,
+            speed: None,
+        };
+        let retry = send(Some("studio"), "lighting", "/film");
+        for distinct in [
+            send(Some("other"), "lighting", "/film"),
+            send(None, "palette", "/film"),
+            send(None, "lighting", "/elsewhere"),
+        ] {
+            assert!(!repeats_declined_delivery(distinct, &retry));
+        }
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

@@ -525,10 +525,14 @@ impl Host {
         Ok(())
     }
 
-    async fn prepare_selection(&self, mutation: &Mutation, view: &SessionView) -> Result<bool> {
+    async fn prepare_selection_locked(
+        &self,
+        mutation: &Mutation,
+        view: &SessionView,
+    ) -> Result<bool> {
         let session = &view.session;
         let snapshot = self
-            .chat_selection(mutation.cwd.clone(), session.clone())
+            .chat_selection_locked(mutation.cwd.clone(), session.clone())
             .await?;
         if mutation.overrides() != (None, None, None)
             && snapshot
@@ -559,7 +563,7 @@ impl Host {
             return Ok(false);
         };
         self.require_delivery_route(&selection)?;
-        self.update_delivery_selection(
+        self.update_delivery_selection_locked(
             SelectionUpdate {
                 session_id: session.clone(),
                 cwd: mutation.cwd.clone(),
@@ -576,13 +580,12 @@ impl Host {
     /// An exact retry replays its acceptance. A new request on an archived
     /// chat is a known refusal, even if settings were applied at preparation.
     /// Keep transport failure reserved for cases without a verified result.
-    async fn prior_delivery_or_refusal(
+    async fn prior_delivery_or_refusal_locked(
         &self,
         mutation: &Mutation,
         space: &Workspace,
         view: &SessionView,
     ) -> Result<ControlFlow<Value, Option<SelectionReceipt>>> {
-        let _guard = self.configuration_admission.lock().await;
         if let Some(receipt) = self.delivered(mutation, space).await? {
             return Ok(Break(receipt));
         }
@@ -611,16 +614,19 @@ impl Host {
         if let Write::Create(create) = &mutation.write {
             self.create_destination(&space, mutation, create).await?;
         }
+        // Keep replay, snapshot and write together. A concurrent commit can
+        // acknowledge its settings before an older preparation sees the head.
+        let _guard = self.configuration_admission.lock().await;
         let view = self.delivery_session(mutation).await?;
         match self
-            .prior_delivery_or_refusal(mutation, &space, &view)
+            .prior_delivery_or_refusal_locked(mutation, &space, &view)
             .await?
         {
             Break(result) => return Ok(result),
             Continue(Some(_)) => return mutation.result(&space, "prepared", true),
             Continue(None) => {}
         }
-        match self.prepare_selection(mutation, &view).await {
+        match self.prepare_selection_locked(mutation, &view).await {
             Ok(settings) => mutation.result(&space, "prepared", settings),
             Err(error)
                 if matches!(mutation.write, Write::Create(_))
@@ -630,15 +636,6 @@ impl Host {
                         ARCHIVED | "chat_selection_revision_changed"
                     ) =>
             {
-                if matches!(
-                    error.code.as_str(),
-                    ARCHIVED | "chat_selection_revision_changed"
-                ) && let Break(result) = self
-                    .prior_delivery_or_refusal(mutation, &space, &view)
-                    .await?
-                {
-                    return Ok(result);
-                }
                 let mut value = mutation.result(&space, "failed", false)?;
                 value["error"] = json!(error.code);
                 Ok(value)
@@ -657,14 +654,16 @@ impl Host {
             return Err(denied());
         }
         self.owned_control(move |host| async move {
+            let guard = host.configuration_admission.lock().await;
             let view = host.delivery_session(&mutation).await?;
             let settings = match host
-                .prior_delivery_or_refusal(&mutation, &space, &view)
+                .prior_delivery_or_refusal_locked(&mutation, &space, &view)
                 .await?
             {
                 Break(result) => return Ok(result),
                 Continue(settings) => settings,
             };
+            drop(guard);
             if settings.is_none()
                 && (mutation.overrides() != (None, None, None)
                     || matches!(&mutation.write, Write::Create(_))

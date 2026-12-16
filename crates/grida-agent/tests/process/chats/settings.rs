@@ -208,6 +208,58 @@ async fn settings_survive_lost_prepare_restart_and_a_newer_choice_without_resubm
 }
 
 #[tokio::test]
+async fn concurrent_preparations_share_one_setting_and_replay_the_accepted_delivery() {
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut endpoint = Endpoint::start(vec![Reply::Finished("Received once.")]).await;
+    let mut client = reasoning_client(&cwd, &endpoint.url).await;
+    let id = new_chat(&mut client, &cwd).await;
+    let send = peer(
+        &cwd,
+        "same",
+        json!({"action":"send","threadId":id,"message":"Once.","reasoningEffort":"low"}),
+    );
+    let mut requests = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        requests.insert(client.send(PREPARE, send.clone()).await);
+    }
+    while !requests.is_empty() {
+        let reply = client.read_reply().await;
+        assert!(requests.remove(&reply["id"].as_u64().unwrap()));
+        assert_eq!(reply["result"]["status"], "prepared", "{reply}");
+        assert_eq!(reply["result"]["settings"], "applied");
+    }
+    let accepted = call(&mut client, COMMIT, send.clone()).await;
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(endpoint.request().await["reasoning_effort"], "low");
+    settled(&mut client, &id).await;
+    call(
+        &mut client,
+        UPDATE,
+        json!({
+            "cwd":cwd,"sessionId":id,"expectedRevision":1,"operationId":"later",
+            "selection":{"connectionId":null,"model":"fixture-model","effort":"high"}
+        }),
+    )
+    .await;
+    assert_eq!(call(&mut client, PREPARE, send.clone()).await, accepted);
+    let mut changed = send;
+    changed["write"]["reasoningEffort"] = json!("high");
+    assert!(
+        client
+            .request(PREPARE, changed)
+            .await
+            .get("error")
+            .is_some()
+    );
+    let selection = call(&mut client, SELECTION, json!({"cwd":cwd,"sessionId":id})).await;
+    assert_eq!(selection["revision"], 2);
+    assert_eq!(selection["selection"]["effort"], "high");
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn a_retryable_delivery_keeps_its_exact_selection_until_admission() {
     let root = TempDir::new().unwrap();
     let cwd = root.path().canonicalize().unwrap();

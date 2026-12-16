@@ -375,6 +375,94 @@ async fn a_rejected_input_does_not_disable_future_auto_review_or_supply_context(
     endpoint.done().await;
 }
 
+async fn decline_delivery(
+    client: &mut Client,
+    endpoint: &mut Endpoint,
+    source: &str,
+    turn: &Value,
+    request_id: &str,
+) -> Value {
+    let view = timeout(WAIT, async {
+        loop {
+            let view = snapshot(client, source).await;
+            assert!(
+                endpoint.requests.try_recv().is_err(),
+                "the declined delivery returned to Auto"
+            );
+            if view["current"]["inputNeeded"] == true {
+                break view;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pending = pending_delivery(client, source, turn).await;
+    let approval = &pending["approvals"][0];
+    assert_ne!(approval["reviewing"], true);
+    call(
+        client,
+        "_co.grida/session/answer-approval",
+        json!({
+            "sessionId":source, "turnId":turn, "waitId":approval["waitId"],
+            "requestId":request_id, "expectedSessionRevision":view["sessionRevision"],
+            "expectedControlRevision":pending["controlRevision"], "decision":"decline"
+        }),
+    )
+    .await;
+    let denied = results(&endpoint.request().await).last().unwrap();
+    assert_eq!(denied["status"], "failed", "{denied}");
+    approval["request"]["effect"].clone()
+}
+
+#[tokio::test]
+async fn adding_or_removing_a_remote_owner_pin_keeps_a_declined_send_manual() {
+    for pinned_first in [false, true] {
+        let fixture = automatic();
+        let send = |pinned: bool| {
+            let mut args =
+                json!({"cwd":fixture.extra, "threadId":"lighting", "message":"Use cobalt."});
+            if pinned {
+                args["ownerId"] = json!("studio");
+            }
+            Reply::Tools(vec![("send_message_to_thread", args)])
+        };
+        let mut endpoint = Endpoint::start(vec![
+            send(pinned_first),
+            crate::summaries::rejected("400 Bad Request", "context_length_exceeded"),
+            send(!pinned_first),
+            Reply::Finished("Kept here."),
+        ])
+        .await;
+        let mut client = launch_with_routes(&fixture, &endpoint.url, true).await;
+        let source = new_chat(&mut client, &fixture.primary).await;
+        let submitted = submit(&mut client, &source, "send", "Tell Lighting to use cobalt.").await;
+        endpoint.request().await;
+        assert_eq!(
+            review(&endpoint.request().await)["action"]["message"],
+            "Use cobalt."
+        );
+        for (id, pin) in [
+            ("decline-first", pinned_first),
+            ("decline-retry", !pinned_first),
+        ] {
+            let effect = decline_delivery(
+                &mut client,
+                &mut endpoint,
+                &source,
+                &submitted["turnId"],
+                id,
+            )
+            .await;
+            assert_eq!(effect["thread_id"], "lighting");
+            assert_eq!(effect["owner_id"].as_str(), pin.then_some("studio"));
+        }
+        settled(&mut client, &source).await;
+        client.close().await;
+        endpoint.done().await;
+    }
+}
+
 #[tokio::test]
 async fn a_human_decline_keeps_an_identical_delivery_retry_manual_in_the_same_turn() {
     let fixture = automatic();
@@ -413,37 +501,8 @@ async fn a_human_decline_keeps_an_identical_delivery_retry_manual_in_the_same_tu
         "Lighting"
     );
     for request_id in ["decline-first", "decline-retry"] {
-        let view = timeout(WAIT, async {
-            loop {
-                let view = snapshot(&mut client, &source).await;
-                assert!(
-                    endpoint.requests.try_recv().is_err(),
-                    "the declined delivery returned to Auto"
-                );
-                if view["current"]["inputNeeded"] == true {
-                    break view;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let pending = pending_delivery(&mut client, &source, turn).await;
-        let approval = &pending["approvals"][0];
-        assert_eq!(approval["request"]["effect"]["title"], "Lighting");
-        assert_ne!(approval["reviewing"], true);
-        call(
-            &mut client,
-            "_co.grida/session/answer-approval",
-            json!({
-                "sessionId":source, "turnId":turn, "waitId":approval["waitId"],
-                "requestId":request_id, "expectedSessionRevision":view["sessionRevision"],
-                "expectedControlRevision":pending["controlRevision"], "decision":"decline"
-            }),
-        )
-        .await;
-        let denied = results(&endpoint.request().await).last().unwrap();
-        assert_eq!(denied["status"], "failed", "{denied}");
+        let effect = decline_delivery(&mut client, &mut endpoint, &source, turn, request_id).await;
+        assert_eq!(effect["title"], "Lighting");
     }
     assert_eq!(
         review(&endpoint.request().await)["action"]["title"],
