@@ -41,6 +41,7 @@ import {
   NativeEditorSvgText,
   type DesktopComposerPredictionSettings,
   type DesktopPersonalizationSettings,
+  type DesktopUpdateStatus,
   type DesktopVoiceSettings,
   type NativeEditorSurfaceOpen,
   type NativeChatWindowState,
@@ -705,6 +706,33 @@ const bridge: DesktopBridge = {
       ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET, provider),
   },
 
+  updates: {
+    observe: (listener) => {
+      // Subscribe first so a late initial read cannot overwrite a newer event.
+      let awaitingInitial = true;
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        status: DesktopUpdateStatus
+      ) => {
+        awaitingInitial = false;
+        if (isDesktopHomePath(location.pathname)) listener(status);
+      };
+      ipcRenderer.on(IPC_CHANNELS.UPDATES_CHANGED, receive);
+      void ipcRenderer
+        .invoke(IPC_CHANNELS.UPDATES_STATUS)
+        .then((status) => {
+          if (awaitingInitial && isDesktopHomePath(location.pathname))
+            listener(status);
+        })
+        .catch(() => {});
+      return () => {
+        awaitingInitial = false;
+        ipcRenderer.off(IPC_CHANNELS.UPDATES_CHANGED, receive);
+      };
+    },
+    open: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATES_OPEN),
+  },
+
   personalization: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PERSONALIZATION_GET),
     set: (change) =>
@@ -990,6 +1018,17 @@ const bridge: DesktopBridge = {
     create: () => nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CREATE),
     load: (sessionId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_LOAD, sessionId),
+    resolveChatReference: (reference) =>
+      workspaceRoute()
+        ? nativeChatInvoke(
+            IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
+            reference
+          )
+        : Promise.resolve(null),
+    openChatReference: (reference) =>
+      workspaceRoute()
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_REFERENCE, reference)
+        : Promise.resolve(false),
     openWindow: (...args) =>
       workspaceRoute()
         ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, ...args)
@@ -1468,7 +1507,8 @@ const bridge: DesktopBridge = {
       observationId,
       acceptsCommandRetries,
       acceptsManagedOutbound,
-      acceptsCommandSessions
+      acceptsCommandSessions,
+      acceptsChatDelivery
     ) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_APPROVALS,
@@ -1476,7 +1516,8 @@ const bridge: DesktopBridge = {
         observationId,
         acceptsCommandRetries,
         acceptsManagedOutbound,
-        acceptsCommandSessions
+        acceptsCommandSessions,
+        acceptsChatDelivery
       ),
     reconsiderDenial: (attachmentId, turnId, reviewId) =>
       nativeChatInvoke(

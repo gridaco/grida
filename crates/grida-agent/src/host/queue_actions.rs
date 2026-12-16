@@ -1,9 +1,22 @@
-//! Checkout and steering operate on accepted inputs and their retained parts.
+//! GRIDA-SEC-004 — checkout and steering preserve the origin of accepted inputs.
 
 use super::*;
 use agent_kit_sessions::QueueAction;
 
 pub(super) const STEERING_SOURCE: &str = "queued-steering";
+
+/// A direct follow-up and a transferred queue entry both contribute a
+/// human instruction. Peer delivery replaces the provisional provenance
+/// with its typed origin before the message enters the turn.
+pub(super) fn is_authored_input(message: &Message) -> bool {
+    message.role == Role::User
+        && message.provenance.kind == ProvenanceKind::Supplied
+        && match message.provenance.source.as_str() {
+            "native-client" | message_context::SUPPLIED_SOURCE => true,
+            STEERING_SOURCE => message.id.as_str().starts_with("steer/"),
+            _ => false,
+        }
+}
 
 /// Facts scoped to one observed main chat and its active turn.
 #[derive(Default)]
@@ -15,11 +28,15 @@ pub(crate) struct QueueActions {
 #[derive(Clone, Default)]
 pub(super) struct QueueSteerTarget {
     pub(super) raster: Option<Arc<retained_inputs::RetainedInputs>>,
+    pub(super) releasing: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl QueueSteerTarget {
     pub(super) fn with_raster(storage: Option<Arc<retained_inputs::RetainedInputs>>) -> Self {
-        Self { raster: storage }
+        Self {
+            raster: storage,
+            releasing: None,
+        }
     }
 }
 
@@ -81,6 +98,14 @@ pub(super) fn steering_message_id(input: &ChangeId) -> Result<MessageId> {
     MessageId::new(format!("steer/{}", prompt_message_id(input)?.as_str()))
 }
 
+/// Strict turn controls use the same ID derivation, but have no submission.
+pub(super) fn is_transfer(message: &Message) -> bool {
+    message.role == Role::User
+        && (message.provenance.delivery_origin().is_some()
+            || (message.provenance.source == STEERING_SOURCE
+                && message.provenance.kind == ProvenanceKind::Supplied))
+}
+
 fn source_unavailable() -> Error {
     problem(ErrorKind::Conflict, "queued_input_not_steerable")
 }
@@ -124,7 +149,14 @@ impl Host {
             .get(session)
             .filter(|active| active.turn == turn.binding.turn)?
             .queued_steer
-            .clone()
+            .as_ref()
+            .filter(|target| {
+                !target
+                    .releasing
+                    .as_ref()
+                    .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Acquire))
+            })
+            .cloned()
     }
 
     pub(crate) async fn queue_action_receipt(

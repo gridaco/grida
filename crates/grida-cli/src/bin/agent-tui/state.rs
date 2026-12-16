@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct State {
+    pub approval: Option<crate::approval::Approval>,
     pub snapshot: Option<Snapshot>,
     terminal_summary: Option<TurnSummary>,
     provider_retry_update: Option<ProviderRetryUpdate>,
@@ -30,6 +31,7 @@ pub struct Edit {
 }
 
 pub struct Observed {
+    pub approval: Option<crate::approval::Approval>,
     pub snapshot: Snapshot,
     pub prompt: Option<Vec<ContentBlock>>,
     pub questions: Option<Questions>,
@@ -43,6 +45,16 @@ impl State {
             .as_ref()
             .and_then(|view| view.current.as_ref());
         let current = observed.snapshot.current.as_ref();
+        let mut next = observed
+            .approval
+            .filter(|a| current.is_some_and(|t| a.matches(t)));
+        if let (Some(old), Some(fresh)) = (&self.approval, &mut next)
+            && old.wait == fresh.wait
+            && old.turn == fresh.turn
+        {
+            fresh.scroll = old.scroll;
+        }
+        self.approval = next;
         let changed = previous.map(|turn| &turn.turn_id) != current.map(|turn| &turn.turn_id);
         let journal_changed =
             previous.map(|turn| turn.journal_position) != current.map(|turn| turn.journal_position);
@@ -285,6 +297,14 @@ impl State {
     }
 
     pub fn committed(&mut self, action: &Mutation) {
+        if action.method == "answer-approval"
+            && self
+                .approval
+                .as_ref()
+                .is_some_and(|a| action.params["waitId"] == a.wait)
+        {
+            self.approval = None;
+        }
         if action.queue_action == Some("reinsert") {
             self.edit = None;
             if let Some(snapshot) = self.snapshot.as_mut() {

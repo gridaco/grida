@@ -26,6 +26,12 @@ the full installed SemVer against the minimum and owns update checks,
 installation, and restart.
 [Desktop release runbook](https://grida.co/docs/contributing/desktop-release)
 
+On Home, `updates?.observe(listener)` delivers the current download status
+and later changes until the returned function is called. Only a ready
+update includes a version. `updates.open()` opens or focuses the native
+update window for an active download or ready update. Main owns all
+installation and restart actions. Older hosts may omit `updates`.
+
 `chatgpt.connect()` preserves the secret-free
 `ChatGptSubscriptionStatus` object on success. An explicit user cancellation
 resolves as `{ outcome: "cancelled" }`; every other failure rejects. Consumers
@@ -228,6 +234,40 @@ the model that vocabulary in the appropriate skill. Workflows is the first
 consumer. The native host treats the display schema as opaque and supplies
 model context at the request's existing authority.
 
+When a user-role input comes from another chat, `NativeChatMessage` and
+`NativeChatTextUpdate` carry the same optional `delivery` record. The native
+host authenticates the sender and retains the origin. The sender's `owner`,
+`workspace` and `session` identify the source together. The inner `delivery`
+identifies this particular send. The nullable `label` and boolean `temporary`
+describe the source at send time. Display this attribution separately from
+the text. Neither the text nor the record grants permission, answers a
+question or establishes that a person made a request.
+
+Ordinary inputs and older hosts omit the record. For a present record,
+`parseNativeChatDelivery` returns the six validated fields or `null`. Reject
+a malformed projection instead of displaying it as human input. Sender IDs
+and delivery IDs use 1–256 ASCII letters, digits or `_-.:/@`.
+The host supplies the canonical workspace directory. Workspace and label
+are nonblank and control-free, limited to 4,096 and 256 UTF-8 bytes
+respectively. Message submissions have no delivery field.
+`parseNativeChatMessageContext` reserves the `chat.delivery` display kind.
+Never infer attribution from display parts, links, labels or quoted text.
+
+For a link to a saved chat, pass only the `workspace`, `owner` and `session`
+of its `NativeChatReference`. `parseNativeChatReference` checks this shape.
+Main checks the exact owner and saved chat in a currently admitted, registered
+workspace. The workspace string cannot register a directory or grant file
+access. Temporary chats are ineligible.
+
+The optional `nativeChat.resolveChatReference(reference)` returns the current
+`workspaceId`, `sessionId` and nullable `title`, or `null` if unavailable.
+Lookup reads catalog metadata without attaching, loading conversation
+content or changing focus. A saved label may predate a rename. On an
+explicit click, `nativeChat.openChatReference(reference)` rechecks the
+original identity and current access. It returns `false` and preserves
+focus on failure. A previous lookup grants no permission. Keep the label as
+plain text when the methods are absent or the target is unavailable.
+
 `window.grida.chatCatalog?.list({ workspaceId?, limit?, cursor? })` discovers
 unarchived chats for Home and the workbench. Omit the workspace to list across
 the registered workspaces. The default and maximum page size is 32. Entries carry
@@ -410,6 +450,27 @@ Pending approvals may carry `reviewFailure`.
 A command includes its filesystem reach and environment names. A persistent process or interactive terminal carries its process type, and managed network access is disclosed at launch. An older renderer that cannot present the captured scope offers only Decline.
 The transcript's optional `approvalReviews` records the review decisions and
 their bounded action descriptions, optional risk level, user authorization, rationale and failure. A supporting host exposes a `reviewId` on an eligible denial. The optional `reconsiderDenial(attachmentId, turnId, reviewId)` records the user’s request to review that exact action again. The transcript reports `reconsidered: true` after acknowledgment. This call starts no work and grants no permission.
+
+For `create_thread` and `send_message_to_thread`, **Ask for approval**
+requires a person's decision. **Auto** reviews each delivery and can hand
+it to the person. **Full access** permits delivery without a review.
+When a person must decide, present the exact `cwd`, full `message` (up to
+32,768 UTF-8 bytes), and any explicit `model` and `reasoningEffort` (`low`,
+`medium`, `high`, `xhigh`, or `ultra` when offered by the host). Creation
+proposes a new chat with an optional `title` and `speed`. A send names the
+existing `threadId` and any supplied `ownerId`. A title cannot select a chat.
+
+Pass `true` for the sixth argument of `nativeChat.approvals`,
+`acceptsChatDelivery`, only when the renderer can show both actions in full.
+Main must withhold delivery review tokens when this flag is absent, even if
+all command capabilities are enabled. This prevents an older client from
+presenting a delivery as a file read. The flag itself grants no permission.
+
+`parseNativeChatDeliveryAction` validates the action alone, with absent
+settings omitted. If it returns `null` or the complete action cannot be
+shown, withhold approval. Only the existing `answerApproval` call with the
+attachment, opaque review ID and `approve_once` or `decline` answers the
+pending request. The host owns the binding to the exact action.
 
 New hosts optionally expose `selection(target)`, `updateSelection(...)`, and
 `createFromDraft(draftId)`. A target names exactly one saved `sessionId` or

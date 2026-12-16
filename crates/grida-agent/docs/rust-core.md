@@ -982,6 +982,36 @@ recovery guarantees must pass through the scoped execution operations. Rust
 trait boundaries cannot prevent application code from opening an unrelated
 socket or file.
 
+### Saved conversations
+
+The [private chat protocol](./rust-client-protocol.md#coordinate-saved-chats)
+binds one execution owner per admitted working directory. The launcher
+owns membership and connection lifetime. Desktop Main routes between
+independently supervised workspaces. A terminal host operates directly
+within its admitted local store. Neither public transport nor a client
+renderer selects a writer by path.
+
+- Core retains the typed delivery origin as message provenance. Sessions
+  and the SQLite adapter own input identity, turn claims, revision checks,
+  direct steering and read-only catalog observations. They have no
+  project UI or product-specific approval policy.
+- The master treats other conversations as evidence. It carries provenance
+  through summary and review and defines the side boundary. The native host
+  binds grants and the tool inventory to the accepted input. It requires a
+  direct human contribution and a one-action approval for a peer write.
+  Human CLI input and peer delivery have distinct identities. A quote or
+  delivery cannot become an instruction from the person by replaying it.
+- The destination retains root creation, selection and admission separately.
+  Exact retry resolves the original receipt. An idle direct start needs
+  an atomic submission and claim. A correction transfers into eligible
+  work without consuming a queue slot. A human send retains queue order
+  and reports whether advancement was requested or held.
+- Read-only queries use the committed view and bounded replay. They do
+  not enter execution, mark replies read or copy credentials, private
+  review or attachment capabilities. A client resolves a title for display
+  and repeats authorization when the person chooses a link. Only live
+  attachments can identify a temporary side.
+
 ### Waiting during an active turn
 
 Passive wait executors declare a bounded timeout after ordinary admission and
@@ -1004,6 +1034,17 @@ The turn journal retains recorded wait outcomes. Reopening does not arm a
 timer or dispatch a provider request. Explicit resume of a paused wait uses
 the recorded result. A lost clock attempt is reconciled as interrupted
 without restarting its timer when an eligible continuation is recovered.
+
+Saved-chat observation uses the same passive capacity. Subscribe before
+collecting the first snapshot and reread on a hint or periodic refresh.
+On a supervised host every read uses the current private route. The
+observation joins the input position and latest committed head with the
+same retained history view. A pending decision is identified by the
+unanswered request set. Parking a driver can advance its journal without
+creating a new decision. A replacement request of the same kind still
+wakes an observer. A zero-duration snapshot has bounded collection time.
+The maximum two-minute wait has separate execution headroom. Cancellation
+and reconciliation never rearm the observation.
 
 The host binds the available clock tools and worker wait schema to the
 accepted input. Durable scheduled wakeups remain a separate control for

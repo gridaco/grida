@@ -40,7 +40,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = runtime.block_on(dispatch(matches));
+    // Poll the agent independently of auxiliary commands. Otherwise their
+    // combined dispatch frame shares the Windows main stack with nested ACP
+    // handlers, including cancellation of an active streaming response.
+    let (name, args) = matches.subcommand().expect("required subcommand");
+    let result = match name {
+        "serve" | "run" => runtime.block_on(Box::pin(run_agent(name, args))),
+        _ => runtime.block_on(Box::pin(auxiliary_command(name, args))),
+    };
     // A stalled stdio pipe can retain a Tokio blocking I/O thread. The host
     // has its own verified shutdown deadline before this runtime is discarded.
     runtime.shutdown_timeout(Duration::from_millis(250));
@@ -627,8 +634,7 @@ fn global_config_edit(args: &ArgMatches) -> Result<()> {
     })
 }
 
-async fn dispatch(matches: ArgMatches) -> Result<u8> {
-    let (name, args) = matches.subcommand().expect("required subcommand");
+async fn auxiliary_command(name: &str, args: &ArgMatches) -> Result<u8> {
     if name == "config" {
         if args.subcommand_matches("check").is_some() {
             let check = configuration::Configuration::check(&configuration::global_directory()?)?;
@@ -920,6 +926,13 @@ async fn dispatch(matches: ArgMatches) -> Result<u8> {
         .await?;
         return Ok(0);
     }
+    unreachable!("validated subcommand")
+}
+
+async fn run_agent(name: &str, args: &ArgMatches) -> Result<u8> {
+    let state_dir = args
+        .get_one::<PathBuf>("state-dir")
+        .expect("required state dir");
     let provider = ProviderOptions {
         llama_cpp_input_count: args.get_flag("llama-cpp-input-count"),
         compatible_output_limit_field: args.get_one::<String>("compatible-output-limit-field").map(

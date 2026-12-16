@@ -1,3 +1,5 @@
+//! GRIDA-SEC-004 — preserve input origin across store and catalog upgrades.
+
 #[allow(dead_code)]
 mod support;
 
@@ -5,12 +7,13 @@ use agent_kit_core::messages::OutcomeStatus;
 use agent_kit_core::turn::{JournalAction, JournalChange, TurnOutcome};
 use agent_kit_core::{Envelope, ErrorKind, Fingerprint, SessionId, TurnId};
 use agent_kit_sessions::{
-    ClaimOutcome, ClaimRequest, CreateSession, RecoveryRequest, SessionStore, TurnDisposition,
-    TurnSelection,
+    ClaimOutcome, ClaimRequest, ControlRequest, CreateSession, InputDisposition, RecoveryRequest,
+    SessionControl, SessionRevision, SessionStore, TurnDisposition, TurnSelection,
 };
 use agent_kit_store_sqlite::{
     SqliteStore,
     catalog::{CatalogPage, InitialLabel},
+    catalog_reader::{CatalogReader, ObservedInput},
 };
 use support::{change, payload, private_directory, submission};
 
@@ -42,12 +45,124 @@ fn conversation_store(filename: &std::path::Path) -> SqliteStore {
 }
 
 #[tokio::test]
+async fn only_the_session_writer_upgrades_the_delivery_format_and_preserves_replay() {
+    use agent_kit_core::history::HistoryRecord;
+    use agent_kit_core::messages::{Content, DeliveryOrigin, Message, Provenance, Role};
+    use agent_kit_core::{ConversationOwnerId, DeliveryId, MessageId};
+
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let db = || rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        db().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let input = submission("input", "message");
+    let receipt = store.submit(session.clone(), input.clone()).await.unwrap();
+    drop(store);
+
+    // Both versions have the same SQL layout. A catalog may be the first
+    // connection after an update, with no execution owner for this workspace.
+    db().pragma_update(None, "user_version", 6).unwrap();
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    let observed = reader.observe("a", &session, Some(&input.id)).unwrap();
+    assert_eq!(
+        observed.input.unwrap().disposition,
+        InputDisposition::Queued
+    );
+    assert_eq!(version(), 6);
+    assert_eq!(
+        SqliteStore::open(&path).err().unwrap().code,
+        "store_profile_mismatch"
+    );
+    assert_eq!(version(), 6);
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    assert_eq!(
+        store.submit(session.clone(), input.clone()).await.unwrap(),
+        receipt
+    );
+    let claimed = support::claim(&store, "claim", vec![input.id]).await;
+    let delivery = HistoryRecord::Message(Message {
+        id: MessageId::new("delivery").unwrap(),
+        role: Role::User,
+        phase: None,
+        content: vec![Content::Text("Keep the draft.".into())],
+        provenance: Provenance::delivered(
+            DeliveryOrigin::new(
+                ConversationOwnerId::new("owner").unwrap(),
+                "/project",
+                SessionId::new("source").unwrap(),
+                DeliveryId::new("receipt").unwrap(),
+                None,
+                false,
+            )
+            .unwrap(),
+        ),
+    });
+    support::commit(
+        &claimed,
+        "publish",
+        vec![JournalAction::AppendHistory(vec![delivery.clone()])],
+    )
+    .await;
+    drop(claimed);
+    drop(store);
+    drop(reader);
+
+    // An earlier development writer could already have saved typed messages
+    // under version six. A format upgrade must not rewrite that journal.
+    db().pragma_update(None, "user_version", 6).unwrap();
+    let message = || {
+        db().query_row("SELECT digest,body FROM turn_messages", [], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .unwrap()
+    };
+    let original = message();
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    assert_eq!(message(), original);
+    let page = store
+        .history_replay_window(
+            session,
+            None,
+            |state| state.history().records().to_vec(),
+            |_| 1,
+            |_| Ok(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].record, delivery);
+    drop(store);
+
+    db().pragma_update(None, "user_version", 8).unwrap();
+    assert_eq!(
+        SqliteStore::open(&path).err().unwrap().code,
+        "store_schema_unsupported"
+    );
+    assert_eq!(
+        CatalogReader::open(&path, false).err().unwrap().code,
+        "catalog_database_unsupported"
+    );
+    assert_eq!(version(), 8);
+}
+
+#[tokio::test]
 async fn catalog_replay_reads_the_same_scoped_page_and_submissions_as_the_writer() {
     use agent_kit_core::MessageId;
     use agent_kit_core::history::HistoryRecord;
     use agent_kit_core::messages::{Content, Message, Provenance, ProvenanceKind, Role};
     use agent_kit_core::turn::TurnState;
-    use agent_kit_store_sqlite::catalog_reader::CatalogReader;
     use agent_kit_store_sqlite::history::ReplayTurnSource;
 
     let directory = private_directory();
@@ -138,6 +253,525 @@ async fn catalog_replay_reads_the_same_scoped_page_and_submissions_as_the_writer
     let (closed, _, bucket) = read(&mut reader, "a", session).unwrap();
     assert_eq!(bucket, 0);
     assert_eq!(closed.records, expected.records);
+}
+
+#[tokio::test]
+async fn bucket_pages_preserve_scope_order_and_active_only_read_updates() {
+    use agent_kit_store_sqlite::catalog::{
+        ConversationAnchor,
+        ConversationOrder::{Created, Recent},
+        ReadStateUpdate,
+    };
+
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    assert!(CatalogReader::open(&path, false).unwrap().is_none());
+    assert!(!path.exists());
+    let store = conversation_store(&path);
+    for (name, group, bucket) in [
+        ("older", "a", 1),
+        ("active", "a", 0),
+        ("foreign", "b", 1),
+        ("private", "private", 1),
+        ("newer", "a", 1),
+    ] {
+        let created = store.create(create(name, group)).await.unwrap();
+        let mut entry = store.catalog_entry(created.session).await.unwrap();
+        entry.bucket = bucket;
+        entry.label = Some(format!("{name} label"));
+        store.replace_catalog_entry(entry).await.unwrap();
+    }
+    let older = SessionId::new("older").unwrap();
+    let newer = SessionId::new("newer").unwrap();
+    store
+        .submit(older.clone(), submission("known", "message"))
+        .await
+        .unwrap();
+    let check = |reader: &mut CatalogReader| {
+        for (order, first, second) in [(Created, &newer, &older), (Recent, &older, &newer)] {
+            let page = reader.list_bucket("a", 1, order, None, 1).unwrap();
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(&page.entries[0].record.entry.session, first);
+            let anchor = page.next_after.unwrap();
+            let tail = reader.list_bucket("a", 1, order, Some(&anchor), 1).unwrap();
+            assert_eq!(tail.entries.len(), 1);
+            assert_eq!(&tail.entries[0].record.entry.session, second);
+            assert!(tail.next_after.is_none());
+        }
+        let active = reader.list("a", Created, None, false, 32).unwrap();
+        assert_eq!(active.entries.len(), 1);
+        assert_eq!(active.entries[0].record.entry.session.as_str(), "active");
+        let record = reader.observe("a", &older, Some(&change("known"))).unwrap();
+        assert_eq!(record.record.entry.bucket, 1);
+        assert_eq!(record.record.entry.label.as_deref(), Some("older label"));
+        assert!(record.record.last_message_ms.is_some());
+        assert_eq!(
+            record.input,
+            Some(ObservedInput {
+                position: 0,
+                disposition: InputDisposition::Queued
+            })
+        );
+        assert!(record.latest.is_none());
+        assert!(
+            reader
+                .observe("a", &newer, Some(&change("known")))
+                .unwrap()
+                .input
+                .is_none()
+        );
+        for (group, id) in [
+            ("b", "older"),
+            ("a", "foreign"),
+            ("a", "private"),
+            ("a", "missing"),
+        ] {
+            let err = reader
+                .observe(group, &SessionId::new(id).unwrap(), Some(&change("known")))
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput);
+            assert_eq!(err.code, "session_catalog_scope_mismatch");
+        }
+    };
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    check(&mut reader);
+    let invalid = ConversationAnchor {
+        value: -2,
+        session: older.clone(),
+    };
+    for (anchor, limit) in [(None, 0), (None, 33), (Some(&invalid), 1)] {
+        assert_eq!(
+            reader
+                .list_bucket("a", 1, Recent, anchor, limit)
+                .err()
+                .unwrap()
+                .code,
+            "invalid_conversation_page"
+        );
+    }
+    // Explicit bucket discovery does not widen the active-only mutation.
+    let mut writer = CatalogReader::open(&path, true).unwrap().unwrap();
+    assert_eq!(
+        writer
+            .update_read_state("a", &older, &ReadStateUpdate::MarkUnread, || Ok(()))
+            .unwrap_err()
+            .code,
+        "session_catalog_scope_mismatch"
+    );
+    drop(writer);
+    drop(reader);
+    drop(store);
+    // Unavailable execution envelopes must not prevent a metadata read.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE sessions SET configuration=X'00',driver_state=X'00' WHERE id='older';
+         UPDATE submissions SET payload=X'00' WHERE session='older';",
+    )
+    .unwrap();
+    drop(db);
+    check(&mut CatalogReader::open(&path, false).unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn request_identity_is_scoped_to_the_logical_turn_and_independent_of_request_content() {
+    use agent_kit_core::turn::{ResponseContract, WaitRecord};
+    use agent_kit_store_sqlite::catalog_reader::ObservedTurn;
+
+    async fn observe(name: &str, turn: &str, body: &str) -> ObservedTurn {
+        let directory = private_directory();
+        let path = directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("sessions.sqlite");
+        let store = conversation_store(&path);
+        let created = store.create(create(name, "a")).await.unwrap();
+        let input = submission("input", "message");
+        let request = ClaimRequest {
+            id: change("start"),
+            session: created.session.clone(),
+            expected_revision: created.revision,
+            selection: TurnSelection::New {
+                turn: TurnId::new(turn).unwrap(),
+                inputs: vec![input.id.clone()],
+            },
+        };
+        let ClaimOutcome::Acquired(owner) = store
+            .submit_and_claim_preserving_driver_state(request, input)
+            .await
+            .unwrap()
+        else {
+            panic!("expected turn lease")
+        };
+        let wait = WaitRecord {
+            id: agent_kit_core::WaitId::new("same-request").unwrap(),
+            request: payload(body),
+            response: ResponseContract {
+                schema: payload("answer").schema().clone(),
+                version: 1,
+            },
+            answer: None,
+            withdrawn: false,
+        };
+        support::commit(&owner, "ask", vec![JournalAction::OpenWait(wait)]).await;
+        let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+        reader
+            .observe("a", &created.session, None)
+            .unwrap()
+            .latest
+            .unwrap()
+    }
+
+    let original = observe("first", "turn", "private text").await;
+    assert_eq!(
+        original,
+        observe("first", "turn", "different private text").await
+    );
+    for other in [
+        observe("second", "turn", "private text").await,
+        observe("first", "later", "private text").await,
+    ] {
+        assert_ne!(
+            original.pending_request_fingerprint,
+            other.pending_request_fingerprint
+        );
+    }
+}
+
+#[tokio::test]
+async fn pending_requests_change_identity_only_when_the_unanswered_set_changes() {
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let store = conversation_store(&path);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let input = store
+        .submit(session.clone(), submission("input", "message"))
+        .await
+        .unwrap();
+    let owner = support::claim(&store, "claim", vec![input.input]).await;
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    let read =
+        |reader: &mut CatalogReader| reader.observe("a", &session, None).unwrap().latest.unwrap();
+    assert!(read(&mut reader).pending_request_fingerprint.is_none());
+
+    let first = support::open_wait(&owner, "private-first").await;
+    let first_head = read(&mut reader);
+    let first_key = first_head.pending_request_fingerprint.unwrap();
+    let exposed = format!("{first_head:?}");
+    assert!(!exposed.contains(first.as_str()));
+
+    // Two requests can have the same schema and body and no transcript record.
+    let second = support::open_wait(&owner, "private-second").await;
+    let both = read(&mut reader);
+    assert_eq!(
+        both.pending_request_schemas,
+        first_head.pending_request_schemas
+    );
+    assert_ne!(both.pending_request_fingerprint.unwrap(), first_key);
+    support::commit(
+        &owner,
+        "withdraw",
+        vec![JournalAction::WithdrawWait(second)],
+    )
+    .await;
+    let again = read(&mut reader);
+    assert_ne!(again.position, first_head.position);
+    assert_eq!(again.pending_request_fingerprint, Some(first_key));
+
+    support::answer(&owner, &first).await;
+    assert!(read(&mut reader).pending_request_fingerprint.is_none());
+    support::open_wait(&owner, "private-next").await;
+    let next = read(&mut reader);
+    assert_eq!(
+        next.pending_request_schemas,
+        first_head.pending_request_schemas
+    );
+    assert_ne!(next.pending_request_fingerprint.unwrap(), first_key);
+    support::commit(&owner, "park", vec![JournalAction::Suspend]).await;
+    drop(owner);
+    let parked = read(&mut reader);
+    assert_eq!(parked.disposition, TurnDisposition::Suspended);
+    assert_ne!(next.position, parked.position);
+    assert_eq!(
+        next.pending_request_fingerprint,
+        parked.pending_request_fingerprint
+    );
+    drop(store);
+    let mut cold = CatalogReader::open(&path, false).unwrap().unwrap();
+    assert_eq!(read(&mut cold), parked);
+}
+
+#[tokio::test]
+async fn observation_tracks_ownership_and_settlement_without_reading_the_reply() {
+    use agent_kit_core::MessageId;
+    use agent_kit_core::history::HistoryRecord;
+    use agent_kit_core::messages::{Content, Message, Provenance, ProvenanceKind, Role};
+    use agent_kit_store_sqlite::catalog_reader::LEASE_PREFIX;
+    use agent_kit_store_sqlite::history::{HistoryRevision, HistorySelection};
+
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let store = conversation_store(&path);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let original = submission("original", "message");
+    let input = submission("replacement", "message");
+    store
+        .submit(session.clone(), original.clone())
+        .await
+        .unwrap();
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    let read = |reader: &mut CatalogReader| reader.observe("a", &session, Some(&input.id)).unwrap();
+    let initial = read(&mut reader);
+    assert_eq!(initial.view, SessionRevision(0));
+    assert!(initial.input.is_none());
+    store
+        .control(ControlRequest {
+            id: change("replace"),
+            session: session.clone(),
+            expected_revision: initial.session_revision,
+            action: SessionControl::ReplaceQueued {
+                input: original.id.clone(),
+                replacement: input.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let owner = support::claim(&store, "claim", vec![input.id.clone()]).await;
+    let wait = support::open_wait(&owner, "pending").await;
+    let running = read(&mut reader);
+    let head = running.latest.unwrap();
+    let pending = head.pending_request_fingerprint.unwrap();
+    let state = owner.lease.journal().load().await.unwrap();
+    assert_eq!(&head.binding, state.binding());
+    assert_eq!(head.position, state.position());
+    assert_eq!(&head.controls, state.controls());
+    assert_eq!(head.disposition, TurnDisposition::Running);
+    assert_eq!(
+        running.record.current_turn_disposition,
+        Some(head.disposition)
+    );
+    assert_eq!(
+        head.pending_request_schemas,
+        [payload("scope").schema().clone()].into()
+    );
+    assert!(head.outcome.is_none());
+    assert_eq!(
+        running.input,
+        Some(ObservedInput {
+            position: 1,
+            disposition: InputDisposition::Claimed {
+                turn: support::turn()
+            }
+        })
+    );
+    // A stale lease file alone cannot prove the turn still has an owner.
+    let path_of_lease = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(LEASE_PREFIX)
+        })
+        .unwrap();
+    drop(owner);
+    std::fs::File::create(path_of_lease).unwrap();
+    let interrupted = read(&mut reader).latest.unwrap();
+    assert_eq!(interrupted.pending_request_fingerprint, Some(pending));
+    assert_eq!(interrupted.disposition, TurnDisposition::Interrupted);
+    let ClaimOutcome::Acquired(owner) = store
+        .recover(RecoveryRequest {
+            id: change("recover"),
+            session: session.clone(),
+            turn: support::turn(),
+            expected_epoch: head.binding.epoch,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected recovered lease")
+    };
+    assert_eq!(
+        read(&mut reader)
+            .latest
+            .unwrap()
+            .pending_request_fingerprint,
+        Some(pending)
+    );
+    support::answer(&owner, &wait).await;
+    let reply = HistoryRecord::Message(Message {
+        id: MessageId::new("reply").unwrap(),
+        role: Role::Assistant,
+        phase: None,
+        content: vec![Content::Text("reply".into())],
+        provenance: Provenance {
+            source: "fixture".into(),
+            kind: ProvenanceKind::Generated,
+            fingerprint: None,
+        },
+    });
+    support::commit(
+        &owner,
+        "finish",
+        vec![
+            JournalAction::AppendHistory(vec![reply]),
+            JournalAction::Settle(TurnOutcome {
+                status: OutcomeStatus::Succeeded,
+                account: Some(payload("private account")),
+                evidence: vec![],
+            }),
+        ],
+    )
+    .await;
+    drop(owner);
+    let before = store.inspect(session.clone()).await.unwrap();
+    let settled = read(&mut reader);
+    assert_eq!(settled.session_revision, before.revision);
+    assert_eq!(
+        settled.record,
+        store.catalog_record(session.clone()).await.unwrap()
+    );
+    assert!(settled.record.read_state.unread);
+    let latest = settled.latest.as_ref().unwrap();
+    assert_eq!(latest.disposition, TurnDisposition::Settled);
+    assert_eq!(latest.outcome, Some(OutcomeStatus::Succeeded));
+    assert_eq!(latest.binding.epoch, head.binding.epoch + 1);
+    assert!(latest.pending_request_schemas.is_empty());
+    assert!(latest.pending_request_fingerprint.is_none());
+    assert_eq!(
+        settled.input.as_ref().unwrap().disposition,
+        InputDisposition::Completed {
+            turn: support::turn()
+        }
+    );
+    let written = before.latest.as_ref().unwrap();
+    assert_eq!(latest.position, written.position);
+    assert_eq!(
+        written.outcome.as_ref().unwrap().account,
+        Some(payload("private account"))
+    );
+    let replaced = reader.observe("a", &session, Some(&original.id)).unwrap();
+    assert_eq!(replaced.latest, settled.latest);
+    assert_eq!(
+        replaced.input.unwrap().disposition,
+        InputDisposition::Superseded {
+            replacement: input.id.clone()
+        }
+    );
+    assert_eq!(store.inspect(session.clone()).await.unwrap(), before);
+    drop(store);
+    let mut cold = CatalogReader::open(&path, false).unwrap().unwrap();
+    assert_eq!(read(&mut cold), settled);
+
+    // Reopening a writer with observers present needs no ownership handoff.
+    let store = conversation_store(&path);
+    let next = TurnId::new("next").unwrap();
+    let removal = submission("later", "message");
+    let ClaimOutcome::Acquired(owner) = store
+        .submit_and_claim_preserving_driver_state(
+            ClaimRequest {
+                id: change("claim-next"),
+                session: session.clone(),
+                expected_revision: settled.session_revision,
+                selection: TurnSelection::New {
+                    turn: next.clone(),
+                    inputs: vec![removal.id.clone()],
+                },
+            },
+            removal.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected next lease")
+    };
+    support::commit(
+        &owner,
+        "finish-next",
+        vec![JournalAction::Settle(TurnOutcome {
+            status: OutcomeStatus::Failed,
+            account: None,
+            evidence: vec![],
+        })],
+    )
+    .await;
+    drop(owner);
+    // Looking up an older input cannot select its turn over a newer one.
+    let later = read(&mut cold);
+    assert_eq!(later.input, settled.input);
+    assert_eq!(later.latest.as_ref().unwrap().binding.turn, next);
+    assert_eq!(later.latest.unwrap().outcome, Some(OutcomeStatus::Failed));
+    let project = |state: &agent_kit_core::turn::TurnState| state.history().records().to_vec();
+    let history = store
+        .retained_history_with(session.clone(), HistorySelection::Current, project)
+        .await
+        .unwrap();
+    let revised = store
+        .revise_history_before_turn(
+            HistoryRevision {
+                session: session.clone(),
+                request: change("revise"),
+                expected_revision: history.session_revision,
+                expected_history: history.basis,
+                intent: Fingerprint::of(&next).unwrap(),
+                replacement: submission("edited", "message"),
+            },
+            next.clone(),
+            project,
+        )
+        .await
+        .unwrap();
+    // The retained prefix still has a visible reply, but neither it nor the
+    // edited-away turn is a fresh completion in the replacement view.
+    assert_eq!(
+        store.latest_history_turn(session.clone()).await.unwrap(),
+        Some(support::turn())
+    );
+    let removed = reader.observe("a", &session, Some(&removal.id)).unwrap();
+    assert!(removed.latest.is_none());
+    assert_eq!(
+        removed.input.unwrap().disposition,
+        InputDisposition::Completed { turn: next }
+    );
+    store
+        .control(ControlRequest {
+            id: change("hold"),
+            session: session.clone(),
+            expected_revision: removed.session_revision,
+            action: SessionControl::PauseAdmission,
+        })
+        .await
+        .unwrap();
+    let after = read(&mut cold);
+    assert_eq!(after.view, revised.view);
+    assert!(after.admission_paused);
+    assert_ne!(after.session_revision, after.view);
+    assert_ne!(after.view, settled.view);
+    assert_eq!(after.input, settled.input);
+    assert!(after.latest.is_none());
+    assert!(
+        reader
+            .observe("a", &session, Some(&change("edited")))
+            .unwrap()
+            .latest
+            .is_none()
+    );
+    assert_eq!(store.inspect(session).await.unwrap().queued.len(), 1);
 }
 
 #[tokio::test]

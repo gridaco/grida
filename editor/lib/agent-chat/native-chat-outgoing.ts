@@ -37,6 +37,7 @@ export namespace NativeChatOutgoing {
     return view.messages.some((message) => {
       if (
         message.role !== "user" ||
+        message.delivery ||
         message.questionReply ||
         message.questionReplies
       )

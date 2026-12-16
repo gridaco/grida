@@ -41,6 +41,184 @@ fn follow_up(id: &str) -> FollowUp {
 }
 
 #[tokio::test]
+async fn direct_admission_carries_the_existing_driver_snapshot_and_replays_one_claim() {
+    use agent_kit_core::driver_state::{DriverStateChange, DriverStateRevision};
+
+    let (directory, store) = store().await;
+    let state = DriverStateChange {
+        expected: DriverStateRevision(0),
+        value: Some(payload("retained")),
+    };
+    let set = SessionControl::DriverState {
+        change: state.clone(),
+        turn: None,
+    };
+    store
+        .control(control(&store, "set", set).await)
+        .await
+        .unwrap();
+    let before = store.inspect(session()).await.unwrap();
+    let input = submission("direct", "first");
+    let request = ClaimRequest {
+        id: change("claim-direct"),
+        session: session(),
+        expected_revision: before.revision,
+        selection: TurnSelection::New {
+            turn: turn(),
+            inputs: vec![input.id.clone()],
+        },
+    };
+    let start = || store.submit_and_claim_preserving_driver_state(request.clone(), input.clone());
+    let (first, retry) = tokio::join!(start(), start());
+    let (owner, observed) = match (first.unwrap(), retry.unwrap()) {
+        (ClaimOutcome::Acquired(owner), ClaimOutcome::Existing(view))
+        | (ClaimOutcome::Existing(view), ClaimOutcome::Acquired(owner)) => (owner, view),
+        _ => panic!("one caller must receive the lease"),
+    };
+    assert_eq!(owner.inputs, std::slice::from_ref(&input));
+    let claimed = store.inspect(session()).await.unwrap();
+    assert_eq!(claimed.current, Some(observed));
+    assert_eq!(claimed.driver_state, before.driver_state);
+    assert_eq!(
+        owner.lease.journal().load().await.unwrap().driver_state(),
+        &before.driver_state
+    );
+    assert!(claimed.queued.is_empty());
+    let accepted = store
+        .input(session(), input.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.position, 0);
+    assert_eq!(
+        accepted.disposition,
+        InputDisposition::Claimed { turn: turn() }
+    );
+    // A matching claim ID cannot change the payload or add a state mutation.
+    assert_error(
+        store
+            .submit_and_claim_preserving_driver_state(
+                request.clone(),
+                submission("direct", "changed"),
+            )
+            .await,
+        ErrorKind::Conflict,
+        "request_identity_reused",
+    );
+    assert_error(
+        store
+            .submit_and_claim(request.clone(), input.clone(), state)
+            .await,
+        ErrorKind::Conflict,
+        "request_identity_reused",
+    );
+    finish(&owner).await;
+    drop(owner);
+    drop(store);
+    let reopened = SqliteStore::open(directory.path().join("sessions.sqlite")).unwrap();
+    let ClaimOutcome::Existing(settled) = reopened
+        .submit_and_claim_preserving_driver_state(request, input)
+        .await
+        .unwrap()
+    else {
+        panic!("retry acquired a second lease");
+    };
+    assert_eq!(settled.binding.turn, turn());
+    assert_eq!(settled.disposition, TurnDisposition::Settled);
+    assert_eq!(
+        reopened.inspect(session()).await.unwrap().driver_state,
+        before.driver_state
+    );
+}
+
+#[tokio::test]
+async fn refused_direct_admission_never_queues_or_consumes_a_position() {
+    let (_directory, store) = store().await;
+    let input = submission("direct", "work");
+    let start = |revision, selected| {
+        store.submit_and_claim_preserving_driver_state(
+            ClaimRequest {
+                id: change("claim-direct"),
+                session: session(),
+                expected_revision: revision,
+                selection: TurnSelection::New {
+                    turn: TurnId::new("other").unwrap(),
+                    inputs: vec![selected],
+                },
+            },
+            input.clone(),
+        )
+    };
+    let initial = store.inspect(session()).await.unwrap();
+    assert_error(
+        start(initial.revision, change("wrong")).await,
+        ErrorKind::InvalidInput,
+        "claim_submission_mismatch",
+    );
+    let pause = control(&store, "pause", SessionControl::PauseAdmission).await;
+    store.control(pause).await.unwrap();
+    let paused = store.inspect(session()).await.unwrap();
+    assert_error(
+        start(initial.revision, input.id.clone()).await,
+        ErrorKind::Conflict,
+        "stale_session_revision",
+    );
+    assert_error(
+        start(paused.revision, input.id.clone()).await,
+        ErrorKind::InvalidState,
+        "session_admission_paused",
+    );
+    assert_eq!(store.inspect(session()).await.unwrap(), paused);
+    let resume = control(&store, "resume", SessionControl::ResumeAdmission).await;
+    store.control(resume).await.unwrap();
+    let first = store
+        .submit(session(), submission("first", "queued"))
+        .await
+        .unwrap();
+    assert_eq!(first.position, 0);
+    let queued = store.inspect(session()).await.unwrap();
+    assert_error(
+        start(queued.revision, input.id.clone()).await,
+        ErrorKind::Conflict,
+        "session_queue_waiting",
+    );
+    assert_eq!(store.inspect(session()).await.unwrap(), queued);
+    let owner = claim(&store, "claim-first", vec![first.input]).await;
+    let active = store.inspect(session()).await.unwrap();
+    assert_error(
+        start(active.revision, input.id.clone()).await,
+        ErrorKind::Conflict,
+        "session_turn_active",
+    );
+    assert_eq!(store.inspect(session()).await.unwrap(), active);
+    finish(&owner).await;
+    let next = store
+        .submit(session(), submission("second", "edit"))
+        .await
+        .unwrap();
+    assert_eq!(next.position, 1);
+    let checkout = SessionControl::CheckoutQueued { input: next.input };
+    store
+        .control(control(&store, "edit", checkout).await)
+        .await
+        .unwrap();
+    let held = store.inspect(session()).await.unwrap();
+    assert_error(
+        start(held.revision, input.id.clone()).await,
+        ErrorKind::Conflict,
+        "session_queue_waiting",
+    );
+    assert_eq!(store.inspect(session()).await.unwrap(), held);
+    assert!(
+        store
+            .input(session(), input.id.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn direct_steering_skips_queue_capacity_and_replays_only_the_original_intent() {
     let (directory, store) = store().await;
     let initial = submission("root", "start");
@@ -199,6 +377,123 @@ async fn queue_intent_is_distinct_from_ordinary_submit_and_survives_replacement(
         ids(&store.inspect(session()).await.unwrap()),
         ["legacy", "revised"]
     );
+}
+
+#[tokio::test]
+async fn held_inputs_bind_the_parked_wait_and_replay_in_acceptance_order() {
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let wait = open_wait(&owner, "decision").await;
+    let current = || store.inspect_turn(session(), turn());
+    let running = current().await.unwrap();
+    assert!(
+        store
+            .try_hold_input(follow_up("early"), running, |_| unreachable!())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    commit(&owner, "park", vec![JournalAction::Suspend]).await;
+    drop(owner);
+    let original = store.inspect(session()).await.unwrap();
+    let parked = original.current.clone().unwrap();
+    let hold = |id| store.try_hold_input(follow_up(id), parked.clone(), |_| Ok(true));
+    let mut stale = parked.clone();
+    stale.controls.revision.0 += 1;
+    assert!(
+        store
+            .try_hold_input(follow_up("stale"), stale, |_| unreachable!())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .try_hold_input(follow_up("wrong-wait"), parked.clone(), |_| Ok(false))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (first, repeated) = tokio::join!(hold("z"), hold("z"));
+    let receipt = first.unwrap().unwrap();
+    assert_eq!(Some(receipt.clone()), repeated.unwrap());
+    let next = hold("a").await.unwrap().unwrap();
+    assert_eq!(next.acceptance.position, receipt.acceptance.position + 1);
+    assert_eq!(
+        store
+            .transferred_input_ids(session(), turn())
+            .await
+            .unwrap(),
+        [change("z"), change("a")]
+    );
+    let view = store.inspect(session()).await.unwrap();
+    assert_eq!(view, original);
+    assert_eq!(view.current.as_ref(), Some(&parked));
+    assert!(view.queued.is_empty());
+    assert!(store.history(session(), None).await.unwrap().is_empty());
+    store
+        .control(ControlRequest {
+            id: change("resolve"),
+            session: session(),
+            expected_revision: view.revision,
+            action: SessionControl::Resolve {
+                turn: turn(),
+                expected: parked.controls.revision,
+                wait,
+                answer: payload("answer"),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(hold("late").await.unwrap().is_none());
+    assert_eq!(hold("z").await.unwrap(), Some(receipt));
+    assert!(
+        store
+            .input(session(), change("late"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn held_transfers_have_a_separate_bound_and_replay_even_at_capacity() {
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    open_wait(&owner, "decision").await;
+    commit(&owner, "park", vec![JournalAction::Suspend]).await;
+    drop(owner);
+    let parked = store.inspect_turn(session(), turn()).await.unwrap();
+    let hold = |id| store.try_hold_input(follow_up(id), parked.clone(), |_| Ok(true));
+    let first = hold("first").await.unwrap().unwrap();
+    for index in 1..256 {
+        let request = follow_up(&format!("addition-{index}"));
+        assert!(
+            store
+                .try_hold_input(request, parked.clone(), |_| Ok(true))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        hold("overflow").await.unwrap_err().code,
+        "turn_transfer_limit"
+    );
+    assert_eq!(hold("first").await.unwrap().as_ref(), Some(&first));
+    let ordinary = store
+        .submit(session(), submission("ordinary", "next"))
+        .await
+        .unwrap();
+    assert_eq!(ordinary.position, first.acceptance.position + 256);
 }
 
 #[tokio::test]

@@ -249,6 +249,38 @@ in **Processes**. A headless run can decline a wait that exceeds its deadline.
 For a follow-up that can suspend and later resume a task, see
 [Schedule a follow-up](./scheduled-work.md).
 
+## Wait for another chat
+
+Ask “Check Colour pass now” for a snapshot, or “Wait for Lighting or
+Colour pass and tell me which needs my attention first.” One wait can
+watch up to eight saved chats for up to two minutes. It uses no extra
+model requests while it waits. Interpreting a result or starting another
+wait can use another request.
+
+Expand **Waiting for chats** to see the targets. **Waited for chats** can
+mean a chat finished, failed, stopped, went idle or needs a person. Open
+the indicated chat to answer its question or review its approval. Watching
+it grants no permission. Other chats can keep working. **Not observed**
+means one chat woke Grida before it checked that one. **No new activity**
+means the previous result is still the latest. Neither means success.
+When every watched chat has already finished and nothing changed,
+Desktop can return immediately. A repeated check leaves out the old answer.
+If a correction is waiting behind an approval, the chat’s earlier answer
+doesn’t count as a response to the correction. Stopping that receiving
+turn before you decide discards the pending correction.
+If a result says **Shortened**, ask Grida to read that chat for the rest
+of the answer. A long folder name can leave a result without a link.
+Find the chat by its ID in the original folder.
+
+For all the answers, ask Grida to keep checking the remaining chats and
+bring any decisions to you. After a correction, ask about that particular
+message so an older answer doesn't count. A timeout leaves the work alone.
+Steering the waiting turn interrupts the wait. A question or approval in
+that turn can also end the wait so you can respond. Queuing a follow-up
+leaves it running. Pause or stop the waiting turn to end observation. These
+controls affect only the chat you're in. Reopening the transcript shows
+the recorded activity without restarting an old wait.
+
 ## Return to background work
 
 With system notifications turned on, Desktop tells you when a workspace chat

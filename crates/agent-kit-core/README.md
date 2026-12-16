@@ -32,6 +32,27 @@ byte order. Only the entries of the object being encoded are buffered. A
 fingerprint serializes as 64 lowercase hexadecimal characters, and an envelope's
 payload as padded standard base64.
 
+## Delivery provenance
+
+`messages::Provenance::delivered` records an input from another conversation.
+`delivery_origin()` returns the captured `DeliveryOrigin` only for the
+`Delivered` kind. Message text, role, and the free-form source string can
+all coincide with ordinary supplied input. A history fork preserves the
+origin and delivery identity.
+
+The sender is scoped by `ConversationOwnerId`, an opaque workspace identity,
+and `SessionId`. `DeliveryId` identifies a delivery independently of the
+message that records it. The optional label and temporary status are snapshots.
+The caller supplies the canonical workspace identity. It and the label must be
+nonblank, free of control characters, and at most 4,096 and 256 UTF-8 bytes
+respectively. The same bounds apply when reading retained messages.
+
+### Anti-goals
+
+Provenance grants no authority. The caller authenticates the sender and decides
+whether to admit, route, or act on a delivery. Core never interprets a
+workspace identity as filesystem access or a forwarded approval as consent.
+
 ## Inference and tools
 
 A provider validates its own settings and authority before creating a

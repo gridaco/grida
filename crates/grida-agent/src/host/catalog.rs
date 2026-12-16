@@ -47,15 +47,10 @@ pub(super) const CONVERSATIONS: ConversationProjection = ConversationProjection 
                     .any(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
         }
         Role::User => {
-            message.provenance.kind == ProvenanceKind::Supplied
-                && (grida_agent_master::questions::is_answer_contribution(message)
-                    || (message.id.as_str().starts_with("steer/")
-                        && matches!(
-                            message.provenance.source.as_str(),
-                            "native-client"
-                                | message_context::SUPPLIED_SOURCE
-                                | super::queue_actions::STEERING_SOURCE
-                        )))
+            grida_agent_master::questions::is_answer_contribution(message)
+                || (message.id.as_str().starts_with("steer/")
+                    && (message.provenance.delivery_origin().is_some()
+                        || queue_actions::is_authored_input(message)))
         }
         _ => false,
     },
@@ -405,6 +400,14 @@ impl Host {
         archived: bool,
     ) -> Result<CatalogRecord> {
         let title = normalize_title(title)?;
+        // Archiving closes delivery admission. Order that change with the
+        // last eligibility check and the write for a start, steer or queue
+        // entry. Naming a new root already runs inside that critical section.
+        let _admission = if archived {
+            Some(self.configuration_admission.lock().await)
+        } else {
+            None
+        };
         self.refuse_in_side_chat(&id, side_chats::Refusal::Catalog)
             .await?;
         let entry = self

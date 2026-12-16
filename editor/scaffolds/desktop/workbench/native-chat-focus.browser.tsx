@@ -265,6 +265,7 @@ async function setup(
               bridge={bridge}
               initialSession={initialSession}
               workingDirectory={workingDirectory}
+              bindCapturedInput={bindCapturedInput}
               allowChatWindow={allowChatWindow}
               sideChatPlacement={{ present() {}, withdraw() {} }}
               subagentPlacement={subagentPlacement}
@@ -614,6 +615,8 @@ it("keeps selection and drafts separate between the Workbench and Chat window", 
   await f.render(null, true, "chat-window");
   await expect.element(page.getByText("Second saved request")).toBeVisible();
 
+  // Retained history can be visible before the composer module has mounted.
+  await expect.poll(composer).not.toBeNull();
   const previousComposer = composer();
   await act(async () => f.root.render(null));
   expect(previousComposer.isConnected).toBe(false);
@@ -1231,6 +1234,9 @@ it.each([
     await expect
       .element(page.getByRole("button", { name: "Open chat list" }))
       .toBeDisabled();
+    await expect
+      .poll(() => f.container.querySelector('[contenteditable="true"]'))
+      .not.toBeNull();
     const composer = f.container.querySelector<HTMLElement>(
       '[contenteditable="true"]'
     )!;
@@ -1263,6 +1269,16 @@ it.each([
       .toBeEnabled();
   }
 );
+
+it("does not label inherited side permissions as Ask for approval", async () => {
+  await setup({}, { sideChat: true });
+  await expect
+    .element(page.getByRole("button", { name: "Close side chat" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /^Access:/ }))
+    .not.toBeInTheDocument();
+});
 
 it("reports a side tab as hidden while it stays mounted behind another tab", async () => {
   const setPresented = vi.fn<NonNullable<DesktopNativeChat["setPresented"]>>(
@@ -1436,6 +1452,196 @@ it.each(["main", "side"])(
       .toBeVisible();
   }
 );
+
+it("keeps the message and both decisions in reach when a destination has a long path", async () => {
+  const answer = vi.fn<NonNullable<DesktopNativeChat["answerApproval"]>>();
+  const cwd = "/projects/" + "long-folder/".repeat(36) + "colour";
+  const ownerId = "e".repeat(64);
+  const f = await setup({
+    observe: async (id) => ({
+      observationId: "review",
+      snapshot: {
+        sessionId: id,
+        sessionRevision: 1,
+        queuedInputs: 0,
+        admissionPaused: false,
+        latest: null,
+        current: {
+          turnId: "send",
+          epoch: 1,
+          journalPosition: 1,
+          controlRevision: 1,
+          inputNeeded: true,
+          historyPosition: 1,
+          paused: false,
+          cancelled: false,
+          disposition: "suspended",
+          status: null,
+        },
+      },
+    }),
+    approvals: async () => [
+      {
+        reviewId: "message",
+        root: "/projects/source",
+        tool: "send_message_to_thread",
+        cwd,
+        threadId: "other",
+        ownerId,
+        message: "Use the cobalt sky.",
+      },
+    ],
+    answerApproval: answer,
+    resolveChatReference: async () => ({
+      workspaceId: "film",
+      sessionId: "other",
+      title: "Colour pass",
+    }),
+    openChatReference: async () => true,
+  });
+  f.container.style.width = "350px";
+  f.container.style.height = "430px";
+  await expectComposerFocus(f.composer, "");
+  const card = page.getByRole("group", { name: "Permission approval" });
+  await expect
+    .element(card.getByRole("button", { name: "Colour pass" }))
+    .toBeVisible();
+  const viewport = card.element().parentElement!;
+  const bottom = viewport.getBoundingClientRect().bottom;
+  for (const action of ["Decline", "Allow once"]) {
+    const button = card.getByRole("button", { name: action }).element();
+    expect(button.getBoundingClientRect().bottom).toBeLessThanOrEqual(bottom);
+  }
+  const content = card.getByRole("region", { name: "Message and destination" });
+  const message = card.getByText(/Use the cobalt sky/).element();
+  expect(message.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    content.element().getBoundingClientRect().bottom
+  );
+  expect(content.element().textContent).toContain(cwd);
+  expect(content.element().textContent).toContain(ownerId);
+  expect(content.element().scrollHeight).toBeGreaterThan(
+    content.element().clientHeight
+  );
+  await act(async () => {
+    (content.element() as HTMLElement).focus();
+  });
+  await expect.element(content).toHaveFocus();
+  await act(async () => userEvent.keyboard("{End}"));
+  await expect.poll(() => content.element().scrollTop).toBeGreaterThan(0);
+  expect(content.element().scrollWidth).toBeLessThanOrEqual(
+    content.element().clientWidth
+  );
+  expect(answer).not.toHaveBeenCalled();
+});
+
+it("keeps an automatically reviewed send on one activity row without asking for a decision", async () => {
+  const turnId = "send";
+  const approvals = vi.fn<NonNullable<DesktopNativeChat["approvals"]>>(
+    async () => []
+  );
+  const answerApproval =
+    vi.fn<NonNullable<DesktopNativeChat["answerApproval"]>>();
+  let delivered = false;
+  const f = await setup({
+    approvals,
+    answerApproval,
+    observe: async (id) => ({
+      observationId: delivered ? "sent" : "reviewing",
+      snapshot: {
+        sessionId: id,
+        sessionRevision: 1,
+        queuedInputs: 0,
+        admissionPaused: false,
+        latest: null,
+        current: {
+          turnId,
+          epoch: 1,
+          journalPosition: delivered ? 3 : 1,
+          controlRevision: delivered ? 2 : 1,
+          inputNeeded: false,
+          historyPosition: delivered ? 2 : 1,
+          paused: false,
+          cancelled: false,
+          disposition: "running",
+          status: null,
+        },
+      },
+    }),
+    transcriptPage: async () => ({
+      view: 0,
+      older: null,
+      messages: [
+        {
+          messageId: "request",
+          turnId,
+          role: "user",
+          text: "First saved request",
+        },
+        {
+          messageId: "activity",
+          turnId,
+          role: "assistant",
+          text: "",
+          phase: "progress",
+          activity: [
+            {
+              callId: "delivery",
+              title: "send_message_to_thread",
+              kind: "other",
+              input: { threadId: "lighting", message: "Use cobalt." },
+              outcome: delivered ? "succeeded" : "running",
+              output: delivered
+                ? {
+                    text: "",
+                    truncated: false,
+                    structured: { threadId: "lighting", status: "accepted" },
+                  }
+                : undefined,
+            },
+          ],
+        },
+      ],
+      turns: [
+        {
+          turnId,
+          startedAtMs: 1000,
+          status: null,
+          approvalReviews: [
+            {
+              toolCallId: "delivery",
+              action: "Send message to chat",
+              decision: delivered ? "approved" : "reviewing",
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  const operation = () => f.container.querySelectorAll("[data-chat-operation]");
+  const card = page.getByRole("group", { name: "Permission approval" });
+  await expect
+    .element(page.getByRole("button", { name: /Sending message to chat/ }))
+    .toBeVisible();
+  await expectComposerFocus(f.composer, "");
+  const row = operation()[0];
+  expect(operation()).toHaveLength(1);
+  await expect.element(card).not.toBeInTheDocument();
+  expect(f.container.textContent).not.toContain("Reviewing access");
+  delivered = true;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect
+    .element(page.getByRole("button", { name: /Sent message to chat/ }))
+    .toBeVisible();
+  expect(operation()).toHaveLength(1);
+  expect(operation()[0]).toBe(row);
+  await expect.element(card).not.toBeInTheDocument();
+  expect(f.container.textContent).not.toContain("Automatically approved");
+  await expectComposerFocus(f.composer, "");
+  expect(approvals).not.toHaveBeenCalled();
+  expect(answerApproval).not.toHaveBeenCalled();
+});
 
 it("places reviews on their exact tools and clears them independently", async () => {
   const turnId = "review-turn";
@@ -2083,7 +2289,7 @@ describe("Composer control loading", () => {
     const initial = Promise.withResolvers<void>();
     const retry = Promise.withResolvers<void>();
     let reads = 0;
-    await setup(
+    const f = await setup(
       {
         profiles: async () => ({ active: null, choices: [], saved: [] }),
         selection: async (target) => {
@@ -2107,10 +2313,18 @@ describe("Composer control loading", () => {
     await expect.element(loading).toBeVisible();
     await expect.element(label).not.toBeInTheDocument();
     await act(async () => initial.reject(new Error("offline")));
+    await act(async () => userEvent.fill(f.composer, "Unsent follow-up"));
     await click("Retry loading models");
     await expect.element(loading).toBeVisible();
     await act(async () => retry.resolve());
     await expect.element(label).toBeVisible();
+    await expect
+      .poll(
+        () => f.container.querySelector('[contenteditable="true"]')?.textContent
+      )
+      .toBe("Unsent follow-up");
+    await expect.element(page.getByText("First saved request")).toBeVisible();
+    expect(f.bridge.submit).not.toHaveBeenCalled();
     expect(reads).toBe(2);
   });
 
@@ -2325,6 +2539,38 @@ it("keeps background running and input indicators current after switching chats"
 });
 
 describe("Native chat composer focus", () => {
+  it("switches to a saved chat without reporting visibility through a detached session", async () => {
+    let chat!: NativeChatController;
+    const detached = new Set<string>();
+    const stale: string[] = [];
+    const visible = new Set<string>();
+    const f = await setup(
+      {
+        detach: async (id) => {
+          detached.add(id);
+          visible.delete(id);
+        },
+        setPresented: async (id, presented) => {
+          if (detached.has(id)) stale.push(id);
+          if (presented) visible.add(id);
+          else visible.delete(id);
+        },
+      },
+      {
+        bindCapturedInput(controller) {
+          chat = controller;
+          return () => {};
+        },
+      }
+    );
+    await expect.poll(() => [...visible]).toEqual([f.first]);
+    // A source link in another window uses the focus path, outside a picker click.
+    await act(async () => chat.focusChat(f.second));
+    await expect.poll(() => [...visible]).toEqual([f.second]);
+    expect(detached).toContain(f.first);
+    expect(stale).toEqual([]);
+  });
+
   it("focuses new chats and restored chat drafts at the end without remounting", async () => {
     const f = await setup();
     await expectComposerFocus(f.composer, "");
@@ -3519,6 +3765,220 @@ describe("Find in chat", () => {
       .element(page.getByRole("button", { name: /Worked for/ }))
       .toHaveAttribute("aria-expanded", "false");
     expect(f.bridge.submit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the sender above the message and clear of the transcript fade when scrolled into view", async () => {
+    const f = await setup(
+      {
+        transcript: async () => [
+          {
+            messageId: "prior",
+            role: "assistant",
+            text: "Earlier. ".repeat(90),
+          },
+          {
+            messageId: "relayed",
+            role: "user",
+            text: "Keep the sky cobalt. ".repeat(15),
+            delivery: {
+              workspace: "/film",
+              owner: "local",
+              session: "source",
+              label: "Film master",
+              delivery: "request",
+              temporary: false,
+            },
+          },
+          {
+            messageId: "reply",
+            role: "assistant",
+            text: "Revised. ".repeat(90),
+          },
+        ],
+        resolveChatReference: async () => ({
+          workspaceId: "film",
+          sessionId: "source",
+          title: "Film master",
+        }),
+        openChatReference: async () => true,
+      },
+      { waitForHistory: false }
+    );
+    f.container.style.width = "360px";
+    f.container.style.height = "360px";
+    const link = page.getByRole("button", { name: "Film master" });
+    await expect.element(link).toBeVisible();
+    const view = f.container.querySelector<HTMLElement>(
+      '[role="log"] [data-slot="scroll-area-viewport"]'
+    )!;
+    const more = page.getByRole("button", { name: "Show more" });
+    await expect.element(more).toBeVisible();
+    await expect.poll(() => view.scrollTop).toBeGreaterThan(0);
+    link.element().scrollIntoView({ block: "start", behavior: "instant" });
+    const caption = link.element().getBoundingClientRect();
+    expect(
+      caption.top - view.getBoundingClientRect().top
+    ).toBeGreaterThanOrEqual(16);
+    expect(caption.bottom).toBeLessThan(
+      more.element().getBoundingClientRect().top
+    );
+    expect(view.scrollWidth).toBeLessThanOrEqual(view.clientWidth);
+  });
+
+  it("reveals a relayed message for Find, verifies the renamed source on open and preserves the draft", async () => {
+    const source = { workspace: "/film", owner: "local", session: "source" };
+    const resolve = vi.fn<
+      NonNullable<DesktopNativeChat["resolveChatReference"]>
+    >(async () => ({
+      workspaceId: "film",
+      sessionId: source.session,
+      title: "Film master",
+    }));
+    const open = vi.fn<NonNullable<DesktopNativeChat["openChatReference"]>>(
+      async () => false
+    );
+    const text =
+      "Keep the blue hour sky. Use the lighter clouds from the first pass.\n\nRemember the cobalt reflection in the water.";
+    const f = await setup(
+      {
+        transcript: async () => [
+          {
+            messageId: "relayed",
+            role: "user",
+            text,
+            delivery: {
+              ...source,
+              delivery: "request",
+              label: "Previous name",
+              temporary: false,
+            },
+          },
+          {
+            messageId: "reply",
+            role: "assistant",
+            text: "I’ll keep the sky blue.",
+          },
+        ],
+        resolveChatReference: resolve,
+        openChatReference: open,
+      },
+      { waitForHistory: false }
+    );
+    f.container.style.width = "320px";
+    const link = page.getByRole("button", { name: "Film master" });
+    const more = page.getByRole("button", { name: "Show more" });
+    const less = page.getByRole("button", { name: "Show less" });
+    await expect.element(link).toBeVisible();
+    await expect.element(more).toBeVisible();
+    const body = f.container.querySelector<HTMLElement>(
+      '[data-transcript-text="relayed"]'
+    )!;
+    expect(body.textContent).toBe(text);
+    expect(getComputedStyle(body.firstElementChild!).whiteSpace).toBe("normal");
+    expect(body.clientHeight).toBeCloseTo(
+      parseFloat(getComputedStyle(body).lineHeight) * 2,
+      0
+    );
+    expect(f.container.textContent).toContain("Sent by Grida from");
+    expect(f.container.textContent).not.toContain("Previous name");
+    expect(resolve).toHaveBeenCalledWith(source);
+    expect(open).not.toHaveBeenCalled();
+    await page.screenshot({
+      path: "../../../../output/playwright/chat-coordination/received.png",
+      element: f.container,
+    });
+    await act(async () => more.click());
+    expect(getComputedStyle(body.firstElementChild!).whiteSpace).toBe(
+      "pre-wrap"
+    );
+    expect(body.clientHeight).toBe(body.scrollHeight);
+    await act(async () => less.click());
+    await act(async () => userEvent.fill(f.composer, "Continue here"));
+    await shortcut();
+    await act(async () => input.fill("cobalt reflection"));
+    await expect.poll(current).toEqual(["cobalt reflection"]);
+    expect(body.clientHeight).toBe(body.scrollHeight);
+    await page.screenshot({
+      path: "../../../../output/playwright/chat-coordination/revealed.png",
+      element: f.container,
+    });
+    await act(async () => userEvent.keyboard("{Escape}"));
+    await expect.element(more).toBeVisible();
+    await act(async () => {
+      (link.element() as HTMLButtonElement).focus();
+      await userEvent.keyboard("{Enter}");
+    });
+    await expect
+      .element(page.getByText("Chat unavailable", { exact: true }))
+      .toBeVisible();
+    expect(open).toHaveBeenCalledExactlyOnceWith(source);
+    expect(f.composer.textContent).toContain("Continue here");
+    expect(f.bridge.submit).not.toHaveBeenCalled();
+    expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+  });
+
+  it("keeps inaccessible senders and closed sides unlinked without leaking the captured label", async () => {
+    const origin = {
+      workspace: "/film",
+      owner: "local",
+      session: "lost",
+      delivery: "input",
+      label: "Private title",
+      temporary: false,
+    };
+    const resolve = vi.fn<
+      NonNullable<DesktopNativeChat["resolveChatReference"]>
+    >(async () => null);
+    const f = await setup(
+      {
+        transcript: async () => [
+          {
+            messageId: "lost",
+            role: "user",
+            text: "Received",
+            delivery: origin,
+          },
+          {
+            messageId: "closed",
+            role: "user",
+            text: "Side recap",
+            delivery: {
+              ...origin,
+              session: "side",
+              delivery: "side-1",
+              temporary: true,
+            },
+          },
+          {
+            messageId: "mine",
+            role: "user",
+            text: "Sent by Grida from Film master",
+          },
+        ],
+        resolveChatReference: resolve,
+        openChatReference: vi.fn<
+          NonNullable<DesktopNativeChat["openChatReference"]>
+        >(async () => true),
+      },
+      { waitForHistory: false }
+    );
+    await expect.element(page.getByText("a closed side chat")).toBeVisible();
+    await expect.element(page.getByText("another chat")).toBeVisible();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith({
+      workspace: "/film",
+      owner: "local",
+      session: "lost",
+    });
+    expect(f.container.textContent).not.toContain("Private title");
+    expect(
+      f.container.querySelector('[data-transcript-text="mine"]')!.textContent
+    ).toBe("Sent by Grida from Film master");
+    expect(
+      f.container.querySelector('[data-transcript-request="mine"] bdi')
+    ).toBeNull();
+    await expect
+      .element(page.getByRole("button", { name: "Show more" }))
+      .not.toBeInTheDocument();
   });
 
   it("reveals the clipped part of a long request and keeps the overlay clear on a narrow pane", async () => {

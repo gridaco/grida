@@ -12,7 +12,7 @@ transaction. Earlier turns are retained independently.
 ## Schema and opening
 
 The database carries this store's SQLite application identity and schema
-version 6. Opening an empty database installs the schema in one transaction.
+version 7. Opening an empty database installs the schema in one transaction.
 Opening a version 1 database verifies the original schema and owner profile,
 then adds the conversation catalog in one transaction. The upgrade recovers
 catalog membership from session configuration. Version 1 did not record
@@ -30,7 +30,17 @@ scope discards incompatible observations. Deleting the chat removes its
 checkpoint. Version 6 adds queue checkout and transfer records without
 rewriting existing submissions. A checkout retains its queue rank and capacity
 while admission skips it. Transfers retain the source input and recipient turn
-alongside the same transaction's journal contribution. Older binaries refuse
+alongside the same transaction's journal contribution for live steering.
+A suspended turn can also reserve a transfer against an exact pending
+wait. Only that turn's resumed driver can publish it, in acceptance
+order, alongside the resumed step. Retirement leaves the original
+receipt without a runnable queue entry.
+
+Version 7 protects the origin of messages from other chats, including
+accepted input awaiting its first journal entry. A writer verifies the
+version 6 layout and advances the version in one transaction. It leaves
+the stored bytes and fingerprints intact. A read-only catalog can still
+inspect a version 6 workspace without upgrading it. Older binaries refuse
 the upgraded database. Unrecognized
 schemas, other applications’ files, and non-empty files at version 0 are
 refused unchanged.
@@ -49,6 +59,40 @@ dated rows. A cursor retains the observed sort value, so an updated or deleted
 anchor still identifies the same boundary. Refresh the first page to see chats
 that moved ahead of that boundary. Catalog reads require no transcript,
 provider or execution ownership.
+
+`CatalogReader::open(path, false)` opens an existing conversation database
+read-only while its writer is active or after it closes. A missing file
+returns `None`, and versions 1 through 5 return
+`catalog_migration_required`. The caller authorizes the store and conversation
+group for each request, including use of a particular bucket or input ID.
+
+- `list_bucket(group, bucket, order, after, limit)` reads 1 to 32 entries
+  using the creation or message-time index and an exclusive observed anchor.
+  The regular list, unread summary and read-position updates stay in bucket 0.
+- `observe(group, session, input)` checks group membership directly in the
+  same snapshot as the catalog record, session revision, admission hold,
+  history view, latest turn and optional input disposition. A missing,
+  foreign or private conversation returns `session_catalog_scope_mismatch`.
+  An unknown input in an admitted conversation returns no input. The reader
+  checks the exact turn lease for liveness. Its head exposes status, control
+  and journal positions, and pending request schemas. Configuration, driver
+  state, input text, wait bodies and the settlement account stay private.
+
+`ObservedTurn.pending_request_fingerprint` identifies pending requests in
+a session and turn. Answered and withdrawn requests are excluded. The
+fingerprint is absent for an empty set.
+An observer can distinguish successive requests of the same schema without
+seeing their IDs or contents. The fingerprint stays the same through journal
+progress, suspension and recovery while those requests remain pending.
+Check the turn controls and request schemas separately for eligibility.
+
+Only a turn started in the current history view can supply `latest`. A
+revision can leave a retained prefix and older receipts while that field is
+empty. Match the requested input's turn to `latest.binding.turn` before
+attributing its outcome. A completed receipt alone says nothing about the
+current view. For displayed messages, use the bounded replay window and
+match the view, turn and journal position. Neither observation changes read
+state, reserves a queue slot or acquires an execution lease.
 
 Deleting a session inserts its retirement and removes the session row. Its
 turns, parts, messages, submissions, links, receipts, history views and
@@ -95,6 +139,12 @@ its policy.
 Conditional submission keeps ordinary input identity while fencing admission
 at the observed session revision. A new claim can reserve driver state in the
 same transaction that claims the input and issues ownership.
+`submit_and_claim_preserving_driver_state` accepts one new input and claims
+its turn atomically. The request must select just that input at the observed
+session revision. An active turn, paused admission, queued input or checkout
+prevents insertion. The new turn inherits the existing driver snapshot and
+its revision. An exact retry with both original arguments returns the turn's
+current view without issuing another lease, even after restart.
 Derived driver controls bind an opaque caller intent before computing the new
 state. An exact retry returns the original receipt even after later changes.
 `control_turn_with_driver_state` derives the opaque change from the locked
@@ -230,6 +280,12 @@ caller can prepare independent work outside the transaction and accept it with
 the current disposition and original delivery decision together. A later edit,
 transfer or claim leaves the decision unchanged. Ordinary submissions and
 follow-ups cannot reuse one another's input IDs.
+
+`try_hold_input` compares the suspended turn binding, journal position,
+controls and open waits in the write transaction. It allocates a position
+and records a transfer and receipt without changing the visible session
+revision. A new reservation checks the turn's transfer count and encoded
+bytes against the same limits as the queue, independently of queue usage.
 
 The active view reads its retained prefix and committed local records in
 append order. A before-turn revision references a closed same-session view

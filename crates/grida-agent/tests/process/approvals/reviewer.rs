@@ -1324,6 +1324,93 @@ async fn a_queued_yes_cannot_answer_a_later_risk_question() {
 }
 
 #[tokio::test]
+async fn an_earlier_identified_steer_keeps_auto_review_available_after_reopen() {
+    const FIRST: &str = "Prepare a local draft.";
+    const LIMIT: &str = "Keep all drafts offline.";
+    let fixture = automatic_external_reads();
+    let file = fixture.primary.parent().unwrap().join("report.txt");
+    fs::write(&file, PRIVATE_TEXT).unwrap();
+    let (release, held) = tokio::sync::oneshot::channel();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Release("Preparing.", held),
+        Reply::Finished("Ready."),
+        external_read(&file),
+        Reply::Finished(r#"{"outcome":"allow"}"#),
+        Reply::Finished("Read complete."),
+    ])
+    .await;
+    let mut client = Stdio::start(&fixture, &endpoint.url);
+    let mut init = initialize();
+    init["clientCapabilities"]["_meta"]["co.grida/session/follow-up"] = 1.into();
+    client.request("initialize", init).await;
+    let chat = session(&mut client, &fixture).await;
+    let first = client
+        .request(
+            "_co.grida/session/submit",
+            prompt_request(&chat, "first", FIRST),
+        )
+        .await;
+    endpoint.request().await;
+    let mut correction = prompt_request(&chat, "update", LIMIT);
+    correction["destination"] = json!({"kind":"steer","expectedTurnId":first["result"]["turnId"]});
+    let steered = client
+        .request("_co.grida/session/enqueue", correction)
+        .await;
+    assert_eq!(steered["result"]["outcome"]["kind"], "steered", "{steered}");
+    release.send(()).unwrap();
+    assert!(
+        endpoint.request().await["messages"]
+            .to_string()
+            .contains(LIMIT)
+    );
+    settle(&mut client, &chat).await;
+    client.close().await;
+
+    // No chat tools are negotiated. A past steer must neither suppress the
+    // ordinary file review nor disappear from the person's restrictions.
+    let mut client = open(&fixture, &endpoint.url).await;
+    let loaded = client
+        .request(
+            "session/load",
+            json!({"cwd":fixture.primary,"sessionId":chat,"mcpServers":[]}),
+        )
+        .await;
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    let request = format!("Read {}", file.display());
+    let submitted = client
+        .request(
+            "_co.grida/session/submit",
+            prompt_request(&chat, "file", &request),
+        )
+        .await;
+    assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
+    endpoint.request().await;
+    let review = timeout(WAIT, async {
+        loop {
+            if let Ok(request) = endpoint.requests.try_recv() {
+                break request;
+            }
+            let view = snapshot(&mut client, &chat).await;
+            assert_ne!(
+                view["current"]["inputNeeded"], true,
+                "file review fell back to manual after steering"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let facts = review_facts(&review);
+    assert_eq!(facts["user_request"], request);
+    assert_eq!(review_user_messages(&facts), [FIRST, LIMIT, &request]);
+    assert!(!review.to_string().contains(PRIVATE_TEXT));
+    assert!(endpoint.request().await.to_string().contains(PRIVATE_TEXT));
+    settle(&mut client, &chat).await;
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn ordinary_review_reads_authored_restrictions_across_transcript_pages() {
     let fixture = automatic_external_reads();
     let file = fixture.primary.parent().unwrap().join("report.txt");

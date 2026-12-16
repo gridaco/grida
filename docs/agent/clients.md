@@ -585,6 +585,43 @@ waiting or which assignment selected it. The delivery receipt records that
 selection. Model input is recorded separately on the turn.
 See the [native host request fields](https://github.com/gridaco/grida/blob/main/crates/grida-agent/README.md).
 
+## Coordinate saved chats
+
+On compatible builds, Desktop and the terminal development harness let the
+agent list, read and check progress in saved chats on this computer. **Act**
+can also create one or send a message on your explicit request. The
+[sending chat’s access mode](./permissions.md#review-a-message-to-another-chat)
+governs each action. For examples, see
+[Work with another chat](./history.md#work-with-another-chat) and
+[Wait for another chat](./controls.md#wait-for-another-chat).
+
+Choose the client that owns the destination.
+
+- **Desktop** uses registered project folders. A read can work while a
+  chat's execution process is closed. Sending may start it in the background.
+  A standalone document or a nested deck does not supply a destination.
+- **Terminal development harness** uses its own state directory. Pass
+  `--cwd` and optionally repeat `--admit-cwd` for other project folders
+  in that store. Press **F9** for the chat list and **F10** for a side chat
+  or to return to Main. Use **Ctrl+Y** or **Ctrl+N** on a delivery request.
+  See the [terminal reference](https://github.com/gridaco/grida/blob/main/crates/grida-cli/README.md).
+- **Native CLI** can submit your own next message to a running Desktop
+  profile that explicitly enables its local socket. This joins the human
+  queue. It cannot steer a busy turn, impersonate another chat, read a
+  transcript or answer an approval.
+  [Use saved Desktop chats from the CLI](../cli/agent.md#use-saved-desktop-chats)
+
+Private stdio clients negotiate `co.grida/chat/coordination` version 1
+with an explicit list of canonical working directories in
+`co.grida/chat/workspaces`. Both approval methods are required for
+delivery. A client with a single supervised workspace can additionally
+negotiate `co.grida/chat/routes`. The supervisor must authenticate both
+ends, keep each request on the same owner and check destination access
+again before returning data. A guessed ID, a title and a cursor grant no
+access. A standard ACP connection, shared WebSocket or headless run does
+not implicitly acquire these tools.
+[Native protocol](https://github.com/gridaco/grida/blob/main/crates/grida-agent/docs/rust-client-protocol.md)
+
 ## Ask in a temporary side chat
 
 Side chats are available to private stdio ACP clients; in Desktop, `/side`
@@ -663,8 +700,17 @@ finds no parent. Closing the
 connection discards every side chat, and a host discards any side chat a
 crash left behind before it serves. A parent can have eight side chats open
 (`side_chat_parent_limit`) and one connection thirty-two across its parents
-(`side_chat_scope_limit`); closing one makes room. Bringing an answer into the
-parent is up to the client.
+(`side_chat_scope_limit`). Closing one makes room.
+
+On a connection that supports [saved chat coordination](#coordinate-saved-chats),
+the person can ask the side chat to send selected text back. The only
+delivery destination is its immediate parent. A side can read or wait for
+that parent directly. The person must request delivery after opening
+the side chat. If a side references the
+parent's original local creator or fork source, the host verifies that
+relationship and addresses the immediate parent. Closing or switching tabs
+has no delivery effect. The parent retains an accepted message even after
+the sending side chat is gone.
 
 ## Set context size and compaction
 

@@ -36,7 +36,46 @@ ask “Run the tests and fix what fails.” The composer shows the current mode.
   offline, and can write only to private temporary storage.
 - The global agent settings file stays in protected storage. Edit the
   file while Desktop is closed to change the context settings for future
-  messages. [Change agent settings](./settings.md#edit-the-file-yourself)
+  messages. [Change agent settings](./settings.md)
+
+## Review a message to another chat
+
+Reading a saved chat can bring its messages into the current model's
+context. Choose the project folder deliberately. Check the text before
+passing information from one project to another.
+
+In **Act**, tell Grida which chat to create or contact and what to send.
+You can ask for a summary in your own words. One request can cover several
+specific actions. Each action follows the sending chat’s access mode.
+
+- **Auto** reviews each delivery in the background. An approved message
+  goes through without a click. If the reviewer needs your decision, Grida
+  shows the exact message and destination.
+- **Ask for approval** lets you decide on each delivery.
+- **Full access** sends without another approval prompt.
+
+If you interrupt a wait to ask for a second chat, **Auto** considers
+that follow-up along with your earlier instructions. The number of chats
+and your choice of effort do not by themselves trigger a prompt.
+If an input check rejected an earlier message, **Auto** can still review
+your next request. It keeps your earlier accepted instructions and leaves
+out the rejected message.
+
+When asked, check the folder, chat ID, message and any settings.
+A linked title helps you inspect the destination.
+In a narrow Desktop pane or at high zoom, focus **Message and destination**
+and use the arrow keys to scroll through the full request.
+**Allow once** covers only this action. **Decline** leaves the destination
+alone. If Grida proposes the identical delivery again in the same turn,
+the decision stays with you. **Plan** can look up chats and check progress.
+
+An incoming message can start work or correct a running turn. Its contents
+are attributed to the sending chat. A quoted instruction or an incoming
+“yes” grants no extra access, answers no approval and cannot authorize
+another send. Review pending actions in the chat that requested them.
+The receiving chat’s reviewer does not get a copy of the sender’s private
+conversation. Include any restrictions the other chat needs in the message.
+[Work with another chat](./history.md#work-with-another-chat)
 
 ## Choose who reviews extra access
 

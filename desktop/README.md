@@ -187,6 +187,45 @@ operations, add the first test in `packages/grida-daemon` or
 agent crates. Not here. Desktop tests should prove the host
 adapter still wires the core.
 
+## Saved chats across workspaces
+
+On macOS and Linux, Desktop can read saved chats in registered workspaces
+and deliver a message to their existing owner. Reading a chat through the
+catalog leaves its window, read position and provider idle. Creating or
+messaging another chat requires an explicit user request. The sending chat
+applies its captured access mode to each delivery. Auto can approve it in
+the background. A new chat uses the recipient workspace's ordinary defaults
+unless the authorized action specifies a supported change.
+Opening a sender link checks the current workspace, owner and saved chat
+again. A renamed chat shows its current title. An archived, removed or
+temporary chat has no openable link.
+
+To use the [saved chat CLI](../crates/grida-cli/README.md#saved-chats),
+quit Desktop and start it with `GRIDA_DESKTOP_CHAT_CLI=1`. Open the
+project in Desktop. Point `GRIDA_DESKTOP_CHAT_SOCKET` or the CLI's
+`--socket` option at the canonical absolute path to `chats/cli.sock`
+inside the active [browser profile](#launch-profiles).
+
+```sh
+export GRIDA_DESKTOP_CHAT_SOCKET="/absolute/path/to/the/profile/chats/cli.sock"
+grida agent chat list --cwd /absolute/path/to/project --json
+```
+
+This opt-in trusts other programs running as your OS user with ordinary
+access to that profile. They can read chat summaries and status and queue
+human messages that may incur provider charges. This includes programs run
+with **Full access**. Leave the socket disabled on an untrusted account.
+Restart Desktop without the flag to disable it.
+
+Main requires a private, user-owned `chats` directory (mode `0700`) and
+creates a user-owned socket (mode `0600`). The complete socket path fits
+within 103 UTF-8 bytes on macOS or 107 bytes on Linux. Main refuses aliases,
+unsafe permissions and pre-existing endpoints. After an abnormal exit,
+verify that Desktop has stopped and that the leftover path is its stale
+socket before removing it. Failure to start the socket leaves Desktop usable.
+See [Desktop agent authority](./docs/agent-authority.md#chat-state) for the
+local protocol and trust boundaries.
+
 ## Chat attachments
 
 Selecting, dropping or pasting a raster image freezes its original bytes in the
@@ -507,6 +546,11 @@ We support macOS, Windows, and Linux distributions.
 > Insiders app is a contributor version of the app, which requires additional setup to run.
 
 ## Updating Desktop
+
+On macOS and Windows, Home shows a spinner above your account while an
+update downloads. Select it to see progress. When the update is ready, the
+spinner becomes a download button. If you close the update window, select
+that button to reopen it and choose **Restart to update**.
 
 In the production app, choose **Check for Updates…** from the **Grida**
 menu on macOS or the **Help** menu on Windows and Linux. Electron Main

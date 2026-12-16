@@ -12,6 +12,11 @@ import type {
 import type { NativeSubagentClient } from "./native-subagents";
 import type { DesktopLibrary } from "./library";
 import type {
+  NativeChatDelivery,
+  NativeChatDeliveryAction,
+  NativeChatReference,
+} from "./native-chat-delivery";
+import type {
   NativeChatDisplayPart,
   NativeChatMessageContext,
 } from "./native-chat-message-context";
@@ -814,6 +819,8 @@ export type NativeChatMessage = Readonly<{
   messageId: string;
   /** The accepted input that authored this user message, where known. */
   inputId?: string;
+  /** A user-role input from another chat. Its text cannot speak for the person. */
+  delivery?: NativeChatDelivery;
   /** First nonempty public publication, compared only within the same turn. */
   activityOrder?: number;
   /** Missing retained order is explicit; clients must not infer it from arrival. */
@@ -1225,6 +1232,7 @@ export type NativeChatCommandScope = Readonly<{
 }>;
 
 export type NativeChatApprovalAction =
+  | NativeChatDeliveryAction
   | Readonly<{
       tool:
         | "read_file"
@@ -1358,7 +1366,11 @@ export type NativeChatTextUpdate = Readonly<{
 }> &
   Pick<
     NativeChatMessage,
-    "inputId" | "questionReply" | "questionReplies" | "displayParts"
+    | "inputId"
+    | "delivery"
+    | "questionReply"
+    | "questionReplies"
+    | "displayParts"
   >;
 
 export type NativeChatActivityUpdate = Readonly<{
@@ -1604,6 +1616,14 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     input: NativeChatRevisionInput
   ): Promise<NativeChatRevisionReceipt>;
   load(sessionId: string): Promise<NativeChatAttachment>;
+  /** Read the current title of an accessible saved chat without attaching or changing focus. */
+  resolveChatReference?(reference: NativeChatReference): Promise<Readonly<{
+    workspaceId: string;
+    sessionId: string;
+    title: string | null;
+  }> | null>;
+  /** On explicit navigation, recheck the exact saved chat. Failure preserves focus. */
+  openChatReference?(reference: NativeChatReference): Promise<boolean>;
   /** Open a saved workspace chat from its current top-level attachment. */
   openWindow?(attachmentId: string): Promise<void>;
   openDraftWindow?(
@@ -1857,13 +1877,17 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     attachmentId: string,
     change: NativeChatGoalControl
   ): Promise<NativeChatGoalReceipt>;
-  /** A renderer that can show the complete command retry scope may allow it once. */
+  /**
+   * Declare only the action scopes the renderer can show in full. Main must
+   * withhold chat delivery review tokens unless acceptsChatDelivery is true.
+   */
   approvals?(
     attachmentId: string,
     observationId: string,
     acceptsCommandRetries?: true,
     acceptsManagedOutbound?: true,
-    acceptsCommandSessions?: true
+    acceptsCommandSessions?: true,
+    acceptsChatDelivery?: true
   ): Promise<readonly NativeChatApproval[]>;
   reconsiderDenial?(
     attachmentId: string,

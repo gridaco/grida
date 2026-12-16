@@ -111,6 +111,9 @@ export namespace ipc_admission {
         if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
           return pathname === "/desktop/welcome";
         if (
+          channel === IPC_CHANNELS.UPDATES_STATUS ||
+          channel === IPC_CHANNELS.UPDATES_CHANGED ||
+          channel === IPC_CHANNELS.UPDATES_OPEN ||
           channel === IPC_CHANNELS.PROJECTS ||
           channel === IPC_CHANNELS.VIDEO_PROJECTS
         )
@@ -143,6 +146,8 @@ export namespace ipc_admission {
           channel === IPC_CHANNELS.NATIVE_CHAT_TURN_CAPABILITIES ||
           channel === IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_PAGE ||
           channel === IPC_CHANNELS.NATIVE_CHAT_RETAINED_TRANSCRIPT_OUTLINE ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE ||
+          channel === IPC_CHANNELS.NATIVE_CHAT_OPEN_REFERENCE ||
           channel === IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW ||
           channel === IPC_CHANNELS.NATIVE_CHAT_DRAFT_WINDOW_STATUS ||
           channel === IPC_CHANNELS.NATIVE_CHAT_WINDOW_STATE ||

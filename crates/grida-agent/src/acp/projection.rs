@@ -294,7 +294,17 @@ impl Projection {
                 });
             }
             let mut text_meta = meta.clone();
-            let text = question_text(&message, &mut text_meta)
+            let received = if let Some(origin) = message.provenance.delivery_origin() {
+                text_meta["delivery"] = json!(origin);
+                Some(
+                    crate::host::chats::received_text(&message)
+                        .ok_or_else(|| unavailable("session_delivery_projection_conflict"))?,
+                )
+            } else {
+                None
+            };
+            let text = received
+                .or_else(|| question_text(&message, &mut text_meta))
                 .or_else(|| {
                     message_context
                         .then(|| input_facts.skill_message_text.get(&message.id).cloned())
@@ -487,10 +497,16 @@ impl Projection {
         {
             return Ok(());
         }
-        let mut question_meta = json!({});
-        let question_text = question_text(&message, &mut question_meta);
-        let has_question = question_text.is_some();
-        let text: String = question_text.unwrap_or_else(|| visible_parts(&message).collect());
+        let mut text_meta = json!({});
+        let received = message.provenance.delivery_origin();
+        let text = if let Some(origin) = received {
+            text_meta["delivery"] = json!(origin);
+            crate::host::chats::received_text(&message)
+                .ok_or_else(|| unavailable("session_delivery_projection_conflict"))?
+        } else {
+            question_text(&message, &mut text_meta)
+                .unwrap_or_else(|| visible_parts(&message).collect())
+        };
         let suffix = if let Some(prefix) = self.streamed_text.remove(&message.id) {
             text.strip_prefix(&prefix)
                 .ok_or_else(|| unavailable("session_message_projection_conflict"))?
@@ -508,18 +524,26 @@ impl Projection {
             }
             self.stamp(fact, self.turn.as_ref(), Some(&message.id), None);
         }
-        if has_question && let Some(fact) = &meta {
-            let mut text_fact = fact.clone();
+        if received.is_some()
+            || (meta.is_some() && text_meta.as_object().is_some_and(|m| !m.is_empty()))
+        {
+            let mut text_fact = meta.clone().unwrap_or_else(|| json!({}));
             text_fact
                 .as_object_mut()
                 .expect("object metadata")
-                .append(question_meta.as_object_mut().expect("object metadata"));
-            let metadata = self.metadata(
+                .append(text_meta.as_object_mut().expect("object metadata"));
+            let mut metadata = self.metadata(
                 self.replay_id
                     .as_ref()
                     .map(|_| (TRANSCRIPT_WINDOW, text_fact.clone())),
                 &text_fact,
             );
+            if let Some(origin) = received {
+                metadata.insert(
+                    crate::host::chats::CAPABILITY.into(),
+                    json!({"delivery":origin}),
+                );
+            }
             self.chunk_with(
                 connection,
                 delivery,
@@ -938,9 +962,34 @@ pub(super) fn activity_update(
     let update = AcpToolCall::new(call.id.as_str().to_owned(), call.tool.as_str().to_owned())
         .kind(kind)
         .status(status)
-        .raw_input(tool_input(&call.arguments))
+        .raw_input(activity_input(call))
         .raw_output(result.map(|result| {
             let mut output = tool_output(result);
+            if crate::host::chats::is_tool(call.tool.as_str())
+                && let Some(data) = result
+                    .structured
+                    .as_ref()
+                    .filter(|v| fits_structured(v, crate::host::chats::OUTPUT_BYTES))
+            {
+                let mut display = data.clone();
+                // A read activity describes which records were inspected.
+                // Do not create a second transcript inside the activity row.
+                if call.tool.as_str() == "read_thread"
+                    && let Some(items) = display["items"].as_array_mut()
+                {
+                    for item in items {
+                        if let Some(row) = item.as_object_mut() {
+                            row.retain(|key, _| {
+                                matches!(
+                                    key.as_str(),
+                                    "id" | "turnId" | "role" | "answer" | "truncated"
+                                )
+                            });
+                        }
+                    }
+                }
+                output["structured"] = display;
+            }
             if output.get("structured").is_none()
                 && matches!(
                     call.tool.as_str(),
@@ -985,6 +1034,21 @@ const MAX_OUTPUT_TEXT: usize = 8 * 1024;
 const MAX_STRUCTURED_BYTES: usize = 4 * 1024;
 /// The most items an argument list carries to a client.
 const MAX_INPUT_ITEMS: usize = 64;
+
+fn activity_input(call: &ToolCall) -> Value {
+    let mut input = tool_input(&call.arguments);
+    if matches!(
+        call.tool.as_str(),
+        "create_thread" | "send_message_to_thread"
+    ) && let ToolArguments::Json(args) = &call.arguments
+        && let Some(message) = args.get("message").and_then(Value::as_str)
+        && message.len() <= crate::host::chats::MAX_MESSAGE_BYTES
+        && input.is_object()
+    {
+        input["message"] = json!(message);
+    }
+    input
+}
 
 /// A tool call's arguments for display, with long values shortened.
 fn tool_input(arguments: &ToolArguments) -> Value {

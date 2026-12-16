@@ -117,8 +117,10 @@ import type { DesktopWorkbenchServices } from "./desktop-workbench-services";
 import type { VideoEditorHost } from "./video-editor-host";
 import { VideoChatHost } from "./video-chat-host";
 import { DesktopProjects } from "./desktop-projects";
+import type { DesktopUpdates } from "./desktop-updates";
 
 type RegisterIpcHandlersOptions = {
+  updates?: Pick<DesktopUpdates, "status" | "onChange" | "openFromHome">;
   chat_outputs?: NativeChatOutputs;
   start_account_sign_in?: () => Promise<void>;
   open_account?: () => Promise<void>;
@@ -144,6 +146,11 @@ type RegisterIpcHandlersOptions = {
   archives?: NativeArchives;
   chat_catalog?: DesktopChatCatalog;
   open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
+  open_chat_reference?: (
+    workspaceId: string,
+    sessionId: string,
+    current: () => boolean
+  ) => boolean;
   open_native_chat_window?: (
     workspaceId: string,
     target: NativeChatWindowTarget,
@@ -547,7 +554,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   );
   const catalogIpc = new DesktopChatCatalogIpc(
     options.chat_catalog,
-    (sender) => admittedWindow(sender) !== null
+    (sender) => admittedWindow(sender) !== null,
+    options.open_chat_reference
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
+    (event, reference: unknown) => catalogIpc.resolveReference(event, reference)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_REFERENCE,
+    (event, reference: unknown) => catalogIpc.openReference(event, reference)
   );
   guarded(
     IPC_CHANNELS.CHAT_CATALOG_OBSERVE,
@@ -1450,7 +1466,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       observation: string,
       acceptsCommandRetries?: unknown,
       acceptsManagedOutbound?: unknown,
-      acceptsCommandSessions?: unknown
+      acceptsCommandSessions?: unknown,
+      acceptsChatDelivery?: unknown
     ) =>
       nativeChat.approvals(
         event,
@@ -1458,7 +1475,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         observation,
         acceptsCommandRetries,
         acceptsManagedOutbound,
-        acceptsCommandSessions
+        acceptsCommandSessions,
+        acceptsChatDelivery
       )
   );
   guarded(
@@ -1900,7 +1918,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     return options.global_hooks;
   };
   const personalization = options.personalization;
-  const broadcastSettings = (channel: IpcChannel, state: unknown) => {
+  const broadcastState = (channel: IpcChannel, state: unknown) => {
     for (const window of BrowserWindow.getAllWindows()) {
       try {
         if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
@@ -1924,11 +1942,22 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       }
     }
   };
+  guarded(IPC_CHANNELS.UPDATES_STATUS, (_event, ...args: unknown[]) => {
+    if (args.length) throw new Error("Invalid update status request.");
+    return options.updates?.status ?? { kind: "idle" };
+  });
+  guarded(IPC_CHANNELS.UPDATES_OPEN, (_event, ...args: unknown[]) => {
+    if (args.length) throw new Error("Invalid update window request.");
+    options.updates?.openFromHome();
+  });
+  options.updates?.onChange((status) =>
+    broadcastState(IPC_CHANNELS.UPDATES_CHANGED, status)
+  );
   personalization?.onChange((state) =>
-    broadcastSettings(IPC_CHANNELS.COMPOSER_PREDICTIONS_CHANGED, state)
+    broadcastState(IPC_CHANNELS.COMPOSER_PREDICTIONS_CHANGED, state)
   );
   personalization?.onPersonalizationChange((state) =>
-    broadcastSettings(IPC_CHANNELS.PERSONALIZATION_CHANGED, state)
+    broadcastState(IPC_CHANNELS.PERSONALIZATION_CHANGED, state)
   );
   const voice = options.voice;
   const voiceUploads = new Map<
@@ -1948,7 +1977,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
           for (const { controller } of voiceUploads.values())
             controller.abort();
         }
-        broadcastSettings(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, state);
+        broadcastState(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, state);
         return state;
       },
       (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"

@@ -3996,6 +3996,126 @@ describe("native chat IPC", () => {
     expect(answer).toHaveBeenCalledOnce();
   });
 
+  it("shows the complete delivery and revokes the decision when its message changes", async () => {
+    const { ipc, first, second, chat } = setup();
+    const one = await ipc.create(first.event);
+    const two = await ipc.load(second.event, one.sessionId);
+    const basis = await ipc.observe(first.event, one.attachmentId);
+    const action = {
+      tool: "send_message_to_thread",
+      cwd: "/destination",
+      ownerId: "owner",
+      threadId: "thread",
+      message: "First line\nSecond line",
+      model: "fixture/model",
+      reasoningEffort: "high",
+    } as const;
+    const review = {
+      sessionId: one.sessionId,
+      turnId: "turn",
+      waitId: "wait",
+      sessionRevision: basis.snapshot.sessionRevision,
+      controlRevision: basis.snapshot.current!.controlRevision,
+      directory: "chats/" + "b".repeat(64),
+      root: "/source",
+      ...action,
+    };
+    const list = vi.spyOn(chat, "approvals").mockResolvedValue([review]);
+    const answer = vi.spyOn(chat, "answerApproval");
+    const legacy = () =>
+      ipc.approvals(
+        first.event,
+        one.attachmentId,
+        basis.observationId,
+        true,
+        true,
+        true
+      );
+    expect(await legacy()).toEqual([]);
+    const show = () =>
+      ipc.approvals(
+        first.event,
+        one.attachmentId,
+        basis.observationId,
+        true,
+        true,
+        true,
+        true
+      );
+    const [previous] = await show();
+    expect(await legacy()).toEqual([]);
+    await expect(
+      ipc.answerApproval(
+        first.event,
+        one.attachmentId,
+        previous.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    const [displayed] = await show();
+    expect(previous.reviewId).not.toBe(displayed.reviewId);
+    expect(displayed).toEqual({
+      ...action,
+      reviewId: expect.any(String),
+      root: "/source",
+    });
+    const revised = { ...review, message: "Changed instruction" };
+    list.mockResolvedValue([revised]);
+    const [updated] = await show();
+    expect(updated.reviewId).not.toBe(displayed.reviewId);
+    await expect(
+      ipc.answerApproval(
+        first.event,
+        one.attachmentId,
+        displayed.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    await expect(
+      ipc.answerApproval(
+        second.event,
+        two.attachmentId,
+        updated.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    expect(answer).not.toHaveBeenCalled();
+    await ipc.answerApproval(
+      first.event,
+      one.attachmentId,
+      updated.reviewId,
+      "approve_once"
+    );
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: one.sessionId },
+      revised,
+      "approve_once"
+    );
+
+    // Delivery reviews hidden from this client must not consume its page.
+    list.mockResolvedValue([
+      ...Array.from({ length: 16 }, (_, i) => ({
+        ...review,
+        waitId: `delivery-${i}`,
+      })),
+      {
+        sessionId: one.sessionId,
+        turnId: "turn",
+        waitId: "read",
+        sessionRevision: basis.snapshot.sessionRevision,
+        controlRevision: basis.snapshot.current!.controlRevision,
+        directory: "additional",
+        root: "/fixture/chosen",
+        tool: "read_file",
+        relativePath: "note.txt",
+      },
+    ]);
+    expect(await legacy()).toMatchObject([
+      { tool: "read_file", relativePath: "note.txt" },
+    ]);
+    expect(await show()).toHaveLength(16);
+  });
+
   it("issues stable exact approval tokens only to their observing attachment", async () => {
     const { ipc, first, second, chat } = setup();
     const one = await ipc.create(first.event);

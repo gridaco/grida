@@ -73,6 +73,7 @@ import type {
 import {
   DesktopLibrary,
   NativeChatSkills,
+  parseNativeChatDelivery,
   parseNativeChatHostDisplayParts,
   parseNativeChatMessageContext,
 } from "@grida/desktop-bridge";
@@ -127,6 +128,7 @@ import {
 import { NativeGatewayConnection } from "./native-gateway-connection";
 import type { NativeChatSelections } from "./native-chat-selections";
 import { NativeChatTitle } from "./native-chat-title";
+import { NativeChatRoutes } from "./native-chat-routes";
 
 const CAPABILITIES = {
   "co.grida/session/submit": 1,
@@ -271,13 +273,18 @@ const LIBRARY_OBJECT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export type NativeAgentChatLaunch = Omit<
   NativeAgentLaunch,
-  "capabilities" | "onSessionUpdate"
+  "capabilities" | "onSessionUpdate" | "routeChat"
 > & {
   /** Canonical workspace context selected by main for this process. */
   cwd: string;
   /** Main-owned private roots for image custody when no workspace is mounted. */
   protectedPaths?: readonly string[];
   onLifecycle?: (event: NativeChatLifecycle, current: () => boolean) => void;
+  onChatRoute?: (
+    source: NativeAgentChat,
+    request: NativeChatRoutes.Request,
+    check: () => void
+  ) => Promise<NativeChatRoutes.Reply>;
 };
 
 export type NativeChatCompletionPreview = Readonly<{
@@ -359,6 +366,7 @@ type TranscriptCapture = {
   bytes: number;
   overflow: boolean;
   invalidActivityOrder?: true;
+  invalidDelivery?: true;
   requestId?: string;
   result?: Promise<readonly NativeChatMessage[]>;
 };
@@ -629,6 +637,7 @@ export class NativeAgentChat {
   static async start({
     cwd,
     onLifecycle,
+    onChatRoute,
     protectedPaths,
     ...launch
   }: NativeAgentChatLaunch): Promise<NativeAgentChat> {
@@ -655,6 +664,14 @@ export class NativeAgentChat {
     const process = await NativeAgentProcess.start(
       {
         ...launch,
+        routeChat:
+          onChatRoute &&
+          (async (params, signal) => {
+            if (!client) throw NativeChatRoutes.unavailable();
+            const { sessionId, request } = NativeChatRoutes.peer(params, cwd);
+            const check = client.captureCaller(sessionId, request, signal);
+            return onChatRoute(client, request, check);
+          }),
         // Retry progress is observable even in chats that suppress Desktop alerts.
         capabilities: { ...CAPABILITIES, [LIFECYCLE]: 1 },
         onSessionUpdate: (params) => client?.publish(params),
@@ -679,6 +696,67 @@ export class NativeAgentChat {
       library
     );
     return client;
+  }
+
+  /** The sender is a session on this exact private connection. Its observing
+   * frame may go away without cancelling the host's admitted turn. */
+  private captureCaller(
+    id: string,
+    request: NativeChatRoutes.Request,
+    signal: AbortSignal
+  ) {
+    const session = this.attached.get(id);
+    const check = () => {
+      if (
+        !session ||
+        !this.ownsSession(session) ||
+        !this.connected ||
+        this.modelChangePending ||
+        signal.aborted
+      )
+        throw NativeChatRoutes.unavailable();
+      const parent = this.sideChats.parent(id);
+      if (this.sideChats.has(id) && (!parent || request.cwd !== this.cwd))
+        throw NativeChatRoutes.unavailable();
+      if (request.kind !== "query") {
+        const { write, origin } = request.mutation;
+        if (
+          origin?.temporary !== !!parent ||
+          (parent && (write.action !== "send" || write.threadId !== parent)) ||
+          (write.action === "send" &&
+            request.cwd === this.cwd &&
+            write.threadId === id)
+        )
+          throw NativeChatRoutes.unavailable();
+      }
+    };
+    check();
+    return check;
+  }
+
+  /** Main-only. Register the session for live updates without selecting a
+   * window, opening a renderer attachment or advancing a read position. */
+  async deliverChat(request: NativeChatRoutes.Delivery, check: () => void) {
+    const current = () => {
+      check();
+      if (
+        request.cwd !== this.cwd ||
+        !this.connected ||
+        this.modelChangePending ||
+        !this.process.acceptsChatCoordination
+      )
+        throw NativeChatRoutes.unavailable();
+    };
+    return NativeChatRoutes.deliver(request, {
+      check: current,
+      attach: async (id) => {
+        current();
+        const session = await this.load(id);
+        return () => this.requireAttached(session);
+      },
+      call: (method, mutation) =>
+        this.process.request(method, mutation, 15_000),
+    });
   }
 
   async list(
@@ -2959,6 +3037,7 @@ export class NativeAgentChat {
       .then((reply) => {
         object(reply);
         this.requireAttached(session);
+        if (capture.invalidDelivery) throw invalidResponse();
         if (capture.invalidActivityOrder)
           throw new Error("native_chat_activity_order_invalid");
         if (capture.overflow)
@@ -3746,6 +3825,7 @@ export class NativeAgentChat {
           ? this.readDisplayParts(attribution.displayParts)
           : undefined;
       orderedListeners = listeners;
+      const delivery = messageDelivery(role, attribution.delivery);
       const projected: NativeChatStreamUpdate =
         attribution.resyncRequired === true && content.text === ""
           ? Object.freeze({ kind: "resync" })
@@ -3761,6 +3841,7 @@ export class NativeAgentChat {
                 attribution.inputId
               ),
               ...(role === "user" && questionReplyMetadata(attribution)),
+              ...(delivery && { delivery }),
               ...(displayParts && { displayParts }),
               offsetBytes: revision(attribution.offsetBytes),
               replace: flag(attribution.replace),
@@ -3786,7 +3867,8 @@ export class NativeAgentChat {
     } catch (error) {
       if (
         error instanceof Error &&
-        error.message === "native_chat_activity_order_invalid"
+        (error.message === "native_chat_activity_order_invalid" ||
+          error.message === "native_chat_delivery_invalid")
       ) {
         if (orderedCapture) orderedCapture.invalidActivityOrder = true;
         else if (orderedListeners)
@@ -4167,6 +4249,7 @@ function transcriptPageResult(
 ): NativeChatTranscriptPage {
   const page = object(object(response._meta)[TRANSCRIPT_WINDOW]);
   if (page.requestId !== capture.requestId) throw invalidResponse();
+  if (capture.invalidDelivery) throw invalidResponse();
   if (capture.invalidActivityOrder)
     throw new Error("native_chat_activity_order_invalid");
   if (capture.overflow) throw new Error("native_chat_transcript_too_large");
@@ -4177,6 +4260,19 @@ function transcriptPageResult(
     older: page.older === null ? null : encodeTranscriptCursor(page.older),
     ...(page.newer != null && { newer: encodeTranscriptCursor(page.newer) }),
   };
+}
+
+function messageDelivery(role: string, value: unknown) {
+  if (value === undefined) return;
+  const delivery = parseNativeChatDelivery(value);
+  if (
+    role !== "user" ||
+    !delivery ||
+    !path.isAbsolute(delivery.workspace) ||
+    path.resolve(delivery.workspace) !== delivery.workspace
+  )
+    throw new Error("native_chat_delivery_invalid");
+  return Object.freeze(delivery);
 }
 
 function captureTranscriptUpdate(
@@ -4212,6 +4308,29 @@ function captureTranscriptUpdate(
         : null;
   if (!role) return;
   const content = object(update.content);
+  let delivery: NativeChatMessage["delivery"];
+  try {
+    // Full session/load replays have no transcript-window request ID.
+    const legacy = metadata?.[NativeChatRoutes.capability];
+    if (legacy !== undefined) {
+      const row = object(legacy);
+      if (
+        Object.keys(row).length !== 1 ||
+        row.delivery === undefined ||
+        attribution?.delivery !== undefined
+      )
+        throw new Error("native_chat_delivery_invalid");
+      delivery = messageDelivery(role, row.delivery);
+    } else {
+      delivery = messageDelivery(role, attribution?.delivery);
+    }
+    if (delivery && content.type !== "text")
+      throw new Error("native_chat_delivery_invalid");
+  } catch {
+    // Never degrade a malformed peer into apparent direct human input.
+    capture.invalidDelivery = true;
+    return;
+  }
   if (content.type === "resource_link" && role === "user") {
     const messageId = identity(update.messageId);
     const entry = attachment(content);
@@ -4257,6 +4376,7 @@ function captureTranscriptUpdate(
   captureText(capture, identity(update.messageId), role, content.text, {
     ...order,
     turnId,
+    ...(delivery && { delivery }),
     ...authoredInputIdentity(role, turnId, attribution?.inputId),
     phase: messagePhase(attribution?.phase, role),
     ...(role === "assistant" &&
@@ -4310,12 +4430,22 @@ function captureText(
     | "svgTextSelection"
     | "svgSelection"
     | "displayParts"
+    | "delivery"
     | "questionReply"
     | "questionReplies"
   >
 ): void {
   if (capture.overflow) return;
   const previous = capture.messages.get(messageId);
+  if (
+    previous &&
+    JSON.stringify(previous.delivery) !== JSON.stringify(attribution?.delivery)
+  ) {
+    capture.invalidDelivery = true;
+    return;
+  }
+  if (!previous && attribution?.delivery)
+    capture.bytes += Buffer.byteLength(JSON.stringify(attribution.delivery));
   capture.bytes += Buffer.byteLength(text);
   if (attribution?.citations)
     capture.bytes += Buffer.byteLength(JSON.stringify(attribution.citations));
@@ -4347,6 +4477,7 @@ function captureText(
     ...(attribution?.turnId && { turnId: attribution.turnId }),
     ...(attribution?.inputId && { inputId: attribution.inputId }),
     ...(attribution?.phase && { phase: attribution.phase }),
+    ...(attribution?.delivery && { delivery: attribution.delivery }),
     ...(attribution?.citations && { citations: attribution.citations }),
     ...(attribution?.questionReply && {
       questionReply: attribution.questionReply,

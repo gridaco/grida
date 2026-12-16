@@ -61,6 +61,18 @@ impl Drop for PendingTitle {
 }
 
 impl Host {
+    /// Both a provisional excerpt and a background title request can publish
+    /// the first message before its required input check has run.
+    pub(super) fn checks_input_before_publication(&self) -> bool {
+        self.permissions.as_ref().is_some_and(|profile| {
+            profile.lifecycle_hooks().iter().any(|hook| {
+                hook.enabled
+                    && hook.event == grida_agent_master::lifecycle_hooks::HookEvent::BeforeInput
+                    && hook.command.mode == grida_agent_master::hooks::CheckMode::Required
+            })
+        })
+    }
+
     /// Generate a chat title from its first request. Clients opt in at launch
     /// because generation costs one model request. Recording a client-supplied
     /// initial title works independently.
@@ -102,6 +114,7 @@ impl Host {
         initial_title: Option<String>,
     ) -> Result<FirstTitle> {
         if self.inference_only
+            || self.checks_input_before_publication()
             || view.current.is_some()
             || view.latest.is_some()
             || !view.queued.is_empty()
@@ -223,6 +236,7 @@ impl Host {
             spending: Arc::new(spending::Store::detached(store.clone())),
             store,
             state_dir: None,
+            chats: Default::default(),
             execution: self.execution.clone(),
             routes: Default::default(),
             selected_route: None,

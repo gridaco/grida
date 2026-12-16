@@ -64,6 +64,10 @@ chats. A new chat takes the complete pair from your last valid explicit change:
 if you open a chat on Model A and change only effort to Medium, the next new
 chat starts on Model A with Medium too.
 
+If a chat opens but Desktop cannot read its saved model and effort, choose
+**Retry** in the composer. Desktop reads that chat’s settings again and keeps
+your unsent draft. Retry does not send a message.
+
 If an interrupted first send left chat setup pending, changing model or effort
 first finishes that setup without sending your message. The draft stays in
 place. If setup still cannot be confirmed, the requested change waits rather
@@ -146,7 +150,9 @@ panel. If you’re viewing the model list, select **Back to effort**. New chats 
 **Standard** by default. Select **Fast** or **Ultrafast** when your account
 and the selected model offer them. The lightning bolt is disabled when no
 faster speed is available. Faster speeds use more of your ChatGPT allowance.
-You can set effort separately.
+You can set effort separately. Asking Grida to create a chat with
+[Ultra effort](./effort-and-goals.md#choose-how-much-effort-to-use)
+leaves the speed setting alone.
 
 Grida remembers the speed for that chat, including an unsent draft. A message
 already in the queue keeps the speed and model it had when you sent it.
@@ -155,6 +161,13 @@ If Grida can’t check available speeds, choose **Retry availability** below the
 effort controls. If your saved speed is unavailable, select **Standard** from
 the speed menu or choose **Use Standard** if the lightning bolt is disabled.
 If your subscription needs a new sign-in, reconnect it in Settings.
+
+When you ask Grida to create another chat on Desktop, you can request a
+speed for the new chat if its connection supports it. Check the settings in
+the approval before sending. A follow-up to an existing chat keeps that
+chat’s speed. A correction that joins work in progress also keeps the model
+and effort already in use for that turn. Check the destination before
+retrying if a settings change succeeded but the message failed.
 
 ## Known limits
 

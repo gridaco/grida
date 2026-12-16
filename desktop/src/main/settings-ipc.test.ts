@@ -2,6 +2,7 @@
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 import { EventEmitter } from "node:events";
 import type { DesktopPersonalization } from "./desktop-personalization";
+import type { DesktopUpdates } from "./desktop-updates";
 import type { NativeAgentHooks } from "./native-agent-hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import { IPC_CHANNELS, type DesktopSettingsSection } from "../bridge/contract";
@@ -259,7 +260,13 @@ function setup(
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
   const openTools = vi.fn<() => void>();
+  const updates = {
+    status: { kind: "downloading" } as const,
+    onChange: vi.fn<DesktopUpdates["onChange"]>(),
+    openFromHome: vi.fn<DesktopUpdates["openFromHome"]>(),
+  };
   registerIpcHandlers({
+    updates,
     profile: {
       mediaRoot: "/fixture/media",
       nativeChat: "ordinary",
@@ -301,6 +308,7 @@ function setup(
       ),
     open,
     openTools,
+    updates,
     invoke,
     role: (value: DesktopIpcRole | null) => {
       role = value;
@@ -832,6 +840,32 @@ it("opens native Settings from an admitted main frame without navigating its cal
   expect(invoke()).toBeUndefined();
   expect(open).toHaveBeenCalledExactlyOnceWith();
   expect(mainFrame.url).toBe(url);
+});
+
+it("only lets Home inspect the update and open its native window", () => {
+  const { event, hook, mainFrame, updates, role } = setup();
+  const send = vi.fn<WebContents["send"]>();
+  Object.assign(event.sender, { send });
+  fixture.windows = [{ webContents: event.sender, isDestroyed: () => false }];
+  const publish = updates.onChange.mock.calls[0][0];
+  publish(updates.status);
+  expect(send).not.toHaveBeenCalled();
+  expect(() => hook(IPC_CHANNELS.UPDATES_OPEN)).toThrow("denied");
+  mainFrame.url = "grida-app://desktop/desktop/welcome?preset=image";
+  expect(hook(IPC_CHANNELS.UPDATES_STATUS)).toEqual(updates.status);
+  expect(() => hook(IPC_CHANNELS.UPDATES_OPEN, "restart")).toThrow("Invalid");
+  expect(updates.openFromHome).not.toHaveBeenCalled();
+  hook(IPC_CHANNELS.UPDATES_OPEN);
+  expect(updates.openFromHome).toHaveBeenCalledExactlyOnceWith();
+  publish(updates.status);
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    IPC_CHANNELS.UPDATES_CHANGED,
+    updates.status
+  );
+  role(null);
+  publish({ kind: "ready", version: "0.7.1" });
+  expect(send).toHaveBeenCalledOnce();
+  expect(() => hook(IPC_CHANNELS.UPDATES_STATUS)).toThrow("denied");
 });
 
 it("opens Tools only from the admitted Welcome main frame with no arguments", () => {

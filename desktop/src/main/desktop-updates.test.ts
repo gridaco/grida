@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { DesktopUpdateFeed } from "./desktop-update-feed";
+import { EventEmitter } from "node:events";
+import type { AutoUpdater } from "electron";
+import { DesktopUpdateFeed } from "./desktop-update-feed";
 import type { DesktopUpdateWindow } from "./desktop-update-window";
 
 const mock = vi.hoisted(() => {
@@ -47,9 +49,10 @@ function policy(
 
 function fixture(
   requestSupportPolicy: DesktopUpdates.Options["requestSupportPolicy"],
-  feedResult?: DesktopUpdateFeed.Result,
+  source?: DesktopUpdateFeed.Result | DesktopUpdateFeed,
   linuxRelease?: DesktopUpdates.Options["linuxRelease"]
 ) {
+  const feedResult = source instanceof DesktopUpdateFeed ? undefined : source;
   const request =
     vi.fn<DesktopUpdates.Options["requestSupportPolicy"]>(requestSupportPolicy);
   const openExternal = vi.fn<(url: string) => Promise<void>>(async () => {});
@@ -62,7 +65,8 @@ function fixture(
         check: vi.fn<DesktopUpdateFeed["check"]>(async () => feedResult),
         checkElapsedMs: 0,
         install: vi.fn<DesktopUpdateFeed["install"]>(),
-        onDownloading: vi.fn<DesktopUpdateFeed["onDownloading"]>((listener) => {
+        status: { kind: "idle" } as DesktopUpdateFeed["status"],
+        onChange: vi.fn<DesktopUpdateFeed["onChange"]>((listener) => {
           downloadListeners.add(listener);
           return () => {
             downloadListeners.delete(listener);
@@ -78,7 +82,7 @@ function fixture(
     openExternal,
     restart,
     installFailed,
-    feed,
+    feed: source instanceof DesktopUpdateFeed ? source : feed,
     showError,
   });
   return {
@@ -91,10 +95,121 @@ function fixture(
     feed,
     showError,
     notifyDownloading: () => {
+      if (feed) feed.status = { kind: "downloading" };
       for (const listener of downloadListeners) listener();
     },
   };
 }
+
+function homeFixture() {
+  const electron = Object.assign(new EventEmitter(), {
+    checkForUpdates: vi.fn<AutoUpdater["checkForUpdates"]>(),
+    quitAndInstall: vi.fn<AutoUpdater["quitAndInstall"]>(),
+    setFeedURL: vi.fn<AutoUpdater["setFeedURL"]>(),
+  });
+  const nativeFeed = new DesktopUpdateFeed(
+    electron as unknown as AutoUpdater,
+    "0.7.0",
+    "darwin",
+    "arm64"
+  );
+  const home = fixture(async () => policy("0.7.0"), nativeFeed);
+  return { ...home, electron };
+}
+
+it("keeps the Home action through dismissal and reopens the same download or ready version", async () => {
+  vi.useFakeTimers();
+  const { updates, window, electron, request, restart } = homeFixture();
+  await updates.admitStartup();
+  const changed = vi.fn<Parameters<DesktopUpdates["onChange"]>[0]>();
+  updates.onChange(changed);
+  updates.startBackgroundChecks();
+  expect(updates.status.kind).toBe("idle");
+  updates.openFromHome();
+  expect(window.show).not.toHaveBeenCalled();
+  electron.emit("update-available");
+  expect(changed).toHaveBeenCalledWith({ kind: "downloading" });
+  expect(window.show).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(45_000);
+  updates.openFromHome();
+  expect(window.view?.title).toBe("Downloading update…");
+  expect(window.view?.installerLink).toBe(true);
+  window.closeFromChrome();
+  expect(updates.status.kind).toBe("downloading");
+
+  electron.emit("update-downloaded", {}, "", "v0.7.1");
+  await vi.advanceTimersByTimeAsync(0);
+  const ready = { kind: "ready", version: "0.7.1" };
+  expect(changed.mock.calls).toEqual([[{ kind: "downloading" }], [ready]]);
+  expect(window.view?.action).toBe("restart");
+  window.closeFromChrome();
+  expect(updates.status).toEqual(ready);
+  window.show.mockClear();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(window.show).not.toHaveBeenCalled();
+  updates.openFromHome();
+  expect(window.show).toHaveBeenCalledOnce();
+  expect(window.view?.action).toBe("restart");
+  updates.openFromHome();
+  expect(window.focus).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+  expect(electron.checkForUpdates).toHaveBeenCalledOnce();
+  expect(restart).not.toHaveBeenCalled();
+  window.action("restart");
+  expect(restart).toHaveBeenCalledOnce();
+  updates.stopBackgroundChecks();
+});
+
+it("reopens a dismissed ready prompt directly from Check for Updates", async () => {
+  vi.useFakeTimers();
+  const { updates, window, electron, request, restart } = homeFixture();
+  await updates.admitStartup();
+  updates.startBackgroundChecks();
+  electron.emit("update-downloaded", {}, "", "v0.7.1");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(window.view?.action).toBe("restart");
+  for (let i = 0; i < 2; i++) {
+    window.closeFromChrome();
+    window.show.mockClear();
+    updates.checkFromMenu();
+    expect(window.show).toHaveBeenCalledOnce();
+    expect(window.view).toMatchObject({
+      title: "Update ready",
+      action: "restart",
+    });
+  }
+  expect(electron.checkForUpdates).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+  expect(restart).not.toHaveBeenCalled();
+  updates.stopBackgroundChecks();
+});
+
+it("observes a dismissed manual download through failure and retry", async () => {
+  vi.useFakeTimers();
+  const { updates, window, electron, request } = homeFixture();
+  await updates.admitStartup();
+  updates.checkFromMenu();
+  await vi.advanceTimersByTimeAsync(0);
+  electron.emit("update-available");
+  window.closeFromChrome();
+  electron.emit("error", new Error("offline"));
+  expect(updates.status.kind).toBe("idle");
+  updates.checkFromMenu();
+  await vi.advanceTimersByTimeAsync(0);
+  electron.emit("update-available");
+  window.closeFromChrome();
+  electron.emit("update-downloaded", {}, "", "v0.7.2");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(updates.status).toEqual({ kind: "ready", version: "0.7.2" });
+  // The download finished without an open window to present a notification.
+  request.mockClear();
+  updates.checkFromMenu();
+  expect(window.view?.action).toBe("restart");
+  expect(request).not.toHaveBeenCalled();
+  window.closeFromChrome();
+  updates.openFromHome();
+  expect(window.view?.action).toBe("restart");
+});
 
 it("checks the bundled policy before startup and admits a client at the floor", async () => {
   const { updates, request } = fixture(async () => policy("0.7.0", "0.7.1"));

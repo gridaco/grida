@@ -1,7 +1,10 @@
 //! Terminal ownership and a view that can also draw to a headless backend.
 
+use crate::transcript_links::{Link, Links};
 use crate::{App, file_picker::FilePicker, printable, protocol::Turn};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -19,30 +22,85 @@ const MESSAGE_HEIGHT: u16 = 4;
 const FIXED_ROWS: u16 = 5; // Header, minimum transcript, and footer.
 const REVIEW_DETAILS: usize = 3;
 
-pub(super) struct Screen(Terminal<CrosstermBackend<Stdout>>);
+pub(super) struct Screen {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+    hits: Vec<(Rect, Link)>,
+    mouse: bool,
+}
 
 impl Screen {
     pub(super) fn enter() -> io::Result<Self> {
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-        let screen = Self(terminal);
+        let screen = Self {
+            terminal,
+            hits: Vec::new(),
+            mouse: false,
+        };
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
         Ok(screen)
     }
-    pub(super) fn draw(&mut self, session: &str, app: &App) -> io::Result<Rect> {
-        Ok(self.0.draw(|frame| render(frame, session, app))?.area)
+    pub(super) fn draw(&mut self, session: &crate::Session, app: &App) -> io::Result<Rect> {
+        let links = if session.coordination && !app.navigation_blocked() {
+            app.transcript.links(&session.roots, &session.id)
+        } else {
+            Links::default()
+        };
+        self.hits.clear();
+        let area = self
+            .terminal
+            .draw(|frame| render_with_links(frame, &session.id, app, &links, &mut self.hits))?
+            .area;
+        if self.hits.is_empty() && self.mouse {
+            execute!(io::stdout(), DisableMouseCapture)?;
+            self.mouse = false;
+        } else if !self.hits.is_empty() && !self.mouse {
+            execute!(io::stdout(), EnableMouseCapture)?;
+            self.mouse = true;
+        }
+        Ok(area)
+    }
+
+    pub(super) fn link_at(&self, col: u16, row: u16) -> Option<Link> {
+        self.hits
+            .iter()
+            .find(|(rect, _)| rect.contains((col, row).into()))
+            .map(|(_, link)| link.clone())
     }
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+        }
         let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
-        let _ = self.0.show_cursor();
+        let _ = self.terminal.show_cursor();
         let _ = disable_raw_mode();
     }
 }
 
+#[cfg(test)]
 pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
+    render_with_links(frame, session, app, &Links::default(), &mut Vec::new());
+}
+
+pub(super) fn render_with_links(
+    frame: &mut Frame<'_>,
+    session: &str,
+    app: &App,
+    links: &Links,
+    clicks: &mut Vec<(Rect, Link)>,
+) {
+    if app.chats.visible() {
+        return app.chats.render(frame, &app.status);
+    }
+    if let Some(approval) = &app.state.approval
+        && app.pending.is_none()
+        && !app.acting
+    {
+        return approval.render(frame, session);
+    }
     let state = &app.state;
     let question = state.question.as_ref().filter(|_| state.question_focused);
     let area = frame.area();
@@ -69,25 +127,29 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
         .snapshot
         .as_ref()
         .and_then(|view| view.current.as_ref());
-    let status = current.map_or("idle", |turn| turn.disposition.as_str());
+    let status = match current {
+        Some(turn) => turn.disposition.as_str(),
+        None if state.snapshot.is_none() => "loading",
+        None => "idle",
+    };
     frame.render_widget(
         Paragraph::new(format!(
-            "Grida Agent  {}  ·  {}",
+            "{}  {}  ·  {}",
+            if app.chats.side {
+                "Side chat"
+            } else {
+                "Grida Agent"
+            },
             printable(session),
             printable(status)
         )),
         header,
     );
-    let transcript = Paragraph::new(printable(&app.transcript.lines().join("\n")))
-        .block(block("Transcript"))
-        .wrap(Wrap { trim: false });
-    let offset = transcript
-        .line_count(history.width)
-        .saturating_sub(history.height.into());
-    let offset = u16::try_from(offset)
-        .unwrap_or(u16::MAX)
-        .saturating_sub(state.scroll);
-    frame.render_widget(transcript.scroll((offset, 0)), history);
+    let border = block("Transcript");
+    let inner = border.inner(history);
+    let document = app.transcript.document(inner.width, links);
+    let visible = document.visible(inner, state.scroll, clicks);
+    frame.render_widget(Paragraph::new(visible).block(border), history);
 
     let queue_label = if let Some(snapshot) = &state.snapshot {
         if snapshot.can_resume_queue() {
@@ -245,7 +307,18 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
         ""
     };
     frame.render_widget(
-        Paragraph::new(format!("{}\n{recover}{shortcuts}", printable(&app.status))),
+        Paragraph::new(format!(
+            "{}\n{recover}{shortcuts}",
+            if app.status.is_empty() && !app.navigation_blocked() {
+                if links.entries.is_empty() {
+                    app.chats.shortcuts().to_owned()
+                } else {
+                    format!("F1 Links · {}", app.chats.shortcuts())
+                }
+            } else {
+                printable(&app.status)
+            }
+        )),
         footer,
     );
 }

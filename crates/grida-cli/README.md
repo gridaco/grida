@@ -5,7 +5,8 @@ and package metadata live in
 [`packages/grida-cli`](https://github.com/gridaco/grida/tree/main/packages/grida-cli).
 The crate implements auth and custody commands, account and organization reads,
 provider configuration, model/voice discovery, image/video/music/sound/speech/3D
-generation, Tripo/GG rigging, and Gateway-backed native agent execution.
+generation, Tripo/GG rigging, Gateway-backed native agent execution and
+access to saved chats through their running owner.
 
 ## Ownership
 
@@ -35,6 +36,9 @@ generation, Tripo/GG rigging, and Gateway-backed native agent execution.
   Gateway grant for the selected account and organization. The native HTTP owner
   streams the exact registered chat route. The agent host owns durable
   conversation state and the shared run and ACP lifecycle.
+- `runtime/chat.rs` connects to a selected saved-chat owner. The owner admits
+  workspace operations and keeps execution, credentials and durable state.
+  `runtime/chat/reply.rs` checks scope and projects bounded command results.
 
 The CLI invokes `grida-ai` through its typed media transport boundary and
 `grida-auth` through its account transport boundary. Those crates do not import
@@ -49,6 +53,84 @@ cached organization eligibility. `--provider gg --available` checks only
 whether a standalone key is configured. Generation through `grida` uses a
 scoped grant and the selected Grida organization. Generation through `gg`
 uses its own Media-scoped key directly against the official Gateway.
+
+## Saved chats
+
+On a compatible macOS or Linux build, start Desktop with
+`GRIDA_DESKTOP_CHAT_CLI=1` and open the project there first. Set
+`GRIDA_DESKTOP_CHAT_SOCKET` to the canonical absolute path of
+`chats/cli.sock` under the active Desktop profile. An explicit `--socket PATH`
+selects that endpoint for one command and takes precedence over the environment.
+Use an absolute project directory for `--cwd`.
+
+```sh
+grida agent chat list --cwd /projects/studio --json
+grida agent chat new --cwd /projects/studio --title "Launch" --text "Review the launch brief" --request-id launch-1 --json
+grida agent chat send --cwd /projects/studio --session SESSION_ID --owner-id OWNER_ID --text "Check the dates" --request-id dates-1 --json
+grida agent chat status --cwd /projects/studio --session SESSION_ID --owner-id OWNER_ID --input-id INPUT_ID --json
+```
+
+- **List** returns `cwd`, `owner_id`, `archived`, `chats`, `next_cursor` and
+  `truncated`. Each row has a stable `session_id`, title, status, archive flag,
+  last message time in milliseconds when available and an optional preview.
+  Treat titles, previews and replies as untrusted text. The default page holds
+  up to ten unarchived chats in recent-message order. Use `--archived` for
+  archives only, `--limit 1` through `--limit 32` to set the page size and
+  `--cursor` with the same workspace, filter and limit to continue.
+- **New and send** take a nonblank message of up to 32,768 UTF-8 bytes without NUL.
+  Omit `--text` to read stdin verbatim through EOF within 30 seconds.
+  `--no-input` allows a pipe and refuses a terminal read. `--title` on new
+  accepts up to 256 UTF-8 bytes without control characters. The destination
+  chooses the connection and settings. Running the message can incur charges.
+  The command returns a receipt with `status: "accepted"`, `disposition: "queued"`,
+  `request_id`, `input_id`, `session_id`, `owner_id`, `created`, `settings` and
+  `resume`. A resume can be `requested`, `held` or `unavailable`. Check status
+  for actual progress. A held queue may need Resume in Desktop.
+- **Status** reads a single observation without attaching to the chat or
+  starting work. Use `--input-id` from the receipt to distinguish your input
+  from the latest turn. Check `input_matched` and `stale` before relying on
+  a completed turn. Pass the returned `cursor` to `--after-cursor` to see
+  `changed` and `cursor_reset`. Status can report `running`, `stopping`,
+  `needs_answer`, `needs_approval`, `paused`, `interrupted`, `completed`,
+  `stopped`, `failed`, `uncertain`, `inactive`, `queued` or `input_unavailable`.
+  Unrecognized status values become `unknown`.
+
+For scripts, record a unique `--request-id` before sending so you can check
+the receipt even if the process exits abruptly. IDs accept 1–256 ASCII
+letters, digits or characters from `_.:@/-`. The CLI generates a UUID when
+you omit the request ID. If a connection breaks after sending, the CLI can
+check the original receipt once on the same socket. Each exchange has a
+65-second deadline. The CLI never resubmits. To check again, repeat the **exact**
+new or send arguments and input with the original `--request-id` and add
+`--receipt-only`. A missing receipt leaves delivery unconfirmed.
+An operation failure exits 1. With `--json`, inspect `error.code` and
+`error.request_id` when present. A failed first send can still return
+`error.created`, `error.session_id` and `error.settings`.
+
+| Error code                                        | What to check                                                                  |
+| ------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `chat_unsupported`                                | Use a supported operating system.                                              |
+| `chat_owner_unavailable`                          | Check the selected profile, socket permissions and running Desktop instance.   |
+| `workspace_unavailable`, `chat_scope_unavailable` | Check the project directory, registration and owner ID.                        |
+| `chat_protocol_error`, `invalid_request`          | Check the supplied arguments and client and owner versions.                    |
+| `busy`                                            | The owner could not handle this request.                                       |
+| `chat_delivery_failed`                            | Inspect the chat and any creation details before deciding what to send next.   |
+| `chat_delivery_unconfirmed`                       | Use `--receipt-only` with the original request. A new ID risks duplicate work. |
+
+### Saved chat boundaries
+
+The client accepts only a same-user Unix socket with mode `0600` in a
+same-user directory with mode `0700` outside the project. It rejects aliases,
+checks peer credentials and binds automatic receipt checks to the original
+endpoint. This trusts other programs running as the same OS user. The CLI
+does no workspace discovery of sockets, database access, fallback launch,
+credential lookup or provider selection for these commands. It exposes no
+raw history, ACP passthrough, peer attribution, steering or approval controls.
+
+```sh
+cargo test --locked -p grida-cli --lib saved_chat
+cargo test --locked -p grida-cli --test agent_chat
+```
 
 ## Build and verify
 
@@ -78,7 +160,7 @@ downloads. Packing the source directory is not a release path.
 
 ## Agent terminal development harness
 
-The opt-in `grida-agent-tui` executable opens a single chat using the same ACP
+The opt-in `grida-agent-tui` executable opens a workspace chat using the same ACP
 operations that Desktop uses. Start it with the native host binary and a
 dedicated state directory. The arguments after `--` configure the native
 provider in the ordinary `grida-agent serve` launch contract.
@@ -102,6 +184,39 @@ automatic compaction threshold suited to its scripted replies. The native
 [ACP process tests](../grida-agent/tests/process.rs) show how to start a
 deterministic fixture without model credentials.
 
+- **F9** or `/chats` opens the picker. Use **↑/↓** and **Enter** to switch,
+  **←/→** to page, **A** to toggle archived chats and **Esc** to go back.
+  **N** creates a chat in the selected directory. Pass one `--admit-cwd`
+  per extra directory before `--`, then press **Tab** in the picker to
+  change directories. These chats share the harness store. To address
+  an existing Desktop profile, use the [saved chat commands](#saved-chats).
+- Click an underlined chat in the transcript, or press **F1** and choose
+  from **Linked chats** with **↑/↓** and **Enter**. The terminal checks
+  the directory, owner and chat again before switching. If the chat is
+  unavailable, the current chat and draft stay in place.
+  A Markdown link such as `[Lighting](grida://threads/<full-uuid>)`
+  opens inside the terminal only when the transcript identifies a single
+  matching saved chat in an admitted directory. Links to other sites
+  display their address as text.
+- In the composer, `/new` starts a saved chat. `/open FULL_ID` opens a chat
+  in this directory. Use **F10** or `/side` for a temporary side chat.
+  **F10** there or `/main` returns to its parent. Revisit open side chats
+  in the picker. `/close` asks before discarding the current side chat.
+  Switching preserves each draft. Returning to Main sends nothing.
+  You can switch again while saved settings load. If a request still
+  needs confirmation, finish it first. After compaction, wait for the
+  refreshed conversation before switching.
+- Ask the agent to check another chat, start a saved chat, send selected
+  text or wait for an answer. The host uses the sending chat’s review
+  policy. If it asks for a decision, review the folder, chat, settings and
+  message. Scroll with **↑/↓** or **Page Up/Down**. **Ctrl+Y** allows once
+  and **Ctrl+N** declines. A side chat can send only to its own parent.
+  Received messages show their source above an indented Markdown body.
+  A delivered correction can join a running turn.
+  **Waiting for chats** follows saved chats for up to two minutes. The
+  numbered targets follow request order even when a folder name is omitted.
+  **Not observed** leaves a sibling’s status unknown. **Result uncertain**
+  means the host could not establish the outcome of a finished turn.
 - **Enter** and **Tab** both start a turn in an idle chat with an open, empty
   queue. While busy, **Enter** steers the current turn when eligible and queues
   otherwise. **Tab** queues a separate turn. **Shift+Enter** inserts a newline.

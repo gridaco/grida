@@ -7,6 +7,7 @@ mod attachment_batch;
 mod before_tool;
 mod bundled_skills;
 mod catalog;
+pub(crate) mod chats;
 mod clock;
 pub(crate) mod command_actions;
 pub(crate) mod compaction;
@@ -223,6 +224,7 @@ const PROVIDER_LIMITS: StreamLimits = StreamLimits {
 #[derive(Clone)]
 pub struct Host {
     store: Arc<SqliteStore>,
+    chats: Arc<std::sync::OnceLock<chats::Connection>>,
     state_dir: Option<Arc<Path>>,
     execution: Option<Arc<Execution>>,
     routes: Arc<std::sync::OnceLock<execution_routes::Routes>>,
@@ -514,6 +516,10 @@ impl DurableSubmission {
 
 #[derive(Serialize, Deserialize)]
 struct StoredPrompt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_tools: Option<chats::Offer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<chats::Delivered>,
     /// The last settled turn known when the host accepted this user input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preceding_turn: Option<Fingerprint>,
@@ -730,6 +736,12 @@ enum PromptAdmission {
 }
 
 enum Launch {
+    /// An independently authored delivery must be claimed atomically. It
+    /// cannot survive a race with activity as a runnable human queue entry.
+    Direct {
+        input: Submission,
+        revision: SessionRevision,
+    },
     Prompt {
         initial_title: Option<String>,
         id: ChangeId,
@@ -797,6 +809,7 @@ enum TurnWork {
 }
 
 struct PreparedInput {
+    chat_tools: Option<chats::Offer>,
     shell_exploration: bool,
     image_view: crate::file_tools::ImageView,
     subscription_image_input: bool,
@@ -870,6 +883,8 @@ pub enum RunResult {
 
 #[derive(Serialize, Deserialize)]
 struct SessionConfiguration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creation: Option<chats::Creation>,
     /// A child or side chat inherits the choice made when it was opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inherited_route: Option<execution_routes::Selection>,
@@ -901,6 +916,7 @@ impl SessionConfiguration {
         }
         Ok(Self {
             inherited_route: None,
+            creation: None,
             extension_id,
             cwd,
             execution: execution.configuration,
@@ -1063,6 +1079,7 @@ impl Host {
             spending: Arc::new(spending::Store::new(&state_dir, store.clone())),
             store,
             state_dir: Some(state_dir.into()),
+            chats: Default::default(),
             execution,
             routes: Default::default(),
             selected_route: None,
@@ -1908,6 +1925,7 @@ impl Host {
         if matches!(
             &launch,
             Launch::Prompt { .. }
+                | Launch::Direct { .. }
                 | Launch::Identified { .. }
                 | Launch::Queued(..)
                 | Launch::Compact { .. }
@@ -1999,12 +2017,14 @@ impl Host {
                 .await;
         }
         let execution = self.execution()?;
-        let configuration_admission =
-            if matches!(&launch, Launch::Prompt { .. } | Launch::Queued(..)) {
-                Some(self.configuration_admission.lock().await)
-            } else {
-                None
-            };
+        let configuration_admission = if matches!(
+            &launch,
+            Launch::Prompt { .. } | Launch::Queued(..) | Launch::Direct { .. }
+        ) {
+            Some(self.configuration_admission.lock().await)
+        } else {
+            None
+        };
         let view = self.store.inspect(session.clone()).await?;
         if let Launch::Queued(_, Some(revision)) = &launch
             && revision != &view.revision
@@ -2031,7 +2051,31 @@ impl Host {
             ..
         } = session_configuration(&view)?;
         let side = side.is_some();
-        let (claim_request, input, acceptance, history) = match launch {
+        let direct = matches!(&launch, Launch::Direct { .. });
+        let (claim_request, input, mut acceptance, history) = match launch {
+            Launch::Direct { input, revision } => {
+                require_idle(&view)?;
+                if view.revision != revision {
+                    return Err(problem(ErrorKind::Conflict, "stale_session_revision"));
+                }
+                if !queue_actions::main_chat(&view)? {
+                    return Err(problem(ErrorKind::Unavailable, "chat_scope_unavailable"));
+                }
+                self.require_unarchived_delivery(session).await?;
+                let stored: StoredPrompt = decode_input(&input)?;
+                self.selection_at_revision(
+                    &view,
+                    stored.selection.as_ref().map_or(0, |s| s.revision),
+                )?;
+                let history = self.provider_history(session.clone(), None, false).await?;
+                let claim = new_claim(
+                    session.clone(),
+                    turn.clone(),
+                    revision,
+                    vec![input.id.clone()],
+                )?;
+                (WorkerClaim::Select(claim), Some(input), None, history)
+            }
             Launch::Prompt {
                 id,
                 parts,
@@ -2262,6 +2306,25 @@ impl Host {
                     None
                 };
                 match (change.or(reservation), input.as_ref(), prepared.as_ref()) {
+                    (None, Some(input), Some(_)) if direct => {
+                        let outcome = self
+                            .store
+                            .submit_and_claim_preserving_driver_state(request, input.clone())
+                            .await?;
+                        let stored = self
+                            .store
+                            .input(session.clone(), input.id.clone())
+                            .await?
+                            .ok_or_else(|| {
+                                problem(ErrorKind::Uncertain, "chat_delivery_unconfirmed")
+                            })?;
+                        acceptance = Some(Acceptance {
+                            session: session.clone(),
+                            input: input.id.clone(),
+                            position: stored.position,
+                        });
+                        outcome
+                    }
                     (Some(change), Some(input), Some(prepared))
                         if matches!(prepared.goal, Some(goals::GoalInput::Continue(_))) =>
                     {
@@ -2424,6 +2487,28 @@ impl Host {
             && (!prepared.subagent || prepared.worker))
             .then(|| clock::Access::bind(claim.lease.binding()))
             .transpose()?;
+        let chats = if let Some(offer) = prepared.chat_tools.as_ref().filter(|_| {
+            !cancellation_only
+                && !prepared.subagent
+                && !prepared.worker
+                && !self.inference_only
+                && prepared.goal.is_none()
+        }) {
+            Some(chats::Access::bind(
+                self,
+                claim.lease.binding(),
+                &cwd,
+                offer,
+                self.side_parent(session).await?,
+                prepared
+                    .permission_capture
+                    .as_ref()
+                    .map(|capture| capture.mode())
+                    .unwrap_or_default(),
+            )?)
+        } else {
+            None
+        };
         let mut authority = execution.authority.clone();
         let mut inventory = Inventory::new();
         let capture_image = execution
@@ -2625,6 +2710,7 @@ impl Host {
                 skills: skill_reader.clone(),
             },
             permissions::WaitTools {
+                chats: chats.clone(),
                 scheduled: wakeups.clone(),
                 clock: clock.clone(),
             },
@@ -2764,6 +2850,15 @@ impl Host {
         if let Some(clock) = &clock {
             clock.insert(&mut inventory, &mut authority.tools)?;
         }
+        if let Some(chats) = &chats {
+            chats.insert(operations.clone(), &mut inventory, &mut authority.tools)?;
+            grida_agent_master::threads::apply(
+                &mut prepared.config.instructions,
+                authority.tools.keys(),
+                chats.is_side(),
+                chats.surface,
+            );
+        }
         for host_tools in host_tools {
             host_tools.insert(&mut inventory, &mut authority.tools)?;
         }
@@ -2802,6 +2897,9 @@ impl Host {
         }
         if !closing && let Some(clock) = &clock {
             clock.reconcile(&operations, &tools).await?;
+        }
+        if !closing && let Some(chats) = &chats {
+            chats.reconcile(&operations, &tools).await?;
         }
         if !closing && !cancellation_only {
             image_generation::reconcile(&operations, &tools).await?;
@@ -2936,13 +3034,22 @@ impl Host {
             };
             master = master.with_lifecycle_hooks(selected, inventory, grants);
         }
+        let (master, releasing) = if !fresh && !closing && !cancellation_only && !prepared.subagent
+        {
+            self.resume_deliveries(master, &opened.turn.view().state)
+                .await?
+        } else {
+            (master, None)
+        };
         if !closing
             && !cancellation_only
             && !prepared.subagent
             && let Some(active) = self.work.lock().await.active.get_mut(session)
             && &active.turn == turn
         {
-            active.queued_steer = Some(queue_actions::QueueSteerTarget::with_raster(raster_steer));
+            let mut target = queue_actions::QueueSteerTarget::with_raster(raster_steer);
+            target.releasing = releasing;
+            active.queued_steer = Some(target);
         }
         if fresh
             && !closing
@@ -2950,6 +3057,17 @@ impl Host {
             && let Some(skill) = prepared.skill_input
         {
             skill.publish(&self.live_updates, session, turn);
+        }
+        if fresh
+            && !closing
+            && !cancellation_only
+            && let Some(accepted) = &acceptance
+        {
+            for message in &prepared.messages {
+                if message.provenance.delivery_origin().is_some() {
+                    self.publish_delivery(session, turn, &accepted.input, message);
+                }
+            }
         }
         Ok(Some(Admitted {
             opened,
@@ -3178,7 +3296,7 @@ impl Host {
             initial_instructions.push_str("\n\n");
             initial_instructions.push_str(instructions);
         }
-        let cwd = session_config.cwd;
+        let cwd = session_config.cwd.clone();
         self.check_attachment_paths(&parts, &cwd)?;
         let execution = self.execution()?;
         let selection = self.capture_chat_selection(
@@ -3345,6 +3463,13 @@ impl Host {
         Ok(Submission {
             id,
             payload: StoredPrompt {
+                chat_tools: chats::Offer::capture(
+                    self,
+                    &session_config,
+                    operating_regime,
+                    child_work,
+                )?,
+                delivery: None,
                 preceding_turn: preceding_turn.filter(|_| !child_work),
                 initial_instructions: Some(initial_instructions),
                 shell_exploration: !child_work,
@@ -3438,6 +3563,7 @@ impl Host {
         authority: InputAuthority,
     ) -> Result<PreparedInput> {
         let mut config = execution.config.clone();
+        let chat_tools;
         let subscription_image_input;
         let image_tool_results;
         let image_view;
@@ -3477,6 +3603,7 @@ impl Host {
         ) = match input.payload.version() {
             INPUT_VERSION if input.payload.schema().as_str() == INPUT_SCHEMA => {
                 let stored: StoredPrompt = decode_input(input)?;
+                chat_tools = stored.chat_tools.clone();
                 automatic_compaction = !self.inference_only && stored.allows_automatic_compaction();
                 if stored.workbench_tools && stored.editor_tool_catalog.is_none() {
                     return Err(problem(
@@ -3948,7 +4075,12 @@ impl Host {
                     // but its instructions were written by the parent agent.
                     let preceding_turn =
                         stored.preceding_turn.filter(|_| stored.subagent.is_none());
-                    prompt_input_with_predecessor(&input.id, &stored.parts, preceding_turn)?
+                    let mut messages =
+                        prompt_input_with_predecessor(&input.id, &stored.parts, preceding_turn)?;
+                    if let Some(delivery) = &stored.delivery {
+                        delivery.attribute(&mut messages[0])?;
+                    }
+                    messages
                 };
                 (
                     messages,
@@ -4035,6 +4167,7 @@ impl Host {
             ));
         }
         Ok(PreparedInput {
+            chat_tools,
             shell_exploration,
             image_view,
             subscription_image_input,

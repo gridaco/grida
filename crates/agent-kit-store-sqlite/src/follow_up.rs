@@ -39,6 +39,10 @@ enum Delivery {
         records: Vec<HistoryRecord>,
         eligible: Eligibility,
     },
+    Hold {
+        expected: Box<TurnView>,
+        eligible: Eligibility,
+    },
     Queue {
         reason: Option<String>,
     },
@@ -90,6 +94,25 @@ impl SqliteStore {
             request,
             Delivery::Steer {
                 records,
+                eligible: Box::new(eligible),
+            },
+        )
+        .await
+    }
+
+    /// Reserve a contribution for this exact suspended step without resolving
+    /// its wait, changing the journal, or making the input independently runnable.
+    /// The driver publishes the contribution with the resumed step's history.
+    pub async fn try_hold_input(
+        &self,
+        request: FollowUp,
+        expected: TurnView,
+        eligible: impl FnOnce(&TurnState) -> Result<bool> + Send + 'static,
+    ) -> Result<Option<FollowUpReceipt>> {
+        self.deliver_follow_up(
+            request,
+            Delivery::Hold {
+                expected: Box::new(expected),
                 eligible: Box::new(eligible),
             },
         )
@@ -165,6 +188,57 @@ impl SqliteStore {
                         },
                     };
                     apply_control(inner, &tx, &control, chat, Some(state))?;
+                    (acceptance, FollowUpOutcome::Steered { turn: turn.clone() })
+                }
+                Delivery::Hold { expected, eligible } => {
+                    let turn = &expected.binding.turn;
+                    if chat.paused
+                        || chat.active_turn.as_ref() != Some(turn)
+                        || expected_turn.as_ref() != Some(turn)
+                        || expected.binding.session != session
+                    {
+                        return Ok(None);
+                    }
+                    let state = load_turn(inner, &tx, &session, turn)?;
+                    if !state.is_suspended()
+                        || !state.controls().admits_work()
+                        || !state.waits().values().any(|wait| wait.is_pending())
+                        || turn_view(inner, &state)? != *expected
+                        || !eligible(&state)?
+                    {
+                        return Ok(None);
+                    }
+                    // Unlike live steering, a reservation has no journal write
+                    // to bound it yet. Limit the turn's transfer set separately
+                    // from the ordinary queue. Exact retries returned above.
+                    let (count, bytes): (i64, i64) = tx
+                        .query_row(
+                            "SELECT COUNT(*), COALESCE(SUM(length(s.payload)), 0)
+                         FROM queue_transfers AS t
+                         JOIN submissions AS s ON s.session=t.session AND s.id=t.input
+                         WHERE t.session=?1 AND t.turn=?2",
+                            params![session.as_str(), turn.as_str()],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .map_err(database_error)?;
+                    if count >= MAX_PENDING_INPUTS
+                        || bytes.saturating_add(encode(&input.payload)?.len() as i64)
+                            > MAX_PENDING_BYTES
+                    {
+                        return Err(error(ErrorKind::LimitExceeded, "turn_transfer_limit"));
+                    }
+                    let acceptance = accept_input(
+                        inner,
+                        &tx,
+                        &session,
+                        &mut chat,
+                        &input,
+                        InputPlacement::Transferred(turn),
+                    )?;
+                    // Only the private position allocator advanced. The
+                    // session view and the pending decision must remain valid
+                    // for a client already displaying this exact request.
+                    save_session(&tx, &session, &chat)?;
                     (acceptance, FollowUpOutcome::Steered { turn: turn.clone() })
                 }
                 Delivery::Queue { reason } => {

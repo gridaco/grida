@@ -333,11 +333,7 @@ pub fn transcript(state: &agent_kit_core::turn::TurnState) -> Vec<HistoryRecord>
         .enumerate()
         .filter_map(|(index, record)| {
             let HistoryRecord::Message(message) = record;
-            matches!(
-                message.provenance.source.as_str(),
-                ANSWER_SOURCE | TOOL_ANSWER_SOURCE
-            )
-            .then_some((message.id.as_str().to_owned(), index))
+            is_answer_contribution(message).then_some((message.id.as_str().to_owned(), index))
         })
         .collect();
     let mut by_wait = BTreeMap::new();

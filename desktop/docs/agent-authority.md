@@ -399,6 +399,67 @@ browser profile. The retained service sandbox denies reads and writes there.
 Desktop claims no custody of other installed versions' data, and native
 startup failure never selects another chat engine.
 
+Main negotiates `co.grida/chat/coordination` with the providerless catalog
+and with supported native workspace hosts. Only a workspace host with a
+verified directory identity can also negotiate `co.grida/chat/routes` and
+its one canonical workspace in `co.grida/chat/workspaces`. The execution
+host binds the turn, operation and grants. Main accepts a route request
+only from an attached session on the current private connection. Standalone
+documents and nested decks have no route. A temporary side chat stays in its
+workspace and can send only to its own parent. Older hosts retain their
+existing feature set.
+
+Main matches paths against the complete registered workspace catalog. It
+checks account, membership, directory and connection identity through the
+operation and before publishing a result. Catalog queries require no
+execution worker. Sender links use an owner-bound metadata query, and only
+an admitted workspace frame can request the current title or choose to open
+the verified chat. Main repeats the lookup on click. These calls expose no
+general-purpose transcript reader or path opener.
+
+The recipient's single worker prepares the chat and its settings. Main
+attaches the saved session on that worker before committing the input,
+without focusing a window or advancing the read position. A cold worker may
+start for a delivery. Peer receipt checks require the existing owner.
+After a restart the providerless catalog can verify an exact local CLI
+receipt in a registered workspace without starting a worker. Main checks
+the original receipt identity and never resubmits the message.
+The sender's native host applies its captured
+access mode. Main validates the delivery scope while Auto reviews it and
+issues a decision token only for an actionable human wait. A successful
+background review never requests attention. Peer attribution comes from native
+message metadata across live updates and both transcript replay formats.
+
+### Local chat client
+
+The [opt-in CLI](../README.md#saved-chats-across-workspaces) uses a Unix
+socket under the protected chat directory. Directory and socket ownership,
+modes and file identities are checked before dispatch and publication.
+The caller is a trusted local OS user. A confined command cannot use this
+profile. Full access and other unconfined programs of the same user can.
+The renderer and retained service receive no socket handle or forwarding API.
+
+Each connection sends one UTF-8 JSON object followed by LF and closes its
+write half. Main allows 16 concurrent clients, a 256 KiB frame, five seconds
+to finish the request and 60 seconds overall. A reply contains one JSON line
+of at most 1 MiB. The version 1 envelope contains `version`, `cwd` and
+`request`. The only request forms are as follows.
+
+- `kind: "query"` accepts a `query` with `action: "list"` or
+  `action: "status"`. A list can include `archived`, `limit` and `cursor`.
+  Status requires `threadId` and accepts `ownerId`, `inputId` and `afterCursor`.
+- `kind: "deliver"` accepts a `mutation` with the same `cwd`, a stable
+  `requestId` and a `write`. A create uses `action: "create"`, `message`
+  and an optional `title`. A send uses `action: "send"`, `message`,
+  `threadId` and an optional `ownerId`. Both queue a human input.
+- `kind: "receipt"` uses the original mutation unchanged for a read-only
+  lookup. No local request can supply peer origin, credentials, approvals,
+  model selection, state directories or arbitrary native methods.
+
+Replies contain a scoped `result` or an `error` code of `invalid_request`,
+`chat_scope_unavailable`, `chat_delivery_unconfirmed` or `busy`. Acceptance
+describes queue admission. Consult status for progress or a held queue.
+
 ## Retained services
 
 Desktop uses the native retained-service launcher for ordinary

@@ -1,5 +1,6 @@
 import { isSameDay } from "date-fns";
 import { native_tool_parts } from "./native-tool-parts";
+import { ChatOperations } from "./chat-operations";
 import type {
   NativeChatActivity,
   NativeChatCompaction,
@@ -560,6 +561,8 @@ export namespace turn_activity {
         last?.kind === "activity" &&
         last.calls[0].title !== "wait_agent" &&
         item.call.title !== "wait_agent" &&
+        !ChatOperations.is(last.calls[0]) &&
+        !ChatOperations.is(item.call) &&
         !last.calls.some((call) => call.fxOperations?.length) &&
         !item.call.fxOperations?.length &&
         !native_tool_parts.isMediaGeneration(last.calls[0].title) &&

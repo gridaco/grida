@@ -1,15 +1,24 @@
+mod approval;
+mod chat_activity;
+#[cfg(test)]
+mod chat_tests;
+mod chats;
 mod file_picker;
+mod message_view;
 mod protocol;
 mod screen;
 mod state;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod transcript_links;
 
 use agent_client_protocol::v1::schema::SessionNotification;
 use agent_client_protocol::{ByteStreams, Client, Error, Result, on_receive_notification};
 use clap::{Arg, ArgAction, Command as Cli, value_parser};
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use file_picker::{FilePicker, inserted_path};
 use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -35,6 +44,7 @@ use transcript::Transcript;
 struct Options {
     agent: PathBuf,
     cwd: PathBuf,
+    additional: Vec<PathBuf>,
     state_dir: PathBuf,
     session: Option<String>,
     receipt: Option<String>,
@@ -44,7 +54,7 @@ struct Options {
 impl Options {
     fn parse() -> Self {
         let mut args = Cli::new("grida-agent-tui")
-            .about("Drive one Grida agent session over private ACP stdio")
+            .about("Drive Grida agent chats over private ACP stdio")
             .arg(
                 Arg::new("agent")
                     .long("agent")
@@ -58,6 +68,11 @@ impl Options {
                     .required(true)
                     .value_parser(value_parser!(PathBuf))
                     .help("Workspace used to create or reopen the session"),
+            )
+            .arg(
+                Arg::new("admit-cwd").long("admit-cwd").action(ArgAction::Append)
+                    .value_parser(value_parser!(PathBuf))
+                    .help("Admit another directory in the same local store for chat coordination. Repeat for more directories"),
             )
             .arg(
                 Arg::new("state-dir")
@@ -88,6 +103,11 @@ impl Options {
         Self {
             agent: args.remove_one("agent").expect("required"),
             cwd: args.remove_one("cwd").expect("required"),
+            additional: args
+                .remove_many("admit-cwd")
+                .into_iter()
+                .flatten()
+                .collect(),
             state_dir: args.remove_one("state-dir").expect("required"),
             session: args.remove_one("session"),
             receipt: args.remove_one("receipt"),
@@ -119,6 +139,16 @@ async fn run(options: Options) -> Result<()> {
     let program = options.agent.canonicalize().map_err(io_failure)?;
     if !workspace.is_dir() {
         return Err(failure("The workspace must be a directory"));
+    }
+    let mut roots = vec![workspace.clone()];
+    for directory in options.additional {
+        let path = directory.canonicalize().map_err(io_failure)?;
+        if !path.is_dir() {
+            return Err(failure("Every admitted path must be a directory"));
+        }
+        if !roots.contains(&path) {
+            roots.push(path);
+        }
     }
     let mut child = Command::new(program)
         .args(["serve", "--stdio", "--state-dir"])
@@ -156,7 +186,7 @@ async fn run(options: Options) -> Result<()> {
             on_receive_notification!(),
         )
         .connect_with(transport, async move |connection| {
-            let session = Session::attach(connection, workspace, options.session).await?;
+            let session = Session::attach(connection, workspace, options.session, roots).await?;
             interact(session, receiver, options.receipt).await
         })
         .await;
@@ -194,6 +224,7 @@ struct Exit {
 }
 
 enum Completed {
+    Navigation(Result<chats::Change>),
     WorkspacePaths(WorkspaceSearch),
     Settings(Result<InputSettings>),
     Observe {
@@ -210,6 +241,7 @@ enum Completed {
 
 #[derive(Default)]
 struct App {
+    chats: chats::Navigation,
     state: State,
     settings: InputSettings,
     terminal_summary_read: Option<TerminalSummaryRead>,
@@ -283,6 +315,13 @@ impl App {
                             None
                         };
                         Ok(Box::new(Observed {
+                            approval: if let Some(turn) =
+                                snapshot.current.as_ref().filter(|t| t.input_needed)
+                            {
+                                session.approval(turn).await?
+                            } else {
+                                None
+                            },
                             snapshot,
                             prompt,
                             questions,
@@ -337,6 +376,7 @@ impl App {
 
     fn completed(&mut self, done: Completed) {
         match done {
+            Completed::Navigation(_) => unreachable!("navigation owns the session"),
             Completed::Settings(result) => {
                 self.acting = false;
                 self.settings = result.unwrap_or_else(|error| {
@@ -452,6 +492,20 @@ impl App {
     }
 
     fn key(&mut self, session: &str, area: Rect, key: KeyEvent) -> Option<Mutation> {
+        if let Some(approval) = &mut self.state.approval
+            && !self.acting
+            && self.pending.is_none()
+        {
+            let snapshot = self.state.snapshot.as_ref()?;
+            if snapshot
+                .current
+                .as_ref()
+                .is_some_and(|turn| approval.matches(turn))
+            {
+                return approval.key(key, session, snapshot.session_revision);
+            }
+            return None;
+        }
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             || (key.kind == KeyEventKind::Repeat
                 && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(7)))
@@ -555,11 +609,12 @@ async fn read_terminal_summary(
 }
 
 async fn interact(
-    session: Session,
+    mut session: Session,
     mut updates: mpsc::Receiver<SessionNotification>,
     receipt: Option<String>,
 ) -> Result<Exit> {
     let mut app = App {
+        chats: chats::Navigation::new(session.coordination, session.side_chats),
         refresh: true,
         replay: true,
         ..App::default()
@@ -571,13 +626,15 @@ async fn interact(
         };
     }
     let mut screen = Screen::enter().map_err(io_failure)?;
-    let mut keys = EventStream::new();
+    let mut keys = EventStream::new().filter(|event| {
+        std::future::ready(!matches!(event, Ok(Event::Mouse(mouse)) if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)))
+    });
     let mut jobs = Jobs::new();
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let disconnected = loop {
         app.schedule(&session, &jobs);
-        let area = screen.draw(&session.id, &app).map_err(io_failure)?;
+        let area = screen.draw(&session, &app).map_err(io_failure)?;
         tokio::select! {
             event = updates.recv() => {
                 let Some(event) = event else { break true };
@@ -591,7 +648,11 @@ async fn interact(
                     let Ok(event) = updates.try_recv() else { break };
                     if event.session_id.0.as_ref() == session.id { app.note(event); }
                 }
-                if let Some(done) = done { app.completed(done); }
+                match done {
+                    Some(Completed::Navigation(result))=>app.navigated(&mut session,&mut jobs,result),
+                    Some(done)=>app.completed(done),
+                    None=>{}
+                }
             }
             key = keys.next() => {
                 match key {
@@ -601,11 +662,21 @@ async fn interact(
                         {
                             break false;
                         }
-                        if let Some(request) = app.key(&session.id, area, key) {
+                        if !app.navigate(&session,&jobs,key) && let Some(request) = app.key(&session.id, area, key) {
                             app.send(&session, &jobs, request, key.code == KeyCode::F(7));
                         }
                     }
-                    Some(Ok(Event::Paste(text))) => app.state.input().push_str(&printable(&text)),
+                    Some(Ok(Event::Mouse(mouse))) if mouse.modifiers.is_empty() => match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if let Some(link) = screen.link_at(mouse.column, mouse.row) {
+                                app.open_link(&session, &jobs, link);
+                            }
+                        }
+                        MouseEventKind::ScrollUp => app.state.scroll = app.state.scroll.saturating_add(3),
+                        MouseEventKind::ScrollDown => app.state.scroll = app.state.scroll.saturating_sub(3),
+                        _ => {}
+                    },
+                    Some(Ok(Event::Paste(text))) if !app.chats.visible() && app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
                     Some(Err(error)) => return Err(io_failure(error)),
                     None => break false,
                     _ => {}
@@ -619,7 +690,7 @@ async fn interact(
         }
     };
     Ok(Exit {
-        session: session.id,
+        session: session.parent.unwrap_or(session.id),
         pending: app.pending,
         disconnected,
     })

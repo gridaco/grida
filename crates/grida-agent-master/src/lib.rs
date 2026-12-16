@@ -21,6 +21,7 @@ pub mod retained_file;
 mod retry;
 pub mod side_chat;
 pub mod subagents;
+pub mod threads;
 pub mod turn_options;
 pub mod usage;
 pub mod wakeups;
@@ -230,7 +231,13 @@ pub struct Master {
     lifecycle_hooks: Option<LifecycleExecution>,
     required_admission_check: Option<GrantSelection>,
     approval_reviewer: Option<Arc<dyn approval_review::Reviewer>>,
+    held_deliveries: Option<HeldDeliveries>,
     provider_recovery: bool,
+}
+
+struct HeldDeliveries {
+    messages: Vec<Message>,
+    published: Box<dyn Fn() + Send + Sync>,
 }
 
 struct CompletionChecksExecution {
@@ -452,6 +459,7 @@ impl Master {
             lifecycle_hooks: None,
             required_admission_check: None,
             approval_reviewer: None,
+            held_deliveries: None,
             provider_recovery: true,
         })
     }
@@ -466,6 +474,28 @@ impl Master {
     pub fn with_history(mut self, history: Vec<Message>) -> Self {
         self.history = history;
         self
+    }
+
+    /// Peer input accepted during a human decision belongs after the resumed
+    /// tool results. It must never change the request that proposed the action.
+    pub fn with_held_deliveries(
+        mut self,
+        messages: Vec<Message>,
+        published: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        if messages.iter().any(|message| {
+            message.role != Role::User || message.provenance.delivery_origin().is_none()
+        }) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "expected_peer_delivery",
+            ));
+        }
+        self.held_deliveries = Some(HeldDeliveries {
+            messages,
+            published: Box::new(published),
+        });
+        Ok(self)
     }
 
     /// Defer the captured extension tools until a settled search selects them.
@@ -641,6 +671,7 @@ impl Master {
         let max_steps = max_steps - reviewer.map_or(0, |r| r.reserved_foreground_steps());
         let mut continuation = self.continuation(&turn)?;
         self.accept_input(&mut turn, input).await?;
+        let mut held_deliveries = self.held_deliveries.as_ref();
         Self::retain_orphaned_work(&turn, &turn.view()).await?;
         let mut effort_to_verify = self.effort.as_ref();
         let mut delegation_to_verify = self.delegation.as_ref();
@@ -893,6 +924,17 @@ impl Master {
             } else {
                 turn.view()
             };
+            // Steering can arrive during an asynchronous input check. Review
+            // the new boundary before capturing a request at that position.
+            if continuation.request.is_none()
+                && input_view.state.history().position() != view.state.history().position()
+                && self
+                    .lifecycle_hooks
+                    .as_ref()
+                    .is_some_and(|execution| execution.hooks.required_inputs().next().is_some())
+            {
+                continue;
+            }
             let retry = continuation.pending_retry();
             let prepared = delay.and(checked).and_then(|_| {
                 let request = match &continuation.request {
@@ -1398,12 +1440,30 @@ impl Master {
             continuation.request_generation = 0;
             continuation.interrupted = false;
             continuation.outcome = outcome;
-            turn.publish_continuation(
-                OperationKey::new(format!("{step_key}/result"))?,
-                history,
-                continuation.to_envelope()?,
-            )
-            .await?;
+            // Publish once in the same continuation as the tool results.
+            // Cancellation and terminal failures retire any unconsumed input.
+            let result = OperationKey::new(format!("{step_key}/result"))?;
+            let checkpoint = continuation.to_envelope()?;
+            if continuation.outcome.is_none()
+                && !step.tools.is_empty()
+                && let Some(batch) = held_deliveries.take()
+            {
+                history.extend(batch.messages.iter().cloned().map(HistoryRecord::Message));
+                if turn
+                    .publish_continuation_unless_cancelled(result, history, checkpoint)
+                    .await?
+                    .is_some()
+                {
+                    (batch.published)();
+                } else {
+                    // Stop committed first. Restore the prepared request so
+                    // cancellation projects its durable tool results once.
+                    continuation = self.continuation(&turn)?;
+                }
+            } else {
+                turn.publish_continuation(result, history, checkpoint)
+                    .await?;
+            }
         }
     }
 

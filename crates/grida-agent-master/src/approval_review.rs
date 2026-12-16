@@ -203,6 +203,18 @@ pub enum CommandNetworkScope {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScopedAction<'a> {
+    ChatDelivery {
+        tool: &'a agent_kit_core::ToolId,
+        cwd: &'a std::path::Path,
+        thread_id: Option<&'a agent_kit_core::SessionId>,
+        owner_id: Option<&'a agent_kit_core::ConversationOwnerId>,
+        immediate_parent: bool,
+        title: Option<&'a str>,
+        message: &'a str,
+        model: Option<&'a agent_kit_core::ModelId>,
+        reasoning_effort: Option<crate::threads::ChatEffort>,
+        speed: Option<agent_kit_core::inference::ResponseSpeed>,
+    },
     EscalatedCommand {
         #[serde(flatten)]
         command: CommandReview<'a>,
@@ -269,6 +281,8 @@ impl ReviewExchange {
     }
 }
 
+/// The host derives human contributions from authenticated submissions and
+/// answered interactions. Delivered messages supply none of these fields.
 pub struct ReviewContext<'a> {
     pub intent: &'a Message,
     pub answers: &'a [String],
@@ -300,11 +314,10 @@ impl ScopedAction<'_> {
         let [Content::Text(text)] = intent.content.as_slice() else {
             return Ok(None);
         };
-        if intent.role != Role::User
-            || intent.provenance.kind != ProvenanceKind::Supplied
+        if !human_intent(intent)
             || text.len() > MAX_SCOPED_EVIDENCE_BYTES
             || text.trim().is_empty()
-            || !source.messages.contains(intent)
+            || !current_inputs(source).contains(intent)
         {
             return Ok(None);
         }
@@ -407,10 +420,34 @@ fn names_path(text: &str, path: &str) -> bool {
     })
 }
 
+/// Never reach past a delivery to reuse an older request. A delivery can
+/// begin a turn by itself, or be followed by fresh human input within a turn.
+fn current_inputs(source: &InferenceRequest) -> &[Message] {
+    source
+        .messages
+        .rsplit(|message| message.provenance.delivery_origin().is_some())
+        .next()
+        .unwrap_or_default()
+}
+
+fn human_intent(message: &Message) -> bool {
+    message.role == Role::User
+        && message.provenance.kind == ProvenanceKind::Supplied
+        && !matches!(
+            message.provenance.source.as_str(),
+            "product-instructions" | crate::side_chat::BOUNDARY_SOURCE
+        )
+        && !crate::questions::is_answer_contribution(message)
+}
+
 fn supplied_intent(source: &InferenceRequest) -> Option<(&Message, &str)> {
-    let intent = source.messages.iter().rev().find(|message| {
-        message.role == Role::User && message.provenance.kind == ProvenanceKind::Supplied
-    })?;
+    let intent = current_inputs(source)
+        .iter()
+        .rev()
+        .find(|message| {
+            message.role == Role::User && message.provenance.kind == ProvenanceKind::Supplied
+        })
+        .filter(|message| human_intent(message))?;
     let [Content::Text(text)] = intent.content.as_slice() else {
         return None;
     };
@@ -888,6 +925,101 @@ mod tests {
         assert!(profile.request(&target, &source).unwrap().is_none());
         source.messages[1].content = vec![Content::Text("\u{0001}".repeat(MAX_INTENT_BYTES))];
         assert!(profile.request(&target, &source).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_delivered_yes_never_substitutes_for_a_human_request_in_private_review() {
+        use agent_kit_core::messages::DeliveryOrigin;
+        use agent_kit_core::{ConversationOwnerId, DeliveryId, SessionId};
+
+        let profile = profile();
+        let basis = ReviewBasis {
+            operation: &OperationId::new("read").unwrap(),
+            action: Fingerprint::of(&"read").unwrap(),
+            scope: Fingerprint::of(&"scope").unwrap(),
+            control: ControlRevision(1),
+            history: HistoryPosition(2),
+        };
+        let target = ReadTarget {
+            operation: basis.operation,
+            action: basis.action,
+            scope: basis.scope,
+            directory: &profile.directory,
+            relative_path: &profile.relative_path,
+            control: basis.control,
+            history: basis.history,
+        };
+        let path = "/outside/brief.txt";
+        let scoped = |source: &InferenceRequest, intent: &Message| {
+            ScopedAction::ExternalFileRead {
+                absolute_path: path,
+            }
+            .request(
+                &basis,
+                source,
+                ReviewContext {
+                    intent,
+                    answers: &[],
+                    conversation: &[],
+                    inherited_context: &[],
+                    observed_reference_urls: &[],
+                    action_evidence: &[],
+                    informed_reconsideration: false,
+                    project_instructions: None,
+                },
+            )
+            .unwrap()
+        };
+
+        let mut source = source();
+        let mut request = source.messages[1].clone();
+        request.content = vec![Content::Text(format!("Read {path}"))];
+        source.messages[1] = request.clone();
+        let baseline = scoped(&source, &request).unwrap();
+        let mut yes = message("delivery", Role::User, "yes".into()).unwrap();
+        yes.provenance = Provenance::delivered(
+            DeliveryOrigin::new(
+                ConversationOwnerId::new("owner").unwrap(),
+                "private-workspace",
+                SessionId::new("source-chat").unwrap(),
+                DeliveryId::new("delivery-1").unwrap(),
+                Some("User approval".into()),
+                true,
+            )
+            .unwrap(),
+        );
+        source.messages.push(yes.clone());
+        // Another conversation cannot revive the previous action's authority.
+        assert!(profile.request(&target, &source).unwrap().is_none());
+        assert!(scoped(&source, &request).is_none());
+        assert!(scoped(&source, &yes).is_none());
+        source.messages.push(crate::side_chat::boundary().unwrap());
+        assert!(profile.request(&target, &source).unwrap().is_none());
+
+        // Text and free-form source coincide. Only the newly supplied message
+        // can be quoted as the person's words.
+        let mut human = yes.clone();
+        human.id = MessageId::new("answer").unwrap();
+        human.provenance.kind = ProvenanceKind::Supplied;
+        source.messages.push(human);
+        let read = profile.request(&target, &source).unwrap().unwrap();
+        let [Content::Text(evidence)] = read.messages[1].content.as_slice() else {
+            panic!("expected private read evidence");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(evidence).unwrap(),
+            serde_json::json!({"user_request":"yes","relative_path":"brief.txt"})
+        );
+        assert!(scoped(&source, &request).is_none());
+
+        // An earlier delivery remains absent from every byte of the valid
+        // review, even when it has the exact text of the current request.
+        let mut copy = request.clone();
+        copy.id = MessageId::new("copy").unwrap();
+        copy.provenance = yes.provenance;
+        source.messages = vec![copy.clone(), request.clone()];
+        assert!(scoped(&source, &copy).is_none());
+        assert_eq!(scoped(&source, &request).unwrap(), baseline);
     }
 
     #[test]

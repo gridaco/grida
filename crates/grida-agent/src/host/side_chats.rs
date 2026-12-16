@@ -213,6 +213,7 @@ impl Host {
                     SESSION_SCHEMA,
                     SESSION_VERSION,
                     &SessionConfiguration {
+                        creation: None,
                         inherited_route: host.selected_route.clone(),
                         extension_id: configuration.extension_id,
                         cwd: canonical_workspace(&configuration.cwd)?,
@@ -229,9 +230,14 @@ impl Host {
             };
             let mut attempt = 0;
             let basis = loop {
+                let projection = host.seed_projection(&parent).await?;
                 let history = host
                     .store
-                    .retained_history_with(parent.clone(), HistorySelection::Current, project)
+                    .retained_history_with(
+                        parent.clone(),
+                        HistorySelection::Current,
+                        projection.clone(),
+                    )
                     .await?;
                 let basis = history.basis.clone();
                 let Some(anchor) = history::latest_anchor(&history, 0) else {
@@ -248,7 +254,7 @@ impl Host {
                 let source = parent.clone();
                 match host
                     .store
-                    .create_seeded(request, project, move |history| {
+                    .create_seeded(request, projection, move |history| {
                         history::lower_seed(source, cut, history)
                     })
                     .await

@@ -1,0 +1,14 @@
+Usage: grida agent chat new --cwd DIRECTORY [--socket PATH] [--json]
+
+Options:
+  --text TEXT      First message, up to 32768 UTF-8 bytes. Omit to read stdin.
+  --title TITLE    Set a chat title, up to 256 UTF-8 bytes.
+  --request-id ID  Identify the request. Omit to generate an ID.
+  --receipt-only   Look up the original request with the same ID and inputs.
+  --no-input       Disable terminal interaction. Piped stdin is supported.
+
+Use an absolute workspace directory and --socket or GRIDA_DESKTOP_CHAT_SOCKET.
+The owner can create a chat even if the first message fails. Check progress
+with status using the returned session_id and input_id.
+
+Documentation: https://grida.co/docs/cli/agent

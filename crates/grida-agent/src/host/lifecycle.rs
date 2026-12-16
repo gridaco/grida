@@ -220,6 +220,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archiving_a_chat_orders_the_change_between_inflight_and_later_admissions() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let host = fixture_host(&cwd.join("state"), "fixture");
+        host.attach_chat_scope(vec![cwd.clone()], None, false, (false, false))
+            .unwrap();
+        let session = host.new_session(cwd.clone()).await.unwrap();
+        let request: chats::Mutation = serde_json::from_value(serde_json::json!({
+            "cwd": cwd, "requestId": "later",
+            "write": {"action": "send", "threadId": session, "message": "Follow up."}
+        }))
+        .unwrap();
+        // Archive ordering is portable. Delivery also needs the private
+        // selection ledger, which is available only on macOS and Linux.
+        let has_ledger = cfg!(any(target_os = "macos", target_os = "linux"));
+        let prepared = host.prepare_chat(&request).await;
+        if has_ledger {
+            assert_eq!(prepared.unwrap()["status"], "prepared");
+        } else {
+            assert_eq!(
+                prepared.unwrap_err().code,
+                "chat_selection_storage_unavailable"
+            );
+        }
+
+        // Another input has passed its last eligibility check. Queue the
+        // archive, then the next input, without relying on scheduler timing.
+        let inflight = host.configuration_admission.lock().await;
+        let mut archive = std::pin::pin!(host.organize_session(session.clone(), 0, None, true));
+        assert!(futures_util::poll!(archive.as_mut()).is_pending());
+        let mut later = std::pin::pin!(host.configuration_admission.lock());
+        assert!(futures_util::poll!(later.as_mut()).is_pending());
+        drop(inflight);
+        assert!(
+            futures_util::poll!(later.as_mut()).is_pending(),
+            "a later admission overtook the archive"
+        );
+        assert!(is_archived(&archive.await.unwrap().entry));
+        drop(later.await);
+        let delivery = host.commit_chat(request, session.clone()).await;
+        if has_ledger {
+            assert_eq!(delivery.unwrap()["error"], "chat_archived_restore_required");
+        } else {
+            assert_eq!(
+                delivery.unwrap_err().code,
+                "chat_selection_storage_unavailable"
+            );
+        }
+        let view = host.store.inspect(session).await.unwrap();
+        assert!(view.current.is_none() && view.queued.is_empty());
+        host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn library_references_require_retained_storage_before_input_capture() {
         let root = tempfile::tempdir().unwrap();
         let mut host = fixture_host(&root.path().join("state"), "fixture");
@@ -1968,6 +2022,17 @@ impl Host {
             {
                 return Err(problem(ErrorKind::Conflict, "cannot_steer_compaction"));
             }
+            // Both forms of steering derive a message ID from the request.
+            // A held transfer already owns that ID before its journal append.
+            let _admission = host.configuration_admission.lock().await;
+            if let Some(receipt) = host.store.follow_up_receipt(
+                control.session.clone(), control.request.clone()
+            ).await?
+                && matches!(receipt.outcome,
+                    agent_kit_store_sqlite::FollowUpOutcome::Steered { turn } if turn == control.turn)
+            {
+                return Err(problem(ErrorKind::Conflict, "request_identity_reused"));
+            }
             host.store
                 .control(ControlRequest {
                     id: control.request,
@@ -1994,7 +2059,10 @@ pub(super) fn check_input(input: &Submission, parts: &[PromptPart]) -> Result<St
         ));
     }
     let previous: StoredPrompt = decode_input(input)?;
-    if previous.goal.is_some() || !images::same_prompt(&previous.parts, parts) {
+    if previous.delivery.is_some()
+        || previous.goal.is_some()
+        || !images::same_prompt(&previous.parts, parts)
+    {
         return Err(problem(ErrorKind::Conflict, "submission_input_changed"));
     }
     Ok(previous)

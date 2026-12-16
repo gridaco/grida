@@ -1,0 +1,16 @@
+Usage: grida agent chat <command> --cwd DIRECTORY [--socket PATH] [--json]
+
+Commands:
+  list    List saved chats in a registered workspace
+  new     Start a saved chat with a message
+  send    Queue a message for a saved chat
+  status  Check a chat or a specific accepted input
+
+Start Desktop on macOS or Linux with GRIDA_DESKTOP_CHAT_CLI=1. Set
+GRIDA_DESKTOP_CHAT_SOCKET or pass --socket with the absolute path to its
+private chats/cli.sock. Use an absolute workspace directory for --cwd.
+
+New and send use the destination's settings and may incur provider charges.
+An accepted message may still be waiting. Use status to check progress.
+
+Documentation: https://grida.co/docs/cli/agent

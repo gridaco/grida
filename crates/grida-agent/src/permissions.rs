@@ -1560,6 +1560,24 @@ impl CommandRetryNetwork {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApprovalEffect {
+    /// One create or send, reviewed under the sending turn's permission mode.
+    ChatDelivery {
+        tool: ToolId,
+        cwd: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: Option<SessionId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        owner_id: Option<agent_kit_core::ConversationOwnerId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<agent_kit_core::ModelId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<grida_agent_master::threads::ChatEffort>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        speed: Option<agent_kit_core::inference::ResponseSpeed>,
+    },
     Read {
         tool: ToolId,
         relative_path: PathBuf,
@@ -2675,7 +2693,9 @@ impl TurnPermissions {
             ApprovalEffect::Read { .. } => false,
             ApprovalEffect::Write { .. } if state.read_only => return Err(denied()),
             ApprovalEffect::Write { .. } => true,
-            ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
+            ApprovalEffect::ChatDelivery { .. }
+            | ApprovalEffect::Command { .. }
+            | ApprovalEffect::EscalatedCommand { .. } => {
                 return Err(denied());
             }
         };
@@ -3072,6 +3092,7 @@ impl AuthorityValidator for TurnPermissions {
                 let state = self.state()?;
                 let ready = current(&state, &request.operation, request.action)?;
                 let selection = match ready.request.effect {
+                    ApprovalEffect::ChatDelivery { .. } => return Err(denied()),
                     ApprovalEffect::Read { .. } if ready.feeds_command() => &self.commands,
                     ApprovalEffect::Read { .. } | ApprovalEffect::Write { .. } => &self.files,
                     ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
@@ -3224,6 +3245,53 @@ pub(crate) fn approved(wait: &WaitRecord, request: &ApprovalRequest) -> Result<b
         return Err(approval_invalid());
     }
     Ok(answer.decision == ApprovalDecision::ApproveOnce)
+}
+
+/// Keep a delivery bound to the sender's accepted mode and exact operation.
+/// A retained human decision must never be upgraded to automatic review.
+pub(crate) async fn confirm_delivery(
+    request: ApprovalRequest,
+    context: AdmissionContext,
+    mode: PermissionMode,
+) -> Result<ToolDecision> {
+    let id = wait_id(&request.operation)?;
+    let view = context.operations.view();
+    if let Some(wait) = view.state.waits().get(&id) {
+        let scoped = wait.request.schema().as_str() == SCOPED_REVIEW;
+        if read_approval(wait)? != request || (scoped && mode != PermissionMode::ApproveForMe) {
+            return Err(problem(ErrorKind::Conflict, "permission_action_changed"));
+        }
+        if wait.is_pending() {
+            return Ok(ToolDecision::Defer(id));
+        }
+        let allowed = matches!(
+            bound_approval_decision(wait, &request)?,
+            Some((ApprovalDecision::ApproveOnce, review)) if scoped || review.is_none()
+        );
+        return Ok(if allowed {
+            ToolDecision::Permit
+        } else {
+            ToolDecision::Deny(Denial {
+                reason: problem(ErrorKind::Unavailable, "permission_declined"),
+            })
+        });
+    }
+    let schema = match mode {
+        PermissionMode::Restricted => REQUEST,
+        PermissionMode::ApproveForMe => SCOPED_REVIEW,
+        PermissionMode::FullAccess => return Ok(ToolDecision::Permit),
+    };
+    context
+        .operations
+        .request_input(WaitRecord {
+            id: id.clone(),
+            request: encode(schema, &request)?,
+            response: response_contract()?,
+            answer: None,
+            withdrawn: false,
+        })
+        .await?;
+    Ok(ToolDecision::Defer(id))
 }
 
 fn response_contract() -> Result<ResponseContract> {

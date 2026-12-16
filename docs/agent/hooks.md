@@ -120,6 +120,13 @@ A required denial, timeout, malformed reply or unavailable handler blocks its
 dependent action. Observational failures are recorded without blocking it.
 An after-tool failure cannot undo or conceal effects that already happened.
 
+If a required `before_input` hook rejects a queued message, the message
+stays in your local transcript and the next queued request can run. Grida
+leaves the rejected text out of later model requests, new side chats,
+forks and reads from another chat, including after restart. While that
+check is required, Grida skips automatic titles and first-message excerpts
+so they cannot reveal an unchecked message. You can still name a saved chat.
+
 Hooks run with the task's read-only workspace scope, private temporary storage
 and no network. Global configuration does not grant access to other projects or
 credentials. Subagents with inherited workspace access inherit the selected

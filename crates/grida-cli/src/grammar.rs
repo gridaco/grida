@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use agent_kit_core::{ModelId, SessionId};
+use agent_kit_core::{ChangeId, ConversationOwnerId, ModelId, SessionId};
 use clap::{Arg, ArgAction, ArgMatches, Command as ClapCommand, parser::ValueSource};
 use grida_agent::process::RunQuestions;
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -85,6 +85,53 @@ pub struct ExternalAgentCommand {
     pub deadline_ms: u64,
 }
 
+/// A client of a running saved-chat owner. This command cannot select a
+/// provider, open a state directory, or impersonate a peer conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCommand {
+    pub cwd: PathBuf,
+    pub socket: Option<PathBuf>,
+    pub action: ChatAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatAction {
+    List {
+        archived: bool,
+        limit: Option<u8>,
+        cursor: Option<String>,
+    },
+    Status {
+        session: SessionId,
+        owner_id: Option<ConversationOwnerId>,
+        input_id: Option<ChangeId>,
+        after_cursor: Option<String>,
+    },
+    Message {
+        destination: ChatDestination,
+        text: Option<String>,
+        request_id: Option<ChangeId>,
+        receipt_only: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatDestination {
+    New {
+        title: Option<String>,
+    },
+    Existing {
+        session: SessionId,
+        owner_id: Option<ConversationOwnerId>,
+    },
+}
+
+pub(crate) const CHAT_TEXT_BYTES: usize = 32 * 1024;
+
+pub(crate) fn valid_chat_text(text: &str) -> bool {
+    text.len() <= CHAT_TEXT_BYTES && !text.trim().is_empty() && !text.contains('\0')
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSelection {
     pub provider: Provider,
@@ -149,6 +196,7 @@ pub enum Command {
     Fx,
     Agent(AgentCommand),
     AgentExternal(ExternalAgentCommand),
+    AgentChat(ChatCommand),
     AuthLogin {
         storage: Option<Storage>,
         no_browser: bool,
@@ -228,6 +276,8 @@ const BOOLEANS: &[&str] = &[
     "stdio",
     "questions",
     "questions-v2",
+    "archived",
+    "receipt-only",
 ];
 const STRINGS: &[&str] = &[
     "storage",
@@ -259,6 +309,14 @@ const STRINGS: &[&str] = &[
     "profile",
     "cwd",
     "session",
+    "socket",
+    "limit",
+    "cursor",
+    "after-cursor",
+    "owner-id",
+    "input-id",
+    "request-id",
+    "title",
     "deadline-ms",
     "max-output-tokens",
 ];
@@ -423,6 +481,7 @@ pub fn parse(argv: &[String]) -> Result<Invocation, Failure> {
         "ai rigging",
         "ai jobs",
         "agent",
+        "agent chat",
     ]
     .contains(&topic.as_str())
     {
@@ -432,6 +491,9 @@ pub fn parse(argv: &[String]) -> Result<Invocation, Failure> {
     let command = match topic.as_str() {
         "agent run" | "agent serve" => Command::Agent(parse_agent(&tokens, topic == "agent run")?),
         "agent run-external" => Command::AgentExternal(parse_external_agent(&tokens)?),
+        "agent chat list" | "agent chat status" | "agent chat new" | "agent chat send" => {
+            Command::AgentChat(parse_chat(&tokens, &topic)?)
+        }
         "ai rigging list" => {
             tokens.allowed(true, &["provider", "feature"])?;
             Command::RiggingList {
@@ -592,6 +654,143 @@ pub fn parse(argv: &[String]) -> Result<Invocation, Failure> {
         },
     };
     invocation(command)
+}
+
+fn parse_chat(tokens: &Tokens, topic: &str) -> Result<ChatCommand, Failure> {
+    let path = |value: &str| {
+        let path = PathBuf::from(value);
+        (path.is_absolute() && value.len() <= 4096 && !value.chars().any(char::is_control))
+            .then_some(path)
+            .ok_or_else(Failure::usage)
+    };
+    let cursor = |name| {
+        tokens
+            .value(name)
+            .map(|value| {
+                (!value.is_empty() && value.len() <= 4096 && !has_control_or_format(value))
+                    .then(|| value.to_owned())
+                    .ok_or_else(Failure::usage)
+            })
+            .transpose()
+    };
+    let target = || {
+        let session = SessionId::new(tokens.required("session")?).map_err(|_| Failure::usage())?;
+        let owner = tokens
+            .value("owner-id")
+            .map(ConversationOwnerId::new)
+            .transpose()
+            .map_err(|_| Failure::usage())?;
+        Ok::<_, Failure>((session, owner))
+    };
+    let cwd = path(tokens.required("cwd")?)?;
+    let socket = tokens.value("socket").map(path).transpose()?;
+    let action = match topic {
+        "agent chat list" => {
+            tokens.allowed(true, &["cwd", "socket", "archived", "limit", "cursor"])?;
+            let limit = tokens
+                .value("limit")
+                .map(|value| {
+                    value
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|n| {
+                            (1..=32).contains(n) && value.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .ok_or_else(Failure::usage)
+                })
+                .transpose()?;
+            ChatAction::List {
+                archived: tokens.flag("archived"),
+                limit,
+                cursor: cursor("cursor")?,
+            }
+        }
+        "agent chat status" => {
+            tokens.allowed(
+                true,
+                &[
+                    "cwd",
+                    "socket",
+                    "session",
+                    "owner-id",
+                    "input-id",
+                    "after-cursor",
+                ],
+            )?;
+            let (session, owner_id) = target()?;
+            ChatAction::Status {
+                session,
+                owner_id,
+                input_id: tokens
+                    .value("input-id")
+                    .map(ChangeId::new)
+                    .transpose()
+                    .map_err(|_| Failure::usage())?,
+                after_cursor: cursor("after-cursor")?,
+            }
+        }
+        "agent chat new" | "agent chat send" => {
+            let destination = if topic == "agent chat new" {
+                tokens.allowed(
+                    true,
+                    &[
+                        "cwd",
+                        "socket",
+                        "text",
+                        "request-id",
+                        "receipt-only",
+                        "title",
+                    ],
+                )?;
+                let title = tokens.value("title");
+                if title.is_some_and(|s| {
+                    s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+                }) {
+                    return Err(Failure::usage());
+                }
+                ChatDestination::New {
+                    title: title.map(str::to_owned),
+                }
+            } else {
+                tokens.allowed(
+                    true,
+                    &[
+                        "cwd",
+                        "socket",
+                        "text",
+                        "request-id",
+                        "receipt-only",
+                        "session",
+                        "owner-id",
+                    ],
+                )?;
+                let (session, owner_id) = target()?;
+                ChatDestination::Existing { session, owner_id }
+            };
+            let text = tokens.value("text");
+            let receipt_only = tokens.flag("receipt-only");
+            let request_id = tokens
+                .value("request-id")
+                .map(ChangeId::new)
+                .transpose()
+                .map_err(|_| Failure::usage())?;
+            if (receipt_only && request_id.is_none()) || text.is_some_and(|s| !valid_chat_text(s)) {
+                return Err(Failure::usage());
+            }
+            ChatAction::Message {
+                destination,
+                text: text.map(str::to_owned),
+                request_id,
+                receipt_only,
+            }
+        }
+        _ => return Err(Failure::usage()),
+    };
+    Ok(ChatCommand {
+        cwd,
+        socket,
+        action,
+    })
 }
 
 fn parse_agent(tokens: &Tokens, run: bool) -> Result<AgentCommand, Failure> {
@@ -964,6 +1163,123 @@ mod tests {
     }
     fn parsed(values: &[&str]) -> Invocation {
         parse(&args(values)).unwrap()
+    }
+
+    #[test]
+    fn saved_chat_commands_keep_their_own_help_and_require_an_absolute_workspace() {
+        assert_eq!(
+            parsed(&["agent", "chat"]).command,
+            Command::Help(Topic::AgentChat)
+        );
+        for (name, topic) in [
+            ("list", Topic::AgentChatList),
+            ("new", Topic::AgentChatNew),
+            ("send", Topic::AgentChatSend),
+            ("status", Topic::AgentChatStatus),
+        ] {
+            assert_eq!(
+                parsed(&["help", "agent", "chat", name]).command,
+                Command::Help(topic)
+            );
+            assert_eq!(
+                parsed(&["docs", "agent", "chat", name]).command,
+                Command::Docs(topic)
+            );
+            assert_eq!(topic.docs_url(), "https://grida.co/docs/cli/agent");
+            assert!(
+                topic
+                    .help()
+                    .contains(&format!("grida agent chat {name} --cwd DIRECTORY"))
+            );
+            let mut argv = args(&["agent", "chat", name]);
+            if matches!(name, "send" | "status") {
+                argv.push("--session=s".into());
+            }
+            assert!(parse(&argv).is_err());
+            argv.push("--cwd=relative".into());
+            assert!(parse(&argv).is_err());
+            *argv.last_mut().unwrap() = CWD.into();
+            assert!(matches!(
+                parse(&argv).unwrap().command,
+                Command::AgentChat(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn saved_chat_flags_cannot_select_credentials_execution_or_sender_authority() {
+        for flag in [
+            "--provider=grida",
+            "--model=secret",
+            "--org=demo",
+            "--profile=profile",
+            STATE_DIR,
+            "--speed=fast",
+            "--effort=low",
+            "--origin=forged",
+            "--caller=a",
+            "--steer",
+            "--approve",
+            "--prompt=text",
+            "--key-stdin",
+            "--skill=test",
+            "--input=@raw",
+            "--socket=https://example.com",
+            "--socket=./cli.sock",
+            "--title=other",
+            "--input-id=other",
+            "--cursor=other",
+            "--archived",
+            "--receipt-only",
+        ] {
+            let argv = args(&["agent", "chat", "send", CWD, "--session=s", flag]);
+            assert_eq!(parse(&argv).unwrap_err(), Failure::usage(), "{flag}");
+        }
+        for argv in [
+            vec!["list", "--limit=0"],
+            vec!["list", "--limit=33"],
+            vec!["list", "--limit=+1"],
+            vec!["list", "--cursor="],
+            vec!["list", "--after-cursor=c"],
+            vec!["list", "--session=s"],
+            vec!["read", "--session=s"],
+            vec!["new", "--owner-id=o"],
+            vec!["new", "--receipt-only"],
+            vec!["new", "--text=   "],
+            vec!["new", "--title=bad\nname"],
+            vec!["new", "--request-id=bad id"],
+            vec!["send", "--text=test"],
+            vec!["status", "--input-id=i"],
+            vec!["status", "--session=s", "--request-id=r"],
+            vec!["status", "--session=s", "--text=secret"],
+            vec!["status", "--session=s", "--session=t"],
+            vec!["status", "--session=s", "--input-id="],
+        ] {
+            let mut values = args(&["agent", "chat", CWD]);
+            values.extend(args(&argv));
+            assert_eq!(parse(&values).unwrap_err(), Failure::usage(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn saved_chat_options_are_bounded_in_utf8_bytes_before_connecting() {
+        for (command, flag, limit) in [
+            ("new", "text", CHAT_TEXT_BYTES),
+            ("new", "title", 256),
+            ("list", "cursor", 4096),
+        ] {
+            let mut argv = args(&["--json", "agent", CWD, "chat", command, "--no-input"]);
+            argv.push(format!("--{flag}={}", "é".repeat(limit / 2)));
+            assert_eq!(
+                parse(&argv).unwrap().options,
+                Options {
+                    json: true,
+                    no_input: true
+                }
+            );
+            argv.last_mut().unwrap().push('x');
+            assert_eq!(parse(&argv).unwrap_err(), Failure::usage());
+        }
     }
 
     #[test]

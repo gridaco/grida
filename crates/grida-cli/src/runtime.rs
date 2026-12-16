@@ -1,6 +1,8 @@
 // GRIDA-SEC-006 / GRIDA-SEC-010 / GRIDA-SEC-013 / GRIDA-SEC-014 / GRIDA-SEC-015
 // GRIDA-GG: provider — explicit scoped invocation authority; no account token or credential persistence.
 // Parse/input admission precedes custody; host lends one invocation's authority.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod chat;
 #[cfg(unix)]
 mod fx;
 mod gateway;
@@ -144,7 +146,18 @@ pub async fn run(invocation: Invocation) -> Result<Output> {
         flag.store(true, Ordering::SeqCst);
         signal_token.cancel();
     });
-    let result = execute(invocation, host::environment(), token, interrupted).await;
+    // The saved-chat owner already has its execution authority. Don't even
+    // collect the account or provider environment for this client.
+    let result = match invocation.command {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::AgentChat(command) => chat::run(command, invocation.options, &token).await,
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Command::AgentChat(_) => Err(Error::new(
+            "chat_unsupported",
+            "Saved chat commands require Grida Desktop on macOS or Linux.",
+        )),
+        _ => execute(invocation, host::environment(), token, interrupted).await,
+    };
     signals.abort();
     result.map_err(|error| match media {
         Some(mesh) => error.media(mesh),

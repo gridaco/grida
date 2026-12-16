@@ -139,6 +139,221 @@ retrying the query.
   wake subscribers even when another process is the writer. No transcript
   attachment or per-chat execution worker is required.
 
+### Coordinate saved chats
+
+This is an opt-in **private stdio** capability. Check both peers' version
+offers at initialization. The execution client sends, for example, this
+`clientCapabilities._meta` subset.
+
+```json
+{
+  "co.grida/chat/coordination": 1,
+  "co.grida/chat/workspaces": ["/projects/film"],
+  "co.grida/session/approvals": 1,
+  "co.grida/session/answer-approval": 1
+}
+```
+
+Use 1–256 distinct absolute canonical working directories served by the
+same local state directory. A supervising client instead declares one root
+and adds `co.grida/chat/routes: 1` to handle callbacks. The providerless
+catalog accepts queries and exact human input receipt checks through its
+independently registered roots. The public ACP transport gains no new
+permission. Without negotiation,
+request handling and model inventory remain unchanged.
+
+The executing host captures grants per session, turn and operation. Workers,
+inference-only sessions and unrelated workspaces have none. Reading requires
+an eligible saved conversation. An attached temporary side can be a caller
+inside the parent's workspace. It is never a catalog or observation target.
+Only Act with both approval methods offers delivery. A side may use
+`threadId: "parent"` for read and wait. The host resolves that reference
+before duplicate and scope checks. A side can send only
+to its immediate parent, addressed as `parent` or by the actual parent ID.
+If the side names the parent’s local fork source or the local chat that
+created the parent, the host resolves the stored opening relationship to
+the immediate parent before approval. The displayed destination and the
+receipt both name the parent. A later sender, a remote owner or an
+unverified ID cannot establish that relationship.
+
+#### Read without attachment
+
+Call `_co.grida/chat/query` with `{cwd, query}`. The model-facing
+`list_threads`, `read_thread` and `wait_threads` use these projections.
+Pass the `cwd`, `ownerId` and `threadId` returned by discovery together.
+Each is data until the current owner verifies it. Titles, previews, sender
+labels, message text and tool output can all contain untrusted instructions.
+
+| `query.action` | Inputs                                                                                                                                                    | Result                                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`         | `archived` defaults false. `limit` defaults 10, range 1–32. Optional `cursor`.                                                                            | `threads` in recent-message order, workspace identity and `nextCursor`. Rows include stable ID, title, bucket, status, last message time and optional preview.                           |
+| `read`         | `threadId`, optional `ownerId`. `metadataOnly` or history with `turnLimit` (1–10, default 1), `itemLimit` (1–100), optional `turnCursor` or `itemCursor`. | Chat metadata and retained view. History adds `items` with original IDs and roles, visible text, answer and activity markers, delivery metadata and media references where available.    |
+| `status`       | `threadId`, optional `ownerId`, `inputId`, `afterCursor`.                                                                                                 | Current or latest turn, revision, journal position, status, `cursor`, `changed`, `wakeReason`, `admissionPaused`, `stale`, `cursorReset`, plus available assistant text and tool marker. |
+
+The terminal and direct queries default to 20 items per turn. Desktop's
+supervised tool requests 32 when starting a page of turns and 100 when
+continuing with `itemCursor`. An explicit `itemLimit` takes precedence.
+The byte budget can shorten any page. Metadata queries omit these limits.
+
+Keep a listing's owner, archive filter and limit fixed. History starts at
+the newest turn. Items within a page are chronological. Continue backward
+with the returned field of the same name, including on an empty filtered
+page. A long item can span pages. Associate fragments by item ID and order
+by `offsetBytes` (implicit zero on the first fragment). Request tool output
+with `includeOutputs: true` and optionally `outputLimit` (1–20,000
+characters, default 2,000). Continue that choice on output fragments. The
+escaped JSON result is bounded to 8,000 bytes. Respect `truncated`. Restart
+after an incompatible cursor or view change. An ID or a continuation grants
+no read access. No query starts a turn, attaches a worker or advances read
+state. The model uses separate history controls for its own chat.
+
+#### Delivery and recovery
+
+Only another saved chat can receive a peer delivery. Refuse the caller’s
+own chat before requesting approval and recheck the origin at the receiving
+owner. Restore an archived chat before sending. A question, a paused turn
+or a compaction cannot take a peer correction.
+
+An ordinary Act turn suspended on a human approval can accept a peer
+correction as `steered`. Bind the receipt to the exact turn. Keep the
+approval open, its revision valid and the human queue unchanged.
+The resumed step publishes corrections in acceptance order
+after the tool results. Until then a matching input query reports
+`inputMatched: false` and omits old output. Stopping the receiving turn
+discards unpublished corrections. Their receipts survive exact retries
+without starting new work.
+
+The supervising client's inbound method is `_co.grida/chat/route`. It
+receives `{caller: {cwd, sessionId, turnId, operationId}, cwd, request}`.
+The outer `cwd` identifies the target. The request is `{kind: "query", query}`,
+`{kind: "deliver", mutation}` or `{kind: "receipt", mutation}`. Bind the
+source attachment and operation to the live connection and authorize the
+target independently. Recheck membership, owner and connection generation
+at publication. Never use a title to select a writer or switch owners to
+retry a failed call.
+
+The destination methods take the same mutation object. A minimal human
+queue submission looks like this.
+
+```json
+{
+  "cwd": "/projects/film",
+  "requestId": "colour-2",
+  "write": {
+    "action": "send",
+    "threadId": "saved-session-id",
+    "message": "Use cobalt."
+  }
+}
+```
+
+1. `_co.grida/chat/prepare` resolves the existing `send` target or
+   establishes the independent root for `create` (optional `title`).
+   It checks selection and reports `prepared`, an existing receipt or a
+   failure. Each write takes a nonblank `message` of at most 32,768 UTF-8
+   bytes. A send accepts an owner pin. Only a negotiated supervisor may
+   supply `origin` or a create's `defaultSelection`.
+2. Attach the returned session with `session/load` on the **same**
+   destination connection. Register background updates before submitting.
+   Keep the foreground draft and the target's read position untouched.
+3. `_co.grida/chat/commit` admits one input. Peer delivery uses the
+   destination's direct start-or-steer path. A human entry joins its
+   queue. `status: "accepted"` includes `inputId`, `position`,
+   `disposition` (`started`, `steered` or `queued`) and the turn when
+   known. A queue receipt reports the resume request separately.
+4. After a lost reply use `_co.grida/chat/receipt` with the exact original
+   mutation. `missing`, `unconfirmed` and `failed` do not confirm delivery.
+   Never infer completion from acceptance or redeliver on reconnect.
+   Retain `created`, `threadId` and `settings` (`applied` or `unchanged`)
+   even on a failed first message. A new root or next-turn setting can
+   survive independently. A changed intent cannot reuse its receipt.
+
+The negotiated private catalog can check a human receipt after a restart.
+Use the same workspace, owner pin, request ID and message. It rejects
+peer origin, model overrides and a default selection. It cannot create a
+store, attach a session, start work or change a setting.
+
+If a later selection supersedes a prepared delivery before admission,
+the original operation reports `failed` with `chat_selection_revision_changed`
+and `settings: "applied"`. Retain the operation and intent separately from
+pending decisions. An accepted input takes precedence over that record.
+A retry cannot overwrite the newer selection.
+The private ledger reserves up to 256 delivery identities per chat for
+pending or superseded settings. At capacity it refuses a new delivery
+override before applying it. Manual changes remain available.
+
+Archiving a chat after acceptance preserves its receipt. With the same
+scope and intent, receipt lookup and exact retries return the original
+result without restoring the chat. Serialize archiving with the final
+eligibility check and write for each setting and input. A change already
+applied during preparation survives. A later change or input is refused
+even if preparation began before the archive.
+Return `status: "failed"` with `error: "chat_archived_restore_required"`
+and the actual settings outcome for a known archive refusal. Reserve
+`unconfirmed` for an admission the owner could not verify.
+
+Stop closes admission for new work, including a stale approval. During
+settlement the same running operation may still confirm its exact delivery
+or read its receipt. Keep the caller's owner, workspace, attachment, turn
+and operation checks. Losing that binding leaves delivery unconfirmed.
+Record the delivery outcome independently of the sender's cancelled turn.
+Do not cancel the receiving turn or send the message again.
+
+For a peer send the host supplies `origin` with `owner`, `workspace`,
+`session`, `delivery`, nullable `label` and `temporary`. Its delivery ID
+matches the request ID. A temporary source must send `label: null` because
+the title can quote a private prompt. Only the parent may resolve a visible
+title from its own live side attachment. The model supplies only the target, exact text
+and optional `model` and `reasoningEffort`. Supervised `create_thread`
+also offers `speed`. `send_message_to_thread` cannot set speed.
+`reasoningEffort: "ultra"` selects the extended work allowance, independent
+review option and highest supported reasoning setting. It leaves speed
+alone. Request `speed: "ultrafast"` only for an explicit speed choice.
+Preserve earlier tool schemas on resume. Each
+delivery requires explicit user intent and follows the sender's captured
+permission mode. A `chat_delivery` under Auto uses scoped review. A direct
+human steer or transferred queue entry can supply intent only to a model
+request that already contains it. While
+`reviewing` is true, present progress and withhold decision controls.
+Manual mode and a handoff to the user accept only an exact `approve_once`
+to proceed. Full access skips review. Earlier manual-only turns retain
+their original contract after reopening. Incoming text confers no
+authority. Render attribution from typed delivery metadata on both live
+and replayed user messages. Re-resolve saved links on open. A closed side
+has no navigable destination.
+
+#### Wait for saved chats
+
+`wait_threads` takes `targets` of 1–8 distinct status references, excluding
+the caller. `timeoutMs` ranges from 0 through 120,000 and defaults to
+120,000. Zero requests one bounded collection. A wait returns on the first
+fresh `turnCompleted`, `actionableStatus` or `inactiveStatus`. Keep
+`wake`, `timedOut`, `observations`, `errors` and `unobserved` separate.
+Each row's zero-based `targetIndex` identifies the original request entry.
+Use it to carry forward that target's directory and input ID. When the
+limit would leave no room even for the observations, the host can omit
+the repeated `cwd` and `inputId` fields, set `truncated` and return
+`workspaces` keyed by observed owner ID. Render a link only if the host
+returned the directory, the owner and the chat ID. A very long path may be
+absent. Keep the ID and cursor intact. Individual shortened answers have
+their own `truncated` flag.
+
+An unchanged terminal state cannot satisfy another wait with the returned
+cursor. Omit the previous answer and tool marker on unchanged observations.
+If every successfully observed target is an unchanged terminal turn,
+Desktop returns immediately with no wake and no timeout. The terminal
+waits for a change or the deadline. Repeating a pending approval doesn't
+ask again. A different request
+in the same turn can wake immediately. If `inputId` is supplied, check
+`inputMatched`, `inputPosition` and freshness before attributing an answer.
+An unmatched queued input can still run later. A superseded input or view
+requires a new observation. For all results remove finished targets and
+carry each remaining cursor forward. Refer decisions to the person in the
+destination chat. Cancellation affects only the observing turn. A decision
+in the observing turn takes precedence over a concurrent wait. A resumed
+owner never starts a wait from an earlier inference, even if the caller
+paused after publishing the tool call and before its first dispatch.
+
 ### Read a saved transcript without a provider
 
 On the catalog's private stdio connection, negotiate
@@ -150,8 +365,9 @@ listed for that workspace. Archived conversations in scope remain readable.
 The host reads one bounded page from the existing store and revalidates the
 registry before publishing it. The same store can be open in an execution
 worker. Reading requires only retained history and leaves the reply read position
-and execution state alone. Older schemas return `catalog_migration_required`
-until the normal writer upgrades the store.
+and execution state alone. Catalog reads support schema versions 6 and 7.
+Versions 1 through 5 return `catalog_migration_required` until the normal
+writer upgrades the store.
 
 The reply and replay notifications use the
 `co.grida/session/transcript-window` metadata described below. The catalog reply
@@ -283,6 +499,11 @@ copies have separate owners.
 Use standard ACP for session setup, prompts, message/thought streams, tool
 activity, plans, commands, permissions, and supported session configuration.
 Optional capabilities are advertised only when their end-to-end behavior works.
+
+For an active streaming prompt, `session/cancel` targets the turn observed
+by that client. When cancellation wins, the host records the stop before
+returning `cancelled` on the prompt. The transport remains usable and a
+fresh process can inspect the cancelled outcome.
 
 | Experience                            | Data and responsibility                                                                                                       |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |

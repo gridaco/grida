@@ -1,0 +1,345 @@
+import {
+  parseNativeChatReference,
+  type NativeChatActivity,
+  type NativeChatReference,
+} from "@grida/desktop-bridge";
+
+/** Presentation of a native chat operation. Only the host's result can supply links. */
+export namespace ChatOperations {
+  const verbs = {
+    list_threads: ["Listing chats", "Listed chats", "Couldn’t list chats"],
+    read_thread: ["Reading chat", "Read chat", "Couldn’t read chat"],
+    create_thread: ["Creating chat", "Created chat", "Couldn’t create chat"],
+    send_message_to_thread: [
+      "Sending message to chat",
+      "Sent message to chat",
+      "Couldn’t send message to chat",
+    ],
+    wait_threads: [
+      "Waiting for chats",
+      "Waited for chats",
+      "Couldn’t wait for chats",
+    ],
+  } as const;
+  type Tool = keyof typeof verbs;
+  export type Call = NativeChatActivity & { title: Tool };
+
+  export function is(call: NativeChatActivity): call is Call {
+    return !call.source && Object.hasOwn(verbs, call.title);
+  }
+
+  export type Target = {
+    name: string;
+    id?: string;
+    workspace?: string;
+    reference?: NativeChatReference;
+    status?: string;
+    answer?: string;
+    shortened?: boolean;
+  };
+
+  export type Display = {
+    icon: "archive" | "clock" | "message" | "create";
+    title: string;
+    summary?: string;
+    target?: Target;
+    rows: Target[];
+    details: string[];
+    message?: string;
+  };
+
+  type Row = Record<string, unknown>;
+  function row(value: unknown): Row {
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Row)
+      : {};
+  }
+  function rows(value: unknown): Row[] {
+    return Array.isArray(value) ? value.map(row) : [];
+  }
+  function string(value: unknown): string | undefined {
+    return typeof value === "string" && value.trim() ? value : undefined;
+  }
+  function count(n: number): string {
+    return n + (n === 1 ? " chat" : " chats");
+  }
+  function status(value: Row): string {
+    if (value.stale || value.cursorReset) return "Stale observation";
+    if (value.changed === false && value.status !== "running")
+      return "No new activity";
+    switch (value.status) {
+      case "needsApproval":
+        return "Needs approval";
+      case "needsAnswer":
+        return "Needs an answer";
+      case "running":
+        return "Still working";
+      case "stopping":
+        return "Stopping";
+      case "completed":
+        return "Finished";
+      case "failed":
+        return "Failed";
+      case "stopped":
+        return "Stopped";
+      case "paused":
+        return "Paused";
+      case "interrupted":
+        return "Interrupted";
+      case "uncertain":
+        return "Result uncertain";
+      case "queued":
+        return "Queued";
+      case "inputUnavailable":
+        return "Input unavailable";
+      case "idle":
+      case "inactive":
+        return "Idle";
+      default:
+        return "Unknown";
+    }
+  }
+
+  function target(value: Row, state?: string, fallback?: string): Target {
+    const id = string(value.threadId);
+    const workspace = string(value.cwd);
+    const reference =
+      value.archived === true ||
+      value.error === "chat_archived_restore_required"
+        ? undefined
+        : (parseNativeChatReference({
+            workspace,
+            session: id,
+            owner: value.ownerId,
+          }) ?? undefined);
+    return {
+      id,
+      workspace,
+      name: string(value.title) ?? fallback ?? id ?? "Chat",
+      reference,
+      status: state,
+      shortened: value.truncated === true,
+    };
+  }
+
+  function waitTarget(item: Row, unavailable?: "Unavailable" | "Not observed") {
+    const { threadId, cwd, targetIndex } = item;
+    const result = unavailable
+      ? target({ threadId, cwd }, unavailable)
+      : target(item, status(item));
+    // The host can omit even the owner's path to fit the response. The
+    // request ordinal still distinguishes equal IDs across workspaces.
+    if (
+      !result.workspace &&
+      typeof targetIndex === "number" &&
+      Number.isSafeInteger(targetIndex) &&
+      targetIndex >= 0
+    )
+      result.name = `Target ${targetIndex + 1} · ${result.name}`;
+    return result;
+  }
+
+  function wait(display: Display, input: Row, result: Row, running: boolean) {
+    const targets = rows(input.targets);
+    if (targets.length) display.summary = count(targets.length);
+    if (running) {
+      // Requested IDs are labels only. They do not establish a target's state.
+      display.rows = targets.map(({ threadId, cwd }) =>
+        target({ threadId, cwd })
+      );
+      return;
+    }
+    const wake = row(result.wake);
+    // Large waits can share a verified directory by owner. A requested
+    // path or an unobserved target never establishes a link.
+    const workspaces = row(result.workspaces);
+    const observations = rows(result.observations).map((item): Row => {
+      const owner = string(item.ownerId);
+      return item.cwd === undefined && owner && Object.hasOwn(workspaces, owner)
+        ? { ...item, cwd: workspaces[owner] }
+        : item;
+    });
+    const unavailable = rows(result.errors);
+    const winner = observations.find(
+      (item) =>
+        item.threadId === wake.threadId &&
+        item.ownerId === wake.ownerId &&
+        !!wake.threadId
+    );
+    display.rows = [
+      ...observations.map((item) => ({
+        ...waitTarget(item),
+        answer:
+          !item.stale &&
+          !item.cursorReset &&
+          item.inputMatched !== false &&
+          item.changed !== false
+            ? string(item.lastAssistantMessage)
+            : undefined,
+      })),
+      ...unavailable.map((item) => waitTarget(item, "Unavailable")),
+      ...rows(result.unobserved).map((item) =>
+        waitTarget(item, "Not observed")
+      ),
+    ];
+    if (result.status === "input") {
+      display.title = "Wait interrupted by new input";
+      display.summary = undefined;
+    } else if (winner) display.summary = status(winner);
+    else if (observations.length === 1)
+      display.summary = status(observations[0]);
+    else if (
+      display.rows.length &&
+      display.rows.every((item) => item.status === "No new activity")
+    )
+      display.summary = "No new activity";
+    else if (result.timedOut)
+      display.summary = observations.some((item) => item.status === "running")
+        ? "Still working"
+        : observations.length
+          ? "No new activity"
+          : "Timed out";
+    if (unavailable.length) {
+      const errors = unavailable.length + " unavailable";
+      display.summary = winner ? display.summary + " · " + errors : errors;
+    }
+  }
+
+  export function describe(call: Call): Display {
+    const input = row(call.input);
+    const output = row(call.output?.structured);
+    const running = call.outcome === "running";
+    const success = call.outcome === "succeeded";
+    const archive = call.title === "list_threads" && input.archived === true;
+    const checking = call.title === "wait_threads" && input.timeoutMs === 0;
+    const [active, done, failed] = archive
+      ? [
+          "Listing archived chats",
+          "Listed archived chats",
+          "Couldn’t list archived chats",
+        ]
+      : checking
+        ? [
+            "Checking chat status",
+            "Checked chat status",
+            "Couldn’t wait for chats",
+          ]
+        : verbs[call.title];
+    const display: Display = {
+      icon: archive
+        ? "archive"
+        : call.title === "wait_threads"
+          ? "clock"
+          : call.title === "create_thread"
+            ? "create"
+            : "message",
+      title: running ? active : success ? done : failed,
+      rows: [],
+      details: [],
+    };
+    if (call.outcome === "cancelled")
+      display.title =
+        call.title === "wait_threads"
+          ? "Stopped waiting"
+          : "Cancelled chat operation";
+    if (call.outcome === "uncertain") display.title = "Chat outcome unknown";
+    const cwd = string(output.cwd) ?? string(input.cwd);
+    switch (call.title) {
+      case "wait_threads":
+        wait(display, input, output, running);
+        break;
+      case "list_threads":
+        if (success && Array.isArray(output.threads)) {
+          display.rows = rows(output.threads).map((item) =>
+            target(
+              { ...item, cwd: output.cwd, ownerId: output.ownerId },
+              status(item)
+            )
+          );
+          display.summary = count(display.rows.length);
+        }
+        if (output.nextCursor) display.details.push("More chats available");
+        if (cwd) display.details.push(cwd);
+        break;
+      case "read_thread": {
+        if (output.threadId) display.target = target(output);
+        if (input.metadataOnly) display.details.push("Chat details only");
+        if (input.itemCursor || input.turnCursor)
+          display.details.push("Earlier history");
+        if (Array.isArray(output.items)) {
+          const n = output.items.length;
+          display.details.push(n + (n === 1 ? " record" : " records"));
+        }
+        if (output.itemCursor || output.turnCursor)
+          display.details.push("More history available");
+        if (input.includeOutputs)
+          display.details.push("Tool results requested");
+        break;
+      }
+      default: {
+        const created =
+          call.title === "create_thread" && output.created === true;
+        const unconfirmed =
+          output.status === "unconfirmed" || call.outcome === "uncertain";
+        if (created) display.title = "Created chat";
+        if (output.threadId && output.status !== "missing")
+          display.target = target(
+            output,
+            undefined,
+            created ? string(input.title) : undefined
+          );
+        if (unconfirmed) {
+          if (created || call.outcome !== "uncertain")
+            display.summary = "Delivery unconfirmed";
+          else display.title = "Delivery unconfirmed";
+          display.details.push("Check status before retrying.");
+        } else if (created && !success)
+          display.summary = "First message rejected";
+        else if (output.status === "accepted") {
+          if (output.disposition === "steered")
+            display.summary = "Joined current turn";
+          if (string(output.inputId))
+            display.details.push("Accepted input " + output.inputId);
+        } else if (success) {
+          display.title = "Delivery unconfirmed";
+          display.details.push("Check status before retrying.");
+        }
+        if (output.settings === "applied")
+          display.details.push("Settings applied");
+        if (output.settings === "unchanged")
+          display.details.push("Settings unchanged");
+        const choices = [input.model, input.reasoningEffort, input.speed]
+          .map(string)
+          .filter(Boolean);
+        if (choices.length) display.details.push(choices.join(" · "));
+        display.message = string(input.message);
+        break;
+      }
+    }
+    if (
+      call.title !== "wait_threads" &&
+      call.title !== "list_threads" &&
+      !display.target
+    ) {
+      const name =
+        input.threadId === "parent"
+          ? "Main chat"
+          : (string(input.threadId) ?? string(input.title));
+      if (name) display.target = { name, workspace: cwd };
+      else if (cwd) display.details.push(cwd);
+    }
+    if (!success) {
+      const detail = string(output.error) ?? string(call.output?.text);
+      if (detail === "chat_archived_restore_required")
+        display.details.push("Restore the archived chat before sending.");
+      else if (detail === "chat_not_ready")
+        display.details.push(
+          "Open the chat to check what’s blocking delivery."
+        );
+      else if (detail) display.details.push(detail);
+    }
+    if (output.truncated || call.output?.truncated)
+      display.details.push("Some details shortened");
+    return display;
+  }
+}

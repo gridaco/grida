@@ -244,7 +244,9 @@ describe("Subagent content tab in Chromium", () => {
     )!;
     expect(log.contains(header)).toBe(false);
     const headerTop = header.getBoundingClientRect().top;
-    const scroll = log.firstElementChild as HTMLElement;
+    const scroll = log.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]'
+    )!;
     const distance = () =>
       scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
     await expect

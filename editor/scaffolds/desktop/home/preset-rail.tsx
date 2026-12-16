@@ -19,6 +19,7 @@ import {
   type ApplicationPresetSpec,
 } from "./application-preset";
 import { HomeAccountMenu } from "./home-account-menu";
+import { DesktopUpdateButton } from "./desktop-update-button";
 
 /**
  * The home-scoped, icon-only sidebar. Its tabs share the Welcome surface.
@@ -156,7 +157,10 @@ export function PresetRail({
         {renderItem(homeItem)}
         {presetItems.map(renderItem)}
 
-        <HomeAccountMenu />
+        <div className="mt-auto flex flex-col items-center gap-0.5">
+          <DesktopUpdateButton />
+          <HomeAccountMenu />
+        </div>
       </nav>
     </TooltipProvider>
   );

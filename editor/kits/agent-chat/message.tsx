@@ -264,6 +264,7 @@ function isQuestionBatchReply(
 export function ChatMessageView({
   ref,
   message,
+  sentBy,
   revealText,
   isStreaming,
   actions,
@@ -275,6 +276,8 @@ export function ChatMessageView({
 }: {
   ref?: Ref<HTMLDivElement>;
   message: ChatMessage;
+  /** Trusted sender caption. Relayed text is literal and has a two-line preview. */
+  sentBy?: ReactNode;
   /** Temporarily show the entire text without changing the reader's choice. */
   revealText?: boolean;
   isStreaming?: boolean;
@@ -347,6 +350,7 @@ export function ChatMessageView({
     );
     return (
       <Message from="user" ref={ref} data-transcript-request={message.id}>
+        {sentBy}
         {(svgSelection || svgTextSelection) && !edit && (
           <EditorSelectionIndicator
             label={svgSelection ? "Selection" : "Text selection"}
@@ -375,8 +379,16 @@ export function ChatMessageView({
               role="group"
               aria-label="Message text"
             >
-              <CollapsibleBubbleBody messageId={message.id} reveal={revealText}>
-                {questionReplies ? (
+              <CollapsibleBubbleBody
+                messageId={message.id}
+                reveal={revealText}
+                preview={sentBy ? text : undefined}
+              >
+                {sentBy ? (
+                  <div dir="auto" className="whitespace-pre-wrap wrap-anywhere">
+                    {text}
+                  </div>
+                ) : questionReplies ? (
                   <div className="space-y-3">
                     {questionReplies.map((reply) => (
                       <div key={reply.id}>
@@ -422,12 +434,16 @@ export function ChatMessageView({
                 )}
                 {hasText && (
                   <CopyMessageAction
-                    text={WorkspaceMention.copyText(
-                      SkillMentions.plainText(text, displayParts)
-                    )}
+                    text={
+                      sentBy
+                        ? text
+                        : WorkspaceMention.copyText(
+                            SkillMentions.plainText(text, displayParts)
+                          )
+                    }
                   />
                 )}
-                {hasText && actions?.onEdit && (
+                {hasText && !sentBy && actions?.onEdit && (
                   <MessageAction
                     tooltip="Edit and resubmit"
                     disabled={actions.disabled}
@@ -780,20 +796,30 @@ function CollapsibleBubbleBody({
   children,
   messageId,
   reveal,
+  preview,
 }: {
   children: ReactNode;
   messageId: string;
   reveal?: boolean;
+  preview?: string;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
+  // A paragraph break alone exceeds the two-line preview. Keep this true
+  // while spaces are collapsed, even when the summary fits on one line.
+  const paragraphs = !!preview && /\n[^\S\n]*\n/.test(preview);
+
   useIsomorphicLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
-    const measure = () =>
-      setOverflowing(el.scrollHeight > BUBBLE_COLLAPSE_THRESHOLD_PX);
+    const measure = () => {
+      const limit = preview
+        ? Math.ceil(parseFloat(getComputedStyle(el).lineHeight) * 2)
+        : BUBBLE_COLLAPSE_THRESHOLD_PX;
+      setOverflowing(paragraphs || el.scrollHeight > limit);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     // Re-measure text wrapping after a resize or font change. Attachment
@@ -801,7 +827,7 @@ function CollapsibleBubbleBody({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [preview, paragraphs]);
 
   const collapsed = overflowing && !expanded && !reveal;
 
@@ -816,14 +842,17 @@ function CollapsibleBubbleBody({
         data-transcript-overflow={overflowing ? "" : undefined}
         className={cn(
           "relative flex flex-col gap-2",
-          collapsed && "overflow-hidden"
+          collapsed && (preview ? "line-clamp-2" : "overflow-hidden"),
+          collapsed && paragraphs && "[&>div]:whitespace-normal"
         )}
         style={
-          collapsed ? { maxHeight: BUBBLE_COLLAPSE_THRESHOLD_PX } : undefined
+          collapsed && !preview
+            ? { maxHeight: BUBBLE_COLLAPSE_THRESHOLD_PX }
+            : undefined
         }
       >
         {children}
-        {collapsed && (
+        {collapsed && !preview && (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-b from-transparent to-secondary"
@@ -835,7 +864,12 @@ function CollapsibleBubbleBody({
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
-          className="flex w-fit items-center gap-1 text-xs font-medium text-foreground/60 transition-colors hover:text-foreground"
+          className={cn(
+            "flex w-fit items-center transition-colors hover:text-foreground",
+            preview
+              ? "gap-2 text-sm font-normal text-foreground"
+              : "gap-1 text-xs font-medium text-foreground/60"
+          )}
         >
           {expanded ? "Show less" : "Show more"}
           <ChevronDownIcon

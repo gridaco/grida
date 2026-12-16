@@ -3,6 +3,7 @@
 pub(super) mod approvals;
 mod attachments;
 pub(super) mod catalog;
+pub(super) mod chats;
 pub(super) mod compaction;
 mod deletion;
 pub(super) mod gateway_billing;
@@ -236,6 +237,8 @@ fn capability_keys(
         .into_iter()
         .chain(lifecycle::CAPABILITIES)
         .chain(reviewer.then_some(queue_actions::CAPABILITY))
+        .chain(reviewer.then_some(crate::host::chats::CAPABILITY))
+        .chain(reviewer.then_some(crate::host::chats::ROUTES))
         .chain(reviewer.then_some(lifecycle::FOLLOW_UP))
         .chain(reviewer.then_some(attachments::CAPABILITY))
         .chain(questions::CAPABILITIES)
@@ -780,6 +783,7 @@ pub(super) fn handlers(
         ))
         .extend(questions::handlers(host.clone(), sessions.clone()))
         .extend(queue_actions::handlers(host.clone(), sessions.clone()))
+        .extend(chats::handlers(host.clone(), sessions.clone()))
         .extend(approvals::handlers(
             host.clone(),
             sessions.clone(),

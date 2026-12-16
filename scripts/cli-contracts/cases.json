@@ -26,6 +26,127 @@
     }
   },
   {
+    "id": "cli.help.agent-chat",
+    "argv": ["agent", "chat", "--help"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida agent chat <command>",
+          "GRIDA_DESKTOP_CHAT_CLI=1",
+          "GRIDA_DESKTOP_CHAT_SOCKET",
+          "Documentation: https://grida.co/docs/cli/agent"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.help.agent-chat-list",
+    "argv": ["agent", "chat", "list", "--help"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida agent chat list --cwd DIRECTORY",
+          "--archived",
+          "--cursor TOKEN",
+          "--limit N",
+          "Documentation: https://grida.co/docs/cli/agent"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.help.agent-chat-new",
+    "argv": ["agent", "chat", "new", "--help"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida agent chat new --cwd DIRECTORY",
+          "--text TEXT",
+          "--title TITLE",
+          "--request-id ID",
+          "--receipt-only",
+          "Documentation: https://grida.co/docs/cli/agent"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.help.agent-chat-send",
+    "argv": ["agent", "chat", "send", "--help"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida agent chat send --cwd DIRECTORY --session ID",
+          "--owner-id ID",
+          "--receipt-only",
+          "Documentation: https://grida.co/docs/cli/agent"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.help.agent-chat-status",
+    "argv": ["agent", "chat", "status", "--help"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida agent chat status --cwd DIRECTORY --session ID",
+          "--input-id ID",
+          "--after-cursor TOKEN",
+          "Documentation: https://grida.co/docs/cli/agent"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.docs.agent-chat",
+    "argv": ["docs", "agent", "chat", "send"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "text": "https://grida.co/docs/cli/agent\n"
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.agent-chat-rejects-execution-override",
+    "argv": [
+      "agent",
+      "chat",
+      "send",
+      "--cwd",
+      "/project",
+      "--session",
+      "chat",
+      "--model",
+      "forbidden",
+      "--json"
+    ],
+    "expected": {
+      "exit": 2,
+      "stdout": {
+        "json": {
+          "error": {
+            "code": "invalid_usage",
+            "message": "Invalid command or options. Run grida --help or grida <command> --help."
+          }
+        }
+      },
+      "stderr": ""
+    }
+  },
+  {
     "id": "cli.help.agent-run",
     "argv": ["agent", "run", "--help"],
     "expected": {

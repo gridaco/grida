@@ -281,7 +281,7 @@ impl Catalog {
         )
     }
 
-    fn read_transcript<T>(
+    fn read_workspace<T>(
         &self,
         cwd: PathBuf,
         read: impl FnOnce(&Workspace) -> HostResult<T>,
@@ -399,6 +399,10 @@ async fn connect_catalog(
     let transcript_session = session.clone();
     let outline_service = catalog.clone();
     let outline_session = session.clone();
+    let chat_service = catalog.clone();
+    let chat_session = session.clone();
+    let receipt_service = catalog.clone();
+    let receipt_session = session.clone();
     let transcript_delivery = delivery.clone();
     let cancel = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<()>>));
     let replace = cancel.clone();
@@ -414,6 +418,7 @@ async fn connect_catalog(
                     Some(READ_STATE),
                     private_stdio.then_some(TRANSCRIPT),
                     private_stdio.then_some(TRANSCRIPT_OUTLINE),
+                    private_stdio.then_some(crate::host::chats::CAPABILITY),
                 ];
                 let mut state = init.lock().unwrap();
                 if state.initialized {
@@ -453,6 +458,35 @@ async fn connect_catalog(
                                 ),
                         ),
                 )
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: extensions::chats::Inspect, responder, _| {
+                let result = async {
+                    require(&chat_session, crate::host::chats::CAPABILITY)?;
+                    let location = || {
+                        chat_service
+                            .visible(Some(&request.cwd))
+                            .map_err(host_error)?
+                            .pop()
+                            .ok_or_else(|| unavailable("chat_scope_unavailable"))
+                    };
+                    let workspace = location()?;
+                    let reply = crate::host::chats::query_catalog(
+                        workspace.cwd.clone(),
+                        workspace.state_dir.clone(),
+                        request.query,
+                    )
+                    .await
+                    .map_err(host_error)?;
+                    if location()? != workspace {
+                        return Err(unavailable("chat_scope_unavailable"));
+                    }
+                    Ok(reply)
+                }
+                .await;
+                responder.respond_with_result(result)
             },
             on_receive_request!(),
         )
@@ -574,6 +608,27 @@ async fn connect_catalog(
     }
     catalog
         .on_receive_request(
+            async move |extensions::chats::Receipt(mutation): extensions::chats::Receipt,
+                        responder,
+                        _| {
+                let result = async {
+                    require(&receipt_session, crate::host::chats::CAPABILITY)?;
+                    let service = receipt_service.clone();
+                    tokio::task::spawn_blocking(move || {
+                        service.read_workspace(mutation.cwd.clone(), |scope| {
+                            crate::host::chats::catalog_receipt(&scope.state_dir, mutation)
+                        })
+                    })
+                    .await
+                    .map_err(|_| unavailable("catalog_worker_unavailable"))?
+                    .map_err(host_error)
+                }
+                .await;
+                responder.respond_with_result(result)
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
             async move |request: ReadOutline, responder, _| {
                 let result = async {
                     require(&outline_session, TRANSCRIPT)?;
@@ -581,7 +636,7 @@ async fn connect_catalog(
                     let session = session_id(&request.session_id)?;
                     let service = outline_service.clone();
                     let page = tokio::task::spawn_blocking(move || {
-                        service.read_transcript(request.cwd, |scope| {
+                        service.read_workspace(request.cwd, |scope| {
                             crate::host::read_catalog_outline(
                                 &scope.state_dir,
                                 &scope.cwd,
@@ -614,7 +669,7 @@ async fn connect_catalog(
                     let session = session_id(&request.session_id)?;
                     let service = transcript_service.clone();
                     let (page, archived) = tokio::task::spawn_blocking(move || {
-                        service.read_transcript(request.cwd, |scope| {
+                        service.read_workspace(request.cwd, |scope| {
                             crate::host::read_catalog_transcript(
                                 &scope.state_dir,
                                 &scope.cwd,

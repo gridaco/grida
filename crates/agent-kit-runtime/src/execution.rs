@@ -261,14 +261,50 @@ impl Turn {
         records: Vec<HistoryRecord>,
         checkpoint: Envelope,
     ) -> Result<CommitReceipt> {
+        self.commit_continuation(key, records, checkpoint, None)
+            .await
+    }
+
+    /// Publish only if cancellation has not won the journal race. A committed
+    /// publication replays even after cancellation. On `None` the view contains
+    /// the durable Stop and the caller can retire the step's recorded work.
+    pub async fn publish_continuation_unless_cancelled(
+        &mut self,
+        key: OperationKey,
+        records: Vec<HistoryRecord>,
+        checkpoint: Envelope,
+    ) -> Result<Option<CommitReceipt>> {
+        match self
+            .commit_continuation(key, records, checkpoint, Some(CommitBasis::UnlessCancelled))
+            .await
+        {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(error)
+                if error.kind == ErrorKind::Conflict && error.code == "continuation_cancelled" =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn commit_continuation(
+        &mut self,
+        key: OperationKey,
+        records: Vec<HistoryRecord>,
+        checkpoint: Envelope,
+        basis: Option<CommitBasis<'_>>,
+    ) -> Result<CommitReceipt> {
         self.inner.ensure_open()?;
+        let _serial = self.inner.serial.lock().await;
         self.inner
-            .apply(
+            .commit_with_basis(
                 change_id(&self.inner, &key, "continuation")?,
                 vec![
                     JournalAction::AppendHistory(records),
                     JournalAction::SetCheckpoint(checkpoint),
                 ],
+                basis,
             )
             .await
     }
@@ -1791,6 +1827,7 @@ enum Claim {
 enum CommitBasis<'a> {
     Completion(ControlRevision, HistoryPosition),
     Checkpoint(ControlRevision, HistoryPosition),
+    UnlessCancelled,
     Admission(&'a Admission, Option<JournalPosition>),
     ToolRejection {
         admission: &'a Admission,
@@ -2052,6 +2089,9 @@ impl Inner {
                 return Ok(receipt.clone());
             }
             match &basis {
+                Some(CommitBasis::UnlessCancelled) if state.controls().cancelled => {
+                    return Err(Error::new(ErrorKind::Conflict, "continuation_cancelled"));
+                }
                 Some(CommitBasis::Completion(control, history))
                     if state.controls().revision != *control
                         || state.history().position() != *history =>

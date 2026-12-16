@@ -1,6 +1,6 @@
 ---
 title: Grida Agent from the CLI
-description: Run a Grida Gateway task, connect an ACP client, or run one confined local ACP peer.
+description: Work with saved Desktop chats, run a Gateway task, connect an ACP client, or run one confined local ACP peer.
 keywords: [agent, cli, gateway, ACP]
 tags: [cli]
 format: md
@@ -17,6 +17,47 @@ to keep your chats across launches.
 Pass `--initial-title "Draft comparison"` to `grida agent run` to give the
 chat a provisional title when its first message is accepted. ACP clients
 can read the saved title with `session/list` for that workspace.
+
+## Use saved Desktop chats
+
+On compatible source builds for macOS and Linux, start Desktop with
+`GRIDA_DESKTOP_CHAT_CLI=1` and open the project there. This enables a local
+socket for programs running as your OS user. Enable it only if you trust
+those programs with your chats. Set `GRIDA_DESKTOP_CHAT_SOCKET` to the
+absolute path of `chats/cli.sock` under that Desktop profile, or pass
+`--socket` on each command. Use the actual path, without symbolic links.
+The legacy npm CLI has no saved-chat commands.
+
+Replace `/projects/film` with the absolute path to your project. Substitute
+the session, owner and input IDs returned by the commands. Choose a fresh
+request ID for each new action.
+
+```sh
+grida agent chat list --cwd /projects/film --json
+grida agent chat new --cwd /projects/film --title "Colour pass" \
+  --text "Compare two sky colours" --request-id colours-1 --json
+grida agent chat send --cwd /projects/film --session SESSION_ID --owner-id OWNER_ID \
+  --text "Use cobalt" --request-id colours-2 --json
+grida agent chat status --cwd /projects/film --session SESSION_ID --owner-id OWNER_ID \
+  --input-id INPUT_ID --json
+```
+
+Use `list --archived` for archived chats. Omit `--text` to read a message
+from standard input. Desktop chooses the model and keeps your input in
+queue order. Running it can incur charges. A receipt confirms acceptance.
+If the queue is held, choose **Resume** in Desktop. Check `input_matched`
+and `stale` before attributing an answer to the input. Status checks
+leave the chat alone.
+
+If the connection breaks, repeat the original command with the same
+request ID, arguments and message and add `--receipt-only`. This checks
+the receipt without sending another message. After restarting Desktop,
+you can check an accepted message before reopening the project, even if
+the chat is archived. The project must still be registered and the local
+connection enabled. Restore the chat before sending
+a new message. If the outcome is still unclear, look in the destination
+chat before deciding what to do next.
+[Command limits and errors](https://github.com/gridaco/grida/blob/main/crates/grida-cli/README.md)
 
 ## Choose a question format
 

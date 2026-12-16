@@ -81,6 +81,26 @@ tool dispositions and source provenance. The omission ledger identifies source
 instructions, raw tool data, media and opaque provider state that did not carry
 forward. The original execution records remain available in their source view.
 
+For saved chat tools, the host calls `threads::apply` with the captured tool
+IDs and side-chat status when composing the turn's instructions. A side chat
+keeps `side_chat::apply` and its history boundary. Only a fresh request in that
+side chat can forward selected text to its verified immediate parent. The
+host enforces destination scope, direct approval for each creation or send,
+and receipt reconciliation. Workers keep their own channel.
+
+The host records a delivery with `Provenance::delivered` and quotes the
+untrusted sender and text in the model input. It preserves that origin on
+recovery. The master runs accepted-input checks, retains the attribution
+through forks and route changes, and keeps current deliveries exact during
+inline compaction. Historical summaries receive separately attributed quotes.
+The original conversation retains the complete delivery record.
+
+Delivered messages cannot be edited as human speech or stand in for a new
+human request in private review. The host must keep them out of human
+answers, conversation evidence and reconsideration decisions. When the
+originating request lacks fresh human input after a delivery, both review
+paths leave the action for manual approval.
+
 Turn-bound question tools support immediate registration and answer-dependent
 deferral. One call groups one to three questions in a single durable wait. The
 person can choose a suggested answer, write a reply, or skip each item. Their
@@ -198,3 +218,18 @@ them from the hook and completion-check handlers and the admission-check grant
 it was given. Reads
 and reconnect never execute them. The host owns trusted registration, executable
 review, live grants and native confinement.
+
+An accepted input remains visible in the local transcript through
+`history::project`. When required before-input checks apply,
+`history::model_context` includes that input and its accompanying observations
+only after every required handler allows the exact message. A denial, uncertain
+result or missing check also withholds any later unreviewed input. Earlier
+admitted messages remain available after reopening the conversation.
+
+Hosts deriving conversation seeds, remote history or approval evidence apply
+`history::excluded_inputs` to the original message IDs before transforming
+them. Use `history::excluded_inputs_with_hooks` with the turn's captured
+selection for an active submission. Before its first operation or terminal
+diagnostic, the journal alone cannot identify a pending required check.
+Withhold such inputs from other conversations until that selection or its
+decision is available.

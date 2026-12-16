@@ -1292,7 +1292,10 @@ async fn restart_preserves_the_selected_check_and_stop_works_without_the_handler
     host.close().await;
 }
 
-fn lifecycle_hooks(fixture: &Fixture, definitions: &[(&str, &str, &str, Option<&str>, &str)]) {
+pub(super) fn lifecycle_hooks(
+    fixture: &Fixture,
+    definitions: &[(&str, &str, &str, Option<&str>, &str)],
+) {
     let executable = Path::new(SHELL).canonicalize().unwrap();
     let digest: [u8; 32] = Sha256::digest(fs::read(&executable).unwrap()).into();
     let mut profile: Value = serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();

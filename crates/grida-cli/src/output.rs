@@ -99,6 +99,8 @@ pub fn domain_failure(
         for (key, label) in [
             ("task_id", "Task"),
             ("request_id", "Request"),
+            ("session_id", "Session"),
+            ("owner_id", "Owner"),
             ("directory", "Output"),
             ("submission", "Submission record"),
         ] {

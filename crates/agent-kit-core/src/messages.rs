@@ -1,5 +1,6 @@
 use crate::{
-    ArtifactId, BindingId, Envelope, Fingerprint, MessageId, ProviderId, ToolCallId, ToolId,
+    ArtifactId, BindingId, ConversationOwnerId, DeliveryId, Envelope, Error, ErrorKind,
+    Fingerprint, MessageId, ProviderId, Result, SessionId, ToolCallId, ToolId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -121,7 +122,27 @@ pub struct Provenance {
     pub fingerprint: Option<Fingerprint>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl Provenance {
+    /// Attribute an input to a delivery from another conversation.
+    pub fn delivered(origin: DeliveryOrigin) -> Self {
+        Self {
+            source: "delivery".into(),
+            kind: ProvenanceKind::Delivered(Box::new(origin)),
+            fingerprint: None,
+        }
+    }
+
+    /// Only explicit delivery metadata identifies the sender. Message text,
+    /// role and the free-form source string cannot establish this attribution.
+    pub fn delivery_origin(&self) -> Option<&DeliveryOrigin> {
+        match &self.kind {
+            ProvenanceKind::Delivered(origin) => Some(origin),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProvenanceKind {
     Supplied,
@@ -129,6 +150,115 @@ pub enum ProvenanceKind {
     Generated,
     Transformed,
     Synthetic,
+    /// A message delivered from another conversation carries no authority.
+    Delivered(Box<DeliveryOrigin>),
+}
+
+/// Source captured at delivery time. The owner, workspace and session identify
+/// the conversation. The label and temporary status describe it at capture.
+/// The caller authenticates the source independently of this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeliveryOrigin {
+    owner: ConversationOwnerId,
+    workspace: String,
+    session: SessionId,
+    delivery: DeliveryId,
+    label: Option<String>,
+    temporary: bool,
+}
+
+impl DeliveryOrigin {
+    pub const MAX_WORKSPACE_BYTES: usize = 4096;
+    pub const MAX_LABEL_BYTES: usize = 256;
+
+    /// The workspace is an opaque identity supplied in its canonical form.
+    /// Preserve both strings exactly, rejecting blank or control-bearing values.
+    pub fn new(
+        owner: ConversationOwnerId,
+        workspace: impl Into<String>,
+        session: SessionId,
+        delivery: DeliveryId,
+        label: Option<String>,
+        temporary: bool,
+    ) -> Result<Self> {
+        let workspace = workspace.into();
+        if workspace.len() > Self::MAX_WORKSPACE_BYTES
+            || label
+                .as_ref()
+                .is_some_and(|s| s.len() > Self::MAX_LABEL_BYTES)
+        {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "delivery_origin_too_large",
+            ));
+        }
+        let invalid = |s: &str| s.trim().is_empty() || s.chars().any(char::is_control);
+        if invalid(&workspace) || label.as_deref().is_some_and(invalid) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "invalid_delivery_origin",
+            ));
+        }
+        Ok(Self {
+            owner,
+            workspace,
+            session,
+            delivery,
+            label,
+            temporary,
+        })
+    }
+
+    pub fn owner(&self) -> &ConversationOwnerId {
+        &self.owner
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    pub fn delivery(&self) -> &DeliveryId {
+        &self.delivery
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn temporary(&self) -> bool {
+        self.temporary
+    }
+}
+
+impl<'de> Deserialize<'de> for DeliveryOrigin {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Data {
+            owner: ConversationOwnerId,
+            workspace: String,
+            session: SessionId,
+            delivery: DeliveryId,
+            label: Option<String>,
+            temporary: bool,
+        }
+        let data = Data::deserialize(deserializer)?;
+        Self::new(
+            data.owner,
+            data.workspace,
+            data.session,
+            data.delivery,
+            data.label,
+            data.temporary,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,6 +7,9 @@ mod approvals;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "process/attachment_batches.rs"]
 mod attachment_batches;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "process/chats.rs"]
+mod chats;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
@@ -1271,14 +1274,15 @@ async fn standard_session_cancel_waits_for_durable_stop() {
             }),
     )
     .await
-    .unwrap()
     .unwrap();
     let child = finish_child(child).await;
     assert!(
         child.status.success(),
-        "{}",
+        "host exited with {}: {}",
+        child.status,
         String::from_utf8_lossy(&child.stderr)
     );
+    let session = session.unwrap();
     endpoint.request().await;
     endpoint.done().await;
     let inspected = timeout(

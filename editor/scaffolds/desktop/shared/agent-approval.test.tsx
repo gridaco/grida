@@ -3,6 +3,42 @@ import { describe, expect, it } from "vitest";
 import { AgentApprovalPrompt } from "./agent-approval";
 
 describe("AgentApprovalPrompt", () => {
+  it.each([
+    { tool: "create_thread", title: "Lighting", speed: "fast" },
+    { tool: "send_message_to_thread", threadId: "other-id", ownerId: "a1" },
+  ] as const)("shows the exact $tool action before a decision", (action) => {
+    const html = renderToStaticMarkup(
+      <AgentApprovalPrompt
+        approval={{
+          reviewId: "once",
+          root: "/project",
+          cwd: "/project",
+          message: "yes\n\u202e<unsafe>",
+          model: "model-1",
+          reasoningEffort: "high",
+          ...action,
+        }}
+        recipient={<span>Colour pass</span>}
+        onDecision={() => {}}
+      />
+    );
+    expect(html).toContain("/project");
+    expect(html).toContain("model-1");
+    expect(html).toContain("Reasoning high");
+    expect(html).toContain("yes\\n\\u202e&lt;unsafe&gt;");
+    expect(html).toContain("Allow once");
+    expect(html).toContain("Decline");
+    if (action.tool === "create_thread") {
+      expect(html).not.toContain("Colour pass");
+      expect(html).toContain("Lighting");
+      expect(html).toContain("Speed fast");
+    } else {
+      expect(html).toContain("Colour pass");
+      expect(html).toContain("other-id");
+      expect(html).toContain("a1");
+    }
+  });
+
   it.each([true, false])(
     "shows the effective filesystem rights for a command with a listener (%s)",
     (listener) => {

@@ -30,18 +30,18 @@ describe("DesktopUpdateFeed", () => {
     expect(feed.check()).toBe(result);
     expect(electron.checkForUpdates).toHaveBeenCalledTimes(1);
     const firstObserver = vi.fn<() => void>();
-    const stopObserving = feed.onDownloading(firstObserver);
+    const stopObserving = feed.onChange(firstObserver);
+    expect(feed.status).toEqual({ kind: "idle" });
     expect(firstObserver).not.toHaveBeenCalled();
     electron.emit("update-available");
     expect(firstObserver).toHaveBeenCalledOnce();
     stopObserving();
     const joinedObserver = vi.fn<() => void>();
-    const stopJoinedObserver = feed.onDownloading(joinedObserver);
-    expect(joinedObserver).toHaveBeenCalledOnce();
+    const stopJoinedObserver = feed.onChange(joinedObserver);
+    expect(feed.status).toEqual({ kind: "downloading" });
     electron.emit("update-available");
     expect(firstObserver).toHaveBeenCalledOnce();
-    expect(joinedObserver).toHaveBeenCalledOnce();
-    stopJoinedObserver();
+    expect(joinedObserver).not.toHaveBeenCalled();
     const onFailure = vi.fn<() => void>();
     feed.install("0.7.1", onFailure);
     expect(electron.quitAndInstall).not.toHaveBeenCalled();
@@ -52,9 +52,9 @@ describe("DesktopUpdateFeed", () => {
       kind: "downloaded",
       version: "0.7.1",
     });
-    const finishedObserver = vi.fn<() => void>();
-    feed.onDownloading(finishedObserver)();
-    expect(finishedObserver).not.toHaveBeenCalled();
+    expect(feed.status).toEqual({ kind: "ready", version: "0.7.1" });
+    expect(joinedObserver).toHaveBeenCalledOnce();
+    stopJoinedObserver();
     onFailure.mockClear();
     feed.install("0.7.1", onFailure);
     expect(electron.quitAndInstall).toHaveBeenCalledOnce();
@@ -72,7 +72,9 @@ describe("DesktopUpdateFeed", () => {
       "x64"
     );
     const failed = feed.check();
+    electron.emit("update-available");
     electron.emit("error", new Error("feed unavailable"));
+    expect(feed.status).toEqual({ kind: "idle" });
     await expect(failed).resolves.toEqual({ kind: "unavailable" });
 
     const invalid = feed.check();
@@ -110,6 +112,7 @@ describe("DesktopUpdateFeed", () => {
     expect(electron.checkForUpdates).toHaveBeenCalledOnce();
 
     const replacement = feed.check("0.7.2");
+    expect(feed.status).toEqual({ kind: "idle" });
     expect(feed.check("0.7.2")).toBe(replacement);
     expect(electron.checkForUpdates).toHaveBeenCalledTimes(2);
     const onFailure = vi.fn<() => void>();

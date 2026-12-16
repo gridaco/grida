@@ -166,10 +166,7 @@ impl AutomaticReview {
             let Some(message) = supplied.next() else {
                 return Ok(None);
             };
-            if matches!(
-                message.provenance.source.as_str(),
-                "native-client" | super::message_context::SUPPLIED_SOURCE
-            ) {
+            if queue_actions::is_authored_input(message) {
                 if source.messages.contains(message) {
                     break message;
                 }
@@ -906,6 +903,51 @@ fn denial_limit_reached(outcomes: &[bool]) -> bool {
     outcomes.ends_with(&[true; 3]) || recent >= 10
 }
 
+/// Only for keeping a refusal manual. The supervisor still checks the original
+/// send, including its owner pin. An omitted pin may name the same remote chat.
+fn repeats_declined_delivery(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
+    if let (
+        ApprovalEffect::ChatDelivery {
+            thread_id: Some(_),
+            owner_id: previous,
+            ..
+        },
+        ApprovalEffect::ChatDelivery {
+            thread_id: Some(_),
+            owner_id: current,
+            ..
+        },
+    ) = (&mut declined, proposed)
+        && (previous.is_none() || current.is_none())
+    {
+        previous.clone_from(current);
+    }
+    &declined == proposed
+}
+
+/// A fresh operation ID cannot undo a person's refusal of this exact delivery.
+/// Keep that retry with the user without disclosing prior messages to Auto.
+fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> Result<bool> {
+    for wait in state
+        .waits()
+        .values()
+        .filter(|w| is_approval(w) && w.answer.is_some())
+    {
+        let prior = read_approval(wait)?;
+        if prior.session == delivery.session
+            && prior.turn == delivery.turn
+            && matches!(
+                crate::permissions::bound_approval_decision(wait, &prior)?,
+                Some((ApprovalDecision::Decline, None))
+            )
+            && repeats_declined_delivery(prior.effect, &delivery.effect)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 enum CandidateResult {
     Resolved,
     Handoff,
@@ -1043,6 +1085,53 @@ impl Candidate {
             history: state.history().position(),
         };
         let request = match (&reviewer.policy, &approval.effect) {
+            (
+                ReviewPolicy::ApproveForMe { .. },
+                ApprovalEffect::ChatDelivery {
+                    tool,
+                    cwd,
+                    thread_id,
+                    owner_id,
+                    title,
+                    message,
+                    model,
+                    reasoning_effort,
+                    speed,
+                },
+            ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW => {
+                if manually_declined_delivery(state, &approval)? {
+                    return Ok(None);
+                }
+                let parent = reviewer.host.side_parent(&approval.session).await?;
+                if parent.is_some() && (thread_id != &parent || cwd != &approval.root) {
+                    return Ok(None);
+                }
+                let destination = reviewer
+                    .host
+                    .delivery_review_title(cwd, thread_id.as_ref(), owner_id.as_ref())
+                    .await;
+                reviewer
+                    .scoped_request(
+                        state,
+                        &basis,
+                        source.request(),
+                        approval_review::ScopedAction::ChatDelivery {
+                            tool,
+                            cwd,
+                            thread_id: thread_id.as_ref(),
+                            owner_id: owner_id.as_ref(),
+                            immediate_parent: parent.is_some(),
+                            title: title.as_deref().or(destination.as_deref()),
+                            message,
+                            model: model.as_ref(),
+                            reasoning_effort: *reasoning_effort,
+                            speed: *speed,
+                        },
+                        &approval,
+                        false,
+                    )
+                    .await?
+            }
             (
                 ReviewPolicy::ConfiguredRead(profile),
                 ApprovalEffect::Read {
@@ -1248,6 +1337,29 @@ fn reviewable_environment(names: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_send_does_not_match_two_different_explicit_owners_or_changed_targets() {
+        let send = |owner: Option<&str>, thread: &str, cwd: &str| ApprovalEffect::ChatDelivery {
+            tool: agent_kit_core::ToolId::new("send_message_to_thread").unwrap(),
+            cwd: cwd.into(),
+            thread_id: Some(SessionId::new(thread).unwrap()),
+            owner_id: owner.map(|id| agent_kit_core::ConversationOwnerId::new(id).unwrap()),
+            title: None,
+            message: "Use cobalt.".into(),
+            model: None,
+            reasoning_effort: None,
+            speed: None,
+        };
+        let retry = send(Some("studio"), "lighting", "/film");
+        for distinct in [
+            send(Some("other"), "lighting", "/film"),
+            send(None, "palette", "/film"),
+            send(None, "lighting", "/elsewhere"),
+        ] {
+            assert!(!repeats_declined_delivery(distinct, &retry));
+        }
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

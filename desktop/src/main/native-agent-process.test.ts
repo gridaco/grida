@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { NativeAgentChat } from "./native-agent-chat";
+import { NativeAgentChat, RetainedTranscriptReplay } from "./native-agent-chat";
+import { NativeChatRoutes } from "./native-chat-routes";
 import { NativeCommandProfiles } from "./native-agent-command-profile";
 import { NativeAgentGoals } from "./native-agent-goals";
 import {
@@ -98,6 +99,224 @@ lines.on('close', () => fs.writeFileSync(${JSON.stringify(receipt)}, 'eof'));
 }
 
 describe.skipIf(process.platform === "win32")("Native agent process", () => {
+  it("negotiates only private read access on a catalog connection", async () => {
+    const test = fixture("send({id:request.id,result:requested});", 1, {});
+    const child = await NativeAgentProcess.startCatalog(
+      test.root,
+      path.join(test.root, "registry"),
+      () => {}
+    );
+    try {
+      expect(child?.acceptsChatCoordination).toBe(true);
+      const meta = await child!.request("fixture/requested", {});
+      expect(meta).toHaveProperty([NativeChatRoutes.capability], 1);
+      expect(meta).not.toHaveProperty([NativeChatRoutes.routes]);
+      expect(meta).not.toHaveProperty([NativeChatRoutes.roots]);
+    } finally {
+      await child?.close();
+      test.close();
+    }
+  });
+
+  it.each(["workspace", "legacy", "nested", "document"])(
+    "binds reverse routing to negotiated ordinary attached sessions (%s)",
+    async (scope) => {
+      const test = fixture(
+        `
+      if (request.method === 'session/new') return send({id:request.id,result:{sessionId:'source'}});
+      if (request.method === 'session/list') {
+        globalThis.pending = request.id;
+        return send({id:'route',method:'_co.grida/chat/route',params:{
+          caller:{cwd:request.params.cwd,sessionId:'source',turnId:'turn',operationId:'op'},
+          cwd:'/destination',request:{kind:'query',query:{action:'list'}}}});
+      }
+      if (request.id === 'route') {
+        const chat = Object.fromEntries(Object.entries(requested).filter(([key])=>key.startsWith('co.grida/chat/')));
+        return send({id:globalThis.pending,result:{chat,reply:request.result,denied:!!request.error}});
+      }
+      if (request.method === 'session/load') {
+        if (request.params._meta?.['${TRANSCRIPT_WINDOW}']?.kind !== 'attach') throw Error('not attach');
+        globalThis.attached = request.params.sessionId;
+        return send({id:request.id,result:{}});
+      }
+      if (request.method.startsWith('_co.grida/chat/')) {
+        const {cwd,requestId} = request.params;
+        const common={cwd,requestId,ownerId:'owner',threadId:'target',created:true,settings:'applied'};
+        if (request.method.endsWith('/prepare')) return send({id:request.id,result:{...common,status:'prepared'}});
+        if (request.method.endsWith('/commit') && globalThis.attached === 'target')
+          return send({id:request.id,result:{...common,status:'accepted',inputId:'input',disposition:'queued'}});
+        throw Error('incorrect delivery sequence');
+      }
+      `,
+        1,
+        scope === "legacy" ? { [NativeChatRoutes.routes]: null } : {}
+      );
+      const cwd = path.join(fs.realpathSync(test.root), "project");
+      fs.mkdirSync(cwd, { mode: 0o700 });
+      const command = vi
+        .spyOn(NativeCommandProfiles, "launch")
+        .mockResolvedValue(undefined);
+      const routed =
+        vi.fn<
+          (chat: NativeAgentChat, request: NativeChatRoutes.Request) => void
+        >();
+      let chat: NativeAgentChat | undefined;
+      try {
+        chat = await NativeAgentChat.start({
+          ...test.options,
+          cwd,
+          ...(scope !== "document" && {
+            workspace: {
+              id: "workspace",
+              primary: { id: "project", name: "Project", path: cwd },
+              additionalReadRoots: [],
+              protectedPaths: [],
+              ...(scope !== "nested" && { allowScopedAccess: true as const }),
+            },
+          }),
+          onChatRoute: async (source, request, check) => {
+            routed(source, request);
+            check();
+            return { result: { cwd: request.cwd }, check };
+          },
+        });
+        const offered = scope === "legacy" || scope === "workspace";
+        expect(await chat.messageActivityCatalog(null)).toEqual({
+          denied: true,
+          chat: offered
+            ? {
+                [NativeChatRoutes.capability]: 1,
+                [NativeChatRoutes.routes]: 1,
+                [NativeChatRoutes.roots]: [cwd],
+              }
+            : {},
+        });
+        expect(routed).not.toHaveBeenCalled();
+        await chat.create();
+        expect(await chat.messageActivityCatalog(null)).toMatchObject({
+          denied: scope !== "workspace",
+          ...(scope === "workspace" && { reply: { cwd: "/destination" } }),
+        });
+        const active = chat;
+        const delivery = active.deliverChat(
+          {
+            kind: "deliver",
+            cwd,
+            mutation: {
+              cwd,
+              requestId: "new",
+              write: { action: "create", message: "Hello" },
+            },
+          },
+          () => {}
+        );
+        expect(routed.mock.calls).toEqual(
+          scope === "workspace"
+            ? [
+                [
+                  chat,
+                  {
+                    kind: "query",
+                    cwd: "/destination",
+                    query: { action: "list" },
+                  },
+                ],
+              ]
+            : []
+        );
+        const outcome = await delivery.then(
+          async (receipt) => {
+            const session = await active.load("target");
+            return {
+              status: receipt.status,
+              threadId: receipt.threadId,
+              reused: session === (await active.load("target")),
+            };
+          },
+          (error: Error) => error.message
+        );
+        expect(outcome).toEqual(
+          scope === "workspace"
+            ? { status: "accepted", threadId: "target", reused: true }
+            : "chat_scope_unavailable"
+        );
+      } finally {
+        command.mockRestore();
+        await chat?.close();
+        test.close();
+      }
+    }
+  );
+
+  it("routes a temporary sender only to its attached parent in the same workspace", async () => {
+    const test = fixture(
+      `
+      if (request.method === 'session/new') return send({id:request.id,result:{sessionId:'parent'}});
+      if (request.method === '_co.grida/side-chat/open') return send({id:request.id,
+        result:{sideChatId:'side',parentSessionId:'parent',temporary:true,sourceContext:{},omissions:{},compacted:false}});
+      if (request.method === '_co.grida/side-chat/close') return send({id:request.id,result:{}});
+      if (request.method === 'session/list') {
+        const index = globalThis.attempt = (globalThis.attempt ?? 0) + 1;
+        const sender = request.params.cwd;
+        const cwd = index === 1 ? '/different' : sender;
+        const threadId = index === 2 ? 'other' : 'parent';
+        const write = index === 3 ? {action:'create',message:'hello'} : {action:'send',threadId,message:'hello'};
+        const origin = {owner:'owner',workspace:sender,session:'side',delivery:'op',label:null,temporary:index !== 4};
+        globalThis.pending = request.id;
+        return send({id:'route',method:'_co.grida/chat/route',params:{
+          caller:{cwd:sender,sessionId:'side',turnId:'turn',operationId:'op'},cwd,
+          request:{kind:'deliver',mutation:{cwd,requestId:'op',origin,write}}}});
+      }
+      if (request.id === 'route') return send({id:globalThis.pending,result:{denied:!!request.error}});
+    `,
+      1,
+      {}
+    );
+    const cwd = path.join(fs.realpathSync(test.root), "project");
+    fs.mkdirSync(cwd, { mode: 0o700 });
+    const command = vi
+      .spyOn(NativeCommandProfiles, "launch")
+      .mockResolvedValue(undefined);
+    const routed = vi.fn<(request: NativeChatRoutes.Request) => void>();
+    let chat: NativeAgentChat | undefined;
+    try {
+      chat = await NativeAgentChat.start({
+        ...test.options,
+        cwd,
+        workspace: {
+          id: "workspace",
+          primary: { id: "project", name: "Project", path: cwd },
+          additionalReadRoots: [],
+          protectedPaths: [],
+          allowScopedAccess: true,
+        },
+        onChatRoute: async (_source, request, check) => {
+          routed(request);
+          return { result: { cwd }, check };
+        },
+      });
+      const parent = await chat.create();
+      const side = await chat.openSideChat(parent);
+      for (const denied of [true, true, true, true, false])
+        expect(await chat.messageActivityCatalog(null)).toEqual({ denied });
+      await chat.closeSideChat(side.session);
+      expect(await chat.messageActivityCatalog(null)).toEqual({ denied: true });
+      expect(routed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          kind: "deliver",
+          cwd,
+          mutation: expect.objectContaining({
+            write: { action: "send", threadId: parent.id, message: "hello" },
+          }),
+        })
+      );
+    } finally {
+      command.mockRestore();
+      await chat?.close();
+      test.close();
+    }
+  });
+
   it.each([true, false])(
     "selects a built-in extension only after negotiation (%s)",
     async (supported) => {
@@ -3524,6 +3743,98 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
       expect(page.messages).toMatchObject([
         { role: "user", messageId: "wait", questionReplies: replies },
       ]);
+    } finally {
+      await chat?.close();
+      test.close();
+    }
+  });
+
+  it("preserves peer identity across live and saved chunks and rejects malformed attribution", async () => {
+    const delivery = {
+      owner: "owner",
+      workspace: "/other",
+      session: "saved",
+      delivery: "request",
+      label: "Source",
+      temporary: false,
+    };
+    const test = fixture(
+      `
+      if (request.method === 'session/new') return send({id:request.id,result:{sessionId:'chat'}});
+      const capability = '${TRANSCRIPT_WINDOW}';
+      const delivery = ${JSON.stringify(delivery)};
+      const read = request.params._meta?.[capability];
+      if (!read) {
+        send({method:'session/update',params:{sessionId:'chat',_meta:{'co.grida/chat/coordination':{delivery}},
+          update:{sessionUpdate:'user_message_chunk',messageId:'peer',content:{type:'text',text:'Hi!'}}}});
+        return send({id:request.id,result:{}});
+      }
+      if (globalThis.previous) delivery.forged = true;
+      globalThis.previous = true;
+      const part = (messageId, text, offsetBytes, source) => {
+        const update={sessionUpdate:'user_message_chunk',messageId,content:{type:'text',text}};
+        const meta={turnId:'turn',inputId:messageId,delivery:source};
+        const publish=(key,value)=>send({method:'session/update',params:{sessionId:'chat',_meta:{[key]:value},update}});
+        publish('co.grida/session/updates',{...meta,offsetBytes,replace:!offsetBytes});
+        publish(capability,{...meta,requestId:read.requestId});
+      };
+      part('peer','Hi',0,delivery);
+      part('peer','!',2,delivery);
+      part('human','Hi!',0);
+      send({id:request.id,result:{_meta:{[capability]:{requestId:read.requestId,view:1,older:null,turns:[]}}}});
+    `,
+      1,
+      { [TRANSCRIPT_WINDOW]: 1 }
+    );
+    let chat: NativeAgentChat | undefined;
+    try {
+      chat = await NativeAgentChat.start({
+        ...test.options,
+        cwd: fs.realpathSync(test.root),
+      });
+      const session = await chat.create();
+      const updates: unknown[] = [];
+      chat.subscribe(session, (update) => updates.push(update));
+      expect((await chat.transcriptPage(session)).messages).toMatchObject([
+        { role: "user", text: "Hi!", inputId: "peer", delivery },
+        { role: "user", text: "Hi!", inputId: "human" },
+      ]);
+      expect(updates).toMatchObject([
+        { kind: "text", delivery },
+        { kind: "text", delivery },
+        { kind: "text", inputId: "human" },
+      ]);
+      expect(updates[2]).not.toHaveProperty("delivery");
+      expect(await chat.transcript(session)).toMatchObject([
+        { role: "user", text: "Hi!", delivery },
+      ]);
+      await expect(chat.transcriptPage(session)).rejects.toThrow(
+        "native_chat_invalid_protocol_value"
+      );
+      expect(updates.slice(3)).toMatchObject([
+        { kind: "resync" },
+        { kind: "resync" },
+        { kind: "text" },
+      ]);
+      const replay = new RetainedTranscriptReplay("chat");
+      const meta = {
+        requestId: replay.requestId,
+        view: 1,
+        older: null,
+        turns: [],
+      };
+      replay.receive({
+        sessionId: "chat",
+        _meta: { [TRANSCRIPT_WINDOW]: { ...meta, delivery } },
+        update: {
+          sessionUpdate: "user_message_chunk",
+          messageId: "peer",
+          content: { type: "text", text: "Hi!" },
+        },
+      });
+      expect(
+        replay.finish({ _meta: { [TRANSCRIPT_WINDOW]: meta } }).messages
+      ).toMatchObject([{ delivery }]);
     } finally {
       await chat?.close();
       test.close();

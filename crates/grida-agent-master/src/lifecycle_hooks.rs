@@ -7,9 +7,12 @@ use agent_kit_core::messages::{
     Message, OutcomeStatus, ProvenanceKind, ResultContent, Role, ToolArguments,
 };
 use agent_kit_core::tools::{InventorySnapshot, Invocation, ToolOutcome};
-use agent_kit_core::turn::{ControlRevision, OperationInput, OperationOutcome, TurnOutcome};
+use agent_kit_core::turn::{
+    ControlRevision, OperationInput, OperationOutcome, TurnOutcome, TurnState,
+};
 use agent_kit_core::{
-    BindingId, Error, ErrorKind, Fingerprint, OperationId, Result, SessionId, ToolId, TurnId,
+    BindingId, Error, ErrorKind, Fingerprint, MessageId, OperationId, Result, SessionId, ToolId,
+    TurnId,
 };
 use agent_kit_runtime::{InvokeOutcome, OperationKey, PlannedInvocation, TurnOperations, TurnView};
 use serde::{Deserialize, Serialize};
@@ -214,6 +217,126 @@ pub(super) fn is_input_boundary(message: &Message) -> bool {
     message.role == Role::User && message.provenance.kind != ProvenanceKind::Observed
 }
 
+/// Recover the required input checks from the retained selection. A skipped,
+/// interrupted or missing operation supplies no proof of admission. Earlier
+/// messages that passed every required check retain their own admission.
+pub(super) fn excluded_inputs(
+    state: &TurnState,
+    captured: Option<&LifecycleHooks>,
+) -> BTreeSet<MessageId> {
+    let mut required = captured
+        .into_iter()
+        .flat_map(LifecycleHooks::required_inputs)
+        .collect::<BTreeSet<_>>();
+    let mut recorded_selection = false;
+    let mut passed = BTreeMap::<MessageId, BTreeSet<_>>::new();
+    let mut inputs = None;
+    for operation in state.operations().values() {
+        // A model tool call cannot manufacture a private lifecycle decision.
+        let record = &operation.record;
+        if record.origin.is_some() || record.source_call.is_some() {
+            continue;
+        }
+        let OperationInput::Tool(invocation) = &record.input else {
+            continue;
+        };
+        let ToolArguments::Json(value) = invocation.arguments() else {
+            continue;
+        };
+        if value.get("hook").is_none() {
+            continue;
+        }
+        let Ok(selected) = HookInvocation::deserialize(value) else {
+            continue;
+        };
+        let occurrence = selected.occurrence;
+        if occurrence.version != 1
+            || occurrence.session != state.binding().session
+            || occurrence.turn != state.binding().turn
+            || invocation.definition().id != selected.hook.handler
+            || !selected.selection.0.contains(&selected.hook)
+            || !matches_hook(&selected.hook, &occurrence.moment)
+        {
+            continue;
+        }
+        recorded_selection = true;
+        required.extend(selected.selection.required_inputs());
+        if captured.is_some_and(|expected| *expected != selected.selection) {
+            continue;
+        }
+        let HookMoment::BeforeInput { message } = occurrence.moment else {
+            continue;
+        };
+        let Some(OperationOutcome::Tool(outcome)) = operation.outcome() else {
+            continue;
+        };
+        if selected.hook.mode != CheckMode::Required
+            || project_reply(outcome, HookEvent::BeforeInput).0 != CheckStatus::Allowed
+        {
+            continue;
+        }
+        let inputs = inputs.get_or_insert_with(|| {
+            state
+                .history()
+                .records()
+                .iter()
+                .map(|HistoryRecord::Message(item)| (&item.id, item))
+                .collect::<BTreeMap<_, _>>()
+        });
+        if inputs.get(&message.id).copied() == Some(&message) {
+            passed
+                .entry(message.id)
+                .or_default()
+                .insert((selected.hook.id, selected.hook.revision));
+        }
+    }
+    // Any recorded selection describes the entire policy. An unassigned
+    // observer diagnostic can follow an unrelated required tool rejection.
+    if required.is_empty() && (recorded_selection || !blocked_before_dispatch(state)) {
+        return BTreeSet::new();
+    }
+    let mut excluded = BTreeSet::new();
+    let mut blocked = false;
+    for HistoryRecord::Message(message) in state.history().records() {
+        if is_input_boundary(message) {
+            blocked = passed.get(&message.id) != Some(&required);
+        } else if message.role != Role::User {
+            blocked = false;
+        }
+        // Passive observations travel with the accepted input they describe.
+        if blocked {
+            excluded.insert(message.id.clone());
+        }
+    }
+    excluded
+}
+
+/// No operation exists when the very first required check cannot start
+/// (for instance, its event is too large). The terminal diagnostic identifies
+/// the failing boundary. An observational diagnostic alone cannot block work.
+fn blocked_before_dispatch(state: &TurnState) -> bool {
+    let Some(outcome) = state.outcome() else {
+        return false;
+    };
+    if !matches!(
+        outcome.status,
+        OutcomeStatus::Failed | OutcomeStatus::Uncertain
+    ) {
+        return false;
+    }
+    let Ok(account) = crate::outcome_account(outcome) else {
+        return false;
+    };
+    account
+        .failure
+        .is_some_and(|error| error.code == "lifecycle_hook_blocked")
+        && account.lifecycle_hooks.last().is_some_and(|check| {
+            check.event == HookEvent::BeforeInput
+                && check.operation.is_none()
+                && !matches!(check.status, CheckStatus::Allowed | CheckStatus::Skipped)
+        })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookInvocation {
@@ -263,6 +386,13 @@ pub struct HookReview {
 }
 
 impl LifecycleHooks {
+    pub(super) fn required_inputs(&self) -> impl Iterator<Item = (BindingId, Fingerprint)> + '_ {
+        self.0
+            .iter()
+            .filter(|hook| hook.event == HookEvent::BeforeInput && hook.mode == CheckMode::Required)
+            .map(|hook| (hook.id.clone(), hook.revision))
+    }
+
     pub fn new(hooks: Vec<LifecycleHook>) -> Result<Self> {
         let mut ids = BTreeSet::new();
         if hooks.len() > MAX_HOOKS
