@@ -212,7 +212,7 @@ pub enum ScopedAction<'a> {
         title: Option<&'a str>,
         message: &'a str,
         model: Option<&'a agent_kit_core::ModelId>,
-        reasoning_effort: Option<agent_kit_core::inference::ReasoningEffort>,
+        reasoning_effort: Option<crate::threads::ChatEffort>,
         speed: Option<agent_kit_core::inference::ResponseSpeed>,
     },
     EscalatedCommand {

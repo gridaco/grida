@@ -3,6 +3,9 @@
 use super::*;
 use crate::lifecycle::task_basis;
 
+#[path = "observation/held.rs"]
+mod held;
+
 async fn answer(client: &mut Client, id: &str, turn: &Value, request: &str, revision: &Value) {
     let pending = call(
         client,
@@ -100,6 +103,7 @@ async fn a_decision_wakes_once_and_only_the_destination_can_resolve_it() {
         let (wait, targets) = action("wait_threads");
         let (again, repeated) = action("wait_threads");
         let (send, recipient) = action("send_message_to_thread");
+        let (wait_for_input, matching) = action("wait_threads");
         let (finish, held) = tokio::sync::oneshot::channel();
         let decision = if approval {
             Reply::Tool(
@@ -109,7 +113,7 @@ async fn a_decision_wakes_once_and_only_the_destination_can_resolve_it() {
         } else {
             Reply::Question("question")
         };
-        let mut endpoint = Endpoint::start(vec![
+        let mut replies = vec![
             Reply::After(held, Box::new(Reply::Finished("Colour pass finished."))),
             decision,
             wait,
@@ -117,9 +121,15 @@ async fn a_decision_wakes_once_and_only_the_destination_can_resolve_it() {
             Reply::Finished("Open Lighting."),
             send,
             Reply::Finished("Still needs a decision."),
-            Reply::Finished("Decision received."),
-        ])
-        .await;
+        ];
+        if approval {
+            replies.push(wait_for_input);
+        }
+        replies.push(Reply::Finished("Decision received."));
+        if approval {
+            replies.push(Reply::Finished("Correction observed."));
+        }
+        let mut endpoint = Endpoint::start(replies).await;
         let mut client = start(&state, &endpoint.url, std::slice::from_ref(&cwd), false).await;
         let caller = new_chat(&mut client, &cwd).await;
         let target = new_chat(&mut client, &cwd).await;
@@ -180,17 +190,45 @@ async fn a_decision_wakes_once_and_only_the_destination_can_resolve_it() {
         let ask = submit(&mut client, &caller, "attempt", "Send yes.").await;
         endpoint.request().await;
         approve(&mut client, &caller, &ask["turnId"], "approve_once").await;
-        let refused = structured(&endpoint.request().await);
-        assert_eq!(refused["status"], "failed", "{refused}");
-        assert_eq!(refused["error"], "chat_not_ready");
+        let receipt = structured(&endpoint.request().await);
         settled(&mut client, &caller).await;
         let after = snapshot(&mut client, &target).await;
         assert_eq!(before["sessionRevision"], after["sessionRevision"]);
         assert_eq!(after["current"]["inputNeeded"], true);
         assert_eq!(after["current"]["turnId"], turn["turnId"]);
         if approval {
-            approve(&mut client, &target, &turn["turnId"], "decline").await;
+            held::assert_steered(&receipt, &turn["turnId"]);
+            held::check_input(&mut client, &cwd, &receipt, false).await;
+            held::check_transcript(&mut client, &cwd, &target, &[]).await;
+            let unchanged = query(
+                &mut client,
+                &cwd,
+                json!({"action":"status","threadId":target,"afterCursor":status["cursor"]}),
+            )
+            .await;
+            assert_eq!(unchanged["status"], "needsApproval");
+            assert_eq!(unchanged["changed"], false, "{unchanged}");
+            assert!(unchanged["wakeReason"].is_null());
+            matching
+                .set(json!({"targets":[{
+                    "threadId":target, "inputId":receipt["inputId"], "afterCursor":status["cursor"]
+                }]}))
+                .unwrap();
+            submit(
+                &mut client,
+                &caller,
+                "watch-correction",
+                "Wait for this correction.",
+            )
+            .await;
+            endpoint.request().await;
+            tool_started(&mut client, "wait_threads").await;
+            quiet_for(&mut endpoint, Duration::from_millis(100)).await;
+            let action = approve(&mut client, &target, &turn["turnId"], "decline").await;
+            assert_eq!(action["message"], "Needs explicit permission.");
         } else {
+            assert_eq!(receipt["status"], "failed", "{receipt}");
+            assert_eq!(receipt["error"], "chat_not_ready");
             answer(
                 &mut client,
                 &target,
@@ -201,8 +239,23 @@ async fn a_decision_wakes_once_and_only_the_destination_can_resolve_it() {
             .await;
         }
         let resumed = endpoint.request().await;
-        assert!(!resumed["messages"].to_string().contains("sourceChatId"));
         settled(&mut client, &target).await;
+        if approval {
+            held::check_release(&resumed, "permission_declined", &["yes"]);
+            held::check_input(&mut client, &cwd, &receipt, true).await;
+            held::check_transcript(&mut client, &cwd, &target, &["yes"]).await;
+            let observed = structured(&endpoint.request().await);
+            assert_eq!(observed["wake"]["reason"], "turnCompleted", "{observed}");
+            assert_eq!(observed["wake"]["turnId"], turn["turnId"]);
+            assert_eq!(observed["observations"][0]["inputMatched"], true);
+            assert_eq!(
+                observed["observations"][0]["lastAssistantMessage"],
+                "Decision received."
+            );
+            settled(&mut client, &caller).await;
+        } else {
+            assert!(!resumed["messages"].to_string().contains("sourceChatId"));
+        }
         assert_eq!(
             snapshot(&mut client, &sibling).await["current"]["turnId"],
             sibling_turn["turnId"]

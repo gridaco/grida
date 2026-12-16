@@ -57,6 +57,16 @@ describe("private chat routing", () => {
         caller.cwd
       );
     expect(parse(mutation)).toEqual({ sessionId: "peer", request: delivery });
+    for (const settings of [
+      { reasoningEffort: "ultra", speed: null },
+      { reasoningEffort: "low", speed: "ultrafast" },
+    ]) {
+      const selected = { ...mutation, write: { ...write, ...settings } };
+      expect(parse(selected).request).toEqual({
+        ...delivery,
+        mutation: selected,
+      });
+    }
     for (const bad of [
       { ...mutation, cwd: "/other" },
       { ...mutation, defaultSelection: {} },
@@ -70,6 +80,8 @@ describe("private chat routing", () => {
       ].map((change) => ({ ...mutation, origin: { ...origin, ...change } })),
       { ...mutation, write: { ...write, cwd: "/redirect" } },
       { ...mutation, write: { ...write, approve: true } },
+      { ...mutation, write: { ...write, speed: "ultra" } },
+      { ...mutation, write: { ...write, reasoningEffort: "ultrafast" } },
       { ...mutation, write: { ...write, message: " " } },
       { ...mutation, write: { ...write, action: "send", threadId: "target" } },
     ])

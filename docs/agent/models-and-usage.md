@@ -150,7 +150,9 @@ panel. If you’re viewing the model list, select **Back to effort**. New chats 
 **Standard** by default. Select **Fast** or **Ultrafast** when your account
 and the selected model offer them. The lightning bolt is disabled when no
 faster speed is available. Faster speeds use more of your ChatGPT allowance.
-You can set effort separately.
+You can set effort separately. Asking Grida to create a chat with
+[Ultra effort](./effort-and-goals.md#choose-how-much-effort-to-use)
+leaves the speed setting alone.
 
 Grida remembers the speed for that chat, including an unsent draft. A message
 already in the queue keeps the speed and model it had when you sent it.

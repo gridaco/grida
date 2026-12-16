@@ -596,7 +596,18 @@ or waiting creates no target work. Replies carry typed origin. Neither
 retrieved text nor an incoming delivery can authorize another delivery or
 supply a human approval. Each delivery requires a direct human instruction
 present in the model request that proposed it. A later correction cannot
-authorize an earlier proposal.
+authorize an earlier proposal. A text correction supplied directly or
+transferred from the human queue keeps its origin in automatic review.
+Where the order of composition is unknown, an earlier queued “yes” cannot
+be attached to a later assistant explanation.
+
+While a receiving Act turn is suspended on a human approval, only that
+turn may consume a reserved peer correction. Acceptance leaves the
+displayed decision and its control revisions unchanged. Only the human
+answer resolves the wait. The tool results and peer inputs publish together
+in the receiving journal. Stop before publication leaves the receipt
+without a queued request or a new source of authority.
+
 The sending turn's captured mode determines whether the person or the scoped
 reviewer decides that exact action, or Full access skips review. Earlier
 manual-only turns retain their original decisions. A temporary side can send only
@@ -1042,6 +1053,7 @@ actions.
   binds [workspace access](crates/grida-agent/src/host/chats.rs),
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),
   [turn grants and consent](crates/grida-agent/src/host/chats/tools.rs),
+  [human steering identity](crates/grida-agent/src/host/queue_actions.rs),
   [owner admission](crates/grida-agent/src/host/chats/delivery.rs),
   [bounded history](crates/grida-agent/src/host/chats/reader.rs),
   [observation](crates/grida-agent/src/host/chats/wait.rs) and
@@ -1051,6 +1063,8 @@ actions.
   [admission](crates/grida-agent/tests/process/chats/admission.rs),
   [delivery](crates/grida-agent/tests/process/chats/delivery.rs),
   [delivery review](crates/grida-agent/tests/process/chats/review.rs),
+  [review after steering](crates/grida-agent/tests/process/chats/review/steering.rs),
+  [corrections waiting for approval](crates/grida-agent/tests/process/chats/observation/held.rs),
   [destination clarification](crates/grida-agent/tests/process/chats/review/clarify.rs),
   [history](crates/grida-agent/tests/process/chats/history.rs),
   [observation](crates/grida-agent/tests/process/chats/observation.rs),

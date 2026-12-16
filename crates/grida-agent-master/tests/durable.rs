@@ -1145,6 +1145,7 @@ enum PublicationInterruption {
     BeforeRetryDispatch,
     BeforeRetryPublication,
     AfterRequestCheckpoint,
+    ControlBeforeCommit(ControlDirective),
     ControlAfterCommit(ControlDirective),
     PauseAfterProviderFailure,
     ControlAfterRetryReservation {
@@ -1171,6 +1172,18 @@ struct InterruptPublication {
     interruption: PublicationInterruption,
 }
 impl InterruptPublication {
+    async fn inject_control(&self, state: &TurnState, directive: ControlDirective) -> Result<()> {
+        let control = JournalChange::new(
+            change_id("injected-control"),
+            state.binding().clone(),
+            state.position(),
+            state.controls().revision,
+            vec![JournalAction::Control(directive)],
+        )?;
+        self.lease.journal().commit(control).await?;
+        Ok(())
+    }
+
     async fn append_steering(&self) -> Result<()> {
         let state = self.lease.journal().load().await?;
         let contribution = JournalChange::new(
@@ -1325,6 +1338,11 @@ impl TurnJournal for InterruptPublication {
                     self.loads_before_control.store(2, Ordering::SeqCst);
                     Ok(receipt)
                 }
+                PublicationInterruption::ControlBeforeCommit(directive) => {
+                    let state = self.lease.journal().load().await?;
+                    self.inject_control(&state, directive).await?;
+                    self.lease.journal().commit(change).await
+                }
                 PublicationInterruption::ControlAfterCommit(_)
                 | PublicationInterruption::PauseAfterProviderFailure
                 | PublicationInterruption::ControlAfterRetryReservation { .. } => {
@@ -1348,14 +1366,7 @@ impl TurnJournal for InterruptPublication {
                         }
                         _ => unreachable!(),
                     };
-                    let control = JournalChange::new(
-                        change_id("injected-control"),
-                        state.binding().clone(),
-                        state.position(),
-                        state.controls().revision,
-                        vec![JournalAction::Control(directive)],
-                    )?;
-                    self.lease.journal().commit(control).await?;
+                    self.inject_control(&state, directive).await?;
                     Ok(receipt)
                 }
                 PublicationInterruption::InputAfterCommit => {
@@ -3302,6 +3313,108 @@ async fn after_tool_hooks_observe_model_tools_but_not_private_checks() {
     assert_eq!(admission.calls.load(Ordering::SeqCst), 1);
     assert_eq!(completion.calls.load(Ordering::SeqCst), 2);
     store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_guarded_continuation_replays_the_committed_receipt_after_stop() {
+    let fixture = Fixture::new(Script::Answer);
+    let store = fixture.store();
+    let claim = fixture.claim(&store).await;
+    let lease = intercept_publication(
+        claim.lease,
+        PublicationInterruption::ControlAfterCommit(ControlDirective::Cancel),
+    );
+    let mut turn = fixture.runtime().open(lease).await.unwrap().turn;
+    let key = OperationKey::new("continuation").unwrap();
+    let records = vec![HistoryRecord::Message(input().remove(0))];
+    let receipt = turn
+        .publish_continuation_unless_cancelled(key.clone(), records.clone(), envelope("ready"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(turn.view().state.controls().cancelled);
+    let replay = turn
+        .publish_continuation_unless_cancelled(key.clone(), records.clone(), envelope("ready"))
+        .await
+        .unwrap();
+    assert_eq!(replay, Some(receipt));
+    let changed = turn
+        .publish_continuation_unless_cancelled(key, records.clone(), envelope("different"))
+        .await
+        .unwrap_err();
+    assert_eq!(changed.code, "change_identity_reused");
+    assert_eq!(turn.view().state.history().records(), records);
+}
+
+#[tokio::test]
+async fn stop_racing_a_held_delivery_keeps_the_tool_result_and_only_committed_input() {
+    use agent_kit_core::messages::DeliveryOrigin;
+    use agent_kit_core::{ConversationOwnerId, DeliveryId};
+
+    for (race, published) in [
+        (
+            PublicationInterruption::ControlBeforeCommit(ControlDirective::Cancel),
+            false,
+        ),
+        (
+            PublicationInterruption::ControlAfterCommit(ControlDirective::Cancel),
+            true,
+        ),
+    ] {
+        let fixture = Fixture::new(Script::ToolThenAnswer);
+        let store = fixture.store();
+        let claim = fixture.claim(&store).await;
+        let lease = intercept_publication(claim.lease, race);
+        let opened = fixture.runtime().open(lease).await.unwrap();
+        let mut peer = message(
+            "held",
+            Role::User,
+            Content::Text("Change the title.".into()),
+        );
+        peer.provenance = Provenance::delivered(
+            DeliveryOrigin::new(
+                ConversationOwnerId::new("owner").unwrap(),
+                "/project",
+                SessionId::new("sender").unwrap(),
+                DeliveryId::new("receipt").unwrap(),
+                None,
+                false,
+            )
+            .unwrap(),
+        );
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let notified = notifications.clone();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(4, "Use tools")
+            .with_held_deliveries(vec![peer.clone()], move || {
+                notified.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap()
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected stopped settlement")
+        };
+        assert_eq!(receipt.outcome.status, OutcomeStatus::Cancelled);
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.tool.calls.load(Ordering::SeqCst), 1);
+        let messages: Vec<_> = store
+            .history(session_id(), None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|HistoryRecord::Message(message)| message)
+            .collect();
+        agent_kit_core::history::validate_exchanges(&messages, false).unwrap();
+        assert_eq!(messages.len(), 3 + usize::from(published));
+        assert!(
+            matches!(&messages[2].content[..], [Content::ToolResult(result)] if result.status == OutcomeStatus::Succeeded)
+        );
+        assert_eq!(messages.get(3), published.then_some(&peer));
+        assert_eq!(notifications.load(Ordering::SeqCst), usize::from(published));
+    }
 }
 
 #[tokio::test]

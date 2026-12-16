@@ -166,10 +166,7 @@ impl AutomaticReview {
             let Some(message) = supplied.next() else {
                 return Ok(None);
             };
-            if matches!(
-                message.provenance.source.as_str(),
-                "native-client" | super::message_context::SUPPLIED_SOURCE
-            ) {
+            if queue_actions::is_authored_input(message) {
                 if source.messages.contains(message) {
                     break message;
                 }

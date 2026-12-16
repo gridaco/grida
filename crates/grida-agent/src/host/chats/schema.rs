@@ -7,7 +7,8 @@ use agent_kit_core::messages::ToolArguments;
 use agent_kit_core::tools::{RecoveryKind, ToolDefinition};
 use serde_json::{Value, json};
 
-pub(super) use grida_agent_master::threads::{CREATE, LIST, READ, SEND, WAIT};
+use grida_agent_master::threads::Surface;
+pub(super) use grida_agent_master::threads::{CREATE, ChatEffort, LIST, READ, SEND, WAIT};
 pub(super) const MAX_WAIT_MS: u64 = 120_000;
 pub(super) const MAX_TARGETS: usize = 8;
 pub(super) const MAX_READ_ITEMS: usize = 100;
@@ -65,7 +66,7 @@ pub(crate) struct Create {
     pub title: Option<String>,
     pub message: String,
     pub model: Option<ModelId>,
-    pub reasoning_effort: Option<ReasoningEffort>,
+    pub reasoning_effort: Option<ChatEffort>,
     pub speed: Option<ResponseSpeed>,
 }
 
@@ -77,7 +78,7 @@ pub(crate) struct SendMessage {
     pub owner_id: Option<ConversationOwnerId>,
     pub message: String,
     pub model: Option<ModelId>,
-    pub reasoning_effort: Option<ReasoningEffort>,
+    pub reasoning_effort: Option<ChatEffort>,
 }
 
 #[derive(Debug)]
@@ -189,7 +190,7 @@ impl Write {
 }
 
 impl Action {
-    pub(super) fn parse(name: &str, args: &ToolArguments) -> Result<Self> {
+    pub(super) fn parse(name: &str, args: &ToolArguments, surface: Surface) -> Result<Self> {
         let ToolArguments::Json(value @ Value::Object(_)) = args else {
             return Err(invalid());
         };
@@ -206,7 +207,16 @@ impl Action {
         };
         match &action {
             Self::Query(q) => q.validate()?,
-            Self::Write(w) => w.validate()?,
+            Self::Write(w) => {
+                w.validate()?;
+                let effort = match w {
+                    Write::Create(x) => x.reasoning_effort,
+                    Write::Send(x) => x.reasoning_effort,
+                };
+                if effort == Some(ChatEffort::Ultra) && !surface.offers_ultra() {
+                    return Err(invalid());
+                }
+            }
             Self::Wait(w) => {
                 if !(1..=MAX_TARGETS).contains(&w.targets.len())
                     || w.timeout_ms.unwrap_or(MAX_WAIT_MS) > MAX_WAIT_MS
@@ -224,17 +234,23 @@ impl Action {
 
 pub(super) fn definition(
     name: &str,
-    surface: grida_agent_master::threads::Surface,
+    surface: Surface,
     desktop: bool,
     side: bool,
 ) -> Result<ToolDefinition> {
-    let legacy = surface == grida_agent_master::threads::Surface::LegacyManual;
+    let legacy = surface == Surface::LegacyManual;
     let cwd = json!({"type":"string","description":"Absolute admitted working directory. Defaults to this chat's directory."});
     let thread = json!({"type":"string","description":if side && name == SEND { "Use parent to send to this side chat's immediate parent." } else if side && !legacy { "Stable saved chat ID or parent for the immediate parent of this side chat." } else { "Stable saved chat ID, never a title." }});
     let owner =
         json!({"type":"string","description":"Owner ID from the corresponding chat reference."});
     let string = json!({"type":"string"});
-    let effort = json!({"type":"string","enum":ReasoningEffort::ALL});
+    let effort = if surface.offers_ultra() {
+        let mut levels = ReasoningEffort::ALL.map(ChatEffort::Reasoning).to_vec();
+        levels.push(ChatEffort::Ultra);
+        json!({"type":"string","enum":levels,"description":"Only set on explicit request. Ultra is reasoningEffort=ultra, independent of response speed."})
+    } else {
+        json!({"type":"string","enum":ReasoningEffort::ALL})
+    };
     let message = json!({"type":"string","description":if legacy { "Only the exact text the person asked you to deliver. No inherited context or instructions. Up to 32768 UTF-8 bytes." } else { "Only the text or summary the person authorized for this destination. No inherited context or instructions. Up to 32768 UTF-8 bytes." }});
     let (description, properties, required) = match name {
         LIST => (
@@ -251,6 +267,11 @@ pub(super) fn definition(
             let mut fields = json!({"cwd":cwd,"title":string,"message":message,"model":string,"reasoningEffort":effort});
             if desktop {
                 fields["speed"] = json!({"type":"string","enum":[ResponseSpeed::Standard,ResponseSpeed::Fast,ResponseSpeed::Ultrafast]});
+                if surface.offers_ultra() {
+                    fields["speed"]["description"] = json!(
+                        "Response speed from the first turn. Only set for an explicit speed request. Omit for Ultra effort alone."
+                    );
+                }
             }
             (
                 "Create a separate saved chat and deliver its first message only on the person's explicit request. Creation and input acceptance are separate. Never retry an unconfirmed send as a new call.",
@@ -292,8 +313,55 @@ pub(super) fn definition(
 mod tests {
     use super::*;
     fn accepts(name: &str, value: Value) -> bool {
-        Action::parse(name, &ToolArguments::Json(value)).is_ok()
+        Action::parse(name, &ToolArguments::Json(value), Surface::Desktop).is_ok()
     }
+    #[test]
+    fn effort_and_creation_speed_are_independent_settings() {
+        for (name, mut args) in [
+            (CREATE, json!({"message":"First."})),
+            (SEND, json!({"threadId":"chat","message":"Follow up."})),
+        ] {
+            args["reasoningEffort"] = json!("ultra");
+            assert!(accepts(name, args.clone()));
+            let InputFormat::Json(current) = definition(name, Surface::Desktop, true, false)
+                .unwrap()
+                .input
+            else {
+                panic!("chat schema");
+            };
+            assert_eq!(
+                current["properties"]["reasoningEffort"]["enum"],
+                json!(["low", "medium", "high", "xhigh", "ultra"])
+            );
+            for older in [
+                Surface::LegacyManual,
+                Surface::LegacyScoped { desktop: true },
+            ] {
+                assert!(Action::parse(name, &ToolArguments::Json(args.clone()), older).is_err());
+                let InputFormat::Json(schema) = definition(name, older, true, false).unwrap().input
+                else {
+                    panic!("chat schema");
+                };
+                assert_eq!(
+                    schema["properties"]["reasoningEffort"],
+                    json!({"type":"string","enum":ReasoningEffort::ALL})
+                );
+            }
+            for invalid in ["ultrafast", "standard", "max"] {
+                args["reasoningEffort"] = json!(invalid);
+                assert!(!accepts(name, args.clone()));
+            }
+        }
+        assert!(accepts(
+            CREATE,
+            json!({"message":"First.","reasoningEffort":"low","speed":"ultrafast"})
+        ));
+        assert!(!accepts(
+            CREATE,
+            json!({"message":"First.","speed":"ultra"})
+        ));
+    }
+
     #[test]
     fn only_the_declared_model_inputs_are_accepted() {
         assert!(accepts(LIST, json!({})));

@@ -15,6 +15,96 @@ pub(super) fn peer(cwd: &Path, request: &str, write: Value) -> Value {
 }
 
 #[tokio::test]
+async fn ultra_creation_and_followups_capture_effort_without_requesting_faster_service() {
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Finished("Created."),
+        Reply::Finished("Continued."),
+        Reply::Finished("Ordinary reasoning."),
+        Reply::Finished("Ultra again."),
+    ])
+    .await;
+    let mut command = executable();
+    command.args(["serve", "--stdio", "--subagents", "--reasoning"]);
+    configured(&mut command, &cwd.join("state"), &endpoint.url);
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = connect(Client::from_child(child), std::slice::from_ref(&cwd), true).await;
+    let mut destination = None;
+    for (input, requested, expected) in [
+        ("create", Some("ultra"), "ultra"),
+        ("continue", None, "ultra"),
+        ("change", Some("xhigh"), "xhigh"),
+        ("restore", Some("ultra"), "ultra"),
+    ] {
+        let mut write = match &destination {
+            None => json!({"action":"create","title":"Lighting","message":"First."}),
+            Some(id) => json!({"action":"send","threadId":id,"message":"Follow up."}),
+        };
+        if let Some(effort) = requested {
+            write["reasoningEffort"] = json!(effort);
+        }
+        let mutation = peer(&cwd, input, write);
+        let prepared = call(&mut client, PREPARE, mutation.clone()).await;
+        assert_eq!(prepared["status"], "prepared", "{prepared}");
+        let id = prepared["threadId"].as_str().unwrap();
+        if destination.is_none() {
+            load(&mut client, &cwd, id).await;
+            destination = Some(id.to_owned());
+        }
+        let selected = call(&mut client, SELECTION, json!({"cwd":cwd,"sessionId":id})).await;
+        assert_eq!(selected["selection"]["effort"], expected, "{selected}");
+        assert!(selected["selection"]["speed"].is_null());
+        let accepted = call(&mut client, COMMIT, mutation).await;
+        assert_eq!(accepted["status"], "accepted", "{accepted}");
+        let request = endpoint.request().await;
+        assert_eq!(request["reasoning_effort"], "xhigh");
+        assert!(request["service_tier"].is_null());
+        assert_eq!(
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "delegate_review"),
+            expected == "ultra"
+        );
+        settled(&mut client, id).await;
+    }
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+async fn unsupported_ultra_does_not_start_an_ordinary_turn() {
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let endpoint = Endpoint::start(vec![]).await;
+    let mut client = start(
+        &cwd.join("state"),
+        &endpoint.url,
+        std::slice::from_ref(&cwd),
+        true,
+    )
+    .await;
+    let mutation = peer(
+        &cwd,
+        "unsupported",
+        json!({"action":"create","reasoningEffort":"ultra","message":"First."}),
+    );
+    let prepared = call(&mut client, PREPARE, mutation).await;
+    assert_eq!(prepared["status"], "failed", "{prepared}");
+    assert_eq!(prepared["error"], "chat_effort_unsupported");
+    assert_eq!(prepared["settings"], "unchanged");
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn settings_survive_lost_prepare_restart_and_a_newer_choice_without_resubmission() {
     let root = TempDir::new().unwrap();
     let state = root.path().join("state");

@@ -15,6 +15,9 @@ pub(super) const STEERING_SCHEMA: &str = "grida.agent.native.steering";
 pub(super) struct SteeringInput {
     pub settings: InputSettings,
     pub parts: Vec<PromptPart>,
+    /// Only an accepted peer input waiting for the current step's results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<chats::Delivered>,
 }
 
 impl FollowUpIntent {
@@ -229,7 +232,15 @@ impl Host {
         let message_id = message.id.clone();
         let input = Submission {
             id: request.id.clone(),
-            payload: encode(STEERING_SCHEMA, 1, &SteeringInput { settings, parts })?,
+            payload: encode(
+                STEERING_SCHEMA,
+                1,
+                &SteeringInput {
+                    settings,
+                    parts,
+                    deferred: None,
+                },
+            )?,
         };
         let receipt = self
             .store

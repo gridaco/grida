@@ -380,6 +380,123 @@ async fn queue_intent_is_distinct_from_ordinary_submit_and_survives_replacement(
 }
 
 #[tokio::test]
+async fn held_inputs_bind_the_parked_wait_and_replay_in_acceptance_order() {
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    let wait = open_wait(&owner, "decision").await;
+    let current = || store.inspect_turn(session(), turn());
+    let running = current().await.unwrap();
+    assert!(
+        store
+            .try_hold_input(follow_up("early"), running, |_| unreachable!())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    commit(&owner, "park", vec![JournalAction::Suspend]).await;
+    drop(owner);
+    let original = store.inspect(session()).await.unwrap();
+    let parked = original.current.clone().unwrap();
+    let hold = |id| store.try_hold_input(follow_up(id), parked.clone(), |_| Ok(true));
+    let mut stale = parked.clone();
+    stale.controls.revision.0 += 1;
+    assert!(
+        store
+            .try_hold_input(follow_up("stale"), stale, |_| unreachable!())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .try_hold_input(follow_up("wrong-wait"), parked.clone(), |_| Ok(false))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (first, repeated) = tokio::join!(hold("z"), hold("z"));
+    let receipt = first.unwrap().unwrap();
+    assert_eq!(Some(receipt.clone()), repeated.unwrap());
+    let next = hold("a").await.unwrap().unwrap();
+    assert_eq!(next.acceptance.position, receipt.acceptance.position + 1);
+    assert_eq!(
+        store
+            .transferred_input_ids(session(), turn())
+            .await
+            .unwrap(),
+        [change("z"), change("a")]
+    );
+    let view = store.inspect(session()).await.unwrap();
+    assert_eq!(view, original);
+    assert_eq!(view.current.as_ref(), Some(&parked));
+    assert!(view.queued.is_empty());
+    assert!(store.history(session(), None).await.unwrap().is_empty());
+    store
+        .control(ControlRequest {
+            id: change("resolve"),
+            session: session(),
+            expected_revision: view.revision,
+            action: SessionControl::Resolve {
+                turn: turn(),
+                expected: parked.controls.revision,
+                wait,
+                answer: payload("answer"),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(hold("late").await.unwrap().is_none());
+    assert_eq!(hold("z").await.unwrap(), Some(receipt));
+    assert!(
+        store
+            .input(session(), change("late"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn held_transfers_have_a_separate_bound_and_replay_even_at_capacity() {
+    let (_directory, store) = store().await;
+    store
+        .submit(session(), submission("root", "start"))
+        .await
+        .unwrap();
+    let owner = claim(&store, "claim-root", vec![change("root")]).await;
+    open_wait(&owner, "decision").await;
+    commit(&owner, "park", vec![JournalAction::Suspend]).await;
+    drop(owner);
+    let parked = store.inspect_turn(session(), turn()).await.unwrap();
+    let hold = |id| store.try_hold_input(follow_up(id), parked.clone(), |_| Ok(true));
+    let first = hold("first").await.unwrap().unwrap();
+    for index in 1..256 {
+        let request = follow_up(&format!("addition-{index}"));
+        assert!(
+            store
+                .try_hold_input(request, parked.clone(), |_| Ok(true))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        hold("overflow").await.unwrap_err().code,
+        "turn_transfer_limit"
+    );
+    assert_eq!(hold("first").await.unwrap().as_ref(), Some(&first));
+    let ordinary = store
+        .submit(session(), submission("ordinary", "next"))
+        .await
+        .unwrap();
+    assert_eq!(ordinary.position, first.acceptance.position + 256);
+}
+
+#[tokio::test]
 async fn follow_up_rechecks_journal_only_waits_and_preserves_fallback_after_transfer() {
     let (directory, store) = store().await;
     store

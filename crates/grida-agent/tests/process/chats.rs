@@ -63,6 +63,8 @@ async fn connect(mut client: Client, roots: &[PathBuf], routed: bool) -> Client 
     for key in [
         LIVE,
         WINDOW,
+        "co.grida/session/follow-up",
+        "co.grida/session/queue-actions",
         "co.grida/session/approvals",
         "co.grida/session/answer-approval",
         "co.grida/side-chat/open",

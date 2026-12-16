@@ -212,6 +212,9 @@ describe("parseNativeChatDeliveryAction", () => {
       create,
       send,
       { ...create, ...settings, title: "Review", speed: "fast" },
+      { ...create, reasoningEffort: "ultra" },
+      { ...create, reasoningEffort: "low", speed: "ultrafast" },
+      { ...send, reasoningEffort: "ultra" },
       { ...send, ...settings, ownerId: "local:desktop" },
     ];
     for (const action of actions) {
@@ -243,6 +246,8 @@ describe("parseNativeChatDeliveryAction", () => {
       { ...create, title: "x".repeat(257) },
       { ...create, message: "  \n" },
       { ...create, speed: "turbo" },
+      { ...create, speed: "ultra" },
+      { ...create, reasoningEffort: "standard" },
       { ...create, threadId: "other" },
       { ...send, threadId: undefined },
       { ...send, threadId: "two ids" },
@@ -250,7 +255,7 @@ describe("parseNativeChatDeliveryAction", () => {
       { ...send, title: "Other" },
       { ...send, speed: "fast" },
       { ...send, model: "invalid model" },
-      { ...send, reasoningEffort: "ultra" },
+      { ...send, reasoningEffort: "ultrafast" },
       { ...send, tool: "read_thread" },
       { ...send, approved: true },
       { ...send, delivery: origin },

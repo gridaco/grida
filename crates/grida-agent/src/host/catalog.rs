@@ -47,17 +47,10 @@ pub(super) const CONVERSATIONS: ConversationProjection = ConversationProjection 
                     .any(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
         }
         Role::User => {
-            (message.provenance.delivery_origin().is_some()
-                && message.id.as_str().starts_with("steer/"))
-                || message.provenance.kind == ProvenanceKind::Supplied
-                    && (grida_agent_master::questions::is_answer_contribution(message)
-                        || (message.id.as_str().starts_with("steer/")
-                            && matches!(
-                                message.provenance.source.as_str(),
-                                "native-client"
-                                    | message_context::SUPPLIED_SOURCE
-                                    | super::queue_actions::STEERING_SOURCE
-                            )))
+            grida_agent_master::questions::is_answer_contribution(message)
+                || (message.id.as_str().starts_with("steer/")
+                    && (message.provenance.delivery_origin().is_some()
+                        || queue_actions::is_authored_input(message)))
         }
         _ => false,
     },

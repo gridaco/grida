@@ -156,7 +156,7 @@ fn project_conversation(
     for HistoryRecord::Message(message) in journal {
         if message.role == Role::Assistant && message.content.iter().any(visible_part) {
             previous = Some(&message.id);
-        } else if plain_input(message)
+        } else if queue_actions::is_authored_input(message)
             || grida_agent_master::questions::is_answer_contribution(message)
         {
             submitted_after.insert(&message.id, previous.take());
@@ -168,12 +168,16 @@ fn project_conversation(
         .filter_map(|HistoryRecord::Message(mut message)| {
             match message.role {
                 Role::User => {
-                    if (plain_input(&message)
+                    if (queue_actions::is_authored_input(&message)
                         || grida_agent_master::questions::is_answer_contribution(&message))
                         && let Some(id) = preceding.take()
                     {
+                        // A transferred queue entry can predate the assistant
+                        // message even when its transfer came later. Its words
+                        // are authored, but that ordering cannot bind a "yes".
                         message.provenance.fingerprint = turn_id.filter(|_| {
-                            submitted_after.get(&message.id).copied().flatten() == Some(&id)
+                            message.provenance.source != queue_actions::STEERING_SOURCE
+                                && submitted_after.get(&message.id).copied().flatten() == Some(&id)
                         });
                     }
                 }
@@ -209,15 +213,6 @@ fn project_conversation(
 
 fn visible_part(part: &Content) -> bool {
     matches!(part, Content::Text(text) if !text.is_empty()) || matches!(part, Content::Media(_))
-}
-
-fn plain_input(message: &Message) -> bool {
-    message.role == Role::User
-        && message.provenance.kind == ProvenanceKind::Supplied
-        && matches!(
-            message.provenance.source.as_str(),
-            "native-client" | crate::host::message_context::SUPPLIED_SOURCE
-        )
 }
 
 impl PriorInstructions {
@@ -316,7 +311,7 @@ impl ReverseConversation {
                     return Some(());
                 }
                 ReviewExchange::Questions { question_answers }
-            } else if plain_input(message) {
+            } else if queue_actions::is_authored_input(message) {
                 let [Content::Text(text)] = message.content.as_slice() else {
                     return None;
                 };
@@ -416,14 +411,11 @@ pub(super) fn prior_manual_decisions(state: &TurnState) -> Result<Vec<String>> {
 /// the subject of a follow-up. Other client text and tool output stay private.
 pub(super) fn observed_reference_urls(source: &InferenceRequest) -> Vec<String> {
     use crate::host::message_context;
-    let authored = source.messages.iter().rev().filter(|message| {
-        message.role == Role::User
-            && message.provenance.kind == ProvenanceKind::Supplied
-            && matches!(
-                message.provenance.source.as_str(),
-                "native-client" | message_context::SUPPLIED_SOURCE
-            )
-    });
+    let authored = source
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| queue_actions::is_authored_input(message));
     let Some(input) = authored
         .take(2)
         .find(|input| message_context::has_context(input))
@@ -518,40 +510,69 @@ mod tests {
         .unwrap()
         .remove(0);
         let turn = Fingerprint::of(&"turn").unwrap();
-        let preceding = |question: &Message, replied_early: bool, interrupted: bool| {
-            let transcript = vec![
-                HistoryRecord::Message(question.clone()),
-                HistoryRecord::Message(reply.clone()),
-            ];
-            let mut journal = transcript.clone();
-            if replied_early {
-                journal.reverse();
-            }
-            let cut = interrupted
-                .then(|| question.id.clone())
-                .into_iter()
-                .collect();
-            let records = project_conversation(&journal, transcript, &cut, Some(turn));
-            let mut conversation = ReverseConversation::new();
-            for HistoryRecord::Message(message) in records.iter().rev() {
-                conversation.push(message).unwrap();
-            }
-            match conversation.finish(Default::default()).authored.remove(0) {
-                ReviewExchange::Plain {
-                    preceding_assistant,
-                    ..
-                } => preceding_assistant,
-                _ => panic!("expected a plain chat reply"),
-            }
-        };
+        let preceding =
+            |question: &Message, reply: &Message, replied_early: bool, interrupted: bool| {
+                let transcript = vec![
+                    HistoryRecord::Message(question.clone()),
+                    HistoryRecord::Message(reply.clone()),
+                ];
+                let mut journal = transcript.clone();
+                if replied_early {
+                    journal.reverse();
+                }
+                let cut = interrupted
+                    .then(|| question.id.clone())
+                    .into_iter()
+                    .collect();
+                let records = project_conversation(&journal, transcript, &cut, Some(turn));
+                let mut conversation = ReverseConversation::new();
+                for HistoryRecord::Message(message) in records.iter().rev() {
+                    conversation.push(message).unwrap();
+                }
+                match conversation.finish(Default::default()).authored.remove(0) {
+                    ReviewExchange::Plain {
+                        preceding_assistant,
+                        ..
+                    } => preceding_assistant,
+                    _ => panic!("expected a plain chat reply"),
+                }
+            };
         assert_eq!(
-            preceding(&question, false, false).as_deref(),
+            preceding(&question, &reply, false, false).as_deref(),
             Some("Delete the local draft?")
         );
-        assert!(preceding(&question, true, false).is_none());
-        assert!(preceding(&question, false, true).is_none());
+        let queued = queue_actions::steering_message(
+            &ChangeId::new("queued").unwrap(),
+            &[PromptPart::Text { text: "Yes".into() }],
+        )
+        .unwrap();
+        assert!(preceding(&question, &queued, false, false).is_none());
+        assert!(preceding(&question, &reply, true, false).is_none());
+        assert!(preceding(&question, &reply, false, true).is_none());
         question.content = vec![Content::Text("x".repeat(MAX_ASSISTANT_MESSAGE_BYTES + 1))];
-        assert!(preceding(&question, false, false).is_none());
+        assert!(preceding(&question, &reply, false, false).is_none());
+    }
+
+    #[test]
+    fn steering_evidence_needs_the_host_origin_and_the_steering_record() {
+        let id = ChangeId::new("submitted").unwrap();
+        let mut message = queue_actions::steering_message(
+            &id,
+            &[PromptPart::Text {
+                text: "Keep this draft local.".into(),
+            }],
+        )
+        .unwrap();
+        assert!(ReverseConversation::new().push(&message).is_some());
+        let original = message.provenance.clone();
+        message.provenance.kind = ProvenanceKind::Generated;
+        assert!(ReverseConversation::new().push(&message).is_none());
+        message.provenance = original.clone();
+        message.provenance.source = "unknown".into();
+        assert!(ReverseConversation::new().push(&message).is_none());
+        message.provenance = original;
+        message.id = prompt_message_id(&id).unwrap();
+        assert!(ReverseConversation::new().push(&message).is_none());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use super::*;
 use agent_kit_core::inference::ReasoningEffort;
 use agent_kit_store_sqlite::{FollowUp, FollowUpOutcome};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Creation {
@@ -135,13 +136,7 @@ impl Mutation {
         ))
     }
 
-    fn overrides(
-        &self,
-    ) -> (
-        Option<&ModelId>,
-        Option<ReasoningEffort>,
-        Option<ResponseSpeed>,
-    ) {
+    fn overrides(&self) -> (Option<&ModelId>, Option<ChatEffort>, Option<ResponseSpeed>) {
         match &self.write {
             Write::Create(x) => (x.model.as_ref(), x.reasoning_effort, x.speed),
             Write::Send(x) => (x.model.as_ref(), x.reasoning_effort, None),
@@ -162,12 +157,13 @@ impl Mutation {
         if let Some(model) = model {
             selected.model = model.clone();
         }
-        if let Some(reasoning) = reasoning {
-            selected.effort = match reasoning {
-                ReasoningEffort::Low => SelectionEffort::Low,
-                ReasoningEffort::Medium => SelectionEffort::Medium,
-                ReasoningEffort::High => SelectionEffort::High,
-                ReasoningEffort::XHigh => SelectionEffort::Xhigh,
+        if let Some(effort) = reasoning {
+            selected.effort = match effort {
+                ChatEffort::Reasoning(ReasoningEffort::Low) => SelectionEffort::Low,
+                ChatEffort::Reasoning(ReasoningEffort::Medium) => SelectionEffort::Medium,
+                ChatEffort::Reasoning(ReasoningEffort::High) => SelectionEffort::High,
+                ChatEffort::Reasoning(ReasoningEffort::XHigh) => SelectionEffort::Xhigh,
+                ChatEffort::Ultra => SelectionEffort::Ultra,
             };
         }
         if let Some(speed) = speed {
@@ -441,6 +437,12 @@ impl Host {
     /// A fixed provider host cannot honor another connection's billing or a
     /// different saved model. Never substitute its own execution silently.
     fn require_delivery_route(&self, selection: &ChatSelection) -> Result<()> {
+        if selection.effort == SelectionEffort::Ultra
+            && !self.has_routes()
+            && !self.sponsorship_available()
+        {
+            return Err(problem(ErrorKind::Unsupported, "chat_effort_unsupported"));
+        }
         if !self.has_routes()
             && (selection.connection_id.is_some()
                 || selection.model != self.execution()?.config.model
@@ -655,9 +657,14 @@ impl Host {
                 SelectionEffort::Low => Some(ReasoningEffort::Low),
                 SelectionEffort::Medium => None,
                 SelectionEffort::High => Some(ReasoningEffort::High),
-                SelectionEffort::Xhigh => Some(ReasoningEffort::XHigh),
-                SelectionEffort::Ultra => None,
+                SelectionEffort::Xhigh | SelectionEffort::Ultra => Some(ReasoningEffort::XHigh),
             });
+            // Ordinary overrides require the exact reasoning level. Ultra
+            // selects the extended harness and requests XHigh where supported.
+            let explicit_reasoning = match mutation.overrides().1 {
+                Some(ChatEffort::Reasoning(level)) => Some(level),
+                Some(ChatEffort::Ultra) | None => None,
+            };
             let input = mutation.input()?;
             let (questions, question_batches) = self.chats.get().ok_or_else(denied)?.questions;
             let request = PromptRequest {
@@ -672,7 +679,7 @@ impl Host {
                 effort: choice
                     .filter(|x| x.effort == SelectionEffort::Ultra)
                     .map(|_| EffortPreset::Ultra),
-                reasoning: mutation.overrides().1.or(reasoning),
+                reasoning: explicit_reasoning.or(reasoning),
             };
             let info = Delivered {
                 intent: mutation.intent()?,
@@ -693,15 +700,16 @@ impl Host {
                     if latest.current.as_ref().map(|t| &t.binding) != Some(&current.binding) {
                         continue;
                     }
+                    let Some(target) = &latest.current else {
+                        continue;
+                    };
                     if latest.admission_paused
-                        || self.queued_steer_target(&session, current).await.is_none()
+                        || (target.disposition != TurnDisposition::Suspended
+                            && self.queued_steer_target(&session, target).await.is_none())
                     {
                         return Err(not_ready());
                     }
-                    if self
-                        .steer_chat(&request, &info, &current.binding.turn)
-                        .await?
-                    {
+                    if self.steer_chat(&request, &info, target).await? {
                         return Ok(());
                     }
                     if self.store.inspect(session.clone()).await?.current.is_none() {
@@ -727,7 +735,7 @@ impl Host {
                 ..Default::default()
             };
             let (target, options) = self.for_foreground(&session, &context).await?;
-            if let Some(level) = mutation.overrides().1
+            if let Some(level) = explicit_reasoning
                 && !target.execution()?.supports_reasoning(level)
             {
                 return Err(problem(
@@ -801,8 +809,10 @@ impl Host {
         &self,
         request: &PromptRequest,
         info: &Delivered,
-        turn: &TurnId,
+        target: &TurnView,
     ) -> Result<bool> {
+        let turn = &target.binding.turn;
+        let hold = target.disposition == TurnDisposition::Suspended;
         let Some(active) = self
             .store
             .sole_turn_submission(request.session.clone(), turn.clone())
@@ -826,18 +836,51 @@ impl Host {
                 &follow_up::SteeringInput {
                     settings,
                     parts: request.parts.clone(),
+                    deferred: hold.then(|| info.clone()),
                 },
             )?,
         };
+        let contribution = FollowUp {
+            session: request.session.clone(),
+            intent: info.intent,
+            input,
+            expected_turn: Some(turn.clone()),
+        };
+        if hold {
+            // A question, an automatic review, or a paused turn is never a
+            // target. Check the exact pending set again under the write lock.
+            let receipt = self
+                .store
+                .try_hold_input(contribution, target.clone(), move |state| {
+                    if state
+                        .history()
+                        .records()
+                        .iter()
+                        .any(|HistoryRecord::Message(m)| m.id == message.id)
+                    {
+                        return Err(problem(ErrorKind::Conflict, "request_identity_reused"));
+                    }
+                    let approvals = crate::host::permissions::pending_approvals(state)?.approvals;
+                    Ok(!approvals.is_empty()
+                        && approvals.iter().all(|approval| !approval.reviewing)
+                        && state
+                            .waits()
+                            .values()
+                            .filter(|wait| wait.is_pending())
+                            .all(|wait| {
+                                matches!(
+                                    wait.request.schema().as_str(),
+                                    crate::permissions::REQUEST | crate::permissions::SCOPED_REVIEW
+                                )
+                            }))
+                })
+                .await?;
+            return Ok(receipt.is_some());
+        }
         let receipt = self
             .store
             .try_steer_input(
-                FollowUp {
-                    session: request.session.clone(),
-                    intent: info.intent,
-                    input,
-                    expected_turn: Some(turn.clone()),
-                },
+                contribution,
                 vec![HistoryRecord::Message(message.clone())],
                 |state| {
                     Ok(state.controls().admits_work()
@@ -851,5 +894,74 @@ impl Host {
             self.publish_delivery(&request.session, turn, &request.id, &message);
         }
         Ok(receipt.is_some())
+    }
+
+    /// A resumed owner can recover an acceptance before or after the tool
+    /// result commit. The journaled message ID is the publication receipt.
+    pub(in crate::host) async fn resume_deliveries(
+        &self,
+        master: Master,
+        state: &agent_kit_core::turn::TurnState,
+    ) -> Result<(Master, Option<Arc<AtomicBool>>)> {
+        let binding = state.binding().clone();
+        let ids = self
+            .store
+            .transferred_input_ids(binding.session.clone(), binding.turn.clone())
+            .await?;
+        if ids.is_empty() {
+            return Ok((master, None));
+        }
+        let published: BTreeSet<_> = state
+            .history()
+            .records()
+            .iter()
+            .filter(|HistoryRecord::Message(message)| queue_actions::is_transfer(message))
+            .map(|HistoryRecord::Message(message)| &message.id)
+            .collect();
+        let mut held = Vec::new();
+        for id in ids {
+            if published.contains(&queue_actions::steering_message_id(&id)?) {
+                continue;
+            }
+            let Some((view, Some(receipt))) = self
+                .store
+                .input_with_follow_up(binding.session.clone(), id.clone())
+                .await?
+            else {
+                return Err(changed());
+            };
+            if view.input.payload.schema().as_str() != follow_up::STEERING_SCHEMA
+                || view.input.payload.version() != 1
+                || !matches!(receipt.outcome, FollowUpOutcome::Steered { ref turn } if *turn == binding.turn)
+            {
+                return Err(changed());
+            }
+            let stored: follow_up::SteeringInput = decode_input(&view.input)?;
+            let info = stored.deferred.ok_or_else(changed)?;
+            if info.intent != receipt.intent || info.origin.is_none() {
+                return Err(changed());
+            }
+            let mut message = queue_actions::steering_message(&id, &stored.parts)?;
+            info.attribute(&mut message)?;
+            held.push((id, message));
+        }
+        if held.is_empty() {
+            return Ok((master, None));
+        }
+        // Later steering must not overtake accepted inputs during the short
+        // window between answering the approval and committing its tool result.
+        let releasing = Arc::new(AtomicBool::new(true));
+        let pending = releasing.clone();
+        let host = self.clone();
+        let messages = held.iter().map(|(_, message)| message.clone()).collect();
+        let master = master.with_held_deliveries(messages, move || {
+            for (input, message) in &held {
+                host.activity_order
+                    .record_message(&binding.session, &binding.turn, &message.id);
+                host.publish_delivery(&binding.session, &binding.turn, input, message);
+            }
+            pending.store(false, Ordering::Release);
+        })?;
+        Ok((master, Some(releasing)))
     }
 }

@@ -21,14 +21,17 @@ pub(crate) struct Offer {
     // Older turns have manual-only waits and a different tool contract.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     scoped_review: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    product_effort: bool,
 }
 
 impl Offer {
     fn policy(&self, mode: PermissionMode) -> (Surface, PermissionMode) {
-        match (self.scoped_review, self.desktop) {
-            (false, _) => (Surface::LegacyManual, PermissionMode::Restricted),
-            (true, true) => (Surface::Desktop, mode),
-            (true, false) => (Surface::Terminal, mode),
+        match (self.scoped_review, self.product_effort, self.desktop) {
+            (false, _, _) => (Surface::LegacyManual, PermissionMode::Restricted),
+            (true, false, desktop) => (Surface::LegacyScoped { desktop }, mode),
+            (true, true, true) => (Surface::Desktop, mode),
+            (true, true, false) => (Surface::Terminal, mode),
         }
     }
 
@@ -54,6 +57,7 @@ impl Offer {
             desktop: connection.supervisor.is_some(),
             write: regime.is_act() && connection.manual_approval,
             scoped_review: true,
+            product_effort: true,
         }))
     }
 }
@@ -202,16 +206,13 @@ impl Access {
     /// clarification. A steer appended while it was running cannot authorize
     /// its response. Never reach past a peer message or into a previous turn.
     fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
-        let mut inputs = state
+        let inputs = state
             .history()
             .records()
             .iter()
             .rev()
             .map(|HistoryRecord::Message(m)| m)
             .filter(|m| m.role == Role::User && !message_context::is_supplemental(m));
-        let Some(latest) = inputs.next() else {
-            return false;
-        };
         let Some(OperationInput::Inference(source)) = state
             .operations()
             .get(operation)
@@ -222,23 +223,13 @@ impl Access {
             return false;
         };
         let messages = &source.request().messages;
-        if !is_answer_contribution(latest) {
-            return latest.provenance.kind == ProvenanceKind::Supplied && messages.contains(latest);
-        }
-        if self.surface == Surface::LegacyManual {
-            return false;
-        }
-        for input in std::iter::once(latest).chain(inputs) {
+        for input in inputs {
             if !is_answer_contribution(input) {
-                return input.provenance.kind == ProvenanceKind::Supplied
-                    && matches!(
-                        input.provenance.source.as_str(),
-                        "native-client" | message_context::SUPPLIED_SOURCE
-                    )
-                    && messages.contains(input);
+                return queue_actions::is_authored_input(input) && messages.contains(input);
             }
-            if !replies_in_context(state, input, messages)
-                .is_some_and(|replies| replies.iter().all(|reply| !reply.skipped))
+            if self.surface == Surface::LegacyManual
+                || !replies_in_context(state, input, messages)
+                    .is_some_and(|replies| replies.iter().all(|reply| !reply.skipped))
             {
                 return false;
             }
@@ -353,7 +344,7 @@ impl ToolGate for Access {
             }
             self.require_caller().await?;
             let Action::Write(mut write) =
-                Action::parse(id.as_str(), admission.invocation.arguments())?
+                Action::parse(id.as_str(), admission.invocation.arguments(), self.surface)?
             else {
                 return Ok(ToolDecision::Permit);
             };
@@ -426,7 +417,11 @@ impl ChatTool {
             return Ok(json!({"status":"cancelled"}));
         }
         let op = invocation.id();
-        let action = Action::parse(self.definition.id.as_str(), invocation.arguments())?;
+        let action = Action::parse(
+            self.definition.id.as_str(),
+            invocation.arguments(),
+            self.access.surface,
+        )?;
         match action {
             Action::Write(write) => {
                 let mutation = access.mutation(op, write).await?;
@@ -540,7 +535,7 @@ impl Tool for ChatTool {
         &self.definition
     }
     fn validate(&self, args: &ToolArguments) -> Result<()> {
-        let action = Action::parse(self.definition.id.as_str(), args)?;
+        let action = Action::parse(self.definition.id.as_str(), args, self.access.surface)?;
         if let Action::Write(Write::Create(args)) = action
             && args.speed.is_some()
             && self.access.supervisor().is_none()
@@ -553,7 +548,7 @@ impl Tool for ChatTool {
         if self.definition.id.as_str() != WAIT {
             return None;
         }
-        let Action::Wait(wait) = Action::parse(WAIT, args).ok()? else {
+        let Action::Wait(wait) = Action::parse(WAIT, args, self.access.surface).ok()? else {
             return None;
         };
         Some(crate::waiting::execution_timeout(Duration::from_millis(
@@ -592,6 +587,23 @@ mod tests {
                     (Surface::LegacyManual, PermissionMode::Restricted)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn earlier_scoped_offers_retain_their_settings_and_review_mode() {
+        for desktop in [true, false] {
+            let original =
+                json!({"owner":"a".repeat(64),"desktop":desktop,"write":true,"scoped_review":true});
+            let offer: Offer = serde_json::from_value(original.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&offer).unwrap(), original);
+            assert_eq!(
+                offer.policy(PermissionMode::ApproveForMe),
+                (
+                    Surface::LegacyScoped { desktop },
+                    PermissionMode::ApproveForMe
+                )
+            );
         }
     }
 }

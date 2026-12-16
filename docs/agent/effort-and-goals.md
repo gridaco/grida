@@ -56,6 +56,10 @@ and compatible endpoints. On models with a reasoning setting, Ultra also
 selects the highest supported reasoning level. Other models keep their own
 reasoning and still receive the larger work allowance and review option.
 
+You can also ask Grida to [start another chat](./history.md#create-a-chat-or-send-a-correction)
+with **Ultra**. This leaves response speed alone. To change the speed of
+a new chat, ask for **Fast** or **Ultrafast** explicitly.
+
 The reviewer uses the same model connection and account as the main agent. It
 can read the permitted project but does not see your chat. Its work appears
 in the turn's activity. Choosing Ultra permits a review; the agent decides

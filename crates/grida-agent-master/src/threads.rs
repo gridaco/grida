@@ -1,6 +1,8 @@
 //! Guidance for using the host's saved conversation tools.
 
 use agent_kit_core::ToolId;
+use agent_kit_core::inference::ReasoningEffort;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -10,13 +12,33 @@ pub const CREATE: &str = "create_thread";
 pub const SEND: &str = "send_message_to_thread";
 pub const WAIT: &str = "wait_threads";
 
+/// Ultra selects the extended execution harness. It is neither a provider
+/// reasoning level nor a request for a faster service tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatEffort {
+    Ultra,
+    #[serde(untagged)]
+    Reasoning(ReasoningEffort),
+}
+
 /// Resumed turns must reconstruct the instructions they accepted, including
 /// the earlier manual-only contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     LegacyManual,
+    /// Scoped approval before the chat tools offered Ultra effort.
+    LegacyScoped {
+        desktop: bool,
+    },
     Desktop,
     Terminal,
+}
+
+impl Surface {
+    pub fn offers_ultra(self) -> bool {
+        matches!(self, Self::Desktop | Self::Terminal)
+    }
 }
 
 /// Append only guidance for the offered tools when capturing instructions.
@@ -57,7 +79,10 @@ pub fn apply<'a>(
         )
         .unwrap();
     }
-    if surface == Surface::Terminal {
+    if matches!(
+        surface,
+        Surface::Terminal | Surface::LegacyScoped { desktop: false }
+    ) {
         instructions.push_str(
             " For a verified chat returned by a tool, link its exact UUID as [title](grida://threads/<uuid>).",
         );
@@ -113,6 +138,18 @@ pub fn apply<'a>(
                 " Use {SEND} for a selected message to an existing chat."
             )
             .unwrap();
+        }
+        if surface.offers_ultra() {
+            instructions.push_str(
+                " Set model or reasoningEffort only when explicitly requested. Ultra means \
+                 reasoningEffort = \"ultra\". Never substitute another effort or a response speed.",
+            );
+            if create && surface == Surface::Desktop {
+                instructions.push_str(
+                    " Set speed only for an explicit response speed request. Ultrafast means \
+                     speed = \"ultrafast\". Omit speed for Ultra alone.",
+                );
+            }
         }
         instructions.push_str(
             " Report creation, delivery and completion separately. Verify an uncertain outcome \
@@ -178,6 +215,9 @@ mod tests {
             "multiple specified actions or a summary",
             "let the host handle review",
             "independent conversation",
+            "Ultra means reasoningEffort = \"ultra\"",
+            "Ultrafast means speed = \"ultrafast\"",
+            "Omit speed for Ultra alone",
             "creation, delivery and completion",
             "before retrying",
             "1–8",
@@ -234,5 +274,27 @@ mod tests {
                 surface == Surface::Terminal
             );
         }
+    }
+
+    #[test]
+    fn effort_guidance_follows_the_captured_schema() {
+        let tools = [CREATE, SEND].map(|name| ToolId::new(name).unwrap());
+        for surface in [
+            Surface::LegacyManual,
+            Surface::LegacyScoped { desktop: false },
+            Surface::LegacyScoped { desktop: true },
+            Surface::Terminal,
+            Surface::Desktop,
+        ] {
+            let mut policy = String::new();
+            apply(&mut policy, &tools, false, surface);
+            assert_eq!(policy.contains("Ultra means"), surface.offers_ultra());
+            assert_eq!(
+                policy.contains("Ultrafast means"),
+                surface == Surface::Desktop
+            );
+        }
+        assert!(!guidance(&[SEND], false).contains("Ultrafast"));
+        assert!(!guidance(&[LIST, READ, WAIT], false).contains("Ultra"));
     }
 }

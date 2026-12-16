@@ -3034,13 +3034,22 @@ impl Host {
             };
             master = master.with_lifecycle_hooks(selected, inventory, grants);
         }
+        let (master, releasing) = if !fresh && !closing && !cancellation_only && !prepared.subagent
+        {
+            self.resume_deliveries(master, &opened.turn.view().state)
+                .await?
+        } else {
+            (master, None)
+        };
         if !closing
             && !cancellation_only
             && !prepared.subagent
             && let Some(active) = self.work.lock().await.active.get_mut(session)
             && &active.turn == turn
         {
-            active.queued_steer = Some(queue_actions::QueueSteerTarget::with_raster(raster_steer));
+            let mut target = queue_actions::QueueSteerTarget::with_raster(raster_steer);
+            target.releasing = releasing;
+            active.queued_steer = Some(target);
         }
         if fresh
             && !closing

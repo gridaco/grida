@@ -1574,7 +1574,7 @@ pub enum ApprovalEffect {
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<agent_kit_core::ModelId>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        reasoning_effort: Option<agent_kit_core::inference::ReasoningEffort>,
+        reasoning_effort: Option<grida_agent_master::threads::ChatEffort>,
         #[serde(skip_serializing_if = "Option::is_none")]
         speed: Option<agent_kit_core::inference::ResponseSpeed>,
     },

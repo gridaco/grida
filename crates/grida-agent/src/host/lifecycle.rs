@@ -2007,6 +2007,17 @@ impl Host {
             {
                 return Err(problem(ErrorKind::Conflict, "cannot_steer_compaction"));
             }
+            // Both forms of steering derive a message ID from the request.
+            // A held transfer already owns that ID before its journal append.
+            let _admission = host.configuration_admission.lock().await;
+            if let Some(receipt) = host.store.follow_up_receipt(
+                control.session.clone(), control.request.clone()
+            ).await?
+                && matches!(receipt.outcome,
+                    agent_kit_store_sqlite::FollowUpOutcome::Steered { turn } if turn == control.turn)
+            {
+                return Err(problem(ErrorKind::Conflict, "request_identity_reused"));
+            }
             host.store
                 .control(ControlRequest {
                     id: control.request,

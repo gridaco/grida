@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
 impl SqliteStore {
-    /// Observe inputs transferred to a turn without issuing an execution lease.
+    /// Observe inputs transferred to a turn in original acceptance order.
     /// These inputs did not select the turn or supply its captured settings.
     pub async fn transferred_input_ids(
         &self,
@@ -49,7 +49,9 @@ pub(super) fn transferred_input_ids(
 ) -> Result<Vec<ChangeId>> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT input FROM queue_transfers WHERE session=?1 AND turn=?2 ORDER BY input",
+            "SELECT t.input FROM queue_transfers AS t
+             JOIN submissions AS s ON s.session=t.session AND s.id=t.input
+             WHERE t.session=?1 AND t.turn=?2 ORDER BY s.position",
         )
         .map_err(database_error)?;
     let rows = statement

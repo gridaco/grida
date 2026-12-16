@@ -1755,15 +1755,16 @@ it
       sidecar.findWorkspace.mockImplementation((id) => catalog.find(id));
       const message = "Review the proposed title.";
       const title = "Design review";
+      const automatic = mode === "approve_for_me";
       sidecar.nativeConfiguredEndpoint.mockResolvedValue({
         provider: "openai-compatible",
         endpoint: "http://127.0.0.1:1/v1",
         model: "fixture",
+        reasoning: true,
         providerNetwork: {
           prepare: () => async (body) => {
             const first = !received.length;
-            const reviewing =
-              mode === "approve_for_me" && received.length === 1;
+            const reviewing = automatic && received.length === 1;
             received.push(body.toString());
             if (reviewing) await releaseReview.promise;
             const delta = first
@@ -1775,7 +1776,12 @@ it
                       type: "function",
                       function: {
                         name: "create_thread",
-                        arguments: JSON.stringify({ cwd, title, message }),
+                        arguments: JSON.stringify({
+                          cwd,
+                          title,
+                          message,
+                          reasoningEffort: "ultra",
+                        }),
                       },
                     },
                   ],
@@ -1858,14 +1864,13 @@ it
       const submission = await source.submit(
         session,
         "fixture-input",
-        `Create a new chat titled "${title}" in ${cwd} with this message: ${message}`,
+        `Create a new chat with Ultra effort titled "${title}" in ${cwd} with this message: ${message}`,
         "act"
       );
       const reviews = async () =>
         (await source.transcriptPage(session)).turns?.find(
           (turn) => turn.turnId === submission.turnId
         )?.approvalReviews ?? [];
-      const automatic = mode === "approve_for_me";
       const [review] = await vi.waitFor(
         async () => {
           expect(received).toHaveLength(automatic ? 2 : 1);
@@ -1887,6 +1892,7 @@ it
         expect(request).toContain(cwd);
         expect(request).toContain(title);
         expect(request).toContain(message);
+        expect(request).toContain("ultra");
       }
       await vi.waitFor(() => expect(calls.size).toBe(1));
       const [toolCallId] = calls;
@@ -1923,6 +1929,25 @@ it
       const [{ threadId }] = page.threads as { threadId: string }[];
       const target = desktop.current(destination.id)!.chat;
       const thread = await target.load(threadId);
+      expect(await target.selectionRequest!("inspect", threadId)).toMatchObject(
+        {
+          selection: { effort: "ultra" },
+        }
+      );
+      const delivered = received.filter((body) =>
+        body.includes("sourceChatId")
+      );
+      expect(delivered).toHaveLength(1);
+      const first = JSON.parse(delivered[0]);
+      expect(first).toMatchObject({
+        reasoning_effort: "xhigh",
+        tools: expect.arrayContaining([
+          expect.objectContaining({
+            function: expect.objectContaining({ name: "delegate_review" }),
+          }),
+        ]),
+      });
+      expect(first).not.toHaveProperty("service_tier");
       const pageHistory = (await target.transcriptPage(thread)).messages;
       for (const history of [pageHistory, await target.transcript(thread)])
         expect(history).toEqual(

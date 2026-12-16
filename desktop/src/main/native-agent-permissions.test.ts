@@ -366,6 +366,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
           cwd: "/destination",
           message: "Create a draft",
           title: "Draft",
+          reasoning_effort: "ultra",
           speed: "fast",
         },
       },
@@ -375,6 +376,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       {
         tool: "create_thread",
         title: "Draft",
+        reasoningEffort: "ultra",
         speed: "fast",
         message: "Create a draft",
       },

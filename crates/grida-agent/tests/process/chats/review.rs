@@ -1,6 +1,8 @@
 //! GRIDA-SEC-004 — the sending turn owns review. Receiving work has its own grants.
 #[path = "review/clarify.rs"]
 mod clarify;
+#[path = "review/steering.rs"]
+mod steering;
 use super::*;
 use crate::approvals::Fixture;
 
@@ -15,9 +17,23 @@ fn automatic() -> Fixture {
 }
 
 async fn launch(fixture: &Fixture, endpoint: &str) -> Client {
+    launch_with_routes(fixture, endpoint, false).await
+}
+
+pub(super) async fn launch_with_routes(fixture: &Fixture, endpoint: &str, routed: bool) -> Client {
+    launch_with_options(fixture, endpoint, routed, &[]).await
+}
+
+async fn launch_with_options(
+    fixture: &Fixture,
+    endpoint: &str,
+    routed: bool,
+    options: &[&str],
+) -> Client {
     let child = fixture
         .process(endpoint, "serve")
         .arg("--stdio")
+        .args(options)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -26,7 +42,7 @@ async fn launch(fixture: &Fixture, endpoint: &str) -> Client {
     connect(
         Client::from_child(child),
         std::slice::from_ref(&fixture.primary),
-        false,
+        routed,
     )
     .await
 }

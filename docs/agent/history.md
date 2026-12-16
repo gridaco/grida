@@ -139,11 +139,21 @@ restore the chat first.
    An idle chat starts work. An
    eligible running turn takes the correction in that turn and keeps its
    original settings. **Joined current turn** confirms that distinction.
-   If the chat is paused, compacting or waiting for a decision, open it and
-   deal with that first. Grida won't silently queue the correction for later.
+   If the recipient is waiting for your approval, the correction waits
+   there too. **Allow once** or **Decline** decides the original action.
+   The chat then receives the correction. **Stop** in the receiving chat
+   discards corrections still waiting on that action. If a chat is paused,
+   compacting or asking a question, resolve that first.
 3. Ask Grida to [wait for the answer](./controls.md#wait-for-another-chat),
    or open the chat yourself and continue typing there. Sending a message
    can start paid model work. Acceptance alone doesn't tell you it finished.
+
+To choose effort, ask “Open another chat with **Ultra** and give it the
+same brief.” [Ultra](./effort-and-goals.md#choose-how-much-effort-to-use)
+gives that chat more steps and the option of an independent review.
+For faster responses, ask explicitly for
+[Ultrafast speed](./models-and-usage.md#choose-a-response-speed) on a
+supported connection when creating the chat.
 
 Expand **Listed chats**, **Read chat**, **Created chat** or **Sent message
 to chat** to check what happened. Select a linked title to open a verified

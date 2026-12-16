@@ -1,5 +1,5 @@
 // GRIDA-SEC-004 — delivery attribution and pending actions carry no authority.
-import type { NativeChatSpeed } from "./native-chat";
+import type { NativeChatEffort, NativeChatSpeed } from "./native-chat";
 
 /** An exact conversation identity. Main checks current access on every use. */
 export type NativeChatReference = Readonly<{
@@ -20,7 +20,7 @@ type DeliveryDetails = Readonly<{
   cwd: string;
   message: string;
   model?: string;
-  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
+  reasoningEffort?: Exclude<NativeChatEffort, "standard">;
 }>;
 
 /** The complete proposed action to show before a person decides once. */
@@ -120,7 +120,8 @@ export function parseNativeChatDeliveryAction(
       reasoningEffort !== "low" &&
       reasoningEffort !== "medium" &&
       reasoningEffort !== "high" &&
-      reasoningEffort !== "xhigh")
+      reasoningEffort !== "xhigh" &&
+      reasoningEffort !== "ultra")
   )
     return null;
   const common: DeliveryDetails = {

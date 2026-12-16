@@ -210,10 +210,17 @@ state. The model uses separate history controls for its own chat.
 
 Only another saved chat can receive a peer delivery. Refuse the caller’s
 own chat before requesting approval and recheck the origin at the receiving
-owner. Restore an archived chat before sending. A turn suspended for an
-approval or a question cannot take a peer correction. Leave its decision
-open for the person in that chat. Never turn the correction into a queued
-human request.
+owner. Restore an archived chat before sending. A question, a paused turn
+or a compaction cannot take a peer correction.
+
+An ordinary Act turn suspended on a human approval can accept a peer
+correction as `steered`. Bind the receipt to the exact turn. Keep the
+approval open, its revision valid and the human queue unchanged.
+The resumed step publishes corrections in acceptance order
+after the tool results. Until then a matching input query reports
+`inputMatched: false` and omits old output. Stopping the receiving turn
+discards unpublished corrections. Their receipts survive exact retries
+without starting new work.
 
 The supervising client's inbound method is `_co.grida/chat/route`. It
 receives `{caller: {cwd, sessionId, turnId, operationId}, cwd, request}`.
@@ -283,9 +290,15 @@ matches the request ID. A temporary source must send `label: null` because
 the title can quote a private prompt. Only the parent may resolve a visible
 title from its own live side attachment. The model supplies only the target, exact text
 and optional `model` and `reasoningEffort`. Supervised `create_thread`
-also offers `speed`. `send_message_to_thread` cannot set speed. Each
+also offers `speed`. `send_message_to_thread` cannot set speed.
+`reasoningEffort: "ultra"` selects the extended work allowance, independent
+review option and highest supported reasoning setting. It leaves speed
+alone. Request `speed: "ultrafast"` only for an explicit speed choice.
+Preserve earlier tool schemas on resume. Each
 delivery requires explicit user intent and follows the sender's captured
-permission mode. A `chat_delivery` under Auto uses scoped review. While
+permission mode. A `chat_delivery` under Auto uses scoped review. A direct
+human steer or transferred queue entry can supply intent only to a model
+request that already contains it. While
 `reviewing` is true, present progress and withhold decision controls.
 Manual mode and a handoff to the user accept only an exact `approve_once`
 to proceed. Full access skips review. Earlier manual-only turns retain

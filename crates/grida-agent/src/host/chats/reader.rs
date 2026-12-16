@@ -287,6 +287,21 @@ fn replay(
     before: Option<ReplayCursor>,
     obs: &ConversationObservation,
 ) -> Result<ReplayWindow> {
+    replay_with_transfer(reader, space, id, before, obs, None).map(|(page, _)| page)
+}
+
+fn replay_with_transfer(
+    reader: &mut CatalogReader,
+    space: &Workspace,
+    id: &SessionId,
+    before: Option<ReplayCursor>,
+    obs: &ConversationObservation,
+    transfer: Option<&ChangeId>,
+) -> Result<(ReplayWindow, bool)> {
+    let message = transfer
+        .map(queue_actions::steering_message_id)
+        .transpose()?;
+    let mut published = false;
     let (mut page, withheld, bucket) = reader.history_replay_window_with(
         group(space)?,
         id.clone(),
@@ -296,6 +311,20 @@ fn replay(
         |_| Ok(0),
         BTreeMap::new(),
         |withheld, state, source| {
+            // A transfer receipt may precede its publication, or survive a
+            // Stop. Check the full turn even if the message is off this page.
+            if let Some(id) = &message
+                && obs
+                    .latest
+                    .as_ref()
+                    .is_some_and(|head| head.binding == *state.binding())
+            {
+                published = state
+                    .history()
+                    .records()
+                    .iter()
+                    .any(|HistoryRecord::Message(m)| m.id == *id && queue_actions::is_transfer(m));
+            }
             // An active turn may not yet have a journaled hook operation.
             // Read its captured policy in the same transaction as the page.
             let excluded = if state.outcome().is_none()
@@ -327,7 +356,7 @@ fn replay(
             crate::host::history::redact_input(message);
         }
     }
-    Ok(page)
+    Ok((page, published))
 }
 
 fn answers(page: &ReplayWindow) -> BTreeSet<MessageId> {
@@ -696,7 +725,13 @@ fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Res
     // A notification is a hint only. Couple any answer with the *same* head
     // on both sides of its replay window before claiming it as a completion.
     for _ in 0..3 {
-        let page = replay(reader, space, id, None, &obs)?;
+        let transfer = target.input_id.as_ref().filter(|_| {
+            matches!(
+                obs.input.as_ref().map(|input| &input.disposition),
+                Some(InputDisposition::Transferred { .. })
+            )
+        });
+        let (page, published) = replay_with_transfer(reader, space, id, None, &obs, transfer)?;
         let checked = reader.observe(group(space)?, id, target.input_id.as_ref())?;
         if checked != obs {
             obs = checked;
@@ -735,8 +770,8 @@ fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Res
                 .as_ref()
                 .is_some_and(|input| match &input.disposition {
                     InputDisposition::Claimed { turn: id }
-                    | InputDisposition::Completed { turn: id }
-                    | InputDisposition::Transferred { turn: id } => Some(id) == turn,
+                    | InputDisposition::Completed { turn: id } => Some(id) == turn,
+                    InputDisposition::Transferred { turn: id } => published && Some(id) == turn,
                     _ => false,
                 });
         let pending = obs.input.as_ref().is_some_and(|i| {
@@ -745,7 +780,10 @@ fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Res
                 InputDisposition::Queued | InputDisposition::CheckedOut { .. }
             )
         });
-        let stale = reset || !current && !pending;
+        let held = !published && obs.input.as_ref().is_some_and(|input| {
+            matches!(&input.disposition, InputDisposition::Transferred { turn: id } if Some(id) == turn)
+        }) && head.is_some_and(|h| h.outcome.is_none() && !h.controls.cancelled);
+        let stale = reset || !current && !pending && !held;
         let mut reply = json!({"cwd":space.cwd,"ownerId":space.owner,"threadId":id,"turnId":turn,"cursor":cursor,"changed":changed,
             "revision":obs.session_revision,"position":position,"status":status,"wakeReason":if changed && current && !reset {wake}else{None},
             "stale":stale,"cursorReset":reset,"admissionPaused":obs.admission_paused});
@@ -753,7 +791,7 @@ fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Res
             reply["inputId"] = json!(input);
             reply["inputMatched"] = json!(current);
             reply["inputPosition"] = json!(obs.input.as_ref().map(|x| x.position));
-            if !current {
+            if !current && !held {
                 reply["status"] = json!(if pending {
                     "queued"
                 } else {

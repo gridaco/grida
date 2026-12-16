@@ -30,7 +30,11 @@ scope discards incompatible observations. Deleting the chat removes its
 checkpoint. Version 6 adds queue checkout and transfer records without
 rewriting existing submissions. A checkout retains its queue rank and capacity
 while admission skips it. Transfers retain the source input and recipient turn
-alongside the same transaction's journal contribution. Older binaries refuse
+alongside the same transaction's journal contribution for live steering.
+A suspended turn can also reserve a transfer against an exact pending
+wait. Only that turn's resumed driver can publish it, in acceptance
+order, alongside the resumed step. Retirement leaves the original
+receipt without a runnable queue entry. Older binaries refuse
 the upgraded database. Unrecognized
 schemas, other applications’ files, and non-empty files at version 0 are
 refused unchanged.
@@ -270,6 +274,12 @@ caller can prepare independent work outside the transaction and accept it with
 the current disposition and original delivery decision together. A later edit,
 transfer or claim leaves the decision unchanged. Ordinary submissions and
 follow-ups cannot reuse one another's input IDs.
+
+`try_hold_input` compares the suspended turn binding, journal position,
+controls and open waits in the write transaction. It allocates a position
+and records a transfer and receipt without changing the visible session
+revision. A new reservation checks the turn's transfer count and encoded
+bytes against the same limits as the queue, independently of queue usage.
 
 The active view reads its retained prefix and committed local records in
 append order. A before-turn revision references a closed same-session view
