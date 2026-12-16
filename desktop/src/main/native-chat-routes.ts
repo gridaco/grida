@@ -24,8 +24,7 @@ export namespace NativeChatRoutes {
   export const route = "_co.grida/chat/route";
   export const inspect = "_co.grida/chat/query";
 
-  export type Delivery = {
-    kind: "deliver" | "receipt";
+  export type Delivery = ({ kind: "deliver" } | { kind: "receipt" }) & {
     cwd: string;
     mutation: Mutation;
   };
@@ -268,6 +267,64 @@ export namespace NativeChatRoutes {
     return result;
   }
 
+  export function deliveryResult(
+    operation: "prepare" | "commit" | "receipt",
+    mutation: Mutation,
+    raw: unknown,
+    prepared?: Row
+  ) {
+    const { write } = mutation;
+    const result = scoped(raw, mutation.cwd, write);
+    fields(result, [
+      "cwd",
+      "ownerId",
+      "threadId",
+      "requestId",
+      "created",
+      "settings",
+      "status",
+      "error",
+      "inputId",
+      "turnId",
+      "position",
+      "disposition",
+      "resume",
+    ]);
+    if (
+      !identity(result.threadId) ||
+      result.requestId !== mutation.requestId ||
+      (write.action === "send" && result.threadId !== write.threadId) ||
+      (prepared &&
+        (result.threadId !== prepared.threadId ||
+          result.ownerId !== prepared.ownerId)) ||
+      result.created !==
+        (write.action === "create" && result.status !== "missing") ||
+      (result.settings !== "applied" && result.settings !== "unchanged") ||
+      typeof result.status !== "string" ||
+      !["prepared", "accepted", "failed", "unconfirmed", "missing"].includes(
+        result.status
+      ) ||
+      (result.status === "prepared" && operation !== "prepare") ||
+      (result.status === "missing" && operation !== "receipt") ||
+      (result.error !== undefined &&
+        (typeof result.error !== "string" ||
+          !/^[a-z0-9_]{1,96}$/.test(result.error))) ||
+      (result.turnId != null && !identity(result.turnId)) ||
+      (result.position !== undefined &&
+        (typeof result.position !== "number" ||
+          !Number.isSafeInteger(result.position) ||
+          result.position < 0)) ||
+      (result.status === "accepted" &&
+        (!identity(result.inputId) ||
+          (mutation.origin
+            ? result.disposition !== "started" &&
+              result.disposition !== "steered"
+            : result.disposition !== "queued")))
+    )
+      throw unavailable();
+    return result;
+  }
+
   /** Bind preparation, first observation and acceptance to one captured owner. */
   export async function deliver(
     request: Delivery,
@@ -278,7 +335,6 @@ export namespace NativeChatRoutes {
     }
   ): Promise<Row> {
     const { mutation } = request;
-    const { write } = mutation;
     let attached: (() => void) | undefined;
     const call = async (
       operation: "prepare" | "commit" | "receipt",
@@ -289,55 +345,7 @@ export namespace NativeChatRoutes {
       const raw = await owner.call(`_co.grida/chat/${operation}`, mutation);
       owner.check();
       attached?.();
-      const result = scoped(raw, mutation.cwd, write);
-      fields(result, [
-        "cwd",
-        "ownerId",
-        "threadId",
-        "requestId",
-        "created",
-        "settings",
-        "status",
-        "error",
-        "inputId",
-        "turnId",
-        "position",
-        "disposition",
-        "resume",
-      ]);
-      if (
-        !identity(result.threadId) ||
-        result.requestId !== mutation.requestId ||
-        (write.action === "send" && result.threadId !== write.threadId) ||
-        (prepared &&
-          (result.threadId !== prepared.threadId ||
-            result.ownerId !== prepared.ownerId)) ||
-        result.created !==
-          (write.action === "create" && result.status !== "missing") ||
-        (result.settings !== "applied" && result.settings !== "unchanged") ||
-        typeof result.status !== "string" ||
-        !["prepared", "accepted", "failed", "unconfirmed", "missing"].includes(
-          result.status
-        ) ||
-        (result.status === "prepared" && operation !== "prepare") ||
-        (result.status === "missing" && operation !== "receipt") ||
-        (result.error !== undefined &&
-          (typeof result.error !== "string" ||
-            !/^[a-z0-9_]{1,96}$/.test(result.error))) ||
-        (result.turnId != null && !identity(result.turnId)) ||
-        (result.position !== undefined &&
-          (typeof result.position !== "number" ||
-            !Number.isSafeInteger(result.position) ||
-            result.position < 0)) ||
-        (result.status === "accepted" &&
-          (!identity(result.inputId) ||
-            (mutation.origin
-              ? result.disposition !== "started" &&
-                result.disposition !== "steered"
-              : result.disposition !== "queued")))
-      )
-        throw unavailable();
-      return result;
+      return deliveryResult(operation, mutation, raw, prepared);
     };
     if (request.kind === "receipt") return call("receipt");
     const prepared = await call("prepare");

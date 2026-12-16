@@ -964,6 +964,12 @@ Verify that a transferred reply cannot gain consent from a later explanation.
 Reopen a chat with no chat tools and [review a named file](../tests/process/approvals/reviewer.rs)
 after a previous steer. The request remains eligible and the earlier
 restriction is still present. Unrecognized evidence still requires a person.
+Reject an input with a required hook, reopen and submit “Yes.” Auto still
+receives the earlier accepted restriction. Neither the rejected input nor
+an explanation from before the rejection can supply consent.
+Exhaust the reviewer's context and decline a delivery manually. Repeat
+the same action in a new operation. The person must retain the decision.
+A separate destination remains eligible for Auto.
 Stop during review and exhaust the reviewer’s technical retries separately.
 Neither may create a chat. Verify that a [same-turn answer](../tests/process/chats/review/clarify.rs)
 can identify which of two matching chats the person meant. A peer’s
@@ -995,6 +1001,19 @@ confirmed failure and the actual settings outcome. Show the restore hint
 in both clients. The original accepted message must keep its receipt
 across exact retries and restart. Check that the turn finishes once, the
 chat stays archived and changed text cannot reuse the receipt.
+
+Supersede a prepared delivery by changing the recipient's settings.
+Repeat beyond the pending receipt limit. Reopen and check the original
+intent, changed text and newer settings. An accepted input still wins.
+Check that a full record of superseded deliveries cannot prevent a manual
+settings edit. Restart Desktop without opening the destination and recover
+a CLI receipt through the registered catalog. Check the original identity,
+archival and revocation. Lookup starts no execution or duplicate input.
+
+Read an older workspace through the catalog and verify its store version
+is unchanged. Open it for writing and verify the version advances without
+rewriting retained input. Reject a malformed store before advancing its
+version. A reader unaware of delivery origins must reject an upgraded store.
 
 In the last-slot race, verify that the same turn is still running and the
 queue contains 255 entries before racing two independent submissions. Keep

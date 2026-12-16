@@ -149,6 +149,23 @@ pub(super) struct Observation {
 }
 
 impl Observation {
+    /// A correction held behind approval belongs to the live turn, but its
+    /// receipt alone cannot identify any of that turn's output as a reply.
+    fn held_input(&self) -> bool {
+        self.turn_id.is_some()
+            && self.position.is_some()
+            && self.input_position.is_some()
+            && self.stale == self.cursor_reset
+            && matches!(
+                self.status,
+                Status::NeedsApproval
+                    | Status::NeedsAnswer
+                    | Status::Running
+                    | Status::Paused
+                    | Status::Interrupted
+            )
+    }
+
     pub(super) fn output(
         self,
         cwd: &str,
@@ -167,6 +184,7 @@ impl Observation {
                 .as_ref()
                 .is_some_and(|s| s.chars().count() > 2000)
             || (self.input_matched == Some(false)
+                && !self.held_input()
                 && !matches!(
                     self.status,
                     Status::Queued | Status::InputUnavailable | Status::Unknown

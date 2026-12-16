@@ -157,8 +157,9 @@ offers at initialization. The execution client sends, for example, this
 Use 1–256 distinct absolute canonical working directories served by the
 same local state directory. A supervising client instead declares one root
 and adds `co.grida/chat/routes: 1` to handle callbacks. The providerless
-catalog supports only the query method through its independently registered
-roots. The public ACP transport gains no new permission. Without negotiation,
+catalog accepts queries and exact human input receipt checks through its
+independently registered roots. The public ACP transport gains no new
+permission. Without negotiation,
 request handling and model inventory remain unchanged.
 
 The executing host captures grants per session, turn and operation. Workers,
@@ -267,6 +268,20 @@ queue submission looks like this.
    even on a failed first message. A new root or next-turn setting can
    survive independently. A changed intent cannot reuse its receipt.
 
+The negotiated private catalog can check a human receipt after a restart.
+Use the same workspace, owner pin, request ID and message. It rejects
+peer origin, model overrides and a default selection. It cannot create a
+store, attach a session, start work or change a setting.
+
+If a later selection supersedes a prepared delivery before admission,
+the original operation reports `failed` with `chat_selection_revision_changed`
+and `settings: "applied"`. Retain the operation and intent separately from
+pending decisions. An accepted input takes precedence over that record.
+A retry cannot overwrite the newer selection.
+The private ledger reserves up to 256 delivery identities per chat for
+pending or superseded settings. At capacity it refuses a new delivery
+override before applying it. Manual changes remain available.
+
 Archiving a chat after acceptance preserves its receipt. With the same
 scope and intent, receipt lookup and exact retries return the original
 result without restoring the chat. Serialize archiving with the final
@@ -350,8 +365,9 @@ listed for that workspace. Archived conversations in scope remain readable.
 The host reads one bounded page from the existing store and revalidates the
 registry before publishing it. The same store can be open in an execution
 worker. Reading requires only retained history and leaves the reply read position
-and execution state alone. Older schemas return `catalog_migration_required`
-until the normal writer upgrades the store.
+and execution state alone. Catalog reads support schema versions 6 and 7.
+Versions 1 through 5 return `catalog_migration_required` until the normal
+writer upgrades the store.
 
 The reply and replay notifications use the
 `co.grida/session/transcript-window` metadata described below. The catalog reply

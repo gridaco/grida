@@ -4704,20 +4704,23 @@ export class NativeChatIpc {
       snapshot
     );
     this.revalidate(owner, attachment);
-    return reviews.slice(0, MAX_REVIEWS).map((review) => {
-      // An older approval card cannot show the complete recipient and message.
+    // An older approval card could mistake delivery for file access. Withhold
+    // the action and revoke any delivery token previously shown here.
+    const canDisplay = ({ tool }: (typeof reviews)[number]) =>
+      acceptsChatDelivery === true ||
+      (tool !== "create_thread" && tool !== "send_message_to_thread");
+    for (const [id, previous] of attachment.approvals)
+      if (!canDisplay(previous.review)) attachment.approvals.delete(id);
+    const visible = reviews.slice(0, MAX_REVIEWS).filter(canDisplay);
+    return visible.map((review) => {
       const declineOnly =
-        review.tool === "create_thread" ||
-        review.tool === "send_message_to_thread"
-          ? acceptsChatDelivery !== true
-          : review.tool === "exec_command" &&
-            (review.sandboxPermissions === "require_escalated"
-              ? acceptsCommandRetries !== true ||
-                (review.network?.kind === "managed" &&
-                  acceptsManagedOutbound !== true)
-              : (review.process !== undefined ||
-                  review.managedNetwork === true) &&
-                acceptsCommandSessions !== true);
+        review.tool === "exec_command" &&
+        (review.sandboxPermissions === "require_escalated"
+          ? acceptsCommandRetries !== true ||
+            (review.network?.kind === "managed" &&
+              acceptsManagedOutbound !== true)
+          : (review.process !== undefined || review.managedNetwork === true) &&
+            acceptsCommandSessions !== true);
       // A wait whose displayed action changed needs a new decision.
       for (const [id, previous] of attachment.approvals)
         if (

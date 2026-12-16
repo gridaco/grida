@@ -248,6 +248,34 @@ it("keeps passive chat reads on the providerless owner and fences revoked or amb
   }
 });
 
+it("shares one registry refresh for a returned drive without admitting request paths", async () => {
+  const { catalog, a, b, peers, listLocations } = await fixture();
+  try {
+    listLocations.mockResolvedValueOnce([b]);
+    const existing = await catalog.captureRoute(b.cwd);
+    const [first, second] = await Promise.all([
+      catalog.captureRoute(a.cwd),
+      catalog.captureRoute(a.cwd),
+    ]);
+    expect([first.id, second.id]).toEqual([a.id, a.id]);
+    expect(listLocations).toHaveBeenCalledTimes(2);
+    await expect(catalog.captureRoute(a.cwd + "/..")).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+    expect(listLocations).toHaveBeenCalledTimes(3);
+    expect(first.check).not.toThrow();
+    expect(existing.check).not.toThrow();
+    expect(peers).toHaveLength(0);
+    listLocations.mockResolvedValue([a, b, { ...b, cwd: "/other" }]);
+    await expect(catalog.captureRoute("/other")).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+    expect(first.check).toThrow("chat_scope_unavailable");
+  } finally {
+    await catalog.reset(true);
+  }
+});
+
 it("replays the exact admitted transcript while full catalog admission is waiting", async () => {
   const {
     catalog,

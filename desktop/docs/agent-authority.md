@@ -420,9 +420,11 @@ general-purpose transcript reader or path opener.
 The recipient's single worker prepares the chat and its settings. Main
 attaches the saved session on that worker before committing the input,
 without focusing a window or advancing the read position. A cold worker may
-start for a delivery. A receipt check requires the existing owner. Main
-reconciles uncertain acceptance using the original receipt identity and
-never resubmits the message. The sender's native host applies its captured
+start for a delivery. Peer receipt checks require the existing owner.
+After a restart the providerless catalog can verify an exact local CLI
+receipt in a registered workspace without starting a worker. Main checks
+the original receipt identity and never resubmits the message.
+The sender's native host applies its captured
 access mode. Main validates the delivery scope while Auto reviews it and
 issues a decision token only for an actionable human wait. A successful
 background review never requests attention. Peer attribution comes from native

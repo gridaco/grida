@@ -94,6 +94,80 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
 }
 
 #[tokio::test]
+async fn the_private_catalog_recovers_only_exact_human_receipts_without_a_writer() {
+    use crate::live_catalog::{registry, stdio_catalog};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    fs::set_permissions(&cwd, fs::Permissions::from_mode(0o700)).unwrap();
+    let state = cwd.join("state");
+    let manifest = cwd.join("registry.json");
+    registry(&manifest, &[(&cwd, &state)]);
+    let create = json!({"cwd":cwd,"requestId":"first","write":{"action":"create","title":"Lighting","message":"Draft."}});
+    let mut catalog = stdio_catalog(&manifest);
+    let mut init = extension_initialize();
+    init["clientCapabilities"]["_meta"][CAP] = json!(1);
+    call(&mut catalog, "initialize", init).await;
+    assert_eq!(
+        call(&mut catalog, RECEIPT, create.clone()).await["status"],
+        "missing"
+    );
+    assert!(!state.exists());
+
+    let mut endpoint = Endpoint::start(vec![Reply::Finished("Done.")]).await;
+    let mut writer = start(&state, &endpoint.url, std::slice::from_ref(&cwd), false).await;
+    let prepared = call(&mut writer, PREPARE, create.clone()).await;
+    let id = prepared["threadId"].as_str().unwrap();
+    load(&mut writer, &cwd, id).await;
+    let accepted = call(&mut writer, COMMIT, create.clone()).await;
+    endpoint.request().await;
+    settled(&mut writer, id).await;
+    organize(&mut writer, id, 1, "Lighting", true).await;
+    writer.close().await;
+
+    let database = state.join("agent.sqlite");
+    let before = fs::read(&database).unwrap();
+    assert_eq!(call(&mut catalog, RECEIPT, create.clone()).await, accepted);
+    let mut changed = create.clone();
+    changed["write"]["message"] = json!("Revise.");
+    let peer = settings::peer(&cwd, "first", create["write"].clone());
+    let mut supplied = create.clone();
+    supplied["write"]["model"] = json!("other");
+    for invalid in [changed, peer, supplied] {
+        assert!(
+            catalog
+                .request(RECEIPT, invalid)
+                .await
+                .get("error")
+                .is_some()
+        );
+    }
+    for method in [PREPARE, COMMIT] {
+        assert!(
+            catalog
+                .request(method, create.clone())
+                .await
+                .get("error")
+                .is_some()
+        );
+    }
+    assert_eq!(call(&mut catalog, RECEIPT, create.clone()).await, accepted);
+    registry(&manifest, &[]);
+    assert!(
+        catalog
+            .request(RECEIPT, create)
+            .await
+            .get("error")
+            .is_some()
+    );
+    catalog.close().await;
+    assert_eq!(fs::read(&database).unwrap(), before);
+    endpoint.done().await;
+}
+
+#[tokio::test]
 async fn a_catalog_read_distinguishes_an_empty_store_from_a_broken_store_and_a_revoked_workspace() {
     use crate::live_catalog::{registry, stdio_catalog};
     use std::fs;

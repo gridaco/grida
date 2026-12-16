@@ -7,6 +7,9 @@ use std::io::{Read, Write};
 const SCHEMA: &str = "grida.agent.chat-selection";
 const MAX_BYTES: u64 = 128 * 1024;
 const MAX_RECEIPTS: usize = 64;
+// Reserve a compact replay marker for each delivery when accepting its
+// setting. Never evict an identity and let an old request reapply its choice.
+const MAX_DELIVERY_MARKERS: usize = 256;
 const MAX_RECONCILE: usize = 4096;
 
 /// The visible product effort. The execution harness and model reasoning remain
@@ -106,6 +109,10 @@ struct Ledger {
     head: SelectionReceipt,
     /// Bounded outstanding coordination receipts outlive newer selection heads.
     pending: BTreeMap<ChangeId, Pending>,
+    /// A superseded delivery can never pass its revision check again. Only
+    /// its operation and intent are needed to report the applied setting.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    superseded: BTreeMap<ChangeId, Fingerprint>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,6 +122,48 @@ struct Pending {
     delivery_intent: Option<Fingerprint>,
     expected_revision: u64,
     receipt: SelectionReceipt,
+}
+
+pub(super) enum DeliverySelection {
+    Missing,
+    Pending(SelectionReceipt),
+    Superseded,
+}
+
+/// Resolve only after checking the destination and its accepted inputs. A
+/// closed catalog and a live owner use the same private file and validation.
+pub(super) fn read_delivery_selection(
+    state_dir: &Path,
+    session: &SessionId,
+    cwd: &Path,
+    operation: &ChangeId,
+    intent: Fingerprint,
+) -> Result<DeliverySelection> {
+    let Some(ledger) = read_ledger(&state_dir.join("chat-selections"), session)? else {
+        return Ok(DeliverySelection::Missing);
+    };
+    ledger.require_scope(cwd)?;
+    if ledger.retired {
+        return Err(unavailable());
+    }
+    let changed = || problem(ErrorKind::Conflict, "chat_request_changed");
+    if let Some(previous) = ledger.superseded.get(operation) {
+        if *previous != intent {
+            return Err(changed());
+        }
+        return Ok(DeliverySelection::Superseded);
+    }
+    let Some(pending) = ledger.pending.get(operation) else {
+        return Ok(DeliverySelection::Missing);
+    };
+    if pending.delivery_intent != Some(intent) {
+        return Err(changed());
+    }
+    // Earlier ledgers may still contain old deliveries in the pending set.
+    if pending.receipt.revision != ledger.head.revision {
+        return Ok(DeliverySelection::Superseded);
+    }
+    Ok(DeliverySelection::Pending(pending.receipt.clone()))
 }
 
 /// A fork captures inheritance before SQLite creation. Keeping its immutable
@@ -142,6 +191,23 @@ struct SelectionStore {
     _owner: Arc<SqliteStore>,
 }
 
+fn ledger_path(directory: &Path, session: &SessionId) -> Result<PathBuf> {
+    let name = Fingerprint::of(&(SCHEMA, session))?.to_hex();
+    Ok(directory.join(format!("{name}.json")))
+}
+
+fn read_ledger(directory: &Path, session: &SessionId) -> Result<Option<Ledger>> {
+    if !private_directory(directory, false)? {
+        return Ok(None);
+    }
+    let Some(bytes) = read_private(&ledger_path(directory, session)?)? else {
+        return Ok(None);
+    };
+    let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    ledger.validate(session)?;
+    Ok(Some(ledger))
+}
+
 impl SelectionStore {
     fn new(host: &Host) -> Result<Self> {
         Ok(Self {
@@ -155,9 +221,7 @@ impl SelectionStore {
     }
 
     fn path(&self, session: &SessionId) -> Result<PathBuf> {
-        let digest = Fingerprint::of(&(SCHEMA, session))?;
-        let name: String = digest.bytes().iter().map(|b| format!("{b:02x}")).collect();
-        Ok(self.directory.join(format!("{name}.json")))
+        ledger_path(&self.directory, session)
     }
 
     fn fork_path(&self, session: &SessionId) -> Result<PathBuf> {
@@ -200,16 +264,7 @@ impl SelectionStore {
     }
 
     fn read(&self, session: &SessionId) -> Result<Option<Ledger>> {
-        if !private_directory(&self.directory, false)? {
-            return Ok(None);
-        }
-        let path = self.path(session)?;
-        let Some(bytes) = read_private(&path)? else {
-            return Ok(None);
-        };
-        let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        ledger.validate(session)?;
-        Ok(Some(ledger))
+        read_ledger(&self.directory, session)
     }
 
     fn write(&self, ledger: &Ledger) -> Result<()> {
@@ -235,6 +290,15 @@ impl SelectionStore {
 }
 
 impl Ledger {
+    fn delivery_count(&self) -> usize {
+        self.superseded.len()
+            + self
+                .pending
+                .values()
+                .filter(|p| p.delivery_intent.is_some())
+                .count()
+    }
+
     fn validate(&self, session: &SessionId) -> Result<()> {
         if self.schema != SCHEMA
             || self.version != 1
@@ -243,6 +307,9 @@ impl Ledger {
             || self.head.revision == 0
             || !self.cwd.is_absolute()
             || self.pending.len() > MAX_RECEIPTS
+            || self.delivery_count() > MAX_DELIVERY_MARKERS
+            || self.superseded.contains_key(&self.head.operation_id)
+            || self.superseded.len() as u64 >= self.head.revision
         {
             return Err(unavailable());
         }
@@ -250,6 +317,7 @@ impl Ledger {
         let mut revisions = BTreeSet::new();
         for (operation, pending) in &self.pending {
             if pending.receipt.session_id != *session
+                || self.superseded.contains_key(operation)
                 || &pending.receipt.operation_id != operation
                 || pending.receipt.revision == 0
                 || pending.expected_revision.checked_add(1) != Some(pending.receipt.revision)
@@ -404,30 +472,6 @@ impl Host {
         self.commit_selection(request, Some(intent)).await
     }
 
-    pub(super) async fn chat_selection_for_delivery(
-        &self,
-        session: &SessionId,
-        cwd: &Path,
-        operation: &ChangeId,
-        intent: Fingerprint,
-    ) -> Result<Option<SelectionReceipt>> {
-        let _admission = self.configuration_admission.lock().await;
-        let Some(ledger) = SelectionStore::new(self)?.read(session)? else {
-            return Ok(None);
-        };
-        ledger.require_scope(cwd)?;
-        if ledger.retired {
-            return Err(unavailable());
-        }
-        let Some(pending) = ledger.pending.get(operation) else {
-            return Ok(None);
-        };
-        if pending.delivery_intent != Some(intent) {
-            return Err(problem(ErrorKind::Conflict, "chat_request_changed"));
-        }
-        Ok(Some(pending.receipt.clone()))
-    }
-
     async fn commit_selection(
         &self,
         request: SelectionUpdate,
@@ -439,10 +483,18 @@ impl Host {
             .await?;
         let store = SelectionStore::new(self)?;
         let mut ledger = store.read(&request.session_id)?;
-        if let Some(existing) = &ledger {
+        if let Some(existing) = &mut ledger {
             existing.require_scope(&cwd)?;
             if existing.retired {
                 return Err(problem(ErrorKind::Unavailable, "session_missing"));
+            }
+            if let Some(intent) = existing.superseded.get(&request.operation_id) {
+                let code = if delivery_intent == Some(*intent) {
+                    "chat_selection_revision_changed"
+                } else {
+                    "chat_selection_operation_reused"
+                };
+                return Err(problem(ErrorKind::Conflict, code));
             }
             if let Some(pending) = existing.pending.get(&request.operation_id) {
                 if pending.delivery_intent == delivery_intent
@@ -467,7 +519,20 @@ impl Host {
                     "chat_selection_operation_reused",
                 ));
             }
-            if existing.pending.len() >= MAX_RECEIPTS {
+            // The new head and these markers are one atomic private write.
+            // A rejected edit leaves the previous receipts intact. Ordinary
+            // supervisor receipts still require explicit acknowledgment.
+            existing.pending.retain(|operation, pending| {
+                if let Some(intent) = pending.delivery_intent {
+                    existing.superseded.insert(operation.clone(), intent);
+                    false
+                } else {
+                    true
+                }
+            });
+            if existing.pending.len() >= MAX_RECEIPTS
+                || delivery_intent.is_some() && existing.superseded.len() >= MAX_DELIVERY_MARKERS
+            {
                 return Err(problem(
                     ErrorKind::Unavailable,
                     "chat_selection_receipt_limit",
@@ -495,6 +560,7 @@ impl Host {
             retired: false,
             head: receipt.clone(),
             pending: BTreeMap::new(),
+            superseded: BTreeMap::new(),
         });
         ledger.head = receipt.clone();
         ledger.pending.insert(
@@ -1421,6 +1487,92 @@ mod tests {
         let snapshot = host.chat_selection(cwd, session).await.unwrap();
         assert_eq!(snapshot.revision, MAX_RECEIPTS as u64);
         assert_eq!(snapshot.selection.unwrap().model.as_str(), "fixture");
+    }
+
+    #[tokio::test]
+    async fn a_full_legacy_delivery_ledger_recovers_without_evicting_replay_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let state = cwd.join("state");
+        let host = host(&state);
+        let id = host.new_session(cwd.clone()).await.unwrap();
+        let choice = pair("fixture", SelectionEffort::Low);
+        let operation = |i: usize| ChangeId::new(format!("delivery-{i}")).unwrap();
+        let intent = |i: usize| Fingerprint::of(&i).unwrap();
+        let store = SelectionStore::new(&host).unwrap();
+        // Model a file from a host that kept every delivery in pending.
+        let pending = (0..MAX_RECEIPTS)
+            .map(|i| {
+                let receipt = SelectionReceipt {
+                    session_id: id.clone(),
+                    operation_id: operation(i),
+                    revision: i as u64 + 1,
+                    selection: choice.clone(),
+                };
+                (
+                    operation(i),
+                    Pending {
+                        delivery_intent: Some(intent(i)),
+                        expected_revision: i as u64,
+                        receipt,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let ledger = Ledger {
+            schema: SCHEMA.into(),
+            version: 1,
+            session_id: id.clone(),
+            cwd: cwd.clone(),
+            retired: false,
+            head: pending[&operation(MAX_RECEIPTS - 1)].receipt.clone(),
+            pending,
+            superseded: BTreeMap::new(),
+        };
+        store.write(&ledger).unwrap();
+        let path = store.path(&id).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let lookup = |i| read_delivery_selection(&state, &id, &cwd, &operation(i), intent(i));
+        assert!(matches!(lookup(0).unwrap(), DeliverySelection::Superseded));
+        assert!(matches!(
+            lookup(MAX_RECEIPTS - 1).unwrap(),
+            DeliverySelection::Pending(_)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let manual = |revision| {
+            update(
+                &cwd,
+                &id,
+                revision,
+                &format!("manual-{revision}"),
+                choice.clone(),
+            )
+        };
+        host.update_chat_selection(manual(MAX_RECEIPTS as u64))
+            .await
+            .unwrap();
+        let mut saved = store.read(&id).unwrap().unwrap();
+        assert_eq!(saved.superseded.len(), MAX_RECEIPTS);
+        assert_eq!(saved.pending.len(), 1);
+        // Running out of marker space stops new delivery overrides only.
+        for i in MAX_RECEIPTS..MAX_DELIVERY_MARKERS {
+            saved.superseded.insert(operation(i), intent(i));
+        }
+        saved.head.revision = MAX_DELIVERY_MARKERS as u64 + 1;
+        saved.pending.clear();
+        store.write(&saved).unwrap();
+        let edit = manual(saved.head.revision);
+        let error = host
+            .update_delivery_selection(edit.clone(), intent(999))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "chat_selection_receipt_limit");
+        host.update_chat_selection(edit).await.unwrap();
+        assert!(matches!(lookup(0).unwrap(), DeliverySelection::Superseded));
+        assert!(matches!(
+            lookup(MAX_DELIVERY_MARKERS - 1).unwrap(),
+            DeliverySelection::Superseded
+        ));
     }
 
     #[tokio::test]

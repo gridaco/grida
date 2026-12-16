@@ -117,11 +117,14 @@ export class LiveChatCatalog {
     }
   }
 
-  private async sync() {
+  private async sync(route?: string) {
     if (this.closed) throw new Error("chat_catalog_unavailable");
-    if (this.fullGeneration === this.generation) return;
+    // A drive absent during registration can return without a membership
+    // event. Share one fresh registry read on a miss, never resolve the path.
+    const cached = this.fullGeneration === this.generation;
+    if (cached && (route === undefined || this.locations.has(route))) return;
     if (!this.fullSync) {
-      this.fullSync = this.writeRegistry().finally(() => {
+      this.fullSync = this.writeRegistry(cached).finally(() => {
         this.fullSync = undefined;
       });
     }
@@ -130,8 +133,12 @@ export class LiveChatCatalog {
     if (this.fullGeneration !== this.generation) await this.sync();
   }
 
-  private async writeRegistry() {
-    while (!this.closed && this.fullGeneration !== this.generation) {
+  private async writeRegistry(refresh: boolean) {
+    while (
+      !this.closed &&
+      (refresh || this.fullGeneration !== this.generation)
+    ) {
+      refresh = false;
       const generation = this.generation;
       try {
         const locations = await this.options.locations();
@@ -151,6 +158,7 @@ export class LiveChatCatalog {
           )
             return;
           this.locations.clear();
+          this.fullGeneration = -1;
           this.manifestGeneration = -1;
           await this.publish([]).catch(() =>
             fs.rm(this.manifest, { force: true })
@@ -173,17 +181,31 @@ export class LiveChatCatalog {
       new Set(locations.map(({ id }) => id)).size !== locations.length
     )
       throw NativeChatRoutes.unavailable();
+    const next = new Map<string, Location>();
+    const current = this.fullGeneration === generation;
+    let changed = !current || this.locations.size !== locations.length;
+    for (const location of locations) {
+      const previous = this.locations.get(location.cwd);
+      // A miss for another root must not revoke a pending route. Keep its
+      // original directory guard pinned while admission remains unchanged.
+      const unchanged =
+        current &&
+        previous?.id === location.id &&
+        previous.stateDir === location.stateDir &&
+        Boolean(previous.checkRoute) === Boolean(location.checkRoute);
+      if (!unchanged) changed = true;
+      next.set(location.cwd, unchanged ? previous : location);
+    }
+    if (!changed) return;
     await this.publish(locations);
-    this.locations = new Map(
-      locations.map((location) => [location.cwd, location])
-    );
+    this.locations = next;
     this.manifestGeneration = generation;
   }
 
   /** Pin a canonical destination to one admission in the complete registry.
    * Paths from requests are comparison keys only, never filesystem grants. */
   async captureRoute(cwd: string) {
-    await this.sync();
+    await this.sync(cwd);
     const generation = this.generation;
     const location = this.locations.get(cwd);
     const checkDirectory = location?.checkRoute;
@@ -211,7 +233,7 @@ export class LiveChatCatalog {
   /** Read only through the providerless catalog, including for live stores.
    * There is no fallback to execution or detached writer commands. */
   async queryChat(
-    request: Extract<NativeChatRoutes.Request, { kind: "query" }>,
+    request: Exclude<NativeChatRoutes.Request, { kind: "deliver" }>,
     check: () => void
   ): Promise<NativeChatRoutes.Reply> {
     check();
@@ -227,6 +249,21 @@ export class LiveChatCatalog {
         throw NativeChatRoutes.unavailable();
     };
     current();
+    if (request.kind === "receipt") {
+      const { mutation } = request;
+      if (
+        mutation.origin ||
+        mutation.defaultSelection ||
+        mutation.cwd !== request.cwd
+      )
+        throw NativeChatRoutes.unavailable();
+      const raw = await child.request("_co.grida/chat/receipt", mutation, 8000);
+      current();
+      return {
+        result: NativeChatRoutes.deliveryResult("receipt", mutation, raw),
+        check: current,
+      };
+    }
     const result = await child.request(
       NativeChatRoutes.inspect,
       { cwd: request.cwd, query: request.query },

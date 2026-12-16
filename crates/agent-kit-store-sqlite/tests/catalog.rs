@@ -1,3 +1,5 @@
+//! GRIDA-SEC-004 — preserve input origin across store and catalog upgrades.
+
 #[allow(dead_code)]
 mod support;
 
@@ -40,6 +42,119 @@ fn conversation_store(filename: &std::path::Path) -> SqliteStore {
         },
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn only_the_session_writer_upgrades_the_delivery_format_and_preserves_replay() {
+    use agent_kit_core::history::HistoryRecord;
+    use agent_kit_core::messages::{Content, DeliveryOrigin, Message, Provenance, Role};
+    use agent_kit_core::{ConversationOwnerId, DeliveryId, MessageId};
+
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let db = || rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        db().pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let input = submission("input", "message");
+    let receipt = store.submit(session.clone(), input.clone()).await.unwrap();
+    drop(store);
+
+    // Both versions have the same SQL layout. A catalog may be the first
+    // connection after an update, with no execution owner for this workspace.
+    db().pragma_update(None, "user_version", 6).unwrap();
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    let observed = reader.observe("a", &session, Some(&input.id)).unwrap();
+    assert_eq!(
+        observed.input.unwrap().disposition,
+        InputDisposition::Queued
+    );
+    assert_eq!(version(), 6);
+    assert_eq!(
+        SqliteStore::open(&path).err().unwrap().code,
+        "store_profile_mismatch"
+    );
+    assert_eq!(version(), 6);
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    assert_eq!(
+        store.submit(session.clone(), input.clone()).await.unwrap(),
+        receipt
+    );
+    let claimed = support::claim(&store, "claim", vec![input.id]).await;
+    let delivery = HistoryRecord::Message(Message {
+        id: MessageId::new("delivery").unwrap(),
+        role: Role::User,
+        phase: None,
+        content: vec![Content::Text("Keep the draft.".into())],
+        provenance: Provenance::delivered(
+            DeliveryOrigin::new(
+                ConversationOwnerId::new("owner").unwrap(),
+                "/project",
+                SessionId::new("source").unwrap(),
+                DeliveryId::new("receipt").unwrap(),
+                None,
+                false,
+            )
+            .unwrap(),
+        ),
+    });
+    support::commit(
+        &claimed,
+        "publish",
+        vec![JournalAction::AppendHistory(vec![delivery.clone()])],
+    )
+    .await;
+    drop(claimed);
+    drop(store);
+    drop(reader);
+
+    // An earlier development writer could already have saved typed messages
+    // under version six. A format upgrade must not rewrite that journal.
+    db().pragma_update(None, "user_version", 6).unwrap();
+    let message = || {
+        db().query_row("SELECT digest,body FROM turn_messages", [], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .unwrap()
+    };
+    let original = message();
+    let store = conversation_store(&path);
+    assert_eq!(version(), 7);
+    assert_eq!(message(), original);
+    let page = store
+        .history_replay_window(
+            session,
+            None,
+            |state| state.history().records().to_vec(),
+            |_| 1,
+            |_| Ok(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].record, delivery);
+    drop(store);
+
+    db().pragma_update(None, "user_version", 8).unwrap();
+    assert_eq!(
+        SqliteStore::open(&path).err().unwrap().code,
+        "store_schema_unsupported"
+    );
+    assert_eq!(
+        CatalogReader::open(&path, false).err().unwrap().code,
+        "catalog_database_unsupported"
+    );
+    assert_eq!(version(), 8);
 }
 
 #[tokio::test]

@@ -90,7 +90,7 @@ pub(super) async fn prior_instructions(
         for entry in window.records.iter().rev() {
             let HistoryRecord::Message(message) = &entry.record;
             if let Some(turn) = &entry.turn {
-                if turn != &binding.turn && conversation.push(message).is_none() {
+                if turn != &binding.turn && conversation.push_prior(message).is_none() {
                     return Ok(None);
                 }
             } else if message.role == Role::User
@@ -257,6 +257,16 @@ impl ReverseConversation {
             trailing_assistant: None,
             user_bytes: 0,
         }
+    }
+
+    fn push_prior(&mut self, message: &Message) -> Option<()> {
+        // Only past turns have finished admission. An excluded input in the
+        // live turn could still be a restriction awaiting its required check.
+        if crate::host::history::is_redacted_input(message) {
+            self.awaiting = Awaiting::Neither;
+            return Some(());
+        }
+        self.push(message)
     }
 
     fn push(&mut self, message: &Message) -> Option<()> {
@@ -573,6 +583,29 @@ mod tests {
         message.provenance = original;
         message.id = prompt_message_id(&id).unwrap();
         assert!(ReverseConversation::new().push(&message).is_none());
+    }
+
+    #[test]
+    fn only_a_closed_turns_redacted_input_is_a_gap_in_review_evidence() {
+        let mut message = crate::host::prompt_input(
+            &ChangeId::new("blocked").unwrap(),
+            &[PromptPart::Text {
+                text: "Private".into(),
+            }],
+        )
+        .unwrap()
+        .remove(0);
+        crate::host::history::redact_input(&mut message);
+        let mut conversation = ReverseConversation::new();
+        assert!(conversation.push(&message).is_none());
+        conversation.push_prior(&message).unwrap();
+        assert!(matches!(conversation.awaiting, Awaiting::Neither));
+        assert!(conversation.reversed.is_empty());
+        message.content.push(Content::Text("Keep local.".into()));
+        assert!(conversation.push_prior(&message).is_none());
+        message.content.clear();
+        message.provenance.source = "unknown".into();
+        assert!(conversation.push_prior(&message).is_none());
     }
 
     #[test]

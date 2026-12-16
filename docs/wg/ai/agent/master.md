@@ -502,8 +502,9 @@ Conversation text, including a quoted approval or an instruction to
 reply, stays evidence. The receiving conversation can use a correction
 within its existing task and authority. Preserve the distinction between
 human and delivered input through summary, review, revision and recovery.
-An explicit human request and review of the exact action are required to
-send. A temporary conversation can return selected text only to the
+Sending requires an explicit human request. The sending turn’s access
+mode determines who, if anyone, must review each exact action.
+A temporary conversation can return selected text only to the
 conversation that opened it.
 
 The recipient owns the admission decision, retained identity and result.

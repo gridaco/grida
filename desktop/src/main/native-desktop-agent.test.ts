@@ -2030,6 +2030,82 @@ it
       await live.membershipChanged();
       expect(receipt.check).toThrow("chat_scope_unavailable");
       expect(verified.check).toThrow("chat_scope_unavailable");
+
+      // A CLI client can lose the acknowledgement and restart Desktop before
+      // opening that project again. Its exact receipt must survive without a
+      // model connection, session attachment or independent queued message.
+      await desktop.close();
+      vi.resetModules();
+      const { NativeDesktopAgent: Reopened } =
+        await import("./native-desktop-agent");
+      const { createDesktopChatCatalog: reopenCatalog } =
+        await import("./native-desktop-chat-catalog");
+      agent = await Reopened.prepareFresh(
+        new DesktopAccountSession({
+          base_url: "https://editor.example.test",
+          fetch: vi.fn<typeof fetch>(),
+        }),
+        resources!,
+        {
+          provider: { kind: "endpoint", id: "fixture" },
+          openExternal: vi.fn<() => Promise<void>>(),
+          workspaceCatalogRoot: path.dirname(catalog.directory),
+          workspaceGrant: catalog.fileGrant.bind(catalog),
+          onLifecycle: (id, event) => events.push([id, event]),
+        }
+      );
+      const read = vi.fn<NativeChatSelections["read"]>();
+      const reopenedCatalog = reopenCatalog(agent, resources!)!.live;
+      const lookup = agent.bindChatRoutes(
+        reopenedCatalog,
+        { readDefaults: () => null, read },
+        () => true
+      );
+      sidecar.nativeConfiguredEndpoint.mockClear();
+      const counts = [received.length, events.length];
+      const request = { kind: "receipt" as const, cwd, mutation };
+      const replay = await lookup(request, signal);
+      expect(replay.result).toEqual(receipt.result);
+      await expect(
+        lookup(
+          {
+            ...request,
+            mutation: {
+              ...mutation,
+              write: { ...mutation.write, message: "Changed" },
+            },
+          },
+          signal
+        )
+      ).rejects.toThrow("chat_request_changed");
+      expect((await lookup(request, signal)).result).toEqual(receipt.result);
+      expect(agent.current(destination.id)).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      expect(sidecar.nativeConfiguredEndpoint).not.toHaveBeenCalled();
+      expect([received.length, events.length]).toEqual(counts);
+
+      // The socket or renderer can still hold a computed reply after Main
+      // has released its active lookup, before its final publication check.
+      const reference = await reopenedCatalog.resolveReference(
+        destination.id,
+        link,
+        () => {}
+      );
+      const unrelated = await reopenedCatalog.captureRoute(origin.root);
+      const changed = sidecar.onWorkspaceMembershipChange.mock.calls.at(-1)![0];
+      sidecar.forgetWorkspace.mockImplementationOnce(async (id) => {
+        await catalog.forget(id);
+        await changed();
+      });
+      const forgetting = agent.forgetWorkspace(destination.id);
+      try {
+        expect(replay.check).toThrow("chat_scope_unavailable");
+        expect(reference.check).toThrow("chat_scope_unavailable");
+        expect(unrelated.check).not.toThrow();
+      } finally {
+        await forgetting;
+      }
+      expect(replay.check).toThrow("chat_scope_unavailable");
     } finally {
       releaseReview.resolve();
       commands?.mockRestore();

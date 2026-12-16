@@ -608,13 +608,21 @@ answer resolves the wait. The tool results and peer inputs publish together
 in the receiving journal. Stop before publication leaves the receipt
 without a queued request or a new source of authority.
 
-The sending turn's captured mode determines whether the person or the scoped
+After a human decline, a new operation proposing the same delivery in that
+turn still requires a person. The sending turn's captured mode determines
+whether the person or the scoped
 reviewer decides that exact action, or Full access skips review. Earlier
 manual-only turns retain their original decisions. A temporary side can send only
 to its recorded immediate parent. Its title can contain private prompt
 text, so the receiver rejects a temporary delivery with a title. Main
 resolves source links from the current workspace registry and rechecks
-the destination on explicit open.
+the destination on explicit open. Main withholds both the delivery and its
+decision token from renderers unable to display the complete action.
+
+The [store format](crates/agent-kit-store-sqlite/src/schema.rs) prevents
+an older writer from reopening an upgraded store and interpreting a
+pending delivery as a human prompt. The read-only catalog still accepts
+the previous layout without changing it.
 
 The optional [local CLI](desktop/docs/agent-authority.md#local-chat-client)
 is a separate Main-owned Unix socket. It is off by default. Enabling it
@@ -624,6 +632,9 @@ chat and submit human input. A confined command has no access to this
 private profile. The CLI cannot provide peer provenance, a provider grant,
 approval or a transcript query. It exposes neither the daemon protocol
 nor the native supervisor route to the renderer.
+The private catalog can confirm a human submission after restart within
+the same registered workspace. It rejects peer origin and selection
+overrides. Receipt lookup grants no execution authority.
 
 **Scoped automatic approval.** A trusted workspace launcher can enable one-action
 requests and the per-chat automatic reviewer. The host records each requested
@@ -631,7 +642,9 @@ effect, captured authority and exact operation. It validates the retained answer
 file identity or prepared command, current controls and authority before dispatch.
 The [review evidence projection](crates/grida-agent/src/host/approval_review/evidence.rs)
 uses the preceding assistant message for context. It checks publication order
-and the conversation known at submission. Structured questions keep assistant
+and the conversation known at submission. A rejected input in a completed
+turn breaks reply pairing without contributing text. Unknown user records
+and unresolved checks cannot be skipped. Structured questions keep assistant
 text separate from the person's answer. A manual approval requires a decision
 bound to its pending request. [Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
 requires an exact denial the client can display without masking or truncation.
@@ -1055,6 +1068,8 @@ actions.
   [turn grants and consent](crates/grida-agent/src/host/chats/tools.rs),
   [human steering identity](crates/grida-agent/src/host/queue_actions.rs),
   [owner admission](crates/grida-agent/src/host/chats/delivery.rs),
+  [store version checks](crates/agent-kit-store-sqlite/src/schema.rs)
+  and [upgrade tests](crates/agent-kit-store-sqlite/tests/catalog.rs),
   [bounded history](crates/grida-agent/src/host/chats/reader.rs),
   [observation](crates/grida-agent/src/host/chats/wait.rs) and
   [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs).

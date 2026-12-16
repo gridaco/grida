@@ -451,10 +451,12 @@ A command includes its filesystem reach and environment names. A persistent proc
 The transcript's optional `approvalReviews` records the review decisions and
 their bounded action descriptions, optional risk level, user authorization, rationale and failure. A supporting host exposes a `reviewId` on an eligible denial. The optional `reconsiderDenial(attachmentId, turnId, reviewId)` records the user’s request to review that exact action again. The transcript reports `reconsidered: true` after acknowledgment. This call starts no work and grants no permission.
 
-The `create_thread` and `send_message_to_thread` actions always require a
-person's one-time decision, including in Auto and Full access. Present the
-exact `cwd`, full `message` (up to 32,768 UTF-8 bytes), and any explicit
-`model` and `reasoningEffort` (`low`, `medium`, `high` or `xhigh`). Creation
+For `create_thread` and `send_message_to_thread`, **Ask for approval**
+requires a person's decision. **Auto** reviews each delivery and can hand
+it to the person. **Full access** permits delivery without a review.
+When a person must decide, present the exact `cwd`, full `message` (up to
+32,768 UTF-8 bytes), and any explicit `model` and `reasoningEffort` (`low`,
+`medium`, `high`, `xhigh`, or `ultra` when offered by the host). Creation
 proposes a new chat with an optional `title` and `speed`. A send names the
 existing `threadId` and any supplied `ownerId`. A title cannot select a chat.
 

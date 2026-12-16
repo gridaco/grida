@@ -25,7 +25,7 @@ struct Commit(Mutation);
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method="_co.grida/chat/receipt",response=Value)]
 #[serde(transparent)]
-struct Receipt(Mutation);
+pub(in crate::acp) struct Receipt(pub(in crate::acp) Mutation);
 
 fn authorize(sessions: &Mutex<ConnectionSessions>, mutation: &Mutation) -> Result<()> {
     require(sessions, CAPABILITY, None)?;

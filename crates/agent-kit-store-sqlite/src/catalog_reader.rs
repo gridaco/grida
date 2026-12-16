@@ -374,10 +374,13 @@ impl CatalogReader {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(database_error)?;
-        if identity == schema::APPLICATION_ID && (1..schema::VERSION).contains(&version) {
+        if identity == schema::APPLICATION_ID && (1..schema::MIN_CATALOG_VERSION).contains(&version)
+        {
             return Err(error(ErrorKind::Unsupported, "catalog_migration_required"));
         }
-        if identity != schema::APPLICATION_ID || version != schema::VERSION {
+        if identity != schema::APPLICATION_ID
+            || !(schema::MIN_CATALOG_VERSION..=schema::VERSION).contains(&version)
+        {
             return Err(error(
                 ErrorKind::Unsupported,
                 "catalog_database_unsupported",
@@ -580,6 +583,32 @@ impl CatalogReader {
         .optional()
         .map_err(database_error)?
         .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))
+    }
+
+    /// Project a specific submission and its session identity from the same
+    /// read snapshot. Missing, private and foreign conversations are indistinguishable.
+    pub fn project_input<T>(
+        &mut self,
+        group: &str,
+        session: &SessionId,
+        input: &ChangeId,
+        project: impl FnOnce(&Envelope, Option<InputView>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let tx = self.connection.transaction().map_err(database_error)?;
+        let configuration: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT configuration FROM sessions WHERE id=?1 AND conversation_group=?2",
+                params![session.as_str(), group],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database_error)?;
+        let Some(bytes) = configuration else {
+            return Ok(None);
+        };
+        let result = project(&decode(&bytes)?, find_input(&tx, session, input)?)?;
+        tx.commit().map_err(database_error)?;
+        Ok(Some(result))
     }
 
     /// A lightweight projection under the same workspace admission and

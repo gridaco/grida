@@ -363,7 +363,10 @@ export class NativeDesktopAgent {
         ...(identity && {
           checkRoute: () => {
             check();
-            if (this.transitions) throw NativeChatRoutes.unavailable();
+            // A published grant outlives its withWorkspace activity. Forget
+            // retires the current activity until membership has been revoked.
+            if (this.transitions || this.workspaceActivity.get(id)?.retired)
+              throw NativeChatRoutes.unavailable();
             if (!workspace.requireDirectoryCurrent)
               requireDirectoryIdentity(root, identity);
           },
@@ -448,6 +451,18 @@ export class NativeDesktopAgent {
       let reply: NativeChatRoutes.Reply;
       if (request.kind === "query") {
         reply = await routing.catalog.queryChat(request, check);
+      } else if (
+        request.kind === "receipt" &&
+        !source &&
+        !this.owners?.catalogOwner(target.id)
+      ) {
+        // A lost CLI reply can be reconciled before the destination has
+        // opened again. Hold off writer startup while checking the store.
+        const owners = (this.owners ??= this.newOwners());
+        reply = await owners.readCatalog(target.id, (active) => {
+          if (active) throw NativeChatRoutes.unavailable();
+          return routing.catalog.queryChat(request, check);
+        });
       } else {
         const owners = (this.owners ??= this.newOwners());
         const { write } = request.mutation;

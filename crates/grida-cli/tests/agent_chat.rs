@@ -278,6 +278,55 @@ async fn status_correlates_the_input_and_cursor_without_treating_an_unrelated_tu
 }
 
 #[tokio::test]
+async fn held_input_preserves_the_live_turn_status_without_claiming_its_results() {
+    let p = Profile::new();
+    let args = ["status", "--session=chat", "--input-id=chat/input"];
+    let mut held = p.status();
+    held["inputId"] = json!("chat/input");
+    held["inputMatched"] = json!(false);
+    held["inputPosition"] = json!(7);
+    held["wakeReason"] = Value::Null;
+    for (wire, label) in [
+        ("running", "running"),
+        ("paused", "paused"),
+        ("interrupted", "interrupted"),
+        ("needsAnswer", "needs_answer"),
+        ("needsApproval", "needs_approval"),
+    ] {
+        held["status"] = json!(wire);
+        let child = p.json(&args);
+        reply(p.request().await.0, json!({"result":held})).await;
+        let value = result(child, 0).await;
+        assert_eq!(value["status"], label);
+        assert_eq!(value["input_matched"], false);
+        assert_eq!(value["input_position"], 7);
+        assert!(value["wake_reason"].is_null());
+        assert!(value.get("last_assistant_message").is_none());
+        assert!(value.get("last_tool").is_none());
+    }
+    for (key, value) in [
+        ("lastAssistantMessage", json!("Prior response")),
+        ("lastTool", json!({"id":"old","tool":"inspect"})),
+        ("wakeReason", json!("actionableStatus")),
+        ("turnId", Value::Null),
+        ("inputPosition", Value::Null),
+        ("position", Value::Null),
+        ("stale", json!(true)),
+        ("status", json!("completed")),
+        ("status", json!("stopping")),
+    ] {
+        let mut unrelated = held.clone();
+        unrelated[key] = value;
+        let child = p.json(&args);
+        reply(p.request().await.0, json!({"result":unrelated})).await;
+        assert_eq!(
+            result(child, 1).await["error"]["code"],
+            "chat_protocol_error"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_lost_reply_looks_up_the_exact_original_mutation_once_and_never_resubmits() {
     let p = Profile::new();
     let child = p.json(SEND);

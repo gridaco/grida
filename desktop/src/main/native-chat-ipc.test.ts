@@ -4022,19 +4022,16 @@ describe("native chat IPC", () => {
     };
     const list = vi.spyOn(chat, "approvals").mockResolvedValue([review]);
     const answer = vi.spyOn(chat, "answerApproval");
-    const [legacy] = await ipc.approvals(
-      first.event,
-      one.attachmentId,
-      basis.observationId
-    );
-    await expect(
-      ipc.answerApproval(
+    const legacy = () =>
+      ipc.approvals(
         first.event,
         one.attachmentId,
-        legacy.reviewId,
-        "approve_once"
-      )
-    ).rejects.toThrow("native_chat_approval_unavailable");
+        basis.observationId,
+        true,
+        true,
+        true
+      );
+    expect(await legacy()).toEqual([]);
     const show = () =>
       ipc.approvals(
         first.event,
@@ -4045,8 +4042,18 @@ describe("native chat IPC", () => {
         true,
         true
       );
+    const [previous] = await show();
+    expect(await legacy()).toEqual([]);
+    await expect(
+      ipc.answerApproval(
+        first.event,
+        one.attachmentId,
+        previous.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
     const [displayed] = await show();
-    expect(legacy.reviewId).not.toBe(displayed.reviewId);
+    expect(previous.reviewId).not.toBe(displayed.reviewId);
     expect(displayed).toEqual({
       ...action,
       reviewId: expect.any(String),

@@ -12,7 +12,7 @@ transaction. Earlier turns are retained independently.
 ## Schema and opening
 
 The database carries this store's SQLite application identity and schema
-version 6. Opening an empty database installs the schema in one transaction.
+version 7. Opening an empty database installs the schema in one transaction.
 Opening a version 1 database verifies the original schema and owner profile,
 then adds the conversation catalog in one transaction. The upgrade recovers
 catalog membership from session configuration. Version 1 did not record
@@ -34,7 +34,13 @@ alongside the same transaction's journal contribution for live steering.
 A suspended turn can also reserve a transfer against an exact pending
 wait. Only that turn's resumed driver can publish it, in acceptance
 order, alongside the resumed step. Retirement leaves the original
-receipt without a runnable queue entry. Older binaries refuse
+receipt without a runnable queue entry.
+
+Version 7 protects the origin of messages from other chats, including
+accepted input awaiting its first journal entry. A writer verifies the
+version 6 layout and advances the version in one transaction. It leaves
+the stored bytes and fingerprints intact. A read-only catalog can still
+inspect a version 6 workspace without upgrading it. Older binaries refuse
 the upgraded database. Unrecognized
 schemas, other applications’ files, and non-empty files at version 0 are
 refused unchanged.
@@ -56,7 +62,7 @@ provider or execution ownership.
 
 `CatalogReader::open(path, false)` opens an existing conversation database
 read-only while its writer is active or after it closes. A missing file
-returns `None`, and older recognized schemas return
+returns `None`, and versions 1 through 5 return
 `catalog_migration_required`. The caller authorizes the store and conversation
 group for each request, including use of a particular bucket or input ID.
 

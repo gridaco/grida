@@ -3,7 +3,7 @@
 use super::*;
 use crate::lifecycle::{queue_basis, queue_ids, task_basis};
 
-fn checked_workspace() -> crate::approvals::Fixture {
+pub(super) fn checked_workspace() -> crate::approvals::Fixture {
     let fixture = crate::approvals::Fixture::new(true);
     crate::hooks::lifecycle_hooks(&fixture, &[("check", "before_input", "required", None, "")]);
     let mut profile: Value =

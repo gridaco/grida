@@ -200,6 +200,9 @@ Auto checks the destination, message and settings for each action separately.
 The person must authorize the delivery in the sending chat. An inherited
 instruction, quoted text or another chat’s request cannot authorize it.
 Successful automatic review leaves the person free to continue working.
+If the person declines a delivery, another proposal for that exact action
+in the same turn still needs their decision. A new operation ID cannot
+send it back to Auto. Other deliveries remain eligible for review.
 
 A forced deletion can require review even when the target is already
 writable. For a command, the reviewer receives the executable, arguments,
@@ -236,6 +239,11 @@ explanation appeared cannot authorize it. Only the person can supply consent.
 It covers the target and effects they agreed to, subject to current policy. A refusal
 remains a restriction. An open human approval can grant the action only
 through a decision submitted for that request.
+
+An input rejected by a required check in a finished turn breaks the link
+between an explanation and a later reply. Its contents stay out of review.
+Earlier accepted restrictions still apply. An unresolved input check in the
+current turn or an unknown user record leaves the evidence incomplete.
 
 A pending connection belongs to the original process. A human handoff must
 still reach that process if the foreground model has finished answering.

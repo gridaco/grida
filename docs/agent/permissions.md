@@ -57,13 +57,17 @@ specific actions. Each action follows the sending chat’s access mode.
 If you interrupt a wait to ask for a second chat, **Auto** considers
 that follow-up along with your earlier instructions. The number of chats
 and your choice of effort do not by themselves trigger a prompt.
+If an input check rejected an earlier message, **Auto** can still review
+your next request. It keeps your earlier accepted instructions and leaves
+out the rejected message.
 
 When asked, check the folder, chat ID, message and any settings.
 A linked title helps you inspect the destination.
 In a narrow Desktop pane or at high zoom, focus **Message and destination**
 and use the arrow keys to scroll through the full request.
 **Allow once** covers only this action. **Decline** leaves the destination
-alone. **Plan** can look up chats and check progress.
+alone. If Grida proposes the identical delivery again in the same turn,
+the decision stays with you. **Plan** can look up chats and check progress.
 
 An incoming message can start work or correct a running turn. Its contents
 are attributed to the sending chat. A quoted instruction or an incoming

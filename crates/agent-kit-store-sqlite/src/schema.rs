@@ -1,5 +1,6 @@
 //! Install the current store schema, open the matching profile, or upgrade
-//! the verified version 1 schema. Unknown databases are refused unchanged.
+//! a verified earlier schema. Unknown databases are refused unchanged.
+//! GRIDA-SEC-004 — gate readers that cannot preserve delivery provenance.
 
 use super::{Result, catalog::ConversationProjection, commit_error, database_error, decode, error};
 use agent_kit_core::ErrorKind;
@@ -7,7 +8,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 /// The SQLite application identity of this store's databases.
 pub(crate) const APPLICATION_ID: i64 = 0x4752_4147;
-pub(crate) const VERSION: i64 = 6;
+/// Version seven gates typed delivery provenance in claimed inputs and
+/// journal records. An older writer must refuse the store before recovery.
+pub(crate) const VERSION: i64 = 7;
+/// The catalog and read positions use the same SQL layout in both versions.
+pub(crate) const MIN_CATALOG_VERSION: i64 = 6;
 
 /// Encoded values are JSON. Digests and identities the store compares in SQL
 /// are raw 32-byte blobs. No CHECK enumerates an open vocabulary such as
@@ -278,7 +283,7 @@ pub(crate) fn prepare(
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(database_error)?;
     match (application_id, version) {
-        (APPLICATION_ID, VERSION | 5 | 4 | 3 | 2) => {
+        (APPLICATION_ID, VERSION | 6 | 5 | 4 | 3 | 2) => {
             require_profile(connection, profile)?;
             let enabled: bool = connection
                 .query_row(
@@ -309,8 +314,10 @@ pub(crate) fn prepare(
                 tx.execute_batch(PRIVATE_CHECKPOINT_SCHEMA)
                     .map_err(database_error)?;
             }
-            tx.execute_batch(QUEUE_ACTION_SCHEMA)
-                .map_err(database_error)?;
+            if version < 6 {
+                tx.execute_batch(QUEUE_ACTION_SCHEMA)
+                    .map_err(database_error)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)
                 .map_err(database_error)?;
             tx.commit().map_err(commit_error)
@@ -524,6 +531,26 @@ mod tests {
         db.execute_batch("DROP TRIGGER release_private_turn")
             .unwrap();
         assert_eq!(prepare(&mut db, profile, None), Err(unsupported()));
+    }
+
+    #[test]
+    fn version_six_requires_the_complete_queue_schema_before_upgrade() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let profile = Profile {
+            catalog: false,
+            turn_links: false,
+        };
+        install(&mut db, profile, false).unwrap();
+        db.execute_batch("PRAGMA user_version=6; DROP INDEX queue_transfers_turn;")
+            .unwrap();
+        let before = definitions(&db).unwrap();
+        assert_eq!(prepare(&mut db, profile, None), Err(unsupported()));
+        assert_eq!(definitions(&db).unwrap(), before);
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
     }
 
     #[test]

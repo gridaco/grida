@@ -82,11 +82,21 @@ impl Host {
 /// No rejected text, provenance or media crosses the boundary.
 pub(super) fn redact_input(message: &mut Message) {
     message.content.clear();
-    message.provenance = Provenance {
+    message.provenance = redacted_provenance();
+}
+
+pub(super) fn is_redacted_input(message: &Message) -> bool {
+    message.role == Role::User
+        && message.content.is_empty()
+        && message.provenance == redacted_provenance()
+}
+
+fn redacted_provenance() -> Provenance {
+    Provenance {
         kind: ProvenanceKind::Synthetic,
         source: "excluded-input".into(),
         fingerprint: None,
-    };
+    }
 }
 
 const HISTORY_PREVIEW_BYTES: usize = 256;

@@ -51,8 +51,10 @@ leave the chat alone.
 
 If the connection breaks, repeat the original command with the same
 request ID, arguments and message and add `--receipt-only`. This checks
-the receipt without sending another message. You can check an accepted
-message even after the chat is archived. Restore the chat before sending
+the receipt without sending another message. After restarting Desktop,
+you can check an accepted message before reopening the project, even if
+the chat is archived. The project must still be registered and the local
+connection enabled. Restore the chat before sending
 a new message. If the outcome is still unclear, look in the destination
 chat before deciding what to do next.
 [Command limits and errors](https://github.com/gridaco/grida/blob/main/crates/grida-cli/README.md)

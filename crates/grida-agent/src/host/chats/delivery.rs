@@ -1,8 +1,12 @@
 //! GRIDA-SEC-004 / GRIDA-SEC-014 — the target owns selection, execution and
 //! acceptance. Retry keys never depend on the current title or credentials.
+use super::super::selection::DeliverySelection;
 use super::*;
 use agent_kit_core::inference::ReasoningEffort;
-use agent_kit_store_sqlite::{FollowUp, FollowUpOutcome};
+use agent_kit_sessions::InputView;
+use agent_kit_store_sqlite::catalog_reader::CatalogReader;
+use agent_kit_store_sqlite::{FollowUp, FollowUpOutcome, FollowUpReceipt};
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,9 +177,15 @@ impl Mutation {
     }
 
     fn check(&self, host: &Host) -> Result<Workspace> {
-        self.write.validate()?;
         let space = host.chat_workspace(&self.cwd)?;
-        if self.write.cwd().is_some_and(|p| p != self.cwd)
+        self.check_workspace(&space)?;
+        Ok(space)
+    }
+
+    fn check_workspace(&self, space: &Workspace) -> Result<()> {
+        self.write.validate()?;
+        if self.cwd != space.cwd
+            || self.write.cwd().is_some_and(|p| p != self.cwd)
             || self.origin.is_none() && self.overrides() != (None, None, None)
         {
             return Err(denied());
@@ -197,7 +207,104 @@ impl Mutation {
         {
             return Err(denied());
         }
-        Ok(space)
+        Ok(())
+    }
+
+    fn check_destination(&self, config: SessionConfiguration) -> Result<()> {
+        if config.cwd != self.cwd
+            || config.side.is_some()
+            || config.subagent.is_some()
+            || config.worker.is_some()
+        {
+            return Err(denied());
+        }
+        if matches!(self.write, Write::Create(_))
+            && config.creation.as_ref().map(|c| c.intent) != Some(self.intent()?)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    /// The private catalog may verify a queued human submission. It has no
+    /// authority to name a peer, select a provider or resume a turn.
+    pub(super) fn catalog_receipt(&self, space: &Workspace) -> Result<Value> {
+        if self.origin.is_some() || self.default_selection.is_some() {
+            return Err(denied());
+        }
+        self.check_workspace(space)?;
+        let id = self.destination()?;
+        if let Some(mut reader) = CatalogReader::open(&space.state_dir.join(DATABASE_FILE), false)?
+            && let Some(result) = reader.project_input(
+                space.cwd.to_str().ok_or_else(denied)?,
+                &id,
+                &self.input()?,
+                |config, input| {
+                    self.check_destination(decode_session_configuration(config)?)?;
+                    if let Some(view) = input {
+                        return self.accepted(space, view, None);
+                    }
+                    self.selection_result(space, &self.delivery_selection(space)?)
+                },
+            )?
+        {
+            return Ok(result);
+        }
+        if matches!(self.write, Write::Create(_)) {
+            return self.result(space, "missing", false);
+        }
+        Err(denied())
+    }
+
+    fn accepted(
+        &self,
+        space: &Workspace,
+        view: InputView,
+        follow: Option<FollowUpReceipt>,
+    ) -> Result<Value> {
+        let intent = self.intent()?;
+        let (disposition, turn, settings, held) = if let Some(receipt) = follow {
+            if receipt.intent != intent {
+                return Err(changed());
+            }
+            let FollowUpOutcome::Steered { turn } = receipt.outcome else {
+                return Err(changed());
+            };
+            (
+                "steered",
+                Some(turn),
+                self.overrides() != (None, None, None),
+                false,
+            )
+        } else {
+            if !is_stored_input(&view.input.payload) {
+                return Err(changed());
+            }
+            let stored: StoredPrompt = decode_input(&view.input)?;
+            let info = stored.delivery.ok_or_else(changed)?;
+            if info.intent != intent {
+                return Err(changed());
+            }
+            if info.origin.is_some() {
+                let (InputDisposition::Claimed { turn } | InputDisposition::Completed { turn }) =
+                    view.disposition
+                else {
+                    return Err(changed());
+                };
+                ("started", Some(turn), info.settings, false)
+            } else {
+                ("queued", None, info.settings, info.held)
+            }
+        };
+        let mut value = self.result(space, "accepted", settings)?;
+        value["disposition"] = json!(disposition);
+        value["turnId"] = json!(turn);
+        value["inputId"] = json!(view.input.id);
+        value["position"] = json!(view.position);
+        if disposition == "queued" {
+            value["resume"] = json!(if held { "held" } else { "requested" });
+        }
+        Ok(value)
     }
 
     fn result(&self, space: &Workspace, status: &str, settings: bool) -> Result<Value> {
@@ -206,6 +313,34 @@ impl Mutation {
             "created":matches!(self.write,Write::Create(_)) && status!="missing",
             "status":status,"settings":if settings {"applied"}else{"unchanged"}}),
         )
+    }
+
+    pub(super) fn delivery_selection(&self, space: &Workspace) -> Result<DeliverySelection> {
+        selection::read_delivery_selection(
+            &space.state_dir,
+            &self.destination()?,
+            &space.cwd,
+            &self.settings()?,
+            self.intent()?,
+        )
+    }
+
+    pub(super) fn selection_result(
+        &self,
+        space: &Workspace,
+        selection: &DeliverySelection,
+    ) -> Result<Value> {
+        let (status, error) = match selection {
+            DeliverySelection::Superseded => ("failed", "chat_selection_revision_changed"),
+            _ => ("unconfirmed", "chat_input_not_confirmed"),
+        };
+        let mut value = self.result(
+            space,
+            status,
+            !matches!(selection, DeliverySelection::Missing),
+        )?;
+        value["error"] = json!(error);
+        Ok(value)
     }
 }
 
@@ -242,15 +377,7 @@ impl Host {
     async fn delivery_session(&self, mutation: &Mutation) -> Result<SessionView> {
         let id = mutation.destination()?;
         let view = self.store.inspect(id).await?;
-        let config = session_configuration(&view)?;
-        if config.cwd != mutation.cwd || !queue_actions::main_chat(&view)? {
-            return Err(denied());
-        }
-        if matches!(mutation.write, Write::Create(_))
-            && config.creation.as_ref().map(|c| c.intent) != Some(mutation.intent()?)
-        {
-            return Err(changed());
-        }
+        mutation.check_destination(session_configuration(&view)?)?;
         if let Some(source) = mutation.origin.as_ref().filter(|s| s.temporary())
             && self.side_parent(source.session()).await?.as_ref() != Some(&view.session)
         {
@@ -355,57 +482,16 @@ impl Host {
     async fn delivered(&self, mutation: &Mutation, space: &Workspace) -> Result<Option<Value>> {
         let id = mutation.destination()?;
         let input = mutation.input()?;
-        let Some((view, follow)) = self.store.input_with_follow_up(id, input.clone()).await? else {
+        let Some((view, follow)) = self.store.input_with_follow_up(id, input).await? else {
             return Ok(None);
         };
-        let intent = mutation.intent()?;
-        let (disposition, turn, settings, held) = if let Some(receipt) = follow {
-            if receipt.intent != intent {
-                return Err(changed());
-            }
-            let FollowUpOutcome::Steered { turn } = receipt.outcome else {
-                return Err(changed());
-            };
-            (
-                "steered",
-                Some(turn),
-                mutation.overrides() != (None, None, None),
-                false,
-            )
-        } else {
-            if !is_stored_input(&view.input.payload) {
-                return Err(changed());
-            }
-            let stored: StoredPrompt = decode_input(&view.input)?;
-            let info = stored.delivery.ok_or_else(changed)?;
-            if info.intent != intent {
-                return Err(changed());
-            }
-            if info.origin.is_some() {
-                let (InputDisposition::Claimed { turn } | InputDisposition::Completed { turn }) =
-                    view.disposition
-                else {
-                    return Err(changed());
-                };
-                ("started", Some(turn), info.settings, false)
-            } else {
-                ("queued", None, info.settings, info.held)
-            }
-        };
-        let mut value = mutation.result(space, "accepted", settings)?;
-        value["disposition"] = json!(disposition);
-        value["turnId"] = json!(turn);
-        value["inputId"] = json!(input);
-        value["position"] = json!(view.position);
-        if disposition == "queued" {
-            value["resume"] = json!(if held { "held" } else { "requested" });
-        }
-        Ok(Some(value))
+        mutation.accepted(space, view, follow).map(Some)
     }
 
     pub(crate) async fn chat_receipt(&self, mutation: &Mutation) -> Result<Value> {
         let space = mutation.check(self)?;
-        let view = match self.delivery_session(mutation).await {
+        let _guard = self.configuration_admission.lock().await;
+        match self.delivery_session(mutation).await {
             Err(e) if e.code == "session_missing" && matches!(mutation.write, Write::Create(_)) => {
                 return mutation.result(&space, "missing", false);
             }
@@ -414,24 +500,7 @@ impl Host {
         if let Some(value) = self.delivered(mutation, &space).await? {
             return Ok(value);
         }
-        let pending = self.delivery_selection_receipt(mutation, &view).await?;
-        let mut value = mutation.result(&space, "unconfirmed", pending.is_some())?;
-        value["error"] = json!("chat_input_not_confirmed");
-        Ok(value)
-    }
-
-    async fn delivery_selection_receipt(
-        &self,
-        mutation: &Mutation,
-        view: &SessionView,
-    ) -> Result<Option<SelectionReceipt>> {
-        self.chat_selection_for_delivery(
-            &view.session,
-            &mutation.cwd,
-            &mutation.settings()?,
-            mutation.intent()?,
-        )
-        .await
+        mutation.selection_result(&space, &mutation.delivery_selection(&space)?)
     }
 
     /// A fixed provider host cannot honor another connection's billing or a
@@ -458,13 +527,6 @@ impl Host {
 
     async fn prepare_selection(&self, mutation: &Mutation, view: &SessionView) -> Result<bool> {
         let session = &view.session;
-        if self
-            .delivery_selection_receipt(mutation, view)
-            .await?
-            .is_some()
-        {
-            return Ok(true);
-        }
         let snapshot = self
             .chat_selection(mutation.cwd.clone(), session.clone())
             .await?;
@@ -519,20 +581,26 @@ impl Host {
         mutation: &Mutation,
         space: &Workspace,
         view: &SessionView,
-    ) -> Result<Option<Value>> {
+    ) -> Result<ControlFlow<Value, Option<SelectionReceipt>>> {
+        let _guard = self.configuration_admission.lock().await;
         if let Some(receipt) = self.delivered(mutation, space).await? {
-            return Ok(Some(receipt));
+            return Ok(Break(receipt));
         }
+        let settings = match mutation.delivery_selection(space)? {
+            DeliverySelection::Superseded => {
+                return Ok(Break(
+                    mutation.selection_result(space, &DeliverySelection::Superseded)?,
+                ));
+            }
+            DeliverySelection::Pending(receipt) => Some(receipt),
+            DeliverySelection::Missing => None,
+        };
         if !is_archived(&self.store.catalog_entry(view.session.clone()).await?) {
-            return Ok(None);
+            return Ok(Continue(settings));
         }
-        let applied = self
-            .delivery_selection_receipt(mutation, view)
-            .await?
-            .is_some();
-        let mut value = mutation.result(space, "failed", applied)?;
+        let mut value = mutation.result(space, "failed", settings.is_some())?;
         value["error"] = json!(ARCHIVED);
-        Ok(Some(value))
+        Ok(Break(value))
     }
 
     pub(crate) async fn prepare_chat(&self, mutation: &Mutation) -> Result<Value> {
@@ -544,23 +612,30 @@ impl Host {
             self.create_destination(&space, mutation, create).await?;
         }
         let view = self.delivery_session(mutation).await?;
-        if let Some(result) = self
+        match self
             .prior_delivery_or_refusal(mutation, &space, &view)
             .await?
         {
-            return Ok(result);
+            Break(result) => return Ok(result),
+            Continue(Some(_)) => return mutation.result(&space, "prepared", true),
+            Continue(None) => {}
         }
         match self.prepare_selection(mutation, &view).await {
             Ok(settings) => mutation.result(&space, "prepared", settings),
             Err(error)
                 if matches!(mutation.write, Write::Create(_))
                     || error.kind == ErrorKind::Unsupported
-                    || error.code == ARCHIVED =>
+                    || matches!(
+                        error.code.as_str(),
+                        ARCHIVED | "chat_selection_revision_changed"
+                    ) =>
             {
-                if error.code == ARCHIVED
-                    && let Some(result) = self
-                        .prior_delivery_or_refusal(mutation, &space, &view)
-                        .await?
+                if matches!(
+                    error.code.as_str(),
+                    ARCHIVED | "chat_selection_revision_changed"
+                ) && let Break(result) = self
+                    .prior_delivery_or_refusal(mutation, &space, &view)
+                    .await?
                 {
                     return Ok(result);
                 }
@@ -583,13 +658,13 @@ impl Host {
         }
         self.owned_control(move |host| async move {
             let view = host.delivery_session(&mutation).await?;
-            if let Some(result) = host
+            let settings = match host
                 .prior_delivery_or_refusal(&mutation, &space, &view)
                 .await?
             {
-                return Ok(result);
-            }
-            let settings = host.delivery_selection_receipt(&mutation, &view).await?;
+                Break(result) => return Ok(result),
+                Continue(settings) => settings,
+            };
             if settings.is_none()
                 && (mutation.overrides() != (None, None, None)
                     || matches!(&mutation.write, Write::Create(_))
@@ -699,6 +774,9 @@ impl Host {
                     let latest = self.writable_target(mutation).await?;
                     if latest.current.as_ref().map(|t| &t.binding) != Some(&current.binding) {
                         continue;
+                    }
+                    if settings.is_some() {
+                        self.selection_at_revision(&latest, snapshot.revision)?;
                     }
                     let Some(target) = &latest.current else {
                         continue;

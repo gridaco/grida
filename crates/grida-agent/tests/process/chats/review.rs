@@ -7,7 +7,10 @@ use super::*;
 use crate::approvals::Fixture;
 
 fn automatic() -> Fixture {
-    let fixture = Fixture::new(false);
+    with_auto(Fixture::new(false))
+}
+
+fn with_auto(fixture: Fixture) -> Fixture {
     let mut profile: Value =
         serde_json::from_slice(&std::fs::read(&fixture.profile).unwrap()).unwrap();
     profile["allowApproveForMe"] = json!(true);
@@ -317,6 +320,147 @@ async fn one_instruction_can_authorize_creation_and_a_separately_reviewed_busy_c
     let target = send["threadId"].as_str().unwrap();
     load(&mut client, &fixture.primary, target).await;
     settled(&mut client, target).await;
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a provisioned native sandbox helper"]
+async fn a_rejected_input_does_not_disable_future_auto_review_or_supply_context() {
+    let fixture = with_auto(super::admission::checked_workspace());
+    let (release, held) = tokio::sync::oneshot::channel();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Finished("Should I create the draft?"),
+        Reply::Tool(
+            "create_thread",
+            r#"{"title":"Draft","message":"Use cobalt."}"#,
+        ),
+        Reply::Release(
+            r#"{"outcome":"deny","rationale":"Keep drafts local."}"#,
+            held,
+        ),
+        Reply::Finished("Kept here."),
+    ])
+    .await;
+    let mut client = launch(&fixture, &endpoint.url).await;
+    let id = new_chat(&mut client, &fixture.primary).await;
+    let restriction = "Keep every draft in this chat.";
+    submit(&mut client, &id, "first", restriction).await;
+    endpoint.request().await;
+    settled(&mut client, &id).await;
+    submit(&mut client, &id, "blocked", "rejected-marker").await;
+    let failed = settled(&mut client, &id).await;
+    assert_eq!(failed["latest"]["status"], "failed", "{failed}");
+    client.close().await;
+
+    let mut client = launch(&fixture, &endpoint.url).await;
+    load(&mut client, &fixture.primary, &id).await;
+    let accepted = submit(&mut client, &id, "next", "Yes").await;
+    let foreground = endpoint.request().await;
+    assert!(!foreground.to_string().contains("rejected-marker"));
+    let pending = pending_delivery(&mut client, &id, &accepted["turnId"]).await;
+    assert_eq!(pending["approvals"][0]["reviewing"], true, "{pending}");
+    let assessment = endpoint.request().await;
+    assert!(!assessment.to_string().contains("rejected-marker"));
+    let facts = review(&assessment);
+    assert_eq!(facts["user_request"], "Yes");
+    assert_eq!(
+        facts["conversation"],
+        json!([{"user":restriction},{"user":"Yes"}])
+    );
+    release.send(()).unwrap();
+    endpoint.request().await;
+    settled(&mut client, &id).await;
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+async fn a_human_decline_keeps_an_identical_delivery_retry_manual_in_the_same_turn() {
+    let fixture = automatic();
+    let create = || {
+        Reply::Tool(
+            "create_thread",
+            r#"{"title":"Lighting","message":"Use cobalt."}"#,
+        )
+    };
+    let mut endpoint = Endpoint::start(vec![
+        create(),
+        crate::summaries::rejected("400 Bad Request", "context_length_exceeded"),
+        create(),
+        Reply::Tool(
+            "create_thread",
+            r#"{"title":"Palette","message":"Use cobalt."}"#,
+        ),
+        Reply::Finished(r#"{"outcome":"allow"}"#),
+        Reply::Finished("Done."),
+        Reply::Finished("Received."),
+    ])
+    .await;
+    let mut client = launch(&fixture, &endpoint.url).await;
+    let source = new_chat(&mut client, &fixture.primary).await;
+    let submitted = submit(
+        &mut client,
+        &source,
+        "create",
+        "Create Lighting and Palette. Tell each to use cobalt.",
+    )
+    .await;
+    let turn = &submitted["turnId"];
+    endpoint.request().await;
+    assert_eq!(
+        review(&endpoint.request().await)["action"]["title"],
+        "Lighting"
+    );
+    for request_id in ["decline-first", "decline-retry"] {
+        let view = timeout(WAIT, async {
+            loop {
+                let view = snapshot(&mut client, &source).await;
+                assert!(
+                    endpoint.requests.try_recv().is_err(),
+                    "the declined delivery returned to Auto"
+                );
+                if view["current"]["inputNeeded"] == true {
+                    break view;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let pending = pending_delivery(&mut client, &source, turn).await;
+        let approval = &pending["approvals"][0];
+        assert_eq!(approval["request"]["effect"]["title"], "Lighting");
+        assert_ne!(approval["reviewing"], true);
+        call(
+            &mut client,
+            "_co.grida/session/answer-approval",
+            json!({
+                "sessionId":source, "turnId":turn, "waitId":approval["waitId"],
+                "requestId":request_id, "expectedSessionRevision":view["sessionRevision"],
+                "expectedControlRevision":pending["controlRevision"], "decision":"decline"
+            }),
+        )
+        .await;
+        let denied = results(&endpoint.request().await).last().unwrap();
+        assert_eq!(denied["status"], "failed", "{denied}");
+    }
+    assert_eq!(
+        review(&endpoint.request().await)["action"]["title"],
+        "Palette"
+    );
+    let requests = [endpoint.request().await, endpoint.request().await];
+    assert!(
+        requests
+            .iter()
+            .flat_map(results)
+            .any(|r| r["structured"]["status"] == "accepted")
+    );
+    settled(&mut client, &source).await;
+    let list = query(&mut client, &fixture.primary, json!({"action":"list"})).await;
+    let chats = list["threads"].as_array().unwrap();
+    assert_eq!(chats.len(), 2);
+    assert!(chats.iter().any(|chat| chat["title"] == "Palette"));
     client.close().await;
     endpoint.done().await;
 }

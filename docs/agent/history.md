@@ -243,6 +243,10 @@ link in the docked chat.
 After an update, reopening a chat shows its saved messages and work without
 asking the model to repeat anything.
 
+When Grida upgrades your local chat history to keep messages from other
+chats separate from your own instructions, older versions can no longer
+open that history. Use the current release or a newer one.
+
 If chat is unavailable after an update, keep your application data in place,
 reinstall the current Desktop version, and restore the connection used by any
 unfinished work. A settled chat can use an explicitly selected model

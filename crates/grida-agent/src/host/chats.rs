@@ -188,6 +188,13 @@ pub(crate) async fn query_catalog(cwd: PathBuf, state_dir: PathBuf, query: Query
     inspect_workspace(Workspace::new(cwd, state_dir.into())?, query).await
 }
 
+pub(crate) fn catalog_receipt(state_dir: &Path, mutation: Mutation) -> Result<Value> {
+    let space = Workspace::new(mutation.cwd.clone(), state_dir.into())?;
+    let reply = mutation.catalog_receipt(&space)?;
+    space.recheck()?;
+    Ok(reply)
+}
+
 async fn inspect_workspace(workspace: Workspace, query: Query) -> Result<Value> {
     query.validate()?;
     if query.cwd().is_some_and(|cwd| cwd != workspace.cwd) {

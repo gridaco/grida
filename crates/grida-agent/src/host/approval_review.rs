@@ -903,6 +903,29 @@ fn denial_limit_reached(outcomes: &[bool]) -> bool {
     outcomes.ends_with(&[true; 3]) || recent >= 10
 }
 
+/// A fresh operation ID cannot undo a person's refusal of this exact delivery.
+/// Keep that retry with the user without disclosing prior messages to Auto.
+fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> Result<bool> {
+    for wait in state
+        .waits()
+        .values()
+        .filter(|w| is_approval(w) && w.answer.is_some())
+    {
+        let prior = read_approval(wait)?;
+        if prior.session == delivery.session
+            && prior.turn == delivery.turn
+            && prior.effect == delivery.effect
+            && matches!(
+                crate::permissions::bound_approval_decision(wait, &prior)?,
+                Some((ApprovalDecision::Decline, None))
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 enum CandidateResult {
     Resolved,
     Handoff,
@@ -1054,6 +1077,9 @@ impl Candidate {
                     speed,
                 },
             ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW => {
+                if manually_declined_delivery(state, &approval)? {
+                    return Ok(None);
+                }
                 let parent = reviewer.host.side_parent(&approval.session).await?;
                 if parent.is_some() && (thread_id != &parent || cwd != &approval.root) {
                     return Ok(None);
