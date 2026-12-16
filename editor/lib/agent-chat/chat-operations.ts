@@ -86,6 +86,8 @@ export namespace ChatOperations {
         return "Paused";
       case "interrupted":
         return "Interrupted";
+      case "uncertain":
+        return "Result uncertain";
       case "queued":
         return "Queued";
       case "inputUnavailable":
@@ -120,6 +122,23 @@ export namespace ChatOperations {
     };
   }
 
+  function waitTarget(item: Row, unavailable?: "Unavailable" | "Not observed") {
+    const { threadId, cwd, targetIndex } = item;
+    const result = unavailable
+      ? target({ threadId, cwd }, unavailable)
+      : target(item, status(item));
+    // The host can omit even the owner's path to fit the response. The
+    // request ordinal still distinguishes equal IDs across workspaces.
+    if (
+      !result.workspace &&
+      typeof targetIndex === "number" &&
+      Number.isSafeInteger(targetIndex) &&
+      targetIndex >= 0
+    )
+      result.name = `Target ${targetIndex + 1} · ${result.name}`;
+    return result;
+  }
+
   function wait(display: Display, input: Row, result: Row, running: boolean) {
     const targets = rows(input.targets);
     if (targets.length) display.summary = count(targets.length);
@@ -149,7 +168,7 @@ export namespace ChatOperations {
     );
     display.rows = [
       ...observations.map((item) => ({
-        ...target(item, status(item)),
+        ...waitTarget(item),
         answer:
           !item.stale &&
           !item.cursorReset &&
@@ -158,11 +177,9 @@ export namespace ChatOperations {
             ? string(item.lastAssistantMessage)
             : undefined,
       })),
-      ...unavailable.map(({ threadId, cwd }) =>
-        target({ threadId, cwd }, "Unavailable")
-      ),
-      ...rows(result.unobserved).map(({ threadId, cwd }) =>
-        target({ threadId, cwd }, "Not observed")
+      ...unavailable.map((item) => waitTarget(item, "Unavailable")),
+      ...rows(result.unobserved).map((item) =>
+        waitTarget(item, "Not observed")
       ),
     ];
     if (result.status === "input") {
@@ -171,6 +188,11 @@ export namespace ChatOperations {
     } else if (winner) display.summary = status(winner);
     else if (observations.length === 1)
       display.summary = status(observations[0]);
+    else if (
+      display.rows.length &&
+      display.rows.every((item) => item.status === "No new activity")
+    )
+      display.summary = "No new activity";
     else if (result.timedOut)
       display.summary = observations.some((item) => item.status === "running")
         ? "Still working"

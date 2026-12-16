@@ -1,7 +1,28 @@
 //! Text-only display of saved conversation operations. Inputs are proposals.
 //! Only a verified response can describe an accepted input or a completed turn.
 use crate::transcript::{ToolOutcome, one_line};
+use crate::transcript_links::{Link, observed_directory};
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone)]
+pub struct Activity {
+    pub lines: Vec<String>,
+    pub links: BTreeMap<usize, Link>,
+}
+
+fn wait_label(target: &Value, directory: Option<&str>, index: Option<u64>) -> String {
+    let name = named(target);
+    // Compact replies can omit the folder, even with several equal IDs.
+    let label = match index {
+        Some(index) => format!("#{} {name}", index.saturating_add(1)),
+        None => name,
+    };
+    match directory {
+        Some(path) => format!("{label} · {}", one_line(path)),
+        None => label,
+    }
+}
 
 pub fn chat_status(status: &str) -> &str {
     match status {
@@ -9,6 +30,7 @@ pub fn chat_status(status: &str) -> &str {
         "needsAnswer" => "Needs an answer",
         "completed" => "Finished",
         "failed" => "Failed",
+        "uncertain" => "Result uncertain",
         "running" => "Still working",
         "paused" => "Paused",
         "stopping" => "Stopping",
@@ -35,12 +57,12 @@ fn count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "chat" } else { "chats" })
 }
 
-pub fn lines(
+pub fn activity(
     name: &str,
     input: &Value,
     output: &Value,
     outcome: ToolOutcome,
-) -> Option<Vec<String>> {
+) -> Option<Activity> {
     let check = input["timeoutMs"] == 0;
     let (active, done, failed) = match name {
         "list_threads" if input["archived"] == true => (
@@ -84,6 +106,7 @@ pub fn lines(
     };
     let rows = |key: &str| result[key].as_array().map_or(&[][..], Vec::as_slice);
     let mut details = Vec::new();
+    let mut links = BTreeMap::new();
     let mut title = format!("• {verb}");
     let mut add = |text: String| {
         if !text.is_empty() {
@@ -95,7 +118,11 @@ pub fn lines(
         if let Some(targets) = input["targets"].as_array() {
             add(count(targets.len()));
             if outcome == ToolOutcome::Pending {
-                details.extend(targets.iter().map(named));
+                details.extend(
+                    targets.iter().enumerate().map(|(i, target)| {
+                        wait_label(target, target["cwd"].as_str(), Some(i as u64))
+                    }),
+                );
             }
         }
         if result["timedOut"] == true
@@ -113,29 +140,50 @@ pub fn lines(
             } else {
                 chat_status(target["status"].as_str().unwrap_or_default())
             };
-            details.push(format!("{} · {status}", named(target)));
+            if outcome == ToolOutcome::Succeeded
+                && target["stale"] != true
+                && let Some(link) = Link::observed(target, result)
+            {
+                links.insert(details.len() + 1, link);
+            }
+            let label = wait_label(
+                target,
+                observed_directory(target, result),
+                target["targetIndex"].as_u64(),
+            );
+            details.push(format!("{label} · {status}"));
         }
-        for row in rows("errors") {
-            details.push(format!("{} · Unavailable", named(row)));
-        }
-        for row in rows("unobserved") {
-            details.push(format!("{} · Not observed", named(row)));
+        for (key, status) in [("errors", "Unavailable"), ("unobserved", "Not observed")] {
+            for row in rows(key) {
+                let label = wait_label(row, row["cwd"].as_str(), row["targetIndex"].as_u64());
+                details.push(format!("{label} · {status}"));
+            }
         }
     } else if name == "list_threads" {
         if result["threads"].is_array() {
             add(count(rows("threads").len()));
-            details.extend(rows("threads").iter().map(|row| {
-                format!(
+            for row in rows("threads") {
+                if outcome == ToolOutcome::Succeeded
+                    && let Some(link) = Link::observed(row, result)
+                {
+                    links.insert(details.len() + 1, link);
+                }
+                details.push(format!(
                     "{} · {}",
                     named(row),
                     chat_status(row["status"].as_str().unwrap_or_default())
-                )
-            }));
+                ));
+            }
             if result["nextCursor"].is_string() {
                 details.push("More chats available".into());
             }
         }
     } else {
+        if (outcome == ToolOutcome::Succeeded || result["created"] == true)
+            && let Some(link) = Link::observed(result, result)
+        {
+            links.insert(0, link);
+        }
         let mut target = named(result);
         if target.is_empty() {
             target = named(input);
@@ -199,5 +247,5 @@ pub fn lines(
     }
     let mut lines = vec![title];
     lines.extend(details.into_iter().map(|d| format!("  {d}")));
-    Some(lines)
+    Some(Activity { lines, links })
 }

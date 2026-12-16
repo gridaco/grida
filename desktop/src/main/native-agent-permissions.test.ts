@@ -282,7 +282,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it("binds manual chat decisions to a negotiated root and exact destination", async () => {
+  it("only issues actionable chat decisions bound to the negotiated root and exact destination", async () => {
     const effect = {
       kind: "chat_delivery",
       tool: "send_message_to_thread",
@@ -356,7 +356,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     await expect(
       new NativeAgentPermissions(request, new Map()).list("session", "turn")
     ).rejects.toThrow("native_agent_approval_invalid");
-    pending = {
+    const creation = {
       ...row,
       request: {
         ...basis,
@@ -370,6 +370,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
         },
       },
     };
+    pending = creation;
     await expect(list()).resolves.toMatchObject([
       {
         tool: "create_thread",
@@ -378,9 +379,23 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
         message: "Create a draft",
       },
     ]);
+    for (const action of [creation, row]) {
+      pending = { ...action, reviewing: true };
+      await expect(list()).resolves.toEqual([]);
+      pending = { ...action, reviewing: false, reviewFailure: "needs_human" };
+      await expect(list()).resolves.toMatchObject([
+        {
+          tool: action.request.effect.tool,
+          message: action.request.effect.message,
+          reviewFailure: "needs_human",
+        },
+      ]);
+    }
     for (const invalid of [
-      { ...row, reviewing: true },
-      { ...row, reviewFailure: "needs_human" },
+      { ...row, reviewing: true, reviewFailure: "needs_human" },
+      { ...row, reviewing: "true" },
+      { ...row, reviewFailure: "unknown" },
+      { ...row, reviewing: true, request: { ...basis, root: "/other" } },
       ...[
         { root: "/other" },
         { directory: "project" },

@@ -44,9 +44,18 @@ Reading a saved chat can bring its messages into the current model's
 context. Choose the project folder deliberately. Check the text before
 passing information from one project to another.
 
-In **Act**, creating a saved chat or sending to one requires your approval
-for that specific message, even in **Auto**. Check the folder, chat ID,
-message and any settings. A linked title helps you inspect the destination.
+In **Act**, tell Grida which chat to create or contact and what to send.
+You can ask for a summary in your own words. One request can cover several
+specific actions. Each action follows the sending chat’s access mode.
+
+- **Auto** reviews each delivery in the background. An approved message
+  goes through without a click. If the reviewer needs your decision, Grida
+  shows the exact message and destination.
+- **Ask for approval** lets you decide on each delivery.
+- **Full access** sends without another approval prompt.
+
+When asked, check the folder, chat ID, message and any settings.
+A linked title helps you inspect the destination.
 In a narrow Desktop pane or at high zoom, focus **Message and destination**
 and use the arrow keys to scroll through the full request.
 **Allow once** covers only this action. **Decline** leaves the destination

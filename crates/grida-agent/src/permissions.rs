@@ -1560,7 +1560,7 @@ impl CommandRetryNetwork {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApprovalEffect {
-    /// Deliberately manual even when command review is delegated.
+    /// One create or send, reviewed under the sending turn's permission mode.
     ChatDelivery {
         tool: ToolId,
         cwd: PathBuf,
@@ -3247,39 +3247,45 @@ pub(crate) fn approved(wait: &WaitRecord, request: &ApprovalRequest) -> Result<b
     Ok(answer.decision == ApprovalDecision::ApproveOnce)
 }
 
-/// A conversation delivery cannot inherit a command grant or an automatic
-/// review. Only the exact human reply on this turn can clear its wait.
+/// Keep a delivery bound to the sender's accepted mode and exact operation.
+/// A retained human decision must never be upgraded to automatic review.
 pub(crate) async fn confirm_delivery(
     request: ApprovalRequest,
     context: AdmissionContext,
+    mode: PermissionMode,
 ) -> Result<ToolDecision> {
     let id = wait_id(&request.operation)?;
     let view = context.operations.view();
     if let Some(wait) = view.state.waits().get(&id) {
-        if read_approval(wait)? != request || wait.request.schema().as_str() != REQUEST {
+        let scoped = wait.request.schema().as_str() == SCOPED_REVIEW;
+        if read_approval(wait)? != request || (scoped && mode != PermissionMode::ApproveForMe) {
             return Err(problem(ErrorKind::Conflict, "permission_action_changed"));
         }
         if wait.is_pending() {
             return Ok(ToolDecision::Defer(id));
         }
-        return Ok(
-            if matches!(
-                bound_approval_decision(wait, &request)?,
-                Some((ApprovalDecision::ApproveOnce, None))
-            ) {
-                ToolDecision::Permit
-            } else {
-                ToolDecision::Deny(Denial {
-                    reason: problem(ErrorKind::Unavailable, "permission_declined"),
-                })
-            },
+        let allowed = matches!(
+            bound_approval_decision(wait, &request)?,
+            Some((ApprovalDecision::ApproveOnce, review)) if scoped || review.is_none()
         );
+        return Ok(if allowed {
+            ToolDecision::Permit
+        } else {
+            ToolDecision::Deny(Denial {
+                reason: problem(ErrorKind::Unavailable, "permission_declined"),
+            })
+        });
     }
+    let schema = match mode {
+        PermissionMode::Restricted => REQUEST,
+        PermissionMode::ApproveForMe => SCOPED_REVIEW,
+        PermissionMode::FullAccess => return Ok(ToolDecision::Permit),
+    };
     context
         .operations
         .request_input(WaitRecord {
             id: id.clone(),
-            request: encode(REQUEST, &request)?,
+            request: encode(schema, &request)?,
             response: response_contract()?,
             answer: None,
             withdrawn: false,

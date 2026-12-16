@@ -1,5 +1,5 @@
-//! GRIDA-SEC-004 — one call starts each wait. Only a wake, timeout or direct
-//! contribution permits another inference by the observer.
+//! GRIDA-SEC-004 — the observer releases its inference slot while waiting
+//! and never takes control of a target.
 use super::*;
 use crate::lifecycle::task_basis;
 
@@ -424,11 +424,14 @@ async fn snapshots_keep_each_error_and_never_promote_a_repeated_completion() {
     let cwd = root.path().canonicalize().unwrap();
     let (check, args) = action("wait_threads");
     let (again, repeated) = action("wait_threads");
+    let (wait, brief) = action("wait_threads");
     let (failed, missing) = action("wait_threads");
     let mut endpoint = Endpoint::start(vec![
+        Reply::Tool("list_threads", "{}"),
         Reply::Finished("Past answer."),
         check,
         again,
+        wait,
         failed,
         Reply::Finished("Done."),
     ])
@@ -438,13 +441,18 @@ async fn snapshots_keep_each_error_and_never_promote_a_repeated_completion() {
     let b = new_chat(&mut client, &cwd).await;
     submit(&mut client, &b, "before", "Old request.").await;
     endpoint.request().await;
+    endpoint.request().await;
     settled(&mut client, &b).await;
     let previous = query(&mut client, &cwd, json!({"action":"status","threadId":b})).await;
     args.set(json!({"targets":[{"threadId":"missing"},{"threadId":b}],"timeoutMs":0}))
         .unwrap();
-    repeated
-        .set(json!({"targets":[{"threadId":b,"afterCursor":previous["cursor"]}],"timeoutMs":0}))
+    for (call, duration) in [(repeated, 0), (brief, 150)] {
+        call.set(json!({
+            "targets":[{"threadId":b,"inputId":"before","afterCursor":previous["cursor"]}],
+            "timeoutMs":duration
+        }))
         .unwrap();
+    }
     missing
         .set(json!({"targets":[{"threadId":"missing"}],"timeoutMs":1_000}))
         .unwrap();
@@ -453,19 +461,136 @@ async fn snapshots_keep_each_error_and_never_promote_a_repeated_completion() {
     let first = structured(&endpoint.request().await);
     assert_eq!(first["errors"][0]["threadId"], "missing", "{first}");
     assert_eq!(first["wake"]["threadId"], b);
-    let second = structured(&endpoint.request().await);
     assert_eq!(
-        second["observations"][0]["cursor"], previous["cursor"],
-        "{second}"
+        first["observations"][0]["lastAssistantMessage"],
+        "Past answer."
     );
-    assert_eq!(second["observations"][0]["changed"], false);
-    assert_eq!(second["timedOut"], true);
-    assert!(second["wake"].is_null());
+    assert_eq!(first["observations"][0]["lastTool"]["tool"], "list_threads");
+    for _ in 0..2 {
+        let follow = structured(&endpoint.request().await);
+        let row = &follow["observations"][0];
+        assert_eq!(row["cursor"], previous["cursor"], "{follow}");
+        assert_eq!(row["changed"], false);
+        assert_eq!(row["inputMatched"], true);
+        assert!(row["lastAssistantMessage"].is_null(), "{row}");
+        assert!(row["lastTool"].is_null(), "{row}");
+        assert_eq!(follow["timedOut"], true);
+        assert!(follow["wake"].is_null());
+    }
     let last = structured(&endpoint.request().await);
     assert_eq!(last["status"], "failed", "{last}");
     assert_eq!(last["timedOut"], false);
     assert_eq!(last["errors"][0]["threadId"], "missing");
     settled(&mut client, &a).await;
+    client.close().await;
+    endpoint.done().await;
+}
+
+#[tokio::test]
+async fn supervised_wait_finishes_unchanged_turns_without_abandoning_a_running_sibling() {
+    let root = TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let other = cwd.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let finished = json!({
+        "threadId":"finished","cwd":other,"ownerId":"studio","inputId":"correction","afterCursor":"seen"
+    });
+    let failed = json!({"threadId":"failed","afterCursor":"failed-before"});
+    let wait = |args| Reply::Tools(vec![("wait_threads", args)]);
+    let mut endpoint = Endpoint::start(vec![
+        wait(json!({"targets":[finished],"timeoutMs":0})),
+        wait(json!({"targets":[finished,failed]})),
+        wait(json!({"targets":[finished,{"threadId":"sibling"}]})),
+        Reply::Finished("The sibling needs a decision."),
+    ])
+    .await;
+    let mut client = start(
+        &cwd.join("state"),
+        &endpoint.url,
+        std::slice::from_ref(&cwd),
+        true,
+    )
+    .await;
+    let caller = new_chat(&mut client, &cwd).await;
+    submit(
+        &mut client,
+        &caller,
+        "check",
+        "Check the correction, then watch both chats.",
+    )
+    .await;
+    endpoint.request().await;
+    let unchanged = json!({
+        "cwd":other,"threadId":"finished","ownerId":"studio","turnId":"old","cursor":"seen",
+        "changed":false,"inputId":"correction","inputMatched":true,"inputPosition":3,
+        "status":"completed","lastAssistantMessage":"Past answer.","truncated":true,
+        "lastTool":{"id":"old-tool","tool":"list_threads"}
+    });
+    for count in 1..=2 {
+        for _ in 0..count {
+            let request = client.read_reply().await;
+            let result = match request["params"]["request"]["query"]["threadId"].as_str() {
+                Some("finished") => unchanged.clone(),
+                Some("failed") => json!({
+                    "cwd":cwd,"threadId":"failed","ownerId":"film","turnId":"earlier",
+                    "cursor":"failed-before","changed":false,"status":"failed"
+                }),
+                _ => panic!("unexpected target: {request}"),
+            };
+            client.respond(&request["id"], result).await;
+        }
+        let follow = structured(
+            &timeout(Duration::from_secs(5), endpoint.request())
+                .await
+                .expect("an unchanged terminal turn must not consume the deadline"),
+        );
+        let rows = follow["observations"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        if count == 2 {
+            assert_eq!(rows[1]["status"], "failed");
+        }
+        let row = &rows[0];
+        assert_eq!(row["cursor"], "seen");
+        assert_eq!(row["status"], "completed");
+        assert_eq!(row["inputPosition"], 3);
+        assert_eq!(row["changed"], false);
+        assert!(row["lastAssistantMessage"].is_null() && row["lastTool"].is_null());
+        assert!(row["truncated"].is_null());
+        assert_eq!(follow["timedOut"], false);
+        assert!(follow["wake"].is_null());
+    }
+    let running = json!({
+        "cwd":cwd,"threadId":"sibling","ownerId":"film","turnId":"working","cursor":"running",
+        "changed":true,"status":"running"
+    });
+    for _ in 0..2 {
+        let request = client.read_reply().await;
+        let result = match request["params"]["request"]["query"]["threadId"].as_str() {
+            Some("finished") => unchanged.clone(),
+            Some("sibling") => running.clone(),
+            _ => panic!("unexpected target: {request}"),
+        };
+        client.respond(&request["id"], result).await;
+    }
+    quiet_for(&mut endpoint, Duration::from_millis(100)).await;
+    for _ in 0..2 {
+        let request = client.read_reply().await;
+        if request["params"]["request"]["query"]["threadId"] == "finished" {
+            client.respond(&request["id"], unchanged.clone()).await;
+            continue;
+        }
+        let mut decision = running.clone();
+        decision["cursor"] = json!("decision");
+        decision["status"] = json!("needsApproval");
+        decision["wakeReason"] = json!("actionableStatus");
+        client.respond(&request["id"], decision).await;
+        break;
+    }
+    let resumed = structured(&endpoint.request().await);
+    assert_eq!(resumed["wake"]["reason"], "actionableStatus");
+    assert_eq!(resumed["wake"]["threadId"], "sibling");
+    assert!(!resumed.to_string().contains("Past answer."));
+    settled(&mut client, &caller).await;
     client.close().await;
     endpoint.done().await;
 }

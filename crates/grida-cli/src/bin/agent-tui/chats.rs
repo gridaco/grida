@@ -1,6 +1,7 @@
 //! GRIDA-SEC-004 — one connection, independent drafts. Titles grant no access.
 use super::*;
 use crate::transcript::one_line;
+use crate::transcript_links::{Link, Links};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -28,6 +29,7 @@ struct Picker {
     next: Option<String>,
     selected: usize,
     rows: Vec<Row>,
+    links: bool,
 }
 
 #[derive(Clone)]
@@ -35,6 +37,7 @@ struct Row {
     id: String,
     detail: String,
     owner: Option<String>,
+    directory: Option<PathBuf>,
     side: bool,
 }
 
@@ -42,6 +45,23 @@ pub enum Change {
     Listed { root: usize, page: Value },
     Switch(Box<Session>),
     Closed(Box<Session>),
+}
+
+impl From<Link> for Row {
+    fn from(link: Link) -> Self {
+        let cwd = one_line(&link.cwd.display().to_string());
+        Self {
+            id: link.id,
+            detail: if link.title.is_empty() {
+                cwd
+            } else {
+                format!("{} · {cwd}", link.title)
+            },
+            directory: Some(link.cwd),
+            owner: Some(link.owner),
+            side: false,
+        }
+    }
 }
 
 impl Navigation {
@@ -66,6 +86,14 @@ impl Navigation {
         self.picker.is_some() || self.confirm_close || self.busy
     }
 
+    fn show_links(&mut self, links: Links) {
+        self.picker = Some(Picker {
+            rows: links.entries.into_iter().map(Row::from).collect(),
+            links: true,
+            ..Picker::default()
+        });
+    }
+
     fn list(&mut self, session: &Session, jobs: &Jobs) {
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -86,6 +114,7 @@ impl Navigation {
                         id: id.clone(),
                         detail: format!("Temporary side of [{parent}]"),
                         owner: None,
+                        directory: None,
                         side: true,
                     });
                 }
@@ -114,6 +143,7 @@ impl Navigation {
             }
             return;
         }
+        let cwd = row.directory.unwrap_or(cwd);
         self.begin(jobs, session.clone(), async move |source| {
             source
                 .open_saved(cwd, row.id, row.owner)
@@ -180,6 +210,8 @@ impl Navigation {
         };
         match code {
             KeyCode::Esc | KeyCode::F(9) => self.picker = None,
+            KeyCode::F(1) if picker.links => self.picker = None,
+            _ if picker.links && !matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Enter) => {}
             KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Down => {
                 picker.selected = (picker.selected + 1).min(picker.rows.len().saturating_sub(1))
@@ -241,7 +273,9 @@ impl Navigation {
             frame.render_widget(Paragraph::new("Opening chat…"), body);
             return;
         };
-        let title = if picker.archived {
+        let title = if picker.links {
+            "Linked chats"
+        } else if picker.archived {
             "Archived chats"
         } else {
             "Chats"
@@ -299,6 +333,17 @@ impl Navigation {
         } else {
             status
         };
+        if picker.links {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "{}\n{}\n↑↓ Select · Enter Open · Esc Back",
+                    one_line(note),
+                    focus
+                )),
+                footer,
+            );
+            return;
+        }
         frame.render_widget(Paragraph::new(format!("{}\n{}\n↑↓ Select · Enter Open · ←→ Page · Esc Back\nTab Directory · A Archive filter · N New{special}",one_line(note),focus)),footer);
     }
 }
@@ -308,6 +353,15 @@ impl App {
     /// or the required refresh after compaction must stay with its owner.
     pub fn navigation_blocked(&self) -> bool {
         self.pending.is_some() || self.awaiting_compaction_snapshot
+    }
+
+    pub fn open_link(&mut self, session: &Session, jobs: &Jobs, link: Link) {
+        if self.navigation_blocked() || self.chats.visible() || !session.coordination {
+            return;
+        }
+        self.status.clear();
+        self.chats
+            .switch(session, jobs, session.workspace().to_owned(), link.into());
     }
 
     pub fn navigate(&mut self, session: &Session, jobs: &Jobs, key: KeyEvent) -> bool {
@@ -332,6 +386,18 @@ impl App {
         if nav.picker.is_some() {
             if key.modifiers.is_empty() {
                 nav.picker_key(session, jobs, key.code);
+            }
+            return true;
+        }
+        if key.code == KeyCode::F(1) && key.modifiers.is_empty() && session.coordination {
+            if !blocked && self.state.approval.is_none() {
+                let links = self.transcript.links(&session.roots, &session.id);
+                if links.entries.is_empty() {
+                    self.status = "No linked chats in this transcript".into();
+                } else {
+                    self.status.clear();
+                    nav.show_links(links);
+                }
             }
             return true;
         }
@@ -387,6 +453,7 @@ impl App {
                         id: id.into(),
                         detail: String::new(),
                         owner: None,
+                        directory: None,
                         side: false,
                     },
                 );
@@ -425,6 +492,7 @@ impl App {
                         p.rows.push(Row {
                             id: id.into(),
                             owner: Some(owner.into()),
+                            directory: None,
                             detail: format!("{title} · {}", crate::transcript::chat_status(status)),
                             side: false,
                         });

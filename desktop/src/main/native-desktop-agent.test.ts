@@ -1697,9 +1697,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
   20_000
 );
 
-it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "routes an approved peer to a cold workspace and continues on the same live owner",
-  async () => {
+it
+  .runIf(Boolean(resources) && process.platform !== "win32")
+  .each(["restricted", "approve_for_me"] as const)(
+  "routes an approved peer to a cold workspace and continues on the same live owner (%s)",
+  async (mode) => {
     const base = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-route-")
     );
@@ -1713,14 +1715,29 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const cwd = path.join(base, "recipient");
     const received: string[] = [];
     const events: [string, NativeChatLifecycle][] = [];
+    const releaseReview = Promise.withResolvers<void>();
     let agent: import("./native-desktop-agent").NativeDesktopAgent | undefined;
     const { NativeCommandProfiles } =
       await import("./native-agent-command-profile");
-    // This fixture needs no login-shell environment or command execution.
-    const commands = vi
-      .spyOn(NativeCommandProfiles, "launch")
-      .mockResolvedValue(undefined);
+    // Exercise a minimal Ask-only profile and a real scoped Auto profile.
+    const commands =
+      mode === "restricted"
+        ? vi.spyOn(NativeCommandProfiles, "launch").mockResolvedValue(undefined)
+        : undefined;
     try {
+      if (mode === "approve_for_me") {
+        // A scoped profile captures a login environment. Keep startup files
+        // and user environment variables out of this synthetic workspace.
+        const shell = path.join(base, "login-shell");
+        await fs.writeFile(
+          shell,
+          "#!/bin/sh\nprintf 'PATH=/usr/bin:/bin\\0'\n",
+          {
+            mode: 0o700,
+          }
+        );
+        vi.stubEnv("SHELL", shell);
+      }
       for (const folder of [sender, cwd, ...Object.values(paths)])
         await fs.mkdir(folder, { mode: 0o700 });
       const catalog = new NativeWorkspaceCatalog({
@@ -1745,7 +1762,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         providerNetwork: {
           prepare: () => async (body) => {
             const first = !received.length;
+            const reviewing =
+              mode === "approve_for_me" && received.length === 1;
             received.push(body.toString());
+            if (reviewing) await releaseReview.promise;
             const delta = first
               ? {
                   tool_calls: [
@@ -1760,7 +1780,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
                     },
                   ],
                 }
-              : { content: "Review complete." };
+              : {
+                  content: reviewing
+                    ? JSON.stringify({ outcome: "allow" })
+                    : "Review complete.",
+                };
             const event = JSON.stringify({
               id: "fixture",
               choices: [
@@ -1814,28 +1838,64 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       await desktop.ensure(origin.id);
       const source = desktop.current(origin.id)!.chat;
       const session = await source.create();
-      await source.submit(
+      if (mode === "approve_for_me") {
+        const current = await source.permissionMode!(session);
+        await source.setPermissionMode!(
+          session,
+          current.revision,
+          "auto",
+          mode
+        );
+      }
+      const calls = new Set<string>();
+      source.subscribe(session, (update) => {
+        if (
+          update.kind === "activity" &&
+          update.activity.title === "create_thread"
+        )
+          calls.add(update.activity.callId);
+      });
+      const submission = await source.submit(
         session,
         "fixture-input",
-        "Delegate the review.",
+        `Create a new chat titled "${title}" in ${cwd} with this message: ${message}`,
         "act"
       );
-      const review = await vi.waitFor(
+      const reviews = async () =>
+        (await source.transcriptPage(session)).turns?.find(
+          (turn) => turn.turnId === submission.turnId
+        )?.approvalReviews ?? [];
+      const automatic = mode === "approve_for_me";
+      const [review] = await vi.waitFor(
         async () => {
+          expect(received).toHaveLength(automatic ? 2 : 1);
           const snapshot = await source.observe(session);
-          const [pending] = await source.approvals(session, snapshot);
-          expect(pending).toMatchObject({
-            tool: "create_thread",
-            cwd,
-            title,
-            message,
+          expect(snapshot.current).toMatchObject({
+            disposition: automatic ? "running" : "suspended",
+            inputNeeded: !automatic,
           });
+          const pending = await source.approvals(session, snapshot);
+          expect(pending).toMatchObject(
+            automatic ? [] : [{ tool: "create_thread", cwd, title, message }]
+          );
           return pending;
         },
         { timeout: 5_000 }
       );
+      for (const request of received.slice(1)) {
+        expect(request).toContain("create_thread");
+        expect(request).toContain(cwd);
+        expect(request).toContain(title);
+        expect(request).toContain(message);
+      }
+      await vi.waitFor(() => expect(calls.size).toBe(1));
+      const [toolCallId] = calls;
+      expect(await reviews()).toMatchObject(
+        automatic ? [{ decision: "reviewing", toolCallId }] : []
+      );
       expect(desktop.current(destination.id)).toBeNull();
-      await source.answerApproval(session, review, "approve_once");
+      if (automatic) releaseReview.resolve();
+      else await source.answerApproval(session, review, "approve_once");
       await vi.waitFor(
         () => {
           expect(
@@ -1850,6 +1910,13 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         { timeout: 6_000 }
       );
       const page = (await list()).result;
+      expect(await reviews()).toMatchObject(
+        automatic ? [{ decision: "approved", toolCallId }] : []
+      );
+      expect(calls.size).toBe(1);
+      expect(
+        events.filter(([, event]) => event.kind === "approval_required")
+      ).toHaveLength(automatic ? 0 : 1);
       expect(page.threads).toEqual([
         expect.objectContaining({ title, archived: false }),
       ]);
@@ -1939,7 +2006,9 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(receipt.check).toThrow("chat_scope_unavailable");
       expect(verified.check).toThrow("chat_scope_unavailable");
     } finally {
-      commands.mockRestore();
+      releaseReview.resolve();
+      commands?.mockRestore();
+      vi.unstubAllEnvs();
       await agent?.close();
       await fs.rm(base, { recursive: true, force: true });
     }

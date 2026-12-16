@@ -315,9 +315,11 @@ long discussion, an intervening summary or a page of hidden material must
 not strand a reachable earlier decision. Reading leaves Lighting's draft,
 unread state and running work untouched.
 
-The person asks to start Colour pass with that decision alone. Before
-anything is sent, the person can inspect the destination, settings and
-exact message. Declining leaves no new conversation. Once approved,
+The person asks to start Colour pass with that decision alone. The sending
+chat applies the access mode captured for that turn. Auto reviews the exact
+action in the background. When the person needs to decide, they can inspect
+the destination, settings and message. Declining leaves no new conversation.
+Once authorized,
 creation can succeed independently of the first delivery. A failure at
 either point must leave the person able to tell what exists and what was
 accepted. A lost acknowledgement calls for checking that operation's
@@ -392,8 +394,8 @@ Returning to the main chat changes the view. Bringing back an answer or using it
 to steer the main task is an explicit action. A side chat can use its copy for
 background and request a fresh observation when it needs current task status.
 For an explicit return message the destination is always the immediate
-parent, even if the parent itself began as a fork. A new instruction and
-approval after the boundary cover only the selected message. Closing the
+parent, even if the parent itself began as a fork. The person’s instruction
+after the boundary authorizes only the selected message. Closing the
 side chat discards its private discussion. An accepted message and its
 attribution stay with the parent.
 

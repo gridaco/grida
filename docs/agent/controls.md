@@ -263,6 +263,8 @@ the indicated chat to answer its question or review its approval. Watching
 it grants no permission. Other chats can keep working. **Not observed**
 means one chat woke Grida before it checked that one. **No new activity**
 means the previous result is still the latest. Neither means success.
+When every watched chat has already finished and nothing changed,
+Desktop can return immediately. A repeated check leaves out the old answer.
 If a result says **Shortened**, ask Grida to read that chat for the rest
 of the answer. A long folder name can leave a result without a link.
 Find the chat by its ID in the original folder.

@@ -101,6 +101,16 @@ impl Access {
                                 .is_none_or(|o| value["ownerId"] == json!(o)) =>
                     {
                         errors.remove(&index);
+                        // A status query includes the latest activity even for
+                        // a matching cursor. A wait reports only new activity,
+                        // regardless of which owner answered the query.
+                        if value["changed"] == false
+                            && let Some(row) = value.as_object_mut()
+                        {
+                            row.remove("lastAssistantMessage");
+                            row.remove("lastTool");
+                            row.remove("truncated");
+                        }
                         if wake.is_none()
                             && let Some(cause) = value["wakeReason"].as_str()
                         {
@@ -132,6 +142,13 @@ impl Access {
             }
             if errors.len() == targets.len() {
                 reason = "failed";
+                break;
+            }
+            // Desktop's concurrent wait is settled once every successful
+            // observation is an already seen terminal turn. The terminal
+            // client instead waits for a new event or its deadline.
+            if self.supervisor().is_some() && observations.values().all(unchanged_terminal) {
+                reason = "observed";
                 break;
             }
             if snapshot || Instant::now() >= end {
@@ -166,6 +183,18 @@ impl Access {
         fit(&mut reply)?;
         Ok(reply)
     }
+}
+
+fn unchanged_terminal(row: &Value) -> bool {
+    row["changed"] == false
+        && row["turnId"].is_string()
+        && row["stale"] != true
+        && row["cursorReset"] != true
+        && row["inputMatched"] != false
+        && matches!(
+            row["status"].as_str(),
+            Some("completed" | "failed" | "stopped" | "uncertain")
+        )
 }
 
 fn fit(reply: &mut Value) -> Result<()> {
@@ -253,6 +282,35 @@ fn compact_targets(reply: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completed_turn_only_settles_the_observation_when_the_cursor_and_input_still_match() {
+        let mut row = json!({
+            "turnId":"turn", "changed":false, "status":"completed", "inputMatched":true
+        });
+        for status in ["completed", "failed", "stopped", "uncertain"] {
+            row["status"] = json!(status);
+            assert!(unchanged_terminal(&row), "{status}");
+        }
+        for (field, value) in [
+            ("changed", json!(true)),
+            ("cursorReset", json!(true)),
+            ("stale", json!(true)),
+            ("inputMatched", json!(false)),
+            ("turnId", Value::Null),
+            ("status", json!("queued")),
+            ("status", json!("running")),
+            ("status", json!("paused")),
+            ("status", json!("needsAnswer")),
+            ("status", json!("needsApproval")),
+            ("status", json!("interrupted")),
+        ] {
+            let mut current = row.clone();
+            current[field] = value;
+            assert!(!unchanged_terminal(&current), "{current}");
+        }
+    }
+
     #[test]
     fn very_long_distinct_paths_yield_to_the_wake_and_the_requested_target_order() {
         let rows: Vec<_> = (0..6)

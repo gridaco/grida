@@ -594,8 +594,10 @@ its turn, operation and admitted directories. The destination owner checks
 the canonical workspace, chat identity, state and captured settings. Reading
 or waiting creates no target work. Replies carry typed origin. Neither
 retrieved text nor an incoming delivery can authorize another delivery or
-supply a human approval. A direct human instruction and a one-action
-decision are required for an agent to send. A temporary side can send only
+supply a human approval. Each delivery requires a direct human instruction.
+The sending turn's captured mode determines whether the person or the scoped
+reviewer decides that exact action, or Full access skips review. Earlier
+manual-only turns retain their original decisions. A temporary side can send only
 to its recorded immediate parent. Its title can contain private prompt
 text, so the receiver rejects a temporary delivery with a title. Main
 resolves source links from the current workspace registry and rechecks
@@ -1046,6 +1048,8 @@ actions.
   [native process cases](crates/grida-agent/tests/process/chats.rs) check
   [admission](crates/grida-agent/tests/process/chats/admission.rs),
   [delivery](crates/grida-agent/tests/process/chats/delivery.rs),
+  [delivery review](crates/grida-agent/tests/process/chats/review.rs),
+  [destination clarification](crates/grida-agent/tests/process/chats/review/clarify.rs),
   [history](crates/grida-agent/tests/process/chats/history.rs),
   [observation](crates/grida-agent/tests/process/chats/observation.rs),
   [settings](crates/grida-agent/tests/process/chats/settings.rs) and
@@ -1064,7 +1068,9 @@ actions.
   [receipts](crates/grida-cli/src/runtime/chat/reply.rs) in
   [process tests](crates/grida-cli/tests/agent_chat.rs). The terminal owns
   [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs),
-  [chat switching](crates/grida-cli/src/bin/agent-tui/chats.rs) and
+  [chat switching](crates/grida-cli/src/bin/agent-tui/chats.rs),
+  [transcript links](crates/grida-cli/src/bin/agent-tui/transcript_links.rs),
+  [message layout](crates/grida-cli/src/bin/agent-tui/message_view.rs) and
   [navigation tests](crates/grida-cli/src/bin/agent-tui/chat_tests.rs).
 - The packaged renderer binds the [local renderer authority](desktop/src/main/bundled-renderer-origin.ts)
   and [asset handler](desktop/src/main/bundled-renderer.ts) to a dedicated Electron

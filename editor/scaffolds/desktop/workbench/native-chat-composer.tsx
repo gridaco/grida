@@ -347,6 +347,9 @@ export function NativeChatComposerPane({
             composer mounted so model reattachment preserves its popovers. */}
       <AgentComposer
         access={{
+          // Side chats inherit access on open. They cannot read or change
+          // that captured mode, so the fallback label would be misleading.
+          hidden: controller.fixedSession,
           mode: controller.composerPermissionMode,
           loading:
             state.permissionModeLoading ||

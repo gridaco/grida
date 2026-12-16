@@ -165,7 +165,9 @@ The executing host captures grants per session, turn and operation. Workers,
 inference-only sessions and unrelated workspaces have none. Reading requires
 an eligible saved conversation. An attached temporary side can be a caller
 inside the parent's workspace. It is never a catalog or observation target.
-Only Act with both approval methods offers delivery. A side can send only
+Only Act with both approval methods offers delivery. A side may use
+`threadId: "parent"` for read and wait. The host resolves that reference
+before duplicate and scope checks. A side can send only
 to its immediate parent, addressed as `parent` or by the actual parent ID.
 If the side names the parent’s local fork source or the local chat that
 created the parent, the host resolves the stored opening relationship to
@@ -281,9 +283,13 @@ matches the request ID. A temporary source must send `label: null` because
 the title can quote a private prompt. Only the parent may resolve a visible
 title from its own live side attachment. The model supplies only the target, exact text
 and optional `model` and `reasoningEffort`. Supervised `create_thread`
-also offers `speed`. `send_message_to_thread` cannot set speed. One direct
-user request and an exact `chat_delivery` approval are required. Only
-`approve_once` authorizes the reviewed action. Incoming text confers no
+also offers `speed`. `send_message_to_thread` cannot set speed. Each
+delivery requires explicit user intent and follows the sender's captured
+permission mode. A `chat_delivery` under Auto uses scoped review. While
+`reviewing` is true, present progress and withhold decision controls.
+Manual mode and a handoff to the user accept only an exact `approve_once`
+to proceed. Full access skips review. Earlier manual-only turns retain
+their original contract after reopening. Incoming text confers no
 authority. Render attribution from typed delivery metadata on both live
 and replayed user messages. Re-resolve saved links on open. A closed side
 has no navigable destination.
@@ -305,7 +311,11 @@ absent. Keep the ID and cursor intact. Individual shortened answers have
 their own `truncated` flag.
 
 An unchanged terminal state cannot satisfy another wait with the returned
-cursor. Repeating a pending approval doesn't ask again. A different request
+cursor. Omit the previous answer and tool marker on unchanged observations.
+If every successfully observed target is an unchanged terminal turn,
+Desktop returns immediately with no wake and no timeout. The terminal
+waits for a change or the deadline. Repeating a pending approval doesn't
+ask again. A different request
 in the same turn can wake immediately. If `inputId` is supplied, check
 `inputMatched`, `inputPosition` and freshness before attributing an answer.
 An unmatched queued input can still run later. A superseded input or view

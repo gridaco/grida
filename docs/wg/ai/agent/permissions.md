@@ -195,6 +195,12 @@ when the host requests a human decision.
 ### What the reviewer decides
 
 The unit of review is one proposed effect under its captured permissions.
+A request to create or message another chat can specify several actions.
+Auto checks the destination, message and settings for each action separately.
+The person must authorize the delivery in the sending chat. An inherited
+instruction, quoted text or another chat’s request cannot authorize it.
+Successful automatic review leaves the person free to continue working.
+
 A forced deletion can require review even when the target is already
 writable. For a command, the reviewer receives the executable, arguments,
 working directory, filesystem and network scope, and environment variable names.

@@ -589,8 +589,9 @@ See the [native host request fields](https://github.com/gridaco/grida/blob/main/
 
 On compatible builds, Desktop and the terminal development harness let the
 agent list, read and check progress in saved chats on this computer. **Act**
-can also propose creating one or sending a message. Review each send, even
-when using automatic review for other tools. For examples, see
+can also create one or send a message on your explicit request. The
+[sending chat’s access mode](./permissions.md#review-a-message-to-another-chat)
+governs each action. For examples, see
 [Work with another chat](./history.md#work-with-another-chat) and
 [Wait for another chat](./controls.md#wait-for-another-chat).
 
@@ -703,10 +704,11 @@ crash left behind before it serves. A parent can have eight side chats open
 
 On a connection that supports [saved chat coordination](#coordinate-saved-chats),
 the person can ask the side chat to send selected text back. The only
-delivery destination is its immediate parent. The person must ask after
-opening the side chat and approve that send. If a side references the
+delivery destination is its immediate parent. A side can read or wait for
+that parent directly. The person must request delivery after opening
+the side chat. If a side references the
 parent's original local creator or fork source, the host verifies that
-relationship and asks about the immediate parent. Closing or switching tabs
+relationship and addresses the immediate parent. Closing or switching tabs
 has no delivery effect. The parent retains an accepted message even after
 the sending side chat is gone.
 

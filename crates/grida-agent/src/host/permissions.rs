@@ -605,7 +605,19 @@ pub(super) fn approval_review_facts(state: &TurnState) -> Result<Vec<ApprovalRev
 pub(super) fn approval_review_action(request: &ApprovalRequest) -> Option<(String, bool)> {
     use crate::permissions::ApprovalEffect;
     let action = match &request.effect {
-        ApprovalEffect::ChatDelivery { .. } => return None,
+        // Keep the private body out of review activity. A shortened action
+        // cannot be used to request reconsideration of an exact payload.
+        ApprovalEffect::ChatDelivery { thread_id, .. } => {
+            return Some((
+                if thread_id.is_some() {
+                    "Send message to chat"
+                } else {
+                    "Create chat"
+                }
+                .into(),
+                false,
+            ));
+        }
         ApprovalEffect::Read { relative_path, .. } => {
             request.root.join(relative_path).display().to_string()
         }

@@ -422,8 +422,10 @@ attaches the saved session on that worker before committing the input,
 without focusing a window or advancing the read position. A cold worker may
 start for a delivery. A receipt check requires the existing owner. Main
 reconciles uncertain acceptance using the original receipt identity and
-never resubmits the message. Only a person may approve a peer delivery.
-Earlier approval cards can decline it. Peer attribution comes from native
+never resubmits the message. The sender's native host applies its captured
+access mode. Main validates the delivery scope while Auto reviews it and
+issues a decision token only for an actionable human wait. A successful
+background review never requests attention. Peer attribution comes from native
 message metadata across live updates and both transcript replay formats.
 
 ### Local chat client

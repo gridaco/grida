@@ -1,23 +1,37 @@
-//! GRIDA-SEC-004 — turn-bound grants and explicit human approval for one delivery.
+//! GRIDA-SEC-004 — turn-bound grants and the sender's captured review policy.
 use super::*;
-use crate::permissions::{ApprovalEffect, ApprovalRequest, confirm_delivery};
+use crate::permissions::{ApprovalEffect, ApprovalRequest, PermissionMode, confirm_delivery};
 use agent_kit_core::authority::Denial;
 use agent_kit_core::messages::{OutcomeStatus, ToolArguments};
 use agent_kit_core::tools::{
     InventorySnapshot, Invocation, InvocationContext, InvocationRecovery, Tool, ToolDefinition,
     ToolOutcome,
 };
+use agent_kit_core::turn::{OperationInput, TurnState};
 use agent_kit_core::{GrantId, ToolId};
 use agent_kit_runtime::TurnOperations;
+use grida_agent_master::questions::{is_answer_contribution, replies_in_context};
+use grida_agent_master::threads::Surface;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Offer {
     owner: ConversationOwnerId,
     desktop: bool,
     write: bool,
+    // Older turns have manual-only waits and a different tool contract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    scoped_review: bool,
 }
 
 impl Offer {
+    fn policy(&self, mode: PermissionMode) -> (Surface, PermissionMode) {
+        match (self.scoped_review, self.desktop) {
+            (false, _) => (Surface::LegacyManual, PermissionMode::Restricted),
+            (true, true) => (Surface::Desktop, mode),
+            (true, false) => (Surface::Terminal, mode),
+        }
+    }
+
     pub(in crate::host) fn capture(
         host: &Host,
         config: &SessionConfiguration,
@@ -39,6 +53,7 @@ impl Offer {
             owner: host.chat_workspace(&config.cwd)?.owner,
             desktop: connection.supervisor.is_some(),
             write: regime.is_act() && connection.manual_approval,
+            scoped_review: true,
         }))
     }
 }
@@ -48,6 +63,8 @@ pub(crate) struct Access {
     pub(super) workspace: Workspace,
     pub(super) binding: TurnBinding,
     pub(super) parent: Option<SessionId>,
+    pub(in crate::host) surface: Surface,
+    mode: PermissionMode,
     grants: BTreeMap<ToolId, GrantSelection>,
 }
 
@@ -62,6 +79,7 @@ impl Access {
         cwd: &Path,
         offer: &Offer,
         parent: Option<SessionId>,
+        mode: PermissionMode,
     ) -> Result<Arc<Self>> {
         let workspace = host.chat_workspace(cwd)?;
         workspace.check_owner(Some(&offer.owner))?;
@@ -97,11 +115,14 @@ impl Access {
                 ))
             })
             .collect::<Result<_>>()?;
+        let (surface, mode) = offer.policy(mode);
         Ok(Arc::new(Self {
             host: host.clone(),
             binding: binding.clone(),
             workspace,
             parent,
+            surface,
+            mode,
             grants,
         }))
     }
@@ -119,6 +140,7 @@ impl Access {
         for (id, grant) in &self.grants {
             let definition = definition(
                 id.as_str(),
+                self.surface,
                 self.supervisor().is_some(),
                 self.parent.is_some(),
             )?;
@@ -165,6 +187,63 @@ impl Access {
             }
         }
         Ok(())
+    }
+
+    fn resolve_parent(&self, id: &mut SessionId) {
+        if self.surface != Surface::LegacyManual
+            && id.as_str() == "parent"
+            && let Some(parent) = &self.parent
+        {
+            *id = parent.clone();
+        }
+    }
+
+    /// An answer can clarify this turn's direct request only when the exact
+    /// question receipt reached the inference proposing the delivery. Never
+    /// look through a peer message or into a previous turn for authority.
+    fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
+        let mut inputs = state
+            .history()
+            .records()
+            .iter()
+            .rev()
+            .map(|HistoryRecord::Message(m)| m)
+            .filter(|m| m.role == Role::User && !message_context::is_supplemental(m));
+        let Some(latest) = inputs.next() else {
+            return false;
+        };
+        if !is_answer_contribution(latest) {
+            return latest.provenance.kind == ProvenanceKind::Supplied;
+        }
+        if self.surface == Surface::LegacyManual {
+            return false;
+        }
+        let Some(OperationInput::Inference(source)) = state
+            .operations()
+            .get(operation)
+            .and_then(|tool| tool.record.origin.as_ref())
+            .and_then(|origin| state.operations().get(origin))
+            .map(|origin| &origin.record.input)
+        else {
+            return false;
+        };
+        let messages = &source.request().messages;
+        for input in std::iter::once(latest).chain(inputs) {
+            if !is_answer_contribution(input) {
+                return input.provenance.kind == ProvenanceKind::Supplied
+                    && matches!(
+                        input.provenance.source.as_str(),
+                        "native-client" | message_context::SUPPLIED_SOURCE
+                    )
+                    && messages.contains(input);
+            }
+            if !replies_in_context(state, input, messages)
+                .is_some_and(|replies| replies.iter().all(|reply| !reply.skipped))
+            {
+                return false;
+            }
+        }
+        false
     }
 
     async fn destination(&self, write: &mut Write) -> Result<PathBuf> {
@@ -264,6 +343,7 @@ impl ToolGate for Access {
                 || *admission.invocation.definition()
                     != definition(
                         id.as_str(),
+                        self.surface,
                         self.supervisor().is_some(),
                         self.parent.is_some(),
                     )?
@@ -277,22 +357,7 @@ impl ToolGate for Access {
             else {
                 return Ok(ToolDecision::Permit);
             };
-            // Only this turn's direct input can bring a proposal to the person.
-            // A title, inherited seed, tool result, question reply or incoming
-            // delivery cannot chain another mutation through the approval UI.
-            let view = context.operations.view();
-            let direct = view
-                .state
-                .history()
-                .records()
-                .iter()
-                .rev()
-                .map(|HistoryRecord::Message(m)| m)
-                .find(|m| m.role == Role::User && !message_context::is_supplemental(m));
-            if !direct.is_some_and(|m| {
-                m.provenance.kind == ProvenanceKind::Supplied
-                    && !grida_agent_master::questions::is_answer_contribution(m)
-            }) {
+            if !self.has_direct_request(&context.operations.view().state, &admission.operation) {
                 return Ok(ToolDecision::Deny(Denial {
                     reason: problem(ErrorKind::Unavailable, "chat_direct_request_required"),
                 }));
@@ -333,7 +398,7 @@ impl ToolGate for Access {
                 root: self.workspace.cwd.clone(),
                 effect,
             };
-            confirm_delivery(request, context).await
+            confirm_delivery(request, context, self.mode).await
         })
     }
 }
@@ -394,6 +459,7 @@ impl ChatTool {
             Action::Query(mut query) => {
                 let cwd = access.resolve(query.cwd())?;
                 if let Query::Read(read) = &mut query {
+                    access.resolve_parent(&mut read.thread_id);
                     if cwd == access.workspace.cwd && read.thread_id == access.binding.session {
                         return Err(problem(ErrorKind::InvalidInput, "use_current_chat_history"));
                     }
@@ -422,15 +488,20 @@ impl ChatTool {
             {
                 Ok(json!({"status":"cancelled","observing":false}))
             }
-            Action::Wait(wait) => match access.wait(op, wait, context).await {
-                Err(error)
-                    if error.code == "chat_caller_interrupted"
-                        || context.cancellation.is_cancelled() =>
-                {
-                    Ok(json!({"status":"cancelled","observing":false}))
+            Action::Wait(mut wait) => {
+                for target in &mut wait.targets {
+                    access.resolve_parent(&mut target.thread_id);
                 }
-                other => other,
-            },
+                match access.wait(op, wait, context).await {
+                    Err(error)
+                        if error.code == "chat_caller_interrupted"
+                            || context.cancellation.is_cancelled() =>
+                    {
+                        Ok(json!({"status":"cancelled","observing":false}))
+                    }
+                    other => other,
+                }
+            }
         }
     }
 }
@@ -502,5 +573,25 @@ impl Tool for ChatTool {
         context: InvocationContext,
     ) -> BoxFuture<'_, ToolOutcome> {
         Box::pin(async move { outcome(self.act(recovery.invocation, &context, true).await) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resuming_an_older_turn_keeps_its_manual_contract_and_original_fingerprint() {
+        for desktop in [true, false] {
+            let original = json!({"owner":"a".repeat(64),"desktop":desktop,"write":true});
+            let offer: Offer = serde_json::from_value(original.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&offer).unwrap(), original);
+            for mode in [PermissionMode::ApproveForMe, PermissionMode::FullAccess] {
+                assert_eq!(
+                    offer.policy(mode),
+                    (Surface::LegacyManual, PermissionMode::Restricted)
+                );
+            }
+        }
     }
 }

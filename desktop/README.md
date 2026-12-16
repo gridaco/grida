@@ -191,10 +191,11 @@ adapter still wires the core.
 
 On macOS and Linux, Desktop can read saved chats in registered workspaces
 and deliver a message to their existing owner. Reading a chat through the
-catalog leaves its window, read position and provider idle. A message from
-another chat requires a one-time human decision on the exact destination,
-message and proposed settings. A new chat uses the recipient workspace's
-ordinary defaults unless the approved action specifies a supported change.
+catalog leaves its window, read position and provider idle. Creating or
+messaging another chat requires an explicit user request. The sending chat
+applies its captured access mode to each delivery. Auto can approve it in
+the background. A new chat uses the recipient workspace's ordinary defaults
+unless the authorized action specifies a supported change.
 Opening a sender link checks the current workspace, owner and saved chat
 again. A renamed chat shows its current title. An archived, removed or
 temporary chat has no openable link.

@@ -60,7 +60,7 @@ export function AgentComposerTools({
         items={actions}
         tooltip="Add files or choose a mode"
       />
-      {access?.loading ? (
+      {access?.hidden ? null : access?.loading ? (
         <ComposerControlSkeleton kind="access" />
       ) : (
         <Popover
@@ -119,7 +119,8 @@ export function AgentComposerTools({
                 <p>{ACCESS_MODES.restricted.label}</p>
                 <p className="text-xs text-muted-foreground">
                   Reads and edits project files and runs sandboxed commands. You
-                  review requests for extra access.
+                  review requests for extra access. You also decide each time
+                  Grida asks to create a chat or send a message to another chat.
                 </p>
               </div>
               {restricted && !access?.uncertain && (
@@ -141,8 +142,9 @@ export function AgentComposerTools({
                 <div className="min-w-0 flex-1">
                   <p>{ACCESS_MODES.approve_for_me.label}</p>
                   <p className="text-xs text-muted-foreground">
-                    Let the chat’s model decide individual file reads and
-                    supported command requests. You decide when it needs help.
+                    The model reviews file reads, supported commands, chat
+                    creation and messages to other chats. You decide when it
+                    needs help.
                   </p>
                 </div>
                 {automatic && !access.uncertain && (
@@ -167,7 +169,8 @@ export function AgentComposerTools({
                 <p>{ACCESS_MODES.full_access.label}</p>
                 <p className="text-xs">
                   Uses the internet and any file your account can access.
-                  Commands run without a sandbox or approval prompts.
+                  Commands run without a sandbox or approval prompts. Grida can
+                  create and message chats without review.
                 </p>
               </div>
               {full && !access?.uncertain && (
@@ -216,6 +219,7 @@ export namespace AgentComposerTools {
     actions: readonly ComposerMenuAction[];
     access?: Readonly<{
       mode: NativeChatPermissionMode;
+      hidden?: boolean;
       automaticReview?: boolean;
       fullAccess?: boolean;
       available: boolean;

@@ -203,6 +203,18 @@ pub enum CommandNetworkScope {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScopedAction<'a> {
+    ChatDelivery {
+        tool: &'a agent_kit_core::ToolId,
+        cwd: &'a std::path::Path,
+        thread_id: Option<&'a agent_kit_core::SessionId>,
+        owner_id: Option<&'a agent_kit_core::ConversationOwnerId>,
+        immediate_parent: bool,
+        title: Option<&'a str>,
+        message: &'a str,
+        model: Option<&'a agent_kit_core::ModelId>,
+        reasoning_effort: Option<agent_kit_core::inference::ReasoningEffort>,
+        speed: Option<agent_kit_core::inference::ResponseSpeed>,
+    },
     EscalatedCommand {
         #[serde(flatten)]
         command: CommandReview<'a>,

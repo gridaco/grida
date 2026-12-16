@@ -1,7 +1,9 @@
 //! Render live and replayed activity in the same transcript by protocol identity.
 
 pub(crate) use crate::chat_activity::chat_status;
+use crate::message_view::Document;
 use crate::protocol::{COMPACTION, LIVE, WINDOW};
+use crate::transcript_links::{Link, Links};
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionNotification, SessionUpdate, ToolCallStatus,
 };
@@ -38,11 +40,17 @@ enum ItemId {
     Tool(String),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Sender {
+    label: String,
+    link: Option<Link>,
+}
+
 #[derive(Clone)]
 enum Body {
     Message {
         by_user: bool,
-        sender: Option<String>,
+        sender: Option<Sender>,
         text: String,
     },
     Compaction(String),
@@ -54,7 +62,7 @@ enum Body {
 
 #[derive(Clone)]
 enum ToolActivity {
-    Chat(Vec<String>),
+    Chat(crate::chat_activity::Activity),
     Command(String),
     WaitForAgents,
 }
@@ -96,7 +104,7 @@ enum Observation {
         turn: Option<String>,
         id: String,
         by_user: bool,
-        sender: Option<String>,
+        sender: Option<Sender>,
         order: Option<u64>,
         text: String,
         offset: Option<usize>,
@@ -251,8 +259,40 @@ impl Transcript {
         .map(|review| review.action.as_str())
     }
 
+    #[cfg(test)]
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+        self.document(u16::MAX, &Links::default())
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    pub fn links(&self, roots: &[std::path::PathBuf], current: &str) -> Links {
+        let mut observed = Vec::new();
+        for item in self
+            .turns
+            .iter()
+            .rev()
+            .flat_map(|turn| turn.items.iter().rev())
+        {
+            match &item.body {
+                Body::Message {
+                    sender: Some(sender),
+                    ..
+                } => observed.extend(&sender.link),
+                Body::Tool {
+                    activity: ToolActivity::Chat(activity),
+                    ..
+                } => observed.extend(activity.links.values()),
+                _ => {}
+            }
+        }
+        Links::collect(observed.into_iter(), roots, current)
+    }
+
+    pub fn document<'a>(&self, width: u16, links: &'a Links) -> Document<'a> {
+        let mut lines = Document::new(width, links);
         for turn in &self.turns {
             let mut items: Vec<_> = turn.items.iter().collect();
             items.sort_by_key(|item| item.order.unwrap_or(u64::MAX));
@@ -264,12 +304,19 @@ impl Transcript {
                         text,
                         ..
                     } => {
-                        if !lines.is_empty() {
+                        if !lines.lines.is_empty() {
                             lines.push(String::new());
                         }
-                        lines.push(format!("• Sent by Grida from {sender}"));
-                        lines.extend(text.split('\n').map(|line| format!("  {}", one_line(line))));
+                        lines.attribution(&sender.label, sender.link.as_ref());
+                        lines.markdown(text, true);
                         lines.push(String::new());
+                    }
+                    Body::Message {
+                        by_user: false,
+                        text,
+                        ..
+                    } if text.contains("grida://threads/") => {
+                        lines.markdown(text, false);
                     }
                     Body::Message { by_user, text, .. } => {
                         let (prefix, text) = if *by_user {
@@ -277,7 +324,7 @@ impl Transcript {
                         } else {
                             ("Agent:", std::borrow::Cow::Borrowed(text.as_str()))
                         };
-                        lines.extend(format!("{prefix} {text}").lines().map(str::to_owned));
+                        lines.message(prefix, &text);
                     }
                     Body::Compaction(status) => lines.push(
                         match status.as_str() {
@@ -296,7 +343,11 @@ impl Transcript {
                             ToolOutcome::Uncertain => " · Outcome unknown",
                         };
                         match (activity, outcome) {
-                            (ToolActivity::Chat(rows), _) => lines.extend(rows.iter().cloned()),
+                            (ToolActivity::Chat(activity), _) => {
+                                for (index, row) in activity.lines.iter().enumerate() {
+                                    lines.linked(row, activity.links.get(&index), 2);
+                                }
+                            }
                             (ToolActivity::Command(text), _) => {
                                 lines.push(format!("Command: {text}{suffix}"))
                             }
@@ -548,7 +599,7 @@ fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Opt
                     .unwrap_or("Shell command"),
             )),
             "wait_agent" => ToolActivity::WaitForAgents,
-            name => ToolActivity::Chat(crate::chat_activity::lines(
+            name => ToolActivity::Chat(crate::chat_activity::activity(
                 name,
                 call.raw_input.as_ref().unwrap_or(&Value::Null),
                 call.raw_output.as_ref().unwrap_or(&Value::Null),
@@ -603,14 +654,20 @@ fn text(notification: &SessionNotification, meta: &Value, live: bool) -> Option<
         sender: if by_user {
             meta.get("delivery").map(|raw| {
                 let Ok(origin) = serde_json::from_value::<DeliveryOrigin>(raw.clone()) else {
-                    return "an unavailable chat".into();
+                    return Sender {
+                        label: "an unavailable chat".into(),
+                        link: None,
+                    };
                 };
                 let label = if origin.temporary() {
                     "Side chat"
                 } else {
                     origin.label().unwrap_or("another chat")
                 };
-                format!("{} [{}]", one_line(label), origin.session().as_str())
+                Sender {
+                    label: format!("{} [{}]", one_line(label), origin.session().as_str()),
+                    link: Link::sender(&origin),
+                }
             })
         } else {
             None

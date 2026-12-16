@@ -440,9 +440,10 @@ function readReview(
     ...(failure && { reviewFailure: failure }),
   };
   if (effect.kind === "chat_delivery") {
+    // An active review is validated here and filtered out before issuing
+    // a decision token. Only a handoff can carry a review failure.
     if (
-      reviewing ||
-      failure ||
+      (reviewing && failure) ||
       root !== chatRoot ||
       !/^chats\/[a-f0-9]{64}$/.test(directory)
     )

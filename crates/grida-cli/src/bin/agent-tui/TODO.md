@@ -39,8 +39,8 @@ for current Desktop coverage.
 - [ ] **Composer.** Add cursor movement and selection, prompt history,
       undo and redo, multiline paste, slash completion, help and
       discoverable shortcuts. Consider Vim bindings and an external editor.
-- [ ] **Reading and sharing.** Render Markdown, code, tables, diffs, links and
-      richer artifacts. Add transcript search, selection, copy and export,
+- [ ] **Reading and sharing.** Extend Markdown rendering to ordinary
+      replies, code highlighting, tables, diffs and richer artifacts. Add transcript search, selection, copy and export,
       including a copy-friendly scrollback option.
 - [ ] **Terminal display.** Review inline and full-screen layouts, keyboard and
       mouse navigation, configurable status and title, themes, and accessible output.

@@ -225,6 +225,49 @@ it("resolves a compact wait only through the observed owner’s workspace", () =
   expect(display.rows[2].reference).toBeUndefined();
 });
 
+it("keeps compact same-ID wait targets distinct without trusting requested paths", () => {
+  const targets = ["film", "draft", "archive", "studio"].map((name) => ({
+    threadId: "same",
+    cwd: "/" + name,
+  }));
+  const verified = { targetIndex: 0, threadId: "same", ownerId: "verified" };
+  const uncertain = { targetIndex: 2, threadId: "same", ownerId: "unknown" };
+  const display = ChatOperations.describe(
+    call(
+      "wait_threads",
+      { targets },
+      {
+        truncated: true,
+        workspaces: { verified: "/film" },
+        wake: uncertain,
+        observations: [
+          { ...verified, status: "completed" },
+          { ...uncertain, status: "uncertain" },
+        ],
+        errors: [{ targetIndex: 1, threadId: "same", ownerId: "verified" }],
+        unobserved: [{ targetIndex: 3, threadId: "same", ownerId: "verified" }],
+      }
+    )
+  );
+  expect(display.summary).toBe("Result uncertain · 1 unavailable");
+  expect(display.rows[0].reference).toEqual({
+    session: "same",
+    workspace: "/film",
+    owner: "verified",
+  });
+  expect(
+    display.rows.slice(1).map(({ name, status }) => [name, status])
+  ).toEqual([
+    ["Target 3 · same", "Result uncertain"],
+    ["Target 2 · same", "Unavailable"],
+    ["Target 4 · same", "Not observed"],
+  ]);
+  for (const item of display.rows.slice(1)) {
+    expect(item.reference).toBeUndefined();
+    expect(item.workspace).toBeUndefined();
+  }
+});
+
 it("distinguishes a first wake, unobserved siblings, unavailable, unchanged and timed-out targets", () => {
   const input = { targets: [target, other] };
   const describe = (result: unknown) =>
@@ -264,6 +307,20 @@ it("distinguishes a first wake, unobserved siblings, unavailable, unchanged and 
   });
   expect(same.summary).toBe("No new activity");
   expect(same.rows[0].answer).toBeUndefined();
+  const settled = describe({
+    status: "observed",
+    timedOut: false,
+    wake: null,
+    observations: [
+      { ...target, changed: false, status: "completed" },
+      { ...other, changed: false, status: "failed" },
+    ],
+  });
+  expect(settled.summary).toBe("No new activity");
+  expect(settled.rows.map(({ status }) => status)).toEqual([
+    "No new activity",
+    "No new activity",
+  ]);
   expect(describe({ status: "input" }).title).toBe(
     "Wait interrupted by new input"
   );

@@ -26,7 +26,6 @@ impl Approval {
     pub fn from_list(list: Approvals) -> Option<Self> {
         for pending in list.approvals {
             if pending.reviewing
-                || pending.review_failure.is_some()
                 || pending.request.session != list.session_id
                 || pending.request.turn != list.turn_id
             {

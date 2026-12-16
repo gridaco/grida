@@ -131,11 +131,12 @@ already in, use its [composer](./controls.md). For an archived destination,
 restore the chat first.
 
 1. Ask “Start a new chat called Colour pass. Send it just the sky decision
-   and ask for two alternatives.” In **Act**, check the destination folder,
-   message and any requested model, effort or speed. Choose **Allow once**
-   to send, or **Decline**. The new chat starts with the message you review.
-2. Ask “Send Colour pass this correction while it works. Use cobalt.” Check
-   the destination and the exact text again. An idle chat starts work. An
+   and ask for two alternatives.” In **Act**, the sender’s [access mode](./permissions.md#review-a-message-to-another-chat)
+   determines who reviews the message. **Auto** can let it through without
+   interrupting you. If asked, check the folder, message and settings,
+   then choose **Allow once** or **Decline**.
+2. Ask “Send Colour pass this correction while it works. Use cobalt.”
+   An idle chat starts work. An
    eligible running turn takes the correction in that turn and keeps its
    original settings. **Joined current turn** confirms that distinction.
    If the chat is paused, compacting or waiting for a decision, open it and
@@ -266,8 +267,9 @@ its own brings forward the side chat you used last, or opens one if none is
 open.
 
 A side chat starts empty. It knows this chat's saved conversation, but shows
-only its own messages, and continues as its own chat with the same model and
-effort. After your first message, the side chat gets a title the same way a
+only its own messages. It inherits the model, effort and access mode Main
+uses when you open it. The side chat has no separate access picker.
+After your first message, the side chat gets a title the same way a
 new chat does, and its tab shows that title instead of **Side chat**. Hovering
 its tab shows the latest visible messages from you and Grida without selecting
 the tab or starting work. It works like any chat: replies stream in, and you
@@ -285,11 +287,12 @@ treating the summary as background. Goals, scheduled follow-ups, subagents,
 another model, renaming and archiving are not available in a side chat, and
 its message box does not offer them.
 
-To bring one result back, ask in the side chat, “Send Main only this
-conclusion. Keep the sky cobalt.” Review the exact message and choose
-**Allow once**. Main means the chat you opened the side chat from, including
-when that chat is itself a branch or another chat created it. Check the
-destination shown before approving. Switching back or closing the tab
+In the side chat, ask “Read Main’s latest reply” or “Wait for Main to finish.”
+Main means the chat you opened the side chat from, even if that chat is a
+branch or another chat created it. To bring one result back, ask “Send Main
+only this conclusion. Keep the sky cobalt.” The side chat applies its
+[access mode](./permissions.md#review-a-message-to-another-chat) to that request.
+Switching back or closing the tab
 sends nothing. A sent message stays in Main after you close its source.
 While the side tab is open, use the sender link to return to it and type
 a follow-up there. A temporary side can’t receive a cross-chat send. Main

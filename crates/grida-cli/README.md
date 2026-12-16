@@ -190,6 +190,14 @@ deterministic fixture without model credentials.
   per extra directory before `--`, then press **Tab** in the picker to
   change directories. These chats share the harness store. To address
   an existing Desktop profile, use the [saved chat commands](#saved-chats).
+- Click an underlined chat in the transcript, or press **F1** and choose
+  from **Linked chats** with **↑/↓** and **Enter**. The terminal checks
+  the directory, owner and chat again before switching. If the chat is
+  unavailable, the current chat and draft stay in place.
+  A Markdown link such as `[Lighting](grida://threads/<full-uuid>)`
+  opens inside the terminal only when the transcript identifies a single
+  matching saved chat in an admitted directory. Links to other sites
+  display their address as text.
 - In the composer, `/new` starts a saved chat. `/open FULL_ID` opens a chat
   in this directory. Use **F10** or `/side` for a temporary side chat.
   **F10** there or `/main` returns to its parent. Revisit open side chats
@@ -199,12 +207,16 @@ deterministic fixture without model credentials.
   needs confirmation, finish it first. After compaction, wait for the
   refreshed conversation before switching.
 - Ask the agent to check another chat, start a saved chat, send selected
-  text or wait for an answer. Review the folder, chat, settings and literal
-  text before sending. Scroll the review with **↑/↓** or **Page Up/Down**.
-  **Ctrl+Y** allows once and **Ctrl+N** declines. A side chat can send only
-  to its own parent. A delivered correction can join a running turn.
-  **Waiting for chats** follows saved chats for up to two minutes.
-  **Not observed** leaves a sibling's status unknown.
+  text or wait for an answer. The host uses the sending chat’s review
+  policy. If it asks for a decision, review the folder, chat, settings and
+  message. Scroll with **↑/↓** or **Page Up/Down**. **Ctrl+Y** allows once
+  and **Ctrl+N** declines. A side chat can send only to its own parent.
+  Received messages show their source above an indented Markdown body.
+  A delivered correction can join a running turn.
+  **Waiting for chats** follows saved chats for up to two minutes. The
+  numbered targets follow request order even when a folder name is omitted.
+  **Not observed** leaves a sibling’s status unknown. **Result uncertain**
+  means the host could not establish the outcome of a finished turn.
 - **Enter** and **Tab** both start a turn in an idle chat with an open, empty
   queue. While busy, **Enter** steers the current turn when eligible and queues
   otherwise. **Tab** queues a separate turn. **Shift+Enter** inserts a newline.

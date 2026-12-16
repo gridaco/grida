@@ -13,6 +13,8 @@ mod delivery;
 mod history;
 #[path = "chats/observation.rs"]
 mod observation;
+#[path = "chats/review.rs"]
+mod review;
 #[path = "chats/settings.rs"]
 mod settings;
 
@@ -290,7 +292,7 @@ async fn human_creation_and_queue_are_idempotent_across_restart_and_scoped_reads
 }
 
 #[tokio::test]
-async fn create_tool_requires_a_human_decision_and_delivery_survives_cold_replay() {
+async fn manual_create_requires_one_decision_and_delivery_survives_cold_replay() {
     let root = TempDir::new().unwrap();
     let state = root.path().join("state");
     let cwd = root.path().canonicalize().unwrap();

@@ -4,17 +4,21 @@ mod chat_activity;
 mod chat_tests;
 mod chats;
 mod file_picker;
+mod message_view;
 mod protocol;
 mod screen;
 mod state;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod transcript_links;
 
 use agent_client_protocol::v1::schema::SessionNotification;
 use agent_client_protocol::{ByteStreams, Client, Error, Result, on_receive_notification};
 use clap::{Arg, ArgAction, Command as Cli, value_parser};
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use file_picker::{FilePicker, inserted_path};
 use futures_util::future::{FutureExt, LocalBoxFuture};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -622,13 +626,15 @@ async fn interact(
         };
     }
     let mut screen = Screen::enter().map_err(io_failure)?;
-    let mut keys = EventStream::new();
+    let mut keys = EventStream::new().filter(|event| {
+        std::future::ready(!matches!(event, Ok(Event::Mouse(mouse)) if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)))
+    });
     let mut jobs = Jobs::new();
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let disconnected = loop {
         app.schedule(&session, &jobs);
-        let area = screen.draw(&session.id, &app).map_err(io_failure)?;
+        let area = screen.draw(&session, &app).map_err(io_failure)?;
         tokio::select! {
             event = updates.recv() => {
                 let Some(event) = event else { break true };
@@ -660,6 +666,16 @@ async fn interact(
                             app.send(&session, &jobs, request, key.code == KeyCode::F(7));
                         }
                     }
+                    Some(Ok(Event::Mouse(mouse))) if mouse.modifiers.is_empty() => match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if let Some(link) = screen.link_at(mouse.column, mouse.row) {
+                                app.open_link(&session, &jobs, link);
+                            }
+                        }
+                        MouseEventKind::ScrollUp => app.state.scroll = app.state.scroll.saturating_add(3),
+                        MouseEventKind::ScrollDown => app.state.scroll = app.state.scroll.saturating_sub(3),
+                        _ => {}
+                    },
                     Some(Ok(Event::Paste(text))) if !app.chats.visible() && app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
                     Some(Err(error)) => return Err(io_failure(error)),
                     None => break false,

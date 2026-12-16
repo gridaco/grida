@@ -155,6 +155,33 @@ impl Host {
         self.chat_workspace(&cwd)?;
         Ok(result)
     }
+
+    /// A local title helps match a named destination to the retained ID. Use
+    /// the ordinary read boundary and never look in a different owner's store.
+    pub(super) async fn delivery_review_title(
+        &self,
+        cwd: &Path,
+        thread: Option<&SessionId>,
+        owner: Option<&ConversationOwnerId>,
+    ) -> Option<String> {
+        let read = Read {
+            thread_id: thread?.clone(),
+            owner_id: Some(owner?.clone()),
+            metadata_only: true,
+            cwd: None,
+            turn_limit: None,
+            turn_cursor: None,
+            item_limit: None,
+            item_cursor: None,
+            include_outputs: false,
+            output_limit: None,
+        };
+        let row = self
+            .query_chat(cwd.to_owned(), Query::Read(read))
+            .await
+            .ok()?;
+        row["title"].as_str().map(str::to_owned)
+    }
 }
 
 pub(crate) async fn query_catalog(cwd: PathBuf, state_dir: PathBuf, query: Query) -> Result<Value> {

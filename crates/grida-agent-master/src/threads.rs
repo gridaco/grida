@@ -10,6 +10,15 @@ pub const CREATE: &str = "create_thread";
 pub const SEND: &str = "send_message_to_thread";
 pub const WAIT: &str = "wait_threads";
 
+/// Resumed turns must reconstruct the instructions they accepted, including
+/// the earlier manual-only contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    LegacyManual,
+    Desktop,
+    Terminal,
+}
+
 /// Append only guidance for the offered tools when capturing instructions.
 /// A temporary side chat also needs [`crate::side_chat::apply`]. Its sole
 /// messaging exception requires the host to resolve and verify the parent.
@@ -17,6 +26,7 @@ pub fn apply<'a>(
     instructions: &mut String,
     offered: impl IntoIterator<Item = &'a ToolId>,
     side_chat: bool,
+    surface: Surface,
 ) {
     let offered = offered
         .into_iter()
@@ -47,12 +57,30 @@ pub fn apply<'a>(
         )
         .unwrap();
     }
-    if create || send {
+    if surface == Surface::Terminal {
         instructions.push_str(
+            " For a verified chat returned by a tool, link its exact UUID as [title](grida://threads/<uuid>).",
+        );
+    }
+    if surface != Surface::LegacyManual
+        && side_chat
+        && (offered.contains(READ) || offered.contains(WAIT))
+    {
+        instructions.push_str(
+            " Use threadId = \"parent\" to read or wait for the verified immediate parent of this side chat.",
+        );
+    }
+    if create || send {
+        instructions.push_str(if surface == Surface::LegacyManual {
             " Each chat creation or send requires a fresh, explicit request from the person in \
              this chat for the exact destination and message, and separate direct approval for \
-             that action.",
-        );
+             that action."
+        } else {
+            " Create or send only when the person explicitly asks in this chat. One request can \
+             authorize multiple specified actions or a summary. Deliver only the authorized content \
+             to the intended destination. Ask if the scope is unclear. When it is clear, use the tool \
+             directly and let the host handle review."
+        });
         if create {
             write!(
                 instructions,
@@ -64,9 +92,19 @@ pub fn apply<'a>(
             write!(
                 instructions,
                 " The only exception to the side chat's messaging restriction is {SEND} with \
-                 threadId = \"parent\" to the verified immediate parent. Send only the text the \
-                 person explicitly selected after the side chat boundary. Never forward the \
-                 conversation or rely on inherited permission."
+                 threadId = \"parent\" to the verified immediate parent. Send only the {} the \
+                 person explicitly {} after the side chat boundary. Never forward the \
+                 conversation or rely on inherited permission.",
+                if surface == Surface::LegacyManual {
+                    "text"
+                } else {
+                    "text or summary"
+                },
+                if surface == Surface::LegacyManual {
+                    "selected"
+                } else {
+                    "requested"
+                }
             )
             .unwrap();
         } else if send {
@@ -106,7 +144,7 @@ mod tests {
         if side {
             crate::side_chat::apply(&mut instructions);
         }
-        apply(&mut instructions, &offers, side);
+        apply(&mut instructions, &offers, side, Surface::Desktop);
         instructions
     }
 
@@ -136,9 +174,9 @@ mod tests {
             "facts and corrections",
             "Never reply automatically",
             "delegated workers",
-            "fresh, explicit request",
-            "exact destination and message",
-            "separate direct approval",
+            "person explicitly asks",
+            "multiple specified actions or a summary",
+            "let the host handle review",
             "independent conversation",
             "creation, delivery and completion",
             "before retrying",
@@ -168,12 +206,33 @@ mod tests {
             "only exception",
             "threadId = \"parent\"",
             "verified immediate parent",
-            "explicitly selected after the side chat boundary",
+            "explicitly requested after the side chat boundary",
             "inherited permission",
-            "separate direct approval",
+            "let the host handle review",
             "Never forward the conversation",
         ] {
             assert!(text.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn current_guidance_does_not_ask_twice_and_only_terminal_offers_local_links() {
+        let tools = [READ, WAIT, SEND].map(|name| ToolId::new(name).unwrap());
+        for surface in [Surface::Desktop, Surface::Terminal, Surface::LegacyManual] {
+            let mut policy = String::new();
+            apply(&mut policy, &tools, true, surface);
+            assert_eq!(
+                policy.contains("separate direct approval"),
+                surface == Surface::LegacyManual
+            );
+            assert_eq!(
+                policy.contains("read or wait for the verified immediate parent"),
+                surface != Surface::LegacyManual
+            );
+            assert_eq!(
+                policy.contains("grida://threads/"),
+                surface == Surface::Terminal
+            );
         }
     }
 }

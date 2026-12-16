@@ -945,6 +945,31 @@ alongside the [client protocol](./rust-client-protocol.md#coordinate-saved-chats
 | A completion races observation or an input has been superseded | Establish the observation before the initial read. Verify input, turn, position and view. Distinguish stale, unchanged, unobserved, failed and working siblings. Never reuse an old answer as a fresh result.                               |
 | A slow observer or exhausted worker capacity                   | Keep execution available to the watched chat. Count provider requests. Bound a zero-time collection, eight large escaped answers and a full two-minute timeout. Exercise the wall-clock boundary explicitly with the ignored duration case. |
 
+Run the [delivery review cases](../tests/process/chats/review.rs) with the
+sender in each access mode. During a delayed Auto review, keep the sender
+running without a human attention event, approval buttons or focus change.
+Allow one creation and one correction from a single instruction. Check
+both exact review inputs and each recipient turn. A denial leaves the
+target unchanged. A genuine handoff survives restart. Ask requires an
+individual decision. Full access still rejects relayed authorization.
+Stop during review and exhaust the reviewer’s technical retries separately.
+Neither may create a chat. Verify that a [same-turn answer](../tests/process/chats/review/clarify.rs)
+can identify which of two matching chats the person meant. A peer’s
+question cannot revive an earlier request. Check the receiving reviewer’s
+actual input after editing, branching and reopening. Private source text
+must stay out of the receiving conversation and its review.
+
+From a fresh side with a same-name decoy, read Main and wait for it before
+sending anything. Refuse a wait that names Main twice by alias and ID.
+Keep the private title and conversation out of the recipient's input.
+
+After a completion, repeat the cursor and inspect the provider payload.
+An unchanged poll carries no old answer or tool marker. For an entirely
+settled set, Desktop returns without waiting for the deadline. The terminal
+retains its deadline behavior. A running sibling can still wake either
+client. Check live and cold terminal rendering at narrow widths and open
+only revalidated source and destination links without losing the draft.
+
 Address the caller by its own ID with and without its workspace and owner.
 Redirect reads to current-chat history and refuse delivery before approval.
 Repeat at the receiving owner's prepare, commit and receipt boundaries.

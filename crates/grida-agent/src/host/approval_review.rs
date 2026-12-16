@@ -1044,6 +1044,50 @@ impl Candidate {
         };
         let request = match (&reviewer.policy, &approval.effect) {
             (
+                ReviewPolicy::ApproveForMe { .. },
+                ApprovalEffect::ChatDelivery {
+                    tool,
+                    cwd,
+                    thread_id,
+                    owner_id,
+                    title,
+                    message,
+                    model,
+                    reasoning_effort,
+                    speed,
+                },
+            ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW => {
+                let parent = reviewer.host.side_parent(&approval.session).await?;
+                if parent.is_some() && (thread_id != &parent || cwd != &approval.root) {
+                    return Ok(None);
+                }
+                let destination = reviewer
+                    .host
+                    .delivery_review_title(cwd, thread_id.as_ref(), owner_id.as_ref())
+                    .await;
+                reviewer
+                    .scoped_request(
+                        state,
+                        &basis,
+                        source.request(),
+                        approval_review::ScopedAction::ChatDelivery {
+                            tool,
+                            cwd,
+                            thread_id: thread_id.as_ref(),
+                            owner_id: owner_id.as_ref(),
+                            immediate_parent: parent.is_some(),
+                            title: title.as_deref().or(destination.as_deref()),
+                            message,
+                            model: model.as_ref(),
+                            reasoning_effort: *reasoning_effort,
+                            speed: *speed,
+                        },
+                        &approval,
+                        false,
+                    )
+                    .await?
+            }
+            (
                 ReviewPolicy::ConfiguredRead(profile),
                 ApprovalEffect::Read {
                     tool,

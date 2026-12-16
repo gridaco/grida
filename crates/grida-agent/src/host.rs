@@ -2500,6 +2500,11 @@ impl Host {
                 &cwd,
                 offer,
                 self.side_parent(session).await?,
+                prepared
+                    .permission_capture
+                    .as_ref()
+                    .map(|capture| capture.mode())
+                    .unwrap_or_default(),
             )?)
         } else {
             None
@@ -2851,6 +2856,7 @@ impl Host {
                 &mut prepared.config.instructions,
                 authority.tools.keys(),
                 chats.is_side(),
+                chats.surface,
             );
         }
         for host_tools in host_tools {

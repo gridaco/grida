@@ -1270,6 +1270,16 @@ it.each([
   }
 );
 
+it("does not label inherited side permissions as Ask for approval", async () => {
+  await setup({}, { sideChat: true });
+  await expect
+    .element(page.getByRole("button", { name: "Close side chat" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /^Access:/ }))
+    .not.toBeInTheDocument();
+});
+
 it("reports a side tab as hidden while it stays mounted behind another tab", async () => {
   const setPresented = vi.fn<NonNullable<DesktopNativeChat["setPresented"]>>(
     async () => {}
@@ -1522,6 +1532,115 @@ it("keeps the message and both decisions in reach when a destination has a long 
     content.element().clientWidth
   );
   expect(answer).not.toHaveBeenCalled();
+});
+
+it("keeps an automatically reviewed send on one activity row without asking for a decision", async () => {
+  const turnId = "send";
+  const approvals = vi.fn<NonNullable<DesktopNativeChat["approvals"]>>(
+    async () => []
+  );
+  const answerApproval =
+    vi.fn<NonNullable<DesktopNativeChat["answerApproval"]>>();
+  let delivered = false;
+  const f = await setup({
+    approvals,
+    answerApproval,
+    observe: async (id) => ({
+      observationId: delivered ? "sent" : "reviewing",
+      snapshot: {
+        sessionId: id,
+        sessionRevision: 1,
+        queuedInputs: 0,
+        admissionPaused: false,
+        latest: null,
+        current: {
+          turnId,
+          epoch: 1,
+          journalPosition: delivered ? 3 : 1,
+          controlRevision: delivered ? 2 : 1,
+          inputNeeded: false,
+          historyPosition: delivered ? 2 : 1,
+          paused: false,
+          cancelled: false,
+          disposition: "running",
+          status: null,
+        },
+      },
+    }),
+    transcriptPage: async () => ({
+      view: 0,
+      older: null,
+      messages: [
+        {
+          messageId: "request",
+          turnId,
+          role: "user",
+          text: "First saved request",
+        },
+        {
+          messageId: "activity",
+          turnId,
+          role: "assistant",
+          text: "",
+          phase: "progress",
+          activity: [
+            {
+              callId: "delivery",
+              title: "send_message_to_thread",
+              kind: "other",
+              input: { threadId: "lighting", message: "Use cobalt." },
+              outcome: delivered ? "succeeded" : "running",
+              output: delivered
+                ? {
+                    text: "",
+                    truncated: false,
+                    structured: { threadId: "lighting", status: "accepted" },
+                  }
+                : undefined,
+            },
+          ],
+        },
+      ],
+      turns: [
+        {
+          turnId,
+          startedAtMs: 1000,
+          status: null,
+          approvalReviews: [
+            {
+              toolCallId: "delivery",
+              action: "Send message to chat",
+              decision: delivered ? "approved" : "reviewing",
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  const operation = () => f.container.querySelectorAll("[data-chat-operation]");
+  const card = page.getByRole("group", { name: "Permission approval" });
+  await expect
+    .element(page.getByRole("button", { name: /Sending message to chat/ }))
+    .toBeVisible();
+  await expectComposerFocus(f.composer, "");
+  const row = operation()[0];
+  expect(operation()).toHaveLength(1);
+  await expect.element(card).not.toBeInTheDocument();
+  expect(f.container.textContent).not.toContain("Reviewing access");
+  delivered = true;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect
+    .element(page.getByRole("button", { name: /Sent message to chat/ }))
+    .toBeVisible();
+  expect(operation()).toHaveLength(1);
+  expect(operation()[0]).toBe(row);
+  await expect.element(card).not.toBeInTheDocument();
+  expect(f.container.textContent).not.toContain("Automatically approved");
+  await expectComposerFocus(f.composer, "");
+  expect(approvals).not.toHaveBeenCalled();
+  expect(answerApproval).not.toHaveBeenCalled();
 });
 
 it("places reviews on their exact tools and clears them independently", async () => {
