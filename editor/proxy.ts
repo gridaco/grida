@@ -30,7 +30,7 @@ const desktopEndpoints = new Set([
 
 if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
   console.warn(
-    "[CONTRIBUTER MODE]: Supabase Backedn is not configured - some feature may restricted"
+    "[CONTRIBUTOR MODE]: Supabase Backend is not configured - some features may be restricted"
   );
 }
 
