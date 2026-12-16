@@ -26,6 +26,12 @@ the full installed SemVer against the minimum and owns update checks,
 installation, and restart.
 [Desktop release runbook](https://grida.co/docs/contributing/desktop-release)
 
+On Home, `updates?.observe(listener)` delivers the current download status
+and later changes until the returned function is called. Only a ready
+update includes a version. `updates.open()` opens or focuses the native
+update window for an active download or ready update. Main owns all
+installation and restart actions. Older hosts may omit `updates`.
+
 `chatgpt.connect()` preserves the secret-free
 `ChatGptSubscriptionStatus` object on success. An explicit user cancellation
 resolves as `{ outcome: "cancelled" }`; every other failure rejects. Consumers

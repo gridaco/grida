@@ -1,4 +1,7 @@
-import { DesktopCompatibility } from "@grida/desktop-bridge";
+import {
+  DesktopCompatibility,
+  type DesktopUpdateStatus,
+} from "@grida/desktop-bridge";
 import { DesktopUpdateFeed } from "./desktop-update-feed";
 import { DesktopUpdateWindow } from "./desktop-update-window";
 
@@ -39,7 +42,7 @@ export class DesktopUpdates {
     if (this.#startup) return this.#startup.promise;
     this.#startup = Promise.withResolvers<boolean>();
     const startup = this.#startup;
-    void this.#check(false);
+    void this.#check("startup");
     return startup.promise;
   }
 
@@ -49,8 +52,41 @@ export class DesktopUpdates {
       else this.#showChecking();
       return;
     }
+    // A download can finish after the user dismisses the progress window.
+    const status = this.status;
+    if (!this.#startup && status.kind === "ready") {
+      this.#present({ kind: "downloaded", version: status.version });
+      return;
+    }
     this.focus();
-    void this.#check(true);
+    void this.#check("manual");
+  }
+
+  get status(): DesktopUpdateStatus {
+    const status = this.#options.feed?.status;
+    if (
+      !status ||
+      (status.kind === "ready" && this.#requiresUpdate(status.version))
+    )
+      return { kind: "idle" };
+    return status;
+  }
+
+  onChange(listener: (status: DesktopUpdateStatus) => void): void {
+    this.#options.feed?.onChange(() => listener(this.status));
+  }
+
+  /** Dismissing the window ends its observation, not the native download. */
+  openFromHome(): void {
+    const status = this.status;
+    if (status.kind === "idle") return;
+    if (this.#open) this.focus();
+    if (this.#foregroundCheck || this.#restartVersion) return;
+    if (status.kind === "ready") {
+      this.#present({ kind: "downloaded", version: status.version });
+    } else {
+      void this.#check("join");
+    }
   }
 
   focus(): void {
@@ -86,7 +122,7 @@ export class DesktopUpdates {
   #action(action: DesktopUpdateWindow.Action): void {
     switch (action) {
       case "retry":
-        void this.#check(true);
+        void this.#check("manual");
         break;
       case "restart":
         if (this.#restartVersion && this.#options.feed) {
@@ -115,7 +151,7 @@ export class DesktopUpdates {
     }
   }
 
-  async #check(showProgress: boolean): Promise<void> {
+  async #check(source: "startup" | "manual" | "join"): Promise<void> {
     if (this.#foregroundCheck) return;
     const check = new AbortController();
     this.#foregroundCheck = check;
@@ -123,10 +159,14 @@ export class DesktopUpdates {
     this.#generation++;
     this.#restartVersion = undefined;
     this.#downloadUrl = undefined;
-    if (showProgress) this.#showChecking();
+    if (source === "manual") this.#showChecking();
 
     try {
-      const policy = await this.#fetchSupportPolicy(signal);
+      // Home reopens an active download with its original policy and deadlines.
+      const policy =
+        source === "join"
+          ? this.#supportPolicy
+          : await this.#fetchSupportPolicy(signal);
       if (signal.aborted) return;
       if (!policy) {
         this.#showCheckFailure(this.#policyReleaseDownload());
@@ -186,7 +226,6 @@ export class DesktopUpdates {
   ): Promise<void> {
     const pending = feed.check(this.#supportPolicy?.minimumVersion);
     let elapsedMs = feed.checkElapsedMs;
-    let downloading = false;
     const showProgress = () => {
       const showInstaller = elapsedMs >= INSTALLER_FALLBACK_MS;
       this.#downloadUrl = showInstaller ? this.#fallbackDownload() : undefined;
@@ -201,16 +240,18 @@ export class DesktopUpdates {
         return;
       }
       void this.#show({
-        title: downloading ? "Downloading update…" : "Checking for updates…",
+        title:
+          feed.status.kind === "downloading"
+            ? "Downloading update…"
+            : "Checking for updates…",
         installerLink: showInstaller,
         busy: true,
       });
     };
-    const unsubscribe = feed.onDownloading(() => {
-      downloading = true;
-      showProgress();
+    const unsubscribe = feed.onChange(() => {
+      if (feed.status.kind === "downloading") showProgress();
     });
-    if (!downloading) showProgress();
+    showProgress();
     const timers = [INSTALLER_FALLBACK_MS, UPDATE_TIMEOUT_MS]
       .filter((deadline) => deadline > elapsedMs)
       .map((deadline) =>
@@ -245,6 +286,7 @@ export class DesktopUpdates {
   #present(result: DesktopUpdates.Result): void {
     const required = this.#requiresUpdate(this.#options.version);
     if (result.kind === "downloaded" && !this.#requiresUpdate(result.version)) {
+      this.#lastNotification = result.version;
       this.#restartVersion = result.version;
       this.#downloadUrl = this.#fallbackDownload(result.version);
       void this.#show({
@@ -336,7 +378,6 @@ export class DesktopUpdates {
         !this.#requiresUpdate(result.version) &&
         result.version !== this.#lastNotification
       ) {
-        this.#lastNotification = result.version;
         this.#present(result);
       }
     } finally {
@@ -403,7 +444,7 @@ export namespace DesktopUpdates {
   };
   export type Feed = Pick<
     DesktopUpdateFeed,
-    "check" | "checkElapsedMs" | "install" | "onDownloading"
+    "check" | "checkElapsedMs" | "install" | "onChange" | "status"
   >;
   export type Result =
     | DesktopUpdateFeed.Result

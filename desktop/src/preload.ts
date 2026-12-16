@@ -41,6 +41,7 @@ import {
   NativeEditorSvgText,
   type DesktopComposerPredictionSettings,
   type DesktopPersonalizationSettings,
+  type DesktopUpdateStatus,
   type DesktopVoiceSettings,
   type NativeEditorSurfaceOpen,
   type NativeChatWindowState,
@@ -703,6 +704,33 @@ const bridge: DesktopBridge = {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET),
     set: (provider) =>
       ipcRenderer.invoke(IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET, provider),
+  },
+
+  updates: {
+    observe: (listener) => {
+      // Subscribe first so a late initial read cannot overwrite a newer event.
+      let awaitingInitial = true;
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        status: DesktopUpdateStatus
+      ) => {
+        awaitingInitial = false;
+        if (isDesktopHomePath(location.pathname)) listener(status);
+      };
+      ipcRenderer.on(IPC_CHANNELS.UPDATES_CHANGED, receive);
+      void ipcRenderer
+        .invoke(IPC_CHANNELS.UPDATES_STATUS)
+        .then((status) => {
+          if (awaitingInitial && isDesktopHomePath(location.pathname))
+            listener(status);
+        })
+        .catch(() => {});
+      return () => {
+        awaitingInitial = false;
+        ipcRenderer.off(IPC_CHANNELS.UPDATES_CHANGED, receive);
+      };
+    },
+    open: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATES_OPEN),
   },
 
   personalization: {

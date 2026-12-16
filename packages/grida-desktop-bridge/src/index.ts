@@ -390,10 +390,20 @@ export type DesktopProjectOpenResult =
   | Readonly<{ kind: "cancelled" }>
   | Readonly<{ kind: "failed"; message: string }>;
 
+export type DesktopUpdateStatus =
+  | { kind: "idle" }
+  | { kind: "downloading" }
+  | { kind: "ready"; version: string };
+
 export type DesktopBridge = {
   protocol: typeof DESKTOP_BRIDGE_PROTOCOL;
   app: { version: string; platform: string };
   caps: DesktopCapabilities;
+  /** Home can observe the current download and open Main's confirmation window. */
+  updates?: {
+    observe(listener: (status: DesktopUpdateStatus) => void): () => void;
+    open(): Promise<void>;
+  };
   /** Older installed protocol-1 hosts omit this standalone capability. */
   browser?: DesktopBrowser.Bridge;
   handshake: () => Promise<HandshakeResponse>;

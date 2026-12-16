@@ -1418,6 +1418,7 @@ app.on("ready", async () => {
   });
   browserHost = registerIpcHandlers({
     profile,
+    updates: desktopUpdates,
     chat_outputs: chatOutputs ?? undefined,
     workbench_services: workbenchServices,
     start_account_sign_in: async () => {

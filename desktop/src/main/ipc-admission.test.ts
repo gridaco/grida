@@ -70,20 +70,23 @@ describe("ipc_admission", () => {
     expect(allowedFor("onboarding", "/desktop/auth/sign-in")).toEqual([]);
   });
 
-  it.each([IPC_CHANNELS.PROJECTS, IPC_CHANNELS.VIDEO_PROJECTS])(
-    "admits %s only from Home",
-    (channel) => {
-      expect(allowedFor("main", "/desktop/welcome")).toContain(channel);
-      expect(allowedFor("main", "/desktop")).toContain(channel);
-      expect(allowedFor("main", "/desktop/workspace")).not.toContain(channel);
-      expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
-        channel
-      );
-      expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
-        channel
-      );
-    }
-  );
+  it.each([
+    IPC_CHANNELS.PROJECTS,
+    IPC_CHANNELS.VIDEO_PROJECTS,
+    IPC_CHANNELS.UPDATES_STATUS,
+    IPC_CHANNELS.UPDATES_CHANGED,
+    IPC_CHANNELS.UPDATES_OPEN,
+  ])("admits %s only from Home", (channel) => {
+    expect(allowedFor("main", "/desktop/welcome")).toContain(channel);
+    expect(allowedFor("main", "/desktop")).toContain(channel);
+    expect(allowedFor("main", "/desktop/workspace")).not.toContain(channel);
+    expect(allowedFor("sign-in", "/desktop/auth/sign-in")).not.toContain(
+      channel
+    );
+    expect(allowedFor("onboarding", "/desktop/onboarding")).not.toContain(
+      channel
+    );
+  });
 
   it("admits the Tools route with its separate native media capabilities", () => {
     expect(allowedFor("main", "/desktop/tools")).toEqual(
@@ -96,6 +99,7 @@ describe("ipc_admission", () => {
           !channel.startsWith("grida:composer-predictions:") &&
           !channel.startsWith("grida:personalization:") &&
           !channel.startsWith("grida:voice:") &&
+          !channel.startsWith("grida:updates:") &&
           !channel.startsWith("grida:archives:") &&
           !channel.startsWith("grida:chat-catalog:") &&
           !nativeChat.includes(channel) &&

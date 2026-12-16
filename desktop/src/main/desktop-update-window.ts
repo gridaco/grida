@@ -141,12 +141,16 @@ export class DesktopUpdateWindow {
       );
       if (action) this.onAction(action);
     });
-    window.once("closed", () => {
+    // Electron can reject an in-flight loadURL between "close" and "closed".
+    // Retire the document before that rejection can be reported as a load error.
+    const dismiss = () => {
       if (this.#window !== window) return;
       this.#window = undefined;
       this.#document = undefined;
       this.onClose();
-    });
+    };
+    window.once("close", dismiss);
+    window.once("closed", dismiss);
     return window;
   }
 }

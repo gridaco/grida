@@ -1,4 +1,7 @@
-import { DesktopCompatibility } from "@grida/desktop-bridge";
+import {
+  DesktopCompatibility,
+  type DesktopUpdateStatus,
+} from "@grida/desktop-bridge";
 import type { AutoUpdater } from "electron";
 
 /** Main's single owner for checks against the existing Electron release feed. */
@@ -8,9 +11,8 @@ export class DesktopUpdateFeed {
   #active?: PromiseWithResolvers<DesktopUpdateFeed.Result> & {
     startedAt: number;
   };
-  #downloading = false;
-  #downloadListeners = new Set<() => void>();
-  #downloaded?: string;
+  #status: DesktopUpdateStatus = { kind: "idle" };
+  #listeners = new Set<() => void>();
   #configured = false;
 
   constructor(
@@ -22,9 +24,7 @@ export class DesktopUpdateFeed {
     this.#updater = updater;
     this.#installed = installed;
     updater.on("update-available", () => {
-      if (!this.#active || this.#downloading) return;
-      this.#downloading = true;
-      for (const listener of this.#downloadListeners) listener();
+      if (this.#active) this.#setStatus({ kind: "downloading" });
     });
     updater.on("error", () => this.#finish({ kind: "unavailable" }));
     updater.on("update-not-available", () => this.#finish({ kind: "current" }));
@@ -37,11 +37,11 @@ export class DesktopUpdateFeed {
         !DesktopCompatibility.releaseUrl(version) ||
         DesktopCompatibility.compare(version, this.#installed) !== 1
       ) {
-        this.#downloaded = undefined;
+        this.#setStatus({ kind: "idle" });
         this.#finish({ kind: "unavailable" });
         return;
       }
-      this.#downloaded = version;
+      this.#setStatus({ kind: "ready", version });
       this.#finish({ kind: "downloaded", version });
     });
     try {
@@ -55,13 +55,21 @@ export class DesktopUpdateFeed {
     }
   }
 
-  /** A foreground check may join a download that started in the background. */
-  onDownloading(listener: () => void): () => void {
-    this.#downloadListeners.add(listener);
-    if (this.#downloading) listener();
+  get status(): DesktopUpdateStatus {
+    return this.#status;
+  }
+
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
     return () => {
-      this.#downloadListeners.delete(listener);
+      this.#listeners.delete(listener);
     };
+  }
+
+  #setStatus(status: DesktopUpdateStatus): void {
+    if (status.kind === this.#status.kind && status.kind !== "ready") return;
+    this.#status = status;
+    for (const listener of this.#listeners) listener();
   }
 
   get checkElapsedMs(): number {
@@ -71,8 +79,8 @@ export class DesktopUpdateFeed {
   check(minimumVersion?: string): Promise<DesktopUpdateFeed.Result> {
     if (this.#active) return this.#active.promise;
     if (!this.#configured) return Promise.resolve({ kind: "unavailable" });
-    const downloaded = this.#downloaded;
-    if (downloaded) {
+    if (this.#status.kind === "ready") {
+      const downloaded = this.#status.version;
       const order = minimumVersion
         ? DesktopCompatibility.compare(downloaded, minimumVersion)
         : 0;
@@ -83,7 +91,7 @@ export class DesktopUpdateFeed {
 
     // The native updater can replace its pending installer during this check.
     // Only a fresh download event can identify what is ready to install.
-    this.#downloaded = undefined;
+    this.#setStatus({ kind: "idle" });
     const active = {
       ...Promise.withResolvers<DesktopUpdateFeed.Result>(),
       startedAt: performance.now(),
@@ -98,7 +106,10 @@ export class DesktopUpdateFeed {
   }
 
   install(expectedVersion: string, onFailure: () => void): void {
-    if (this.#downloaded !== expectedVersion) {
+    if (
+      this.#status.kind !== "ready" ||
+      this.#status.version !== expectedVersion
+    ) {
       onFailure();
       return;
     }
@@ -120,7 +131,7 @@ export class DesktopUpdateFeed {
   #finish(result: DesktopUpdateFeed.Result): void {
     const active = this.#active;
     this.#active = undefined;
-    this.#downloading = false;
+    if (this.#status.kind === "downloading") this.#setStatus({ kind: "idle" });
     active?.resolve(result);
   }
 }

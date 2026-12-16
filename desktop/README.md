@@ -508,6 +508,11 @@ We support macOS, Windows, and Linux distributions.
 
 ## Updating Desktop
 
+On macOS and Windows, Home shows a spinner above your account while an
+update downloads. Select it to see progress. When the update is ready, the
+spinner becomes a download button. If you close the update window, select
+that button to reopen it and choose **Restart to update**.
+
 In the production app, choose **Check for Updates…** from the **Grida**
 menu on macOS or the **Help** menu on Windows and Linux. Electron Main
 checks the hosted Desktop support policy before opening the workstation.

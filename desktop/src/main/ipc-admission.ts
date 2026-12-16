@@ -111,6 +111,9 @@ export namespace ipc_admission {
         if (channel === IPC_CHANNELS.WINDOW_OPEN_TOOLS)
           return pathname === "/desktop/welcome";
         if (
+          channel === IPC_CHANNELS.UPDATES_STATUS ||
+          channel === IPC_CHANNELS.UPDATES_CHANGED ||
+          channel === IPC_CHANNELS.UPDATES_OPEN ||
           channel === IPC_CHANNELS.PROJECTS ||
           channel === IPC_CHANNELS.VIDEO_PROJECTS
         )

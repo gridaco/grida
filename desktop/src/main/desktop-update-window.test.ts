@@ -152,6 +152,41 @@ it("shows indeterminate progress without reloading an unchanged view", async () 
   expect(native.loadURL).toHaveBeenCalledOnce();
 });
 
+it("ignores a cancelled load during native close without dismissing a reopened window", async () => {
+  const closed = vi.fn<() => void>();
+  const window = new DesktopUpdateWindow(
+    vi.fn<(action: DesktopUpdateWindow.Action) => void>(),
+    closed
+  );
+  await window.show({ title: "Checking for updates…", busy: true });
+  const first = windows[0];
+  const pending = Promise.withResolvers<void>();
+  first.loadURL.mockReturnValueOnce(pending.promise);
+  const ready = { title: "Update ready", action: "restart" } as const;
+  const loading = window.show(ready);
+  first.emit("close");
+  pending.reject(new Error("ERR_FAILED"));
+  await expect(loading).resolves.toBeUndefined();
+  await window.show(ready);
+  first.destroy();
+  expect(closed).toHaveBeenCalledOnce();
+  expect(windows[1].visible).toBe(true);
+  expect(decodeURIComponent(windows[1].url)).toContain("Restart to update");
+});
+
+it("still reports a load failure when the update window is open", async () => {
+  const window = new DesktopUpdateWindow(
+    vi.fn<(action: DesktopUpdateWindow.Action) => void>(),
+    vi.fn<() => void>()
+  );
+  await window.show({ title: "Checking for updates…", busy: true });
+  windows[0].loadURL.mockRejectedValueOnce(new Error("ERR_FAILED"));
+  await expect(window.show({ title: "Update ready" })).rejects.toThrow(
+    "ERR_FAILED"
+  );
+  expect(windows[0].closed).toBe(true);
+});
+
 it("reports a user close separately from Main dismissing the window", async () => {
   const closed = vi.fn<() => void>();
   const window = new DesktopUpdateWindow(
