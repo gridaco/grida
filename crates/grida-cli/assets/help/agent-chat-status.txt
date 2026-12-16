@@ -1,0 +1,13 @@
+Usage: grida agent chat status --cwd DIRECTORY --session ID [--socket PATH] [--json]
+
+Options:
+  --owner-id ID         Require the owner returned by list.
+  --input-id ID         Check whether this accepted input matches the turn.
+  --after-cursor TOKEN  Compare with the cursor from a previous status check.
+  --no-input            Disable terminal interaction.
+
+Use an absolute workspace directory and --socket or GRIDA_DESKTOP_CHAT_SOCKET.
+Checks once without starting work. A stale observation or a different input
+cannot confirm completion of the requested message.
+
+Documentation: https://grida.co/docs/cli/agent

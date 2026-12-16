@@ -1,0 +1,14 @@
+Usage: grida agent chat send --cwd DIRECTORY --session ID [--socket PATH] [--json]
+
+Options:
+  --owner-id ID    Require the owner returned by list.
+  --text TEXT      Message, up to 32768 UTF-8 bytes. Omit to read stdin.
+  --request-id ID  Identify the request. Omit to generate an ID.
+  --receipt-only   Look up the original request with the same ID and inputs.
+  --no-input       Disable terminal interaction. Piped stdin is supported.
+
+Use an absolute workspace directory and --socket or GRIDA_DESKTOP_CHAT_SOCKET.
+Queues a human message with the chat's settings. A held queue may need Resume
+in Desktop. Use status with the returned input_id to check progress.
+
+Documentation: https://grida.co/docs/cli/agent

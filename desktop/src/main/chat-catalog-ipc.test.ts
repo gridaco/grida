@@ -21,6 +21,63 @@ function workspaceEvent() {
   };
 }
 
+it("resolves and opens only a fresh chat reference from the same admitted frame", async () => {
+  const { sender, event } = workspaceEvent();
+  const ref = { workspace: "/project", owner: "owner", session: "thread" };
+  const target = {
+    workspaceId: "1234567890123456",
+    sessionId: ref.session,
+    title: null,
+  };
+  const resolveReference = vi.fn<LiveChatCatalog["resolveReference"]>(
+    async (_from, _ref, check) => ({ result: target, check })
+  );
+  const catalog = {
+    live: { resolveReference },
+  } as unknown as ConstructorParameters<typeof DesktopChatCatalogIpc>[0];
+  const open = vi.fn<
+    (workspaceId: string, sessionId: string, current: () => boolean) => boolean
+  >(() => true);
+  let allowed = true;
+  const ipc = new DesktopChatCatalogIpc(catalog, () => allowed, open);
+  for (const invalid of [
+    null,
+    { ...ref, owner: "" },
+    { ...ref, temporary: true },
+    { ...ref, workspaceId: target.workspaceId },
+  ]) {
+    expect(await ipc.resolveReference(event, invalid)).toBeNull();
+    expect(await ipc.openReference(event, invalid)).toBe(false);
+  }
+  expect(resolveReference).not.toHaveBeenCalled();
+  expect(await ipc.resolveReference(event, ref)).toEqual(target);
+  expect(open).not.toHaveBeenCalled();
+  expect(resolveReference).toHaveBeenCalledExactlyOnceWith(
+    "abcd1234abcd1234",
+    ref,
+    expect.any(Function)
+  );
+  resolveReference.mockRejectedValueOnce(new Error("private archived state"));
+  expect(await ipc.openReference(event, ref)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(await ipc.openReference(event, ref)).toBe(true);
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    target.workspaceId,
+    target.sessionId,
+    expect.any(Function)
+  );
+  resolveReference.mockImplementationOnce(async (_from, _ref, check) => {
+    sender.emit("did-start-navigation", { isMainFrame: true });
+    return { result: target, check };
+  });
+  expect(await ipc.openReference(event, ref)).toBe(false);
+  allowed = false;
+  expect(await ipc.resolveReference(event, ref)).toBeNull();
+  expect(await ipc.openReference(event, ref)).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+  expect(sender.listenerCount("did-start-navigation")).toBe(0);
+});
+
 it("accepts a registry filter or a global read and refuses paths and unbounded requests", async () => {
   const { event } = workspaceEvent();
   const page = { entries: [], nextCursor: null };

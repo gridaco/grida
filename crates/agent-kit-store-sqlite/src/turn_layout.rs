@@ -629,6 +629,30 @@ pub(crate) fn read_facts(
     session: &SessionId,
     turn: &TurnId,
 ) -> Result<HeadFacts> {
+    read_facts_with_pending(connection, session, turn, |_| {})
+}
+
+/// Scope the sorted unanswered IDs to their logical turn. Journal writes,
+/// suspension and successor leases can all leave that set unchanged.
+pub(super) fn read_observed_facts(
+    connection: &Connection,
+    session: &SessionId,
+    turn: &TurnId,
+) -> Result<(HeadFacts, Option<Fingerprint>)> {
+    let mut pending = Vec::new();
+    let facts = read_facts_with_pending(connection, session, turn, |id| pending.push(id))?;
+    let fingerprint = (!pending.is_empty())
+        .then(|| Fingerprint::of(&(session, turn, pending)))
+        .transpose()?;
+    Ok((facts, fingerprint))
+}
+
+fn read_facts_with_pending(
+    connection: &Connection,
+    session: &SessionId,
+    turn: &TurnId,
+    mut pending: impl FnMut(String),
+) -> Result<HeadFacts> {
     let (head, records) = stored_head::<BTreeMap<String, StoredWait>>(connection, session, turn)?;
     Ok(HeadFacts {
         binding: head.binding,
@@ -639,9 +663,12 @@ pub(crate) fn read_facts(
         outcome: head.outcome,
         pending_request_schemas: head
             .waits
-            .into_values()
-            .filter(|wait| !wait.withdrawn && wait.answer.is_none())
-            .map(|wait| wait.request.schema)
+            .into_iter()
+            .filter(|(_, wait)| !wait.withdrawn && wait.answer.is_none())
+            .map(|(id, wait)| {
+                pending(id);
+                wait.request.schema
+            })
             .collect(),
     })
 }

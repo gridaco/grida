@@ -4694,7 +4694,8 @@ export class NativeChatIpc {
     observationId: string,
     acceptsCommandRetries?: unknown,
     acceptsManagedOutbound?: unknown,
-    acceptsCommandSessions?: unknown
+    acceptsCommandSessions?: unknown,
+    acceptsChatDelivery?: unknown
   ): Promise<readonly NativeChatApproval[]> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const snapshot = requireObservation(attachment, observationId);
@@ -4704,14 +4705,19 @@ export class NativeChatIpc {
     );
     this.revalidate(owner, attachment);
     return reviews.slice(0, MAX_REVIEWS).map((review) => {
+      // An older approval card cannot show the complete recipient and message.
       const declineOnly =
-        review.tool === "exec_command" &&
-        (review.sandboxPermissions === "require_escalated"
-          ? acceptsCommandRetries !== true ||
-            (review.network?.kind === "managed" &&
-              acceptsManagedOutbound !== true)
-          : (review.process !== undefined || review.managedNetwork === true) &&
-            acceptsCommandSessions !== true);
+        review.tool === "create_thread" ||
+        review.tool === "send_message_to_thread"
+          ? acceptsChatDelivery !== true
+          : review.tool === "exec_command" &&
+            (review.sandboxPermissions === "require_escalated"
+              ? acceptsCommandRetries !== true ||
+                (review.network?.kind === "managed" &&
+                  acceptsManagedOutbound !== true)
+              : (review.process !== undefined ||
+                  review.managedNetwork === true) &&
+                acceptsCommandSessions !== true);
       // A wait whose displayed action changed needs a new decision.
       for (const [id, previous] of attachment.approvals)
         if (
@@ -4730,6 +4736,32 @@ export class NativeChatIpc {
         root: review.root,
         ...(review.reviewFailure && { reviewFailure: review.reviewFailure }),
       };
+      if (
+        review.tool === "create_thread" ||
+        review.tool === "send_message_to_thread"
+      ) {
+        const { cwd, message, model, reasoningEffort } = review;
+        const details = {
+          ...basis,
+          cwd,
+          message,
+          ...(model && { model }),
+          ...(reasoningEffort && { reasoningEffort }),
+        };
+        return review.tool === "create_thread"
+          ? {
+              ...details,
+              tool: review.tool,
+              ...(review.title && { title: review.title }),
+              ...(review.speed && { speed: review.speed }),
+            }
+          : {
+              ...details,
+              tool: review.tool,
+              threadId: review.threadId,
+              ...(review.ownerId && { ownerId: review.ownerId }),
+            };
+      }
       if (review.tool === "exec_command") {
         const { tool, command, cwd, executable, scope } = review;
         const common = { ...basis, tool, command, cwd, executable };

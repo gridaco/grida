@@ -24,6 +24,14 @@ import { NativeWorkspaceCatalog } from "./native-workspace-catalog";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 
 const sidecar = vi.hoisted(() => ({
+  listWorkspaces:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.listWorkspaces
+    >(),
+  onWorkspaceMembershipChange:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.onWorkspaceMembershipChange
+    >(),
   nativeAgentOpenAiOffer:
     vi.fn<
       typeof import("./services-sidecar-supervisor").nativeAgentOpenAiOffer
@@ -1687,6 +1695,256 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     }
   },
   20_000
+);
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "routes an approved peer to a cold workspace and continues on the same live owner",
+  async () => {
+    const base = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-route-")
+    );
+    const paths = {
+      userDataPath: path.join(base, "agent"),
+      desktopUserDataPath: path.join(base, "browser"),
+      providerHome: path.join(base, "providers"),
+      mediaRoot: path.join(base, "media"),
+    };
+    const sender = path.join(base, "sender");
+    const cwd = path.join(base, "recipient");
+    const received: string[] = [];
+    const events: [string, NativeChatLifecycle][] = [];
+    let agent: import("./native-desktop-agent").NativeDesktopAgent | undefined;
+    const { NativeCommandProfiles } =
+      await import("./native-agent-command-profile");
+    // This fixture needs no login-shell environment or command execution.
+    const commands = vi
+      .spyOn(NativeCommandProfiles, "launch")
+      .mockResolvedValue(undefined);
+    try {
+      for (const folder of [sender, cwd, ...Object.values(paths)])
+        await fs.mkdir(folder, { mode: 0o700 });
+      const catalog = new NativeWorkspaceCatalog({
+        browserData: paths.desktopUserDataPath,
+        projectsRoot: path.join(base, "projects"),
+        protectedPaths: [paths.userDataPath],
+      });
+      const origin = await catalog.openSelected(sender);
+      const destination = await catalog.openSelected(cwd);
+      sidecar.selectNativeChat.mockReturnValue({
+        ...paths,
+        configHome: paths.providerHome,
+      });
+      sidecar.listWorkspaces.mockImplementation(() => catalog.list());
+      sidecar.findWorkspace.mockImplementation((id) => catalog.find(id));
+      const message = "Review the proposed title.";
+      const title = "Design review";
+      sidecar.nativeConfiguredEndpoint.mockResolvedValue({
+        provider: "openai-compatible",
+        endpoint: "http://127.0.0.1:1/v1",
+        model: "fixture",
+        providerNetwork: {
+          prepare: () => async (body) => {
+            const first = !received.length;
+            received.push(body.toString());
+            const delta = first
+              ? {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "create",
+                      type: "function",
+                      function: {
+                        name: "create_thread",
+                        arguments: JSON.stringify({ cwd, title, message }),
+                      },
+                    },
+                  ],
+                }
+              : { content: "Review complete." };
+            const event = JSON.stringify({
+              id: "fixture",
+              choices: [
+                {
+                  index: 0,
+                  delta,
+                  finish_reason: first ? "tool_calls" : "stop",
+                },
+              ],
+            });
+            return new Response(`data: ${event}\n\ndata: [DONE]\n\n`, {
+              headers: { "content-type": "text/event-stream" },
+            });
+          },
+        },
+      });
+      const { NativeDesktopAgent } = await import("./native-desktop-agent");
+      const { createDesktopChatCatalog } =
+        await import("./native-desktop-chat-catalog");
+      agent = await NativeDesktopAgent.prepareFresh(
+        new DesktopAccountSession({
+          base_url: "https://editor.example.test",
+          fetch: vi.fn<typeof fetch>(),
+        }),
+        resources!,
+        {
+          provider: { kind: "endpoint", id: "fixture" },
+          openExternal: vi.fn<() => Promise<void>>(),
+          workspaceCatalogRoot: path.dirname(catalog.directory),
+          workspaceGrant: catalog.fileGrant.bind(catalog),
+          onLifecycle: (workspaceId, event) =>
+            events.push([workspaceId, event]),
+        }
+      );
+      const desktop = agent;
+      const { live } = createDesktopChatCatalog(desktop, resources!)!;
+      const route = desktop.bindChatRoutes(
+        live,
+        {
+          readDefaults: () => null,
+          read: vi.fn<NativeChatSelections["read"]>(),
+        },
+        () => true
+      );
+      const signal = new AbortController().signal;
+      const list = () =>
+        route({ cwd, kind: "query", query: { action: "list" } }, signal);
+      expect((await list()).result).toMatchObject({ cwd, threads: [] });
+      expect(desktop.current(destination.id)).toBeNull();
+      expect(received).toHaveLength(0);
+      await desktop.ensure(origin.id);
+      const source = desktop.current(origin.id)!.chat;
+      const session = await source.create();
+      await source.submit(
+        session,
+        "fixture-input",
+        "Delegate the review.",
+        "act"
+      );
+      const review = await vi.waitFor(
+        async () => {
+          const snapshot = await source.observe(session);
+          const [pending] = await source.approvals(session, snapshot);
+          expect(pending).toMatchObject({
+            tool: "create_thread",
+            cwd,
+            title,
+            message,
+          });
+          return pending;
+        },
+        { timeout: 5_000 }
+      );
+      expect(desktop.current(destination.id)).toBeNull();
+      await source.answerApproval(session, review, "approve_once");
+      await vi.waitFor(
+        () => {
+          expect(
+            events.some(
+              ([id, event]) =>
+                id === destination.id &&
+                event.kind === "settled" &&
+                event.status === "succeeded"
+            )
+          ).toBe(true);
+        },
+        { timeout: 6_000 }
+      );
+      const page = (await list()).result;
+      expect(page.threads).toEqual([
+        expect.objectContaining({ title, archived: false }),
+      ]);
+      const [{ threadId }] = page.threads as { threadId: string }[];
+      const target = desktop.current(destination.id)!.chat;
+      const thread = await target.load(threadId);
+      const pageHistory = (await target.transcriptPage(thread)).messages;
+      for (const history of [pageHistory, await target.transcript(thread)])
+        expect(history).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              text: message,
+              delivery: expect.objectContaining({
+                workspace: sender,
+                session: session.id,
+                temporary: false,
+              }),
+            }),
+          ])
+        );
+      const { workspace, owner } = pageHistory.find(
+        (item) => item.text === message
+      )!.delivery!;
+      const link = { workspace, owner, session: session.id };
+      const verified = await live.resolveReference(
+        destination.id,
+        link,
+        () => {}
+      );
+      expect(verified.result).toMatchObject({
+        workspaceId: origin.id,
+        sessionId: session.id,
+      });
+      await expect(
+        live.resolveReference(
+          destination.id,
+          { ...link, owner: "foreign" },
+          () => {}
+        )
+      ).rejects.toThrow("chat_scope_unavailable");
+      const mutation = {
+        cwd,
+        requestId: "person",
+        write: { action: "send" as const, threadId, message: "Thank you." },
+      };
+      const receipt = await route({ kind: "deliver", cwd, mutation }, signal);
+      expect(receipt.result).toMatchObject({
+        threadId,
+        status: "accepted",
+        disposition: "queued",
+      });
+      expect(
+        (await route({ kind: "receipt", cwd, mutation }, signal)).result
+      ).toEqual(receipt.result);
+      await vi.waitFor(
+        async () => {
+          const history = await target.transcript(thread);
+          expect(history.filter((item) => item.text === "Thank you.")).toEqual([
+            expect.not.objectContaining({ delivery: expect.anything() }),
+          ]);
+          expect(
+            history.filter((item) => item.text === "Review complete.")
+          ).toHaveLength(2);
+        },
+        { timeout: 5_000 }
+      );
+      expect(desktop.current(destination.id)?.chat).toBe(target);
+      const status = await route(
+        {
+          kind: "query",
+          cwd,
+          query: {
+            action: "status",
+            threadId,
+            ownerId: receipt.result.ownerId,
+            inputId: receipt.result.inputId,
+          },
+        },
+        signal
+      );
+      expect(status.result).toMatchObject({
+        threadId,
+        inputId: receipt.result.inputId,
+        inputMatched: true,
+      });
+      await live.membershipChanged();
+      expect(receipt.check).toThrow("chat_scope_unavailable");
+      expect(verified.check).toThrow("chat_scope_unavailable");
+    } finally {
+      commands.mockRestore();
+      await agent?.close();
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  },
+  25_000
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(

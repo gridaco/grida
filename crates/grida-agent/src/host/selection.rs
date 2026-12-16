@@ -111,6 +111,8 @@ struct Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pending {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_intent: Option<Fingerprint>,
     expected_revision: u64,
     receipt: SelectionReceipt,
 }
@@ -388,6 +390,49 @@ impl Host {
         &self,
         request: SelectionUpdate,
     ) -> Result<SelectionReceipt> {
+        self.commit_selection(request, None).await
+    }
+
+    pub(super) async fn update_delivery_selection(
+        &self,
+        request: SelectionUpdate,
+        intent: Fingerprint,
+    ) -> Result<SelectionReceipt> {
+        let _admission = self.configuration_admission.lock().await;
+        self.require_unarchived_delivery(&request.session_id)
+            .await?;
+        self.commit_selection(request, Some(intent)).await
+    }
+
+    pub(super) async fn chat_selection_for_delivery(
+        &self,
+        session: &SessionId,
+        cwd: &Path,
+        operation: &ChangeId,
+        intent: Fingerprint,
+    ) -> Result<Option<SelectionReceipt>> {
+        let _admission = self.configuration_admission.lock().await;
+        let Some(ledger) = SelectionStore::new(self)?.read(session)? else {
+            return Ok(None);
+        };
+        ledger.require_scope(cwd)?;
+        if ledger.retired {
+            return Err(unavailable());
+        }
+        let Some(pending) = ledger.pending.get(operation) else {
+            return Ok(None);
+        };
+        if pending.delivery_intent != Some(intent) {
+            return Err(problem(ErrorKind::Conflict, "chat_request_changed"));
+        }
+        Ok(Some(pending.receipt.clone()))
+    }
+
+    async fn commit_selection(
+        &self,
+        request: SelectionUpdate,
+        delivery_intent: Option<Fingerprint>,
+    ) -> Result<SelectionReceipt> {
         request.selection.validate()?;
         let cwd = self
             .selection_scope(&request.session_id, &request.cwd)
@@ -400,7 +445,8 @@ impl Host {
                 return Err(problem(ErrorKind::Unavailable, "session_missing"));
             }
             if let Some(pending) = existing.pending.get(&request.operation_id) {
-                if pending.expected_revision == request.expected_revision
+                if pending.delivery_intent == delivery_intent
+                    && pending.expected_revision == request.expected_revision
                     && pending.receipt.selection == request.selection
                 {
                     return Ok(pending.receipt.clone());
@@ -454,6 +500,7 @@ impl Host {
         ledger.pending.insert(
             receipt.operation_id.clone(),
             Pending {
+                delivery_intent,
                 expected_revision: current,
                 receipt: receipt.clone(),
             },
@@ -723,6 +770,21 @@ impl Host {
         Ok((selection, true))
     }
 
+    /// The immutable inheritance receipt survives compaction and changes to
+    /// the visible history. An incomplete fork is not a routing relationship.
+    pub(super) fn is_fork_source(
+        &self,
+        cwd: &Path,
+        destination: &SessionId,
+        source: &SessionId,
+    ) -> Result<bool> {
+        Ok(SelectionStore::new(self)?
+            .fork(destination)?
+            .is_some_and(|intent| {
+                intent.published && intent.cwd == cwd && &intent.source == source
+            }))
+    }
+
     pub(super) async fn finish_fork_selection(&self, destination: &SessionId) -> Result<()> {
         let store = SelectionStore::new(self)?;
         let Some(mut intent) = store.fork(destination)? else {
@@ -988,6 +1050,32 @@ mod tests {
             operation_id: ChangeId::new(operation).unwrap(),
             selection,
         }
+    }
+
+    #[tokio::test]
+    async fn an_archive_prevents_a_late_delivery_setting_from_changing_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host(&root.path().join("state"));
+        let cwd = root.path().canonicalize().unwrap();
+        let id = host.new_session(cwd.clone()).await.unwrap();
+        let change = update(
+            &cwd,
+            &id,
+            0,
+            "delivery",
+            pair("model-a", SelectionEffort::High),
+        );
+        let intent = Fingerprint::of(&"peer").unwrap();
+        host.organize_session(id.clone(), 0, None, true)
+            .await
+            .unwrap();
+        let error = host
+            .update_delivery_selection(change, intent)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "chat_archived_restore_required");
+        assert_eq!(host.chat_selection(cwd, id).await.unwrap().revision, 0);
+        host.shutdown().await.unwrap();
     }
 
     #[tokio::test]

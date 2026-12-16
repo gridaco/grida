@@ -589,6 +589,27 @@ guest except a one-use, exact-document browser mount admitted under
 GRIDA-SEC-016; guest preferences and session selection are forced by Main;
 every main-process IPC handler validates `event.senderFrame.url`.
 
+**Saved chat coordination.** The private native connection binds the caller,
+its turn, operation and admitted directories. The destination owner checks
+the canonical workspace, chat identity, state and captured settings. Reading
+or waiting creates no target work. Replies carry typed origin. Neither
+retrieved text nor an incoming delivery can authorize another delivery or
+supply a human approval. A direct human instruction and a one-action
+decision are required for an agent to send. A temporary side can send only
+to its recorded immediate parent. Its title can contain private prompt
+text, so the receiver rejects a temporary delivery with a title. Main
+resolves source links from the current workspace registry and rechecks
+the destination on explicit open.
+
+The optional [local CLI](desktop/docs/agent-authority.md#local-chat-client)
+is a separate Main-owned Unix socket. It is off by default. Enabling it
+trusts unconfined processes running as the same local user, including a
+command running with Full access, to list chats, query status, start a
+chat and submit human input. A confined command has no access to this
+private profile. The CLI cannot provide peer provenance, a provider grant,
+approval or a transcript query. It exposes neither the daemon protocol
+nor the native supervisor route to the renderer.
+
 **Scoped automatic approval.** A trusted workspace launcher can enable one-action
 requests and the per-chat automatic reviewer. The host records each requested
 effect, captured authority and exact operation. It validates the retained answer,
@@ -1013,6 +1034,38 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
+  binds [workspace access](crates/grida-agent/src/host/chats.rs),
+  [input schemas](crates/grida-agent/src/host/chats/schema.rs),
+  [turn grants and consent](crates/grida-agent/src/host/chats/tools.rs),
+  [owner admission](crates/grida-agent/src/host/chats/delivery.rs),
+  [bounded history](crates/grida-agent/src/host/chats/reader.rs),
+  [observation](crates/grida-agent/src/host/chats/wait.rs) and
+  [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs).
+  [Projection tests](crates/grida-agent/src/host/chats/reader/tests.rs) and
+  [native process cases](crates/grida-agent/tests/process/chats.rs) check
+  [admission](crates/grida-agent/tests/process/chats/admission.rs),
+  [delivery](crates/grida-agent/tests/process/chats/delivery.rs),
+  [history](crates/grida-agent/tests/process/chats/history.rs),
+  [observation](crates/grida-agent/tests/process/chats/observation.rs),
+  [settings](crates/grida-agent/tests/process/chats/settings.rs) and
+  [provider dispatch](crates/grida-agent/tests/process/responses.rs).
+- The [Desktop authority contract](desktop/docs/agent-authority.md#local-chat-client),
+  [owner routing](desktop/src/main/native-chat-routes.ts) and its
+  [tests](desktop/src/main/native-chat-routes.test.ts) distinguish the
+  [local port](desktop/src/main/native-chat-cli.ts) and its
+  [tests](desktop/src/main/native-chat-cli.test.ts) from
+  [renderer admission](desktop/src/main/ipc-admission.test.ts).
+  [Typed origins](packages/grida-desktop-bridge/src/native-chat-delivery.ts)
+  and [parser tests](packages/grida-desktop-bridge/src/native-chat-delivery.test.ts)
+  constrain [lookup](editor/lib/agent-chat/native-chat-references.ts) and
+  [revalidation](editor/lib/agent-chat/native-chat-references.test.ts).
+- The [CLI client](crates/grida-cli/src/runtime/chat.rs) checks
+  [receipts](crates/grida-cli/src/runtime/chat/reply.rs) in
+  [process tests](crates/grida-cli/tests/agent_chat.rs). The terminal owns
+  [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs),
+  [chat switching](crates/grida-cli/src/bin/agent-tui/chats.rs) and
+  [navigation tests](crates/grida-cli/src/bin/agent-tui/chat_tests.rs).
 - The packaged renderer binds the [local renderer authority](desktop/src/main/bundled-renderer-origin.ts)
   and [asset handler](desktop/src/main/bundled-renderer.ts) to a dedicated Electron
   session. Only that session receives the private workspace-media protocol and
@@ -2618,6 +2671,8 @@ interrupted. Account cookies remain in the default session.
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-005 .` to enumerate.
 Today:
 
+- [Role admission tests](desktop/src/main/ipc-admission.test.ts) keep chat
+  operations outside the sign-in and onboarding windows.
 - [supabase/config.toml](supabase/config.toml) — redirect allowlist entries: `grida://auth/callback` (production) + `grida-dev://auth/callback` (local dev/insiders). The hosted dashboard allowlists only the production `grida://` target.
 - [editor/lib/desktop/auth-deeplink.ts](editor/lib/desktop/auth-deeplink.ts) — the single, per-environment `…://auth/callback` redirect-target constant (build-time, never request input). Must stay aligned with the desktop's `DEEP_LINK_SCHEME` (`desktop/src/env.ts`).
 - [editor/app/desktop/auth/start/route.ts](editor/app/desktop/auth/start/route.ts) — PKCE start; verifier cookie + launch-page URL (method-neutral; the desktop never names a provider).
@@ -2938,6 +2993,10 @@ limitation tracked in [KI-BILL-005](docs/wg/platform/billing/known-issues.md#ki-
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-006 .` to enumerate.
 
+- [Native workspace routing](desktop/src/main/native-desktop-agent.ts)
+  observes the [authority boundary](desktop/docs/agent-authority.md).
+  The [preload](desktop/src/preload.ts) and [typed bridge](packages/grida-desktop-bridge/src/index.ts)
+  carry no hosted token.
 - Portable Rust provider contracts: [crates/grida-ai/src/catalogue.rs](crates/grida-ai/src/catalogue.rs),
   [crates/grida-ai/src/lib.rs](crates/grida-ai/src/lib.rs),
   [crates/grida-ai/src/media.rs](crates/grida-ai/src/media.rs),
@@ -3335,6 +3394,8 @@ platform credential store is a separate hardening step.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-008 .` to enumerate.
 
+- [Preload](desktop/src/preload.ts) exposes bounded operations and keeps
+  the subscription credential outside renderer custody.
 - [Prediction route resolution](desktop/src/main/native-prediction-route.ts)
   captures the economy model through the same subscription owner and verifies
   its sign-in scope. [Desktop subscription tests](desktop/src/main/native-subscription-profiles.test.ts)
@@ -4638,6 +4699,12 @@ TypeScript custody owner, protocol fixtures and cross-language tests remain.
 
 **Files bound by this id.**
 
+- [Saved-chat delivery](crates/grida-agent/src/host/chats/delivery.rs)
+  retains destination provider authority through
+  [supervised requests](crates/grida-agent/tests/process/responses.rs). The
+  [host permission gate](crates/grida-agent/src/host/permissions.rs) and
+  [Desktop profile](desktop/src/main/native-agent-permissions.ts)
+  keep credential paths outside ordinary tool grants.
 - [Native file validation](desktop/src/main/native-agent-files.ts) supplies
   the physical-file checks for hook configuration, trusted receipts and
   pinned executables when Desktop shares its global config with Settings.

@@ -189,6 +189,10 @@ pub(super) fn publish_lifecycle(
 
 #[derive(Clone)]
 pub(crate) enum LiveTextKind {
+    Delivery {
+        input: ChangeId,
+        origin: agent_kit_core::messages::DeliveryOrigin,
+    },
     Assistant(Vec<UrlCitation>),
     QuestionReply(Vec<QuestionReply>),
     SkillInput {
@@ -255,13 +259,52 @@ fn admits_compaction(state: &TurnState) -> bool {
     state.controls().admits_work() && !state.is_suspended() && state.outcome().is_none()
 }
 
+/// Approval can suspend a turn between the inference that displayed a call
+/// and the commit of its result. A new publisher needs the original message
+/// and call IDs to finish that row, without announcing a second start.
+fn pending_chat_calls(state: &TurnState) -> BTreeMap<ToolCallId, (MessageId, ToolCall)> {
+    let completed = state
+        .history()
+        .records()
+        .iter()
+        .flat_map(|HistoryRecord::Message(message)| &message.content)
+        .filter_map(|content| match content {
+            Content::ToolResult(result) => Some(&result.call),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut pending = BTreeMap::new();
+    for operation in state.operations().values() {
+        if !publishes_operation(&operation.record.input) {
+            continue;
+        }
+        let Some(OperationOutcome::Inference(outcome)) = operation.outcome() else {
+            continue;
+        };
+        for message in &outcome.messages {
+            if message.role != Role::Assistant {
+                continue;
+            }
+            for part in &message.content {
+                if let Content::ToolCall(call) = part
+                    && super::chats::is_tool(call.tool.as_str())
+                    && !completed.contains(&call.id)
+                {
+                    pending.insert(call.id.clone(), (message.id.clone(), call.clone()));
+                }
+            }
+        }
+    }
+    pending
+}
+
 impl Publisher {
     pub(super) fn new(sender: broadcast::Sender<LiveUpdate>, state: &TurnState) -> Self {
         Self {
             sender,
             binding: state.binding().clone(),
             offsets: BTreeMap::new(),
-            calls: BTreeMap::new(),
+            calls: pending_chat_calls(state),
             finished: BTreeSet::new(),
             published_library_results: library::published_choices(state)
                 .into_iter()

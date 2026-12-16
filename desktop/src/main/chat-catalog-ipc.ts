@@ -5,6 +5,7 @@ import type {
   NativeChatReadChange,
 } from "@grida/desktop-bridge";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { parseNativeChatReference } from "@grida/desktop-bridge";
 import { ipc_sender } from "./ipc-sender";
 import type { DesktopChatCatalog } from "./native-desktop-chat-catalog";
 import { IPC_CHANNELS } from "../bridge/contract";
@@ -110,8 +111,66 @@ export class DesktopChatCatalogIpc {
 
   constructor(
     private readonly catalog: DesktopChatCatalog | undefined,
-    private readonly admitted: Admitted
+    private readonly admitted: Admitted,
+    private readonly open?: (
+      workspaceId: string,
+      sessionId: string,
+      current: () => boolean
+    ) => boolean
   ) {}
+
+  resolveReference(event: IpcMainInvokeEvent, input: unknown) {
+    return this.withReference(event, input, (target) => target);
+  }
+
+  async openReference(event: IpcMainInvokeEvent, input: unknown) {
+    // The displayed label is not a navigation grant. Repeat the owner and
+    // visibility check when the person chooses the link.
+    if (!this.open) return false;
+    return (
+      (await this.withReference(
+        event,
+        input,
+        ({ workspaceId, sessionId }, current) =>
+          this.open?.(workspaceId, sessionId, current) ?? false
+      )) ?? false
+    );
+  }
+
+  private async withReference<T>(
+    event: IpcMainInvokeEvent,
+    input: unknown,
+    use: (
+      target: { workspaceId: string; sessionId: string; title: string | null },
+      current: () => boolean
+    ) => T
+  ): Promise<T | null> {
+    let lease: ReturnType<typeof frameLease> | undefined;
+    try {
+      const from = currentWorkspace(event);
+      const reference = parseNativeChatReference(input);
+      if (!from || !reference || !this.catalog) return null;
+      lease = frameLease(event, this.admitted);
+      const { result, check } = await this.catalog.live.resolveReference(
+        from,
+        reference,
+        lease.check
+      );
+      check();
+      return use(result, () => {
+        try {
+          check();
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return null;
+    } finally {
+      lease?.release();
+    }
+  }
 
   async observe(
     event: IpcMainInvokeEvent,

@@ -39,6 +39,7 @@ import {
 } from "./native-chat-controller";
 import { chatActivity, type ChatActivity } from "./native-chat-activity";
 import { native_message_parts } from "./native-message-parts";
+import { NativeChatOutgoing } from "./native-chat-outgoing";
 import { video_attachment } from "./video-attachment";
 import { image_attachment_preview } from "./image-attachment-preview";
 import { ComposerDrafts, type ComposerDraftBlob } from "./composer-drafts";
@@ -3664,6 +3665,59 @@ it.each(["valueOf", "toString", "constructor"])(
   }
 );
 
+it("retains relayed origins through a repeated prefix, replacement and cold replay, outside human edit and recall", async () => {
+  const { controller, updates, transcripts, running } = fixture();
+  const delivery = {
+    workspace: "/film",
+    owner: "local",
+    session: "source",
+    delivery: "receipt",
+    label: "Film master",
+    temporary: false,
+  };
+  const received = {
+    kind: "text",
+    role: "user",
+    turnId: "turn-a",
+    messageId: "received",
+    inputId: "peer",
+    offsetBytes: 0,
+    replace: false,
+    text: "Hello",
+  } as const;
+  running.add("a");
+  try {
+    await controller.select("a");
+    const live = updates.get("a")!;
+    live(received);
+    live({ ...received, delivery });
+    live({ ...received, text: " there", offsetBytes: 5 });
+    live({ ...received, text: "Hello there", replace: true });
+    const incoming = controller.read().messages[0];
+    expect(incoming).toMatchObject({ delivery, text: "Hello there" });
+    expect(NativeChatController.isRevisionCandidate(incoming)).toBe(false);
+    expect(NativeChatOutgoing.represented(controller.read(), "peer")).toBe(
+      false
+    );
+    expect(controller.previousComposerPrompts()).toEqual([]);
+    transcripts.set("a", [
+      incoming,
+      { messageId: "real", role: "user", text: "Hello there" },
+    ]);
+    await controller.select("b");
+    await controller.select("a");
+    expect(controller.read().messages[0].delivery).toEqual(delivery);
+    expect(controller.previousComposerPrompts()).toEqual([
+      { id: "real", text: "Hello there" },
+    ]);
+    expect(
+      NativeChatController.isRevisionCandidate(controller.read().messages[1])
+    ).toBe(true);
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("retains native first-publication positions through live text, replacement, call outcomes and replay", async () => {
   const { bridge, controller, running, updates } = fixture();
   running.add("chat-a");
@@ -4891,6 +4945,7 @@ function pausedRevisionFixture() {
     controller.changeRevisionText("Edited");
   };
   return {
+    bridge,
     controller,
     session,
     transcripts,
@@ -5014,6 +5069,9 @@ it("keeps the paused edit in its original chat when switching during Stop", asyn
 
 it("retries the same dispatched edit on return after switching chats before losing its receipt", async () => {
   const f = pausedRevisionFixture();
+  f.bridge.setPresented = vi.fn<NonNullable<DesktopNativeChat["setPresented"]>>(
+    async () => {}
+  );
   const committed = Promise.withResolvers<void>();
   const deliver = Promise.withResolvers<void>();
   f.revise.mockImplementationOnce(async () => {
@@ -5031,6 +5089,7 @@ it("retries the same dispatched edit on return after switching chats before losi
     await f.controller.select("other-chat");
     expect(f.controller.read().revisionDraft).toBeNull();
     expect(f.detach).not.toHaveBeenCalledWith(f.session);
+    expect(f.bridge.setPresented).toHaveBeenCalledWith(f.session, false);
     deliver.resolve();
     await edited;
     await f.controller.select(f.session);
@@ -5845,6 +5904,7 @@ it("reviews the exact pending request and removes authority on chat switch", asy
   expect(approvals).toHaveBeenCalledExactlyOnceWith(
     "chat-a",
     "observation-chat-a",
+    true,
     true,
     true,
     true

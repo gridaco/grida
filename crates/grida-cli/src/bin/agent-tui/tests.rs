@@ -413,6 +413,7 @@ fn matching_row(rows: &[String], text: &str) -> usize {
 fn seen(revision: u64, queue: Value, checkout: Value, questions: Value) -> Observed {
     let pending = !questions.is_null();
     Observed {
+        approval: None,
         snapshot: serde_json::from_value(json!({
             "sessionId":"example","sessionRevision":revision,"queue":queue,
             "queueCheckout":checkout,"idleQueueResumeAvailable":false,"admissionPaused":false,
@@ -435,6 +436,7 @@ fn press(app: &mut App, code: KeyCode) -> Option<Mutation> {
 
 fn steerable() -> Observed {
     Observed {
+        approval: None,
         snapshot: serde_json::from_value(json!({
             "sessionId":"example","sessionRevision":5,"queue":[],
             "idleQueueResumeAvailable":false,"admissionPaused":false,

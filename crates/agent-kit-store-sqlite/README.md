@@ -50,6 +50,40 @@ anchor still identifies the same boundary. Refresh the first page to see chats
 that moved ahead of that boundary. Catalog reads require no transcript,
 provider or execution ownership.
 
+`CatalogReader::open(path, false)` opens an existing conversation database
+read-only while its writer is active or after it closes. A missing file
+returns `None`, and older recognized schemas return
+`catalog_migration_required`. The caller authorizes the store and conversation
+group for each request, including use of a particular bucket or input ID.
+
+- `list_bucket(group, bucket, order, after, limit)` reads 1 to 32 entries
+  using the creation or message-time index and an exclusive observed anchor.
+  The regular list, unread summary and read-position updates stay in bucket 0.
+- `observe(group, session, input)` checks group membership directly in the
+  same snapshot as the catalog record, session revision, admission hold,
+  history view, latest turn and optional input disposition. A missing,
+  foreign or private conversation returns `session_catalog_scope_mismatch`.
+  An unknown input in an admitted conversation returns no input. The reader
+  checks the exact turn lease for liveness. Its head exposes status, control
+  and journal positions, and pending request schemas. Configuration, driver
+  state, input text, wait bodies and the settlement account stay private.
+
+`ObservedTurn.pending_request_fingerprint` identifies pending requests in
+a session and turn. Answered and withdrawn requests are excluded. The
+fingerprint is absent for an empty set.
+An observer can distinguish successive requests of the same schema without
+seeing their IDs or contents. The fingerprint stays the same through journal
+progress, suspension and recovery while those requests remain pending.
+Check the turn controls and request schemas separately for eligibility.
+
+Only a turn started in the current history view can supply `latest`. A
+revision can leave a retained prefix and older receipts while that field is
+empty. Match the requested input's turn to `latest.binding.turn` before
+attributing its outcome. A completed receipt alone says nothing about the
+current view. For displayed messages, use the bounded replay window and
+match the view, turn and journal position. Neither observation changes read
+state, reserves a queue slot or acquires an execution lease.
+
 Deleting a session inserts its retirement and removes the session row. Its
 turns, parts, messages, submissions, links, receipts, history views and
 context replacements are removed with it by foreign-key cascade, as are links
@@ -95,6 +129,12 @@ its policy.
 Conditional submission keeps ordinary input identity while fencing admission
 at the observed session revision. A new claim can reserve driver state in the
 same transaction that claims the input and issues ownership.
+`submit_and_claim_preserving_driver_state` accepts one new input and claims
+its turn atomically. The request must select just that input at the observed
+session revision. An active turn, paused admission, queued input or checkout
+prevents insertion. The new turn inherits the existing driver snapshot and
+its revision. An exact retry with both original arguments returns the turn's
+current view without issuing another lease, even after restart.
 Derived driver controls bind an opaque caller intent before computing the new
 state. An exact retry returns the original receipt even after later changes.
 `control_turn_with_driver_state` derives the opaque change from the locked

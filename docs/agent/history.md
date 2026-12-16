@@ -1,6 +1,6 @@
 ---
 title: Return to work and manage chat history
-description: Reopen, rename, archive, branch, revise or compact a saved workspace chat in Grida Desktop.
+description: Find and read another Grida chat, send a correction, return an answer from a side chat, or organize your saved conversations.
 keywords: [agent chat history, Grida Desktop, branch chat, compact context]
 format: md
 ---
@@ -106,6 +106,64 @@ removes the chat's private data and its named subagents. Saved project files
 and independent forks stay in place. A chat with running, paused, queued or
 uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
 after you confirm.
+
+## Work with another chat
+
+In a Desktop project chat, ask Grida to find another saved chat and check
+what you decided there. For example, “Find Lighting in this project. Read
+back to the first decision about the sky and quote it.” If two chats have
+the same name, specify the project folder and the decision you remember.
+Choose a different registered folder explicitly to work across projects on
+this computer. A chat title alone cannot identify a destination.
+
+Grida starts with recent chats. Ask for archived chats separately. It can
+read details alone, page back through earlier messages and request a
+bounded excerpt of a tool result. Long replies can arrive in pieces.
+Reading another chat leaves its work, read position and your current
+draft alone. A side conversation, a worker's private history and unsent
+drafts are outside this list. To search what you already have open, use
+[Find](#find-text-in-a-chat).
+
+### Create a chat or send a correction
+
+Choose a different saved chat for delivery. To correct the chat you’re
+already in, use its [composer](./controls.md). For an archived destination,
+restore the chat first.
+
+1. Ask “Start a new chat called Colour pass. Send it just the sky decision
+   and ask for two alternatives.” In **Act**, check the destination folder,
+   message and any requested model, effort or speed. Choose **Allow once**
+   to send, or **Decline**. The new chat starts with the message you review.
+2. Ask “Send Colour pass this correction while it works. Use cobalt.” Check
+   the destination and the exact text again. An idle chat starts work. An
+   eligible running turn takes the correction in that turn and keeps its
+   original settings. **Joined current turn** confirms that distinction.
+   If the chat is paused, compacting or waiting for a decision, open it and
+   deal with that first. Grida won't silently queue the correction for later.
+3. Ask Grida to [wait for the answer](./controls.md#wait-for-another-chat),
+   or open the chat yourself and continue typing there. Sending a message
+   can start paid model work. Acceptance alone doesn't tell you it finished.
+
+Expand **Listed chats**, **Read chat**, **Created chat** or **Sent message
+to chat** to check what happened. Select a linked title to open a verified
+chat. An incoming message says **Sent by Grida from** above its text.
+Use **Show more** to read its original formatting. Messages that merely
+include those words in their text have no sender link.
+
+If someone renames the sender while you’re reading, the link may still show
+the earlier title. Reopen the receiving chat to refresh the name. Desktop
+checks the original chat’s identity and access again when you follow the
+link, even if another chat has the same title.
+
+If you choose **Stop** while Grida is asking for approval, it won’t send
+the message. Once the other chat has accepted it, stopping the sender
+leaves the other chat working. Open that chat to stop its work.
+
+If the first message fails, the new chat can still exist. A requested model
+or effort change can also stick for the next turn. Check the chat and its
+settings before trying again. If you see **Delivery unconfirmed**, check the
+destination for the original message before asking to send another copy.
+The chat may have received it even if the reply was lost.
 
 ## Jump to an earlier request
 
@@ -226,6 +284,18 @@ treating the summary as background. Goals, scheduled follow-ups, subagents,
 **Ultra** effort, **`/fork`**, **`/compact`**, another **`/side`**, choosing
 another model, renaming and archiving are not available in a side chat, and
 its message box does not offer them.
+
+To bring one result back, ask in the side chat, “Send Main only this
+conclusion. Keep the sky cobalt.” Review the exact message and choose
+**Allow once**. Main means the chat you opened the side chat from, including
+when that chat is itself a branch or another chat created it. Check the
+destination shown before approving. Switching back or closing the tab
+sends nothing. A sent message stays in Main after you close its source.
+While the side tab is open, use the sender link to return to it and type
+a follow-up there. A temporary side can’t receive a cross-chat send. Main
+keeps a record that the message came from a side chat. Its saved history
+and model request exclude the private tab title and the rest of that
+conversation. After you close the side chat, the link becomes plain text.
 
 A chat can have up to eight side chats open. When that many are open, this
 chat says so; close one to open another. In a file window, the latest side

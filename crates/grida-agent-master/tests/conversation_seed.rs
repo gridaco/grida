@@ -358,6 +358,86 @@ fn revision_refuses_noneditable_anchors_and_a_cut_without_visible_material() {
 }
 
 #[test]
+fn a_delivery_survives_fork_replay_and_refork_without_becoming_editable_speech() {
+    use agent_kit_core::messages::DeliveryOrigin;
+    use agent_kit_core::{ConversationOwnerId, DeliveryId};
+    use grida_agent_master::conversation_seed::is_editable_user;
+
+    let HistoryRecord::Message(mut peer) = text("peer", Role::User, "yes");
+    peer.provenance = Provenance::delivered(
+        DeliveryOrigin::new(
+            ConversationOwnerId::new("owner").unwrap(),
+            "/project",
+            SessionId::new("temporary-side").unwrap(),
+            DeliveryId::new("receipt").unwrap(),
+            Some("Side conversation".into()),
+            true,
+        )
+        .unwrap(),
+    );
+    let mut person = peer.clone();
+    person.id = MessageId::new("person").unwrap();
+    person.provenance.kind = ProvenanceKind::Supplied;
+    assert!(is_editable_user(&person));
+    assert!(!is_editable_user(&peer));
+    let selected = [
+        local(HistoryRecord::Message(person)),
+        local(HistoryRecord::Message(peer.clone())),
+    ];
+    let seed = ConversationSeed::lower(
+        source("main"),
+        ConversationCut::Through(anchor("peer")),
+        None,
+        selected.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        seed.provenance()
+            .entries
+            .iter()
+            .map(|e| e.editable)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    let (records, provenance) = seed.into_parts().unwrap();
+    let mut mismatched = records.clone();
+    let HistoryRecord::Message(first) = &mut mismatched[0];
+    first.provenance = peer.provenance.clone();
+    assert_eq!(
+        ConversationSeed::from_parts(mismatched, &provenance)
+            .unwrap_err()
+            .code,
+        "invalid_conversation_seed"
+    );
+    let seed = ConversationSeed::from_parts(records, &provenance).unwrap();
+    let inherited = ConversationAnchor::Inherited {
+        message: seed.provenance().entries[1].message.clone().unwrap(),
+    };
+    let fork = ConversationSeed::lower(
+        source("fork"),
+        ConversationCut::Through(inherited.clone()),
+        Some(seed.clone()),
+        [],
+    )
+    .unwrap();
+    let HistoryRecord::Message(retained) = &fork.records()[1];
+    assert_eq!(retained.content, peer.content);
+    assert_eq!(retained.provenance, peer.provenance);
+    assert!(!is_editable_user(retained));
+    assert_eq!(fork.records(), seed.records());
+    for (cut, inherited) in [(anchor("peer"), None), (inherited, Some(seed))] {
+        let error = ConversationSeed::lower(
+            source("main"),
+            ConversationCut::BeforeEditableUser(cut),
+            inherited,
+            selected.clone(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "history_anchor_not_editable");
+    }
+}
+
+#[test]
 fn file_references_keep_their_model_text_through_forks_and_compaction() {
     use agent_kit_core::messages::{MediaRef, Retention};
     use agent_kit_core::{ArtifactId, ModelId};

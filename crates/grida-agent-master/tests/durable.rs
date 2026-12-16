@@ -49,7 +49,7 @@ use grida_agent_master::hooks::{
 };
 use grida_agent_master::{
     Master, MasterAuthority, MasterConfig, MasterOutcome, OperatingRegime, StopReason,
-    approval_review, lifecycle_hooks, pending_provider_retry, pending_retry_not_before,
+    approval_review, history, lifecycle_hooks, pending_provider_retry, pending_retry_not_before,
     read_account, subagents, turn_work_is_settled,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -1698,6 +1698,92 @@ async fn committed_inference_is_reused_after_interrupted_publication() {
 }
 
 #[tokio::test]
+async fn a_delivery_keeps_its_origin_through_input_checks_preparation_and_cold_recovery() {
+    use agent_kit_core::messages::DeliveryOrigin;
+    use agent_kit_core::{ConversationOwnerId, DeliveryId};
+    use grida_agent_master::history::{model_context, portable_message, project};
+
+    let fixture = Fixture::new(Script::Answer);
+    let mut peer = message("input", Role::User, Content::Text("yes".into()));
+    peer.provenance = Provenance::delivered(
+        DeliveryOrigin::new(
+            ConversationOwnerId::new("owner").unwrap(),
+            "/project",
+            SessionId::new("sender").unwrap(),
+            DeliveryId::new("receipt").unwrap(),
+            Some("Peer".into()),
+            false,
+        )
+        .unwrap(),
+    );
+    let mut direct = peer.clone();
+    direct.id = MessageId::new("earlier").unwrap();
+    direct.provenance.kind = ProvenanceKind::Supplied;
+    // A free-form source label cannot turn a delivery into a correlated
+    // question response or cause it to disappear from the model request.
+    peer.provenance.source = "question_tool_response".into();
+    assert!(!grida_agent_master::questions::is_answer_contribution(
+        &peer
+    ));
+    assert_eq!(portable_message(peer.clone()), Some(peer.clone()));
+    let handler = AllowingHandler::new("before_input_hook");
+    let hook = lifecycle_hooks::LifecycleHook {
+        id: BindingId::new("review-delivery").unwrap(),
+        source: "trusted-user".into(),
+        revision: Fingerprint::of(&"review-delivery").unwrap(),
+        event: lifecycle_hooks::HookEvent::BeforeInput,
+        tool: None,
+        mode: CheckMode::Required,
+        handler: handler.definition().id.clone(),
+    };
+    let mut inventory = Inventory::new();
+    inventory.insert(handler.clone()).unwrap();
+    let master = || {
+        fixture
+            .master(4, "Be concise")
+            .with_history(vec![direct.clone()])
+            .with_lifecycle_hooks(
+                lifecycle_hooks::LifecycleHooks::new(vec![hook.clone()]).unwrap(),
+                inventory
+                    .snapshot(std::slice::from_ref(&hook.handler))
+                    .unwrap(),
+                BTreeMap::from([(hook.id.clone(), fixture.grants())]),
+            )
+    };
+    let store = fixture.store();
+    let claim = fixture.claim(&store).await;
+    let opened = fixture
+        .runtime()
+        .open(interrupted(claim.lease))
+        .await
+        .unwrap();
+    assert!(master().run(opened.turn, vec![peer.clone()]).await.is_err());
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+    drop(store);
+    let reopened = fixture.reopen().await;
+    let claim = fixture.recover(&reopened).await;
+    let state = claim.lease.journal().load().await.unwrap();
+    let expected = [HistoryRecord::Message(peer.clone())];
+    assert_eq!(project(&state), expected);
+    assert_eq!(model_context(&state), expected);
+    assert_eq!(grida_agent_master::questions::transcript(&state), expected);
+    let opened = fixture.runtime().open(claim.lease).await.unwrap();
+    let MasterOutcome::Settled(receipt) =
+        master().run(opened.turn, vec![peer.clone()]).await.unwrap()
+    else {
+        panic!("expected recovered answer")
+    };
+    reopened
+        .verify(CommitReceipt::Settled(receipt))
+        .await
+        .unwrap();
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+    let requests = fixture.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages[1..], [direct, peer]);
+}
+
+#[tokio::test]
 async fn an_expired_retry_publishes_its_recorded_answer_or_retires_the_unstarted_attempt() {
     for (interruption, expected_calls) in [
         (PublicationInterruption::BeforeRetryPublication, 2),
@@ -2870,6 +2956,258 @@ async fn before_input_hooks_check_the_authored_message_once_with_observed_contex
         messages,
     );
     store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+}
+
+struct InputGate {
+    allow: Arc<AllowingHandler>,
+    status: OutcomeStatus,
+}
+
+impl Tool for InputGate {
+    fn definition(&self) -> &ToolDefinition {
+        self.allow.definition()
+    }
+
+    fn validate(&self, args: &ToolArguments) -> Result<()> {
+        self.allow.validate(args)
+    }
+
+    fn invoke(
+        &self,
+        invocation: Invocation,
+        context: InvocationContext,
+    ) -> BoxFuture<'_, ToolOutcome> {
+        let ToolArguments::Json(value) = invocation.arguments() else {
+            unreachable!()
+        };
+        let moment = &value["occurrence"]["moment"];
+        if value["hook"]["id"] != "gate"
+            || (moment["event"] == "before_input" && moment["message"]["id"] != "blocked")
+        {
+            return self.allow.invoke(invocation, context);
+        }
+        Box::pin(async move {
+            ToolOutcome {
+                status: self.status,
+                content: Vec::new(),
+                structured: Some(serde_json::json!({"decision":"deny","reason":"Rejected input."})),
+                receipt: None,
+                truncated: false,
+            }
+        })
+    }
+}
+
+fn input_hook(id: &str, mode: CheckMode) -> lifecycle_hooks::LifecycleHook {
+    lifecycle_hooks::LifecycleHook {
+        id: BindingId::new(id).unwrap(),
+        source: "trusted-user".into(),
+        revision: Fingerprint::of(&id).unwrap(),
+        event: lifecycle_hooks::HookEvent::BeforeInput,
+        tool: None,
+        mode,
+        handler: ToolId::new("input_gate").unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn required_input_checks_withhold_only_unadmitted_messages_after_reopen() {
+    use CheckMode::{Observe, Required};
+    use OutcomeStatus::{Failed, Succeeded, Uncertain};
+    use agent_kit_core::messages::DeliveryOrigin;
+    use agent_kit_core::{ConversationOwnerId, DeliveryId};
+    use lifecycle_hooks::LifecycleHooks;
+
+    for (mode, status, expected) in [
+        (Required, Succeeded, Failed),
+        (Required, Uncertain, Uncertain),
+        (Observe, Succeeded, Succeeded),
+    ] {
+        let fixture = Fixture::new(Script::Answer);
+        let store = fixture.store();
+        let gate = Arc::new(InputGate {
+            allow: AllowingHandler::new("input_gate"),
+            status,
+        });
+        let mut inventory = Inventory::new();
+        inventory.insert(gate.clone()).unwrap();
+        let hooks = LifecycleHooks::new(vec![
+            input_hook("first", Required),
+            input_hook("gate", mode),
+            input_hook("last", Required),
+        ])
+        .unwrap();
+        let grants = hooks
+            .definitions()
+            .iter()
+            .map(|hook| (hook.id.clone(), fixture.grants()))
+            .collect();
+        let mut blocked = message("blocked", Role::User, Content::Text("same text".into()));
+        if status == Uncertain {
+            blocked.provenance = Provenance::delivered(
+                DeliveryOrigin::new(
+                    ConversationOwnerId::new("owner").unwrap(),
+                    "/project",
+                    SessionId::new("sender").unwrap(),
+                    DeliveryId::new("receipt").unwrap(),
+                    None,
+                    true,
+                )
+                .unwrap(),
+            );
+        }
+        let context = |id: &str| {
+            let mut observed = message(id, Role::User, Content::Text(id.into()));
+            observed.provenance.kind = ProvenanceKind::Observed;
+            observed
+        };
+        let messages = vec![
+            message("allowed", Role::User, Content::Text("same text".into())),
+            context("message-context/allowed"),
+            blocked,
+            context("message-context/blocked"),
+            message(
+                "later",
+                Role::User,
+                Content::Text("Unreviewed after a denial".into()),
+            ),
+        ];
+        let records = messages
+            .iter()
+            .cloned()
+            .map(HistoryRecord::Message)
+            .collect::<Vec<_>>();
+        let claim = fixture.claim(&store).await;
+        let mut opened = fixture.runtime().open(claim.lease).await.unwrap();
+        opened
+            .turn
+            .append_history(OperationKey::new("accepted").unwrap(), records.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            history::excluded_inputs_with_hooks(&opened.turn.view().state, &hooks),
+            messages.iter().map(|item| item.id.clone()).collect(),
+        );
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(3, "Answer")
+            .with_lifecycle_hooks(
+                hooks.clone(),
+                inventory
+                    .snapshot(std::slice::from_ref(&gate.definition().id))
+                    .unwrap(),
+                grants,
+            )
+            .run(opened.turn, messages.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("expected settlement")
+        };
+        assert_eq!(receipt.outcome.status, expected);
+        assert_eq!(
+            fixture.provider.calls.load(Ordering::SeqCst),
+            usize::from(mode == Observe)
+        );
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+        drop(store);
+        let reopened = fixture.reopen().await;
+        let state = reopened
+            .inspect_turn_with(session_id(), turn_id(), |state| Ok(state.clone()))
+            .await
+            .unwrap();
+        assert!(history::project(&state).starts_with(&records));
+        let excluded = history::excluded_inputs(&state);
+        assert_eq!(
+            history::excluded_inputs_with_hooks(&state, &hooks),
+            excluded
+        );
+        if mode == Required {
+            // An earlier check passed for the blocked message, and a later
+            // check was skipped. Only the first boundary passed all three.
+            assert_eq!(gate.allow.calls.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                excluded,
+                messages[2..].iter().map(|item| item.id.clone()).collect()
+            );
+            assert_eq!(history::model_context(&state), records[..2]);
+        } else {
+            assert!(excluded.is_empty());
+            assert_eq!(history::model_context(&state), history::project(&state));
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_grants_withhold_only_inputs_blocked_by_a_required_input_check() {
+    use lifecycle_hooks::HookEvent::{AfterTool, BeforeCompletion, BeforeInput};
+
+    for (event, assigned) in [
+        (BeforeInput, false),
+        (AfterTool, false),
+        (AfterTool, true),
+        (BeforeCompletion, false),
+    ] {
+        let fixture = Fixture::new(Script::ToolThenAnswer);
+        let store = fixture.store();
+        let hook = lifecycle_hooks::LifecycleHook {
+            event,
+            ..input_hook("gate", CheckMode::Required)
+        };
+        // The input observation lacks a grant in every case. Its diagnostic
+        // can follow a recorded rejection that belongs to a different event.
+        let hooks = lifecycle_hooks::LifecycleHooks::new(vec![
+            input_hook("observe", CheckMode::Observe),
+            hook.clone(),
+        ])
+        .unwrap();
+        let mut inventory = Inventory::new();
+        inventory
+            .insert(Arc::new(InputGate {
+                allow: AllowingHandler::new("input_gate"),
+                status: OutcomeStatus::Succeeded,
+            }))
+            .unwrap();
+        let grants = if assigned {
+            BTreeMap::from([(hook.id.clone(), fixture.grants())])
+        } else {
+            BTreeMap::new()
+        };
+        let claim = fixture.claim(&store).await;
+        let opened = fixture.runtime().open(claim.lease).await.unwrap();
+        let MasterOutcome::Settled(receipt) = fixture
+            .master(3, "Answer")
+            .with_lifecycle_hooks(
+                hooks.clone(),
+                inventory
+                    .snapshot(std::slice::from_ref(&hook.handler))
+                    .unwrap(),
+                grants,
+            )
+            .run(opened.turn, input())
+            .await
+            .unwrap()
+        else {
+            panic!("expected settlement")
+        };
+        assert_eq!(receipt.outcome.status, OutcomeStatus::Failed);
+        store.verify(CommitReceipt::Settled(receipt)).await.unwrap();
+        let state = store
+            .inspect_turn_with(session_id(), turn_id(), |state| Ok(state.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            history::excluded_inputs(&state),
+            history::excluded_inputs_with_hooks(&state, &hooks)
+        );
+        let transcript = history::project(&state);
+        assert_eq!(transcript[0], HistoryRecord::Message(input().remove(0)));
+        if event == BeforeInput {
+            assert!(state.operations().is_empty());
+            assert!(history::model_context(&state).is_empty());
+        } else {
+            assert_eq!(history::model_context(&state), transcript);
+        }
+    }
 }
 
 #[tokio::test]

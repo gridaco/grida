@@ -11,6 +11,7 @@ import { NativeAgentTerminationPending } from "./native-agent-process";
 import { ChatStartupTiming } from "./chat-startup-timing";
 import type { ActiveNativeChat } from "./native-chat-ipc";
 import type { NativeDesktopProfile } from "./native-desktop-profile";
+import { NativeChatRoutes } from "./native-chat-routes";
 
 /** Live agent processes: workspaces, their connections, documents and decks. */
 const MAX_LIVE_WORKSPACES = 8;
@@ -65,6 +66,7 @@ export class NativeWorkspaceAgents {
   >();
   private readonly recoveries = new Set<string>();
   private readonly catalogReads = new Map<string, Promise<void>>();
+  private readonly deliveries = new Map<string, number>();
   private readonly workspaceGenerations = new Map<string, number>();
   private closed: Promise<void> | undefined;
 
@@ -173,10 +175,70 @@ export class NativeWorkspaceAgents {
     return active?.chat.connected ? active : null;
   }
 
+  /** Never replace a running owner to deliver an input. A cold start uses
+   * the normal admission path, while a receipt can only use a live owner. */
+  async withDelivery<T>(
+    workspace: Extract<Project, { root: string }>,
+    check: () => void,
+    cold: (() => Promise<ChatProfile | undefined>) | undefined,
+    use: (chat: NativeAgentChat, current: () => void) => Promise<T>
+  ): Promise<T> {
+    const { id } = workspace;
+    const generation = this.workspaceGenerations.get(id);
+    const resolve = () => {
+      check();
+      if (
+        this.stopping.signal.aborted ||
+        this.transitions.has(id) ||
+        this.workspaceGenerations.get(id) !== generation
+      )
+        throw NativeChatRoutes.unavailable();
+      const candidates = [...this.slots].filter(
+        ([, slot]) =>
+          "root" in slot.workspace &&
+          !slot.workspace.nestedDeck &&
+          slot.workspace.id === id &&
+          !slot.owner?.active.chat.hasExited
+      );
+      if (!candidates.length) return null;
+      const [key, slot] = candidates[0];
+      if (
+        candidates.length !== 1 ||
+        !sameProject(slot.workspace, workspace, false) ||
+        !slot.owner ||
+        !this.active(key) ||
+        slot.owner.active.chat.modelChangePending
+      )
+        throw NativeChatRoutes.unavailable();
+      return slot.owner.active.chat;
+    };
+    let chat = resolve();
+    if (!chat) {
+      if (!cold) throw NativeChatRoutes.unavailable();
+      const profile = await cold();
+      if (resolve()) throw NativeChatRoutes.unavailable();
+      const opened = await this.open(workspace, profile, check, true);
+      chat = resolve();
+      if (!chat || opened.chat !== chat) throw NativeChatRoutes.unavailable();
+    }
+    const current = () => {
+      if (resolve() !== chat) throw NativeChatRoutes.unavailable();
+    };
+    this.deliveries.set(id, (this.deliveries.get(id) ?? 0) + 1);
+    try {
+      return await use(chat, current);
+    } finally {
+      const remaining = this.deliveries.get(id)! - 1;
+      if (remaining) this.deliveries.set(id, remaining);
+      else this.deliveries.delete(id);
+    }
+  }
+
   async open(
     workspace: Project,
     profile?: ChatProfile,
-    admit?: () => void
+    admit?: () => void,
+    onlyVacant = false
   ): Promise<ActiveNativeChat> {
     if (!("root" in workspace) || workspace.nestedDeck)
       return this.openOwned(workspace, profile, admit);
@@ -189,6 +251,20 @@ export class NativeWorkspaceAgents {
       (profile?.admit ?? admit)?.();
     }
     const existing = this.transitions.get(workspace.id);
+    if (onlyVacant && (existing || this.catalogOwner(workspace.id)))
+      throw NativeChatRoutes.unavailable();
+    if (this.deliveries.has(workspace.id)) {
+      const key = slotKey(workspace.id, profile?.id);
+      const slot = this.slots.get(key);
+      const owner = this.active(key);
+      if (!slot || !owner) throw new Error("native_chat_model_change_busy");
+      if (!sameProject(slot.workspace, workspace, false))
+        throw new Error("native_workspace_root_changed");
+      (profile?.admit ?? admit)?.();
+      if (owner !== this.catalogOwner(workspace.id))
+        throw NativeChatRoutes.unavailable();
+      return owner;
+    }
     if (existing) {
       if (!sameProject(existing.workspace, workspace, false))
         throw new Error("native_workspace_root_changed");

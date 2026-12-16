@@ -282,6 +282,9 @@ impl Tool for CounterTool {
     fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
+    fn wait_timeout(&self, _: &ToolArguments) -> Option<Duration> {
+        (self.definition.id.as_str() == "passive").then_some(Duration::from_secs(5))
+    }
     fn validate(&self, arguments: &ToolArguments) -> Result<()> {
         match arguments {
             ToolArguments::Json(value) if value.is_object() => Ok(()),
@@ -3564,6 +3567,69 @@ async fn a_headless_wait_refuses_to_run_if_committing_its_attempt_used_its_time_
     assert!(tool.deadline.lock().unwrap().is_none());
     let operation = turn.operations().operation_id(&key).unwrap();
     assert_eq!(turn.view().state.operations()[&operation].attempts.len(), 1);
+}
+
+#[tokio::test]
+async fn a_passive_observer_leaves_the_only_tool_and_inference_slots_to_another_turn() {
+    let provider = ScriptedProvider::complete();
+    let work = CounterTool::new(None);
+    let release = Arc::new(Notify::new());
+    let waiting = named_counter("passive", Some(release.clone()));
+    let runtime = runtime(
+        provider.clone(),
+        &work,
+        Arc::new(Allow),
+        Authority::allowed(),
+    );
+    let observer = runtime
+        .open(EphemeralJournal::create(binding()).unwrap().lease)
+        .await
+        .unwrap()
+        .turn;
+    let target = runtime
+        .open(
+            EphemeralJournal::create(TurnBinding {
+                session: SessionId::new("target").unwrap(),
+                ..binding()
+            })
+            .unwrap()
+            .lease,
+        )
+        .await
+        .unwrap()
+        .turn;
+    let observer_ops = observer.operations();
+    let tools = inventory(&waiting);
+    let observation = tokio::spawn(async move {
+        observer_ops
+            .invoke_with_inventory(
+                OperationKey::new("observe").unwrap(),
+                PlannedInvocation {
+                    tool: ToolId::new("passive").unwrap(),
+                    ..invocation(1)
+                },
+                tools,
+            )
+            .await
+            .unwrap()
+    });
+    wait_for_count(&waiting.calls, 1).await;
+    assert_eq!(provider.starts.load(Ordering::SeqCst), 0);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let ops = target.operations();
+        let outcome = ops.invoke(OperationKey::new("work").unwrap(), invocation(2)).await.unwrap();
+        assert!(matches!(outcome, InvokeOutcome::Complete(result) if result.status == OutcomeStatus::Succeeded));
+        let answer = ops.infer(OperationKey::new("answer").unwrap(), request(&provider, &inventory(&work)), grants()).await.unwrap();
+        assert_eq!(answer.status, InferenceStatus::Completed);
+    }).await.expect("target must finish while observation remains pending");
+    assert!(!observation.is_finished());
+    assert_eq!(provider.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    release.notify_one();
+    assert!(
+        matches!(observation.await.unwrap(), InvokeOutcome::Complete(result) if result.status == OutcomeStatus::Succeeded)
+    );
+    assert_eq!(waiting.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

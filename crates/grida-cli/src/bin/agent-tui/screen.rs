@@ -43,6 +43,15 @@ impl Drop for Screen {
 }
 
 pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
+    if app.chats.visible() {
+        return app.chats.render(frame, &app.status);
+    }
+    if let Some(approval) = &app.state.approval
+        && app.pending.is_none()
+        && !app.acting
+    {
+        return approval.render(frame, session);
+    }
     let state = &app.state;
     let question = state.question.as_ref().filter(|_| state.question_focused);
     let area = frame.area();
@@ -69,10 +78,19 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
         .snapshot
         .as_ref()
         .and_then(|view| view.current.as_ref());
-    let status = current.map_or("idle", |turn| turn.disposition.as_str());
+    let status = match current {
+        Some(turn) => turn.disposition.as_str(),
+        None if state.snapshot.is_none() => "loading",
+        None => "idle",
+    };
     frame.render_widget(
         Paragraph::new(format!(
-            "Grida Agent  {}  ·  {}",
+            "{}  {}  ·  {}",
+            if app.chats.side {
+                "Side chat"
+            } else {
+                "Grida Agent"
+            },
             printable(session),
             printable(status)
         )),
@@ -245,7 +263,14 @@ pub(super) fn render(frame: &mut Frame<'_>, session: &str, app: &App) {
         ""
     };
     frame.render_widget(
-        Paragraph::new(format!("{}\n{recover}{shortcuts}", printable(&app.status))),
+        Paragraph::new(format!(
+            "{}\n{recover}{shortcuts}",
+            if app.status.is_empty() && !app.navigation_blocked() {
+                app.chats.shortcuts().into()
+            } else {
+                printable(&app.status)
+            }
+        )),
         footer,
     );
 }

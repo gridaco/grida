@@ -421,6 +421,10 @@ mod subscription_history {
                 initialize["clientCapabilities"]["_meta"][format!("co.grida/{capability}")] =
                     1.into();
             }
+            if capabilities.contains(&"chat/coordination") {
+                initialize["clientCapabilities"]["_meta"]["co.grida/chat/workspaces"] =
+                    json!([fixture.primary.canonicalize().unwrap()]);
+            }
             let ready = worker.request("initialize", initialize).await;
             assert_eq!(ready["result"]["protocolVersion"], 1, "{ready}");
             assert_eq!(
@@ -2237,6 +2241,86 @@ mod subscription_history {
             .map(|turn| turn["modelId"].as_str().unwrap())
             .collect();
         assert_eq!(models, ["fixture-a", "fixture-a", "fixture-b"]);
+        worker.close().await;
+    }
+
+    // GRIDA-SEC-004 / GRIDA-SEC-014 — only the destination supplies the connection.
+    #[tokio::test]
+    async fn saved_chat_overrides_reach_the_receivers_wire_and_sending_preserves_speed() {
+        let fixture = Fixture::new(false);
+        let cwd = fixture.primary.canonicalize().unwrap();
+        let model = "openai/gpt-6.1-sol";
+        let mut worker = Worker::start(
+            &fixture,
+            model,
+            Some('a'),
+            vec![Reply::Finished("Started."), Reply::Finished("Updated.")],
+            &[
+                "provider/routes",
+                "provider/turn-capabilities",
+                "session/selection",
+                "session/updates",
+                "chat/coordination",
+                "chat/routes",
+            ],
+        )
+        .await;
+        let peer = |key: &str, write: Value| {
+            json!({
+                "cwd":cwd,"requestId":key,
+                "origin":{"owner":"peer","workspace":cwd,"session":"sender","delivery":key,"temporary":false,"label":"Film master"},
+                "write":write
+            })
+        };
+        let mut create = peer(
+            "first",
+            json!({
+                "action":"create","title":"Lighting","message":"Light the sky.",
+                "model":model,"reasoningEffort":"high","speed":"fast"
+            }),
+        );
+        let connection = "a".repeat(64);
+        create["defaultSelection"] =
+            json!({"connectionId":connection,"model":FIRST,"effort":"medium"});
+        let ready = worker
+            .request("_co.grida/chat/prepare", create.clone())
+            .await;
+        assert_eq!(ready["result"]["settings"], "applied", "{ready}");
+        let session = ready["result"]["threadId"].as_str().unwrap();
+        worker.load(&fixture, session).await;
+        let accepted = worker.request("_co.grida/chat/commit", create).await;
+        assert_eq!(accepted["result"]["status"], "accepted", "{accepted}");
+        worker.idle(session).await;
+        let send = peer(
+            "second",
+            json!({
+                "action":"send","threadId":session,"message":"Try the evening sky.",
+                "model":model,"reasoningEffort":"medium"
+            }),
+        );
+        let updated = worker.request("_co.grida/chat/prepare", send.clone()).await;
+        assert_eq!(updated["result"]["settings"], "applied", "{updated}");
+        let accepted = worker.request("_co.grida/chat/commit", send).await;
+        assert_eq!(accepted["result"]["status"], "accepted", "{accepted}");
+        worker.idle(session).await;
+        let saved = worker
+            .request(
+                "_co.grida/session/selection",
+                json!({"cwd":cwd,"sessionId":session}),
+            )
+            .await;
+        assert_eq!(
+            saved["result"]["selection"],
+            json!({
+                "connectionId":connection,"model":model,"effort":"medium","speed":"fast"
+            })
+        );
+        assert_eq!(worker.requests.len(), 2);
+        for (wire, effort) in worker.requests.iter().zip(["high", "medium"]) {
+            assert_eq!(wire["service_tier"], "priority");
+            assert_eq!(wire["model"], "gpt-6.1-sol");
+            assert_eq!(wire["reasoning"]["effort"], effort);
+        }
         worker.close().await;
     }
 

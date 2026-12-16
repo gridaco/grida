@@ -80,6 +80,11 @@ export class NativeAgentSideChats {
     return this.chats.has(id);
   }
 
+  /** Only a confirmed, still open side chat can address its own parent. */
+  parent(id: string): string | undefined {
+    return this.discards.has(id) ? undefined : this.chats.get(id)?.side?.parent;
+  }
+
   /** The side chats of `parent`, open or being discarded. */
   private of(parent: string): readonly string[] {
     return [...this.chats]

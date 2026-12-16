@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — main-owned native workspace approval.
 import { createHash } from "node:crypto";
+import { parseNativeChatDeliveryAction } from "@grida/desktop-bridge";
 import type {
   NativeChatApprovalAction,
   NativeChatCommandScope,
@@ -97,7 +98,8 @@ export class NativeAgentPermissions {
   constructor(
     private readonly request: Request,
     private readonly askRoots: ReadonlyMap<string, string>,
-    private readonly scopedAccess?: ScopedAccess
+    private readonly scopedAccess?: ScopedAccess,
+    private readonly chatRoot?: () => string | undefined
   ) {
     this.authority = digest(
       JSON.stringify([
@@ -273,7 +275,8 @@ export class NativeAgentPermissions {
         sessionRevision,
         controlRevision,
         this.askRoots,
-        this.scopedAccess
+        this.scopedAccess,
+        this.chatRoot?.()
       )
     );
     if (new Set(reviews.map(({ waitId }) => waitId)).size !== reviews.length)
@@ -309,6 +312,9 @@ export class NativeAgentPermissions {
       review;
     if (
       issuedReviews.get(review) !== this.authority ||
+      ((review.tool === "create_thread" ||
+        review.tool === "send_message_to_thread") &&
+        this.chatRoot?.() !== review.root) ||
       (decision === "approve_once" &&
         review.tool === "exec_command" &&
         (!review.scope ||
@@ -391,7 +397,8 @@ function readReview(
   sessionRevision: number,
   controlRevision: number,
   askRoots: ReadonlyMap<string, string>,
-  scoped: ScopedAccess | undefined
+  scoped: ScopedAccess | undefined,
+  chatRoot: string | undefined
 ): NativeApprovalReview {
   const row = object(entry);
   const request = object(row?.request);
@@ -432,6 +439,44 @@ function readReview(
     ...(reviewing && { reviewing }),
     ...(failure && { reviewFailure: failure }),
   };
+  if (effect.kind === "chat_delivery") {
+    if (
+      reviewing ||
+      failure ||
+      root !== chatRoot ||
+      !/^chats\/[a-f0-9]{64}$/.test(directory)
+    )
+      throw invalidApproval();
+    const {
+      kind: _kind,
+      thread_id,
+      owner_id,
+      reasoning_effort,
+      ...details
+    } = effect;
+    if (
+      Object.keys(details).some(
+        (key) =>
+          !["tool", "cwd", "message", "model", "title", "speed"].includes(key)
+      )
+    )
+      throw invalidApproval();
+    const action = parseNativeChatDeliveryAction({
+      ...details,
+      ...(thread_id !== undefined && { threadId: thread_id }),
+      ...(owner_id !== undefined && { ownerId: owner_id }),
+      ...(reasoning_effort !== undefined && {
+        reasoningEffort: reasoning_effort,
+      }),
+    });
+    if (
+      !action ||
+      !path.isAbsolute(action.cwd) ||
+      path.resolve(action.cwd) !== action.cwd
+    )
+      throw invalidApproval();
+    return Object.freeze({ ...basis, ...action });
+  }
   if (effect.kind === "command" || effect.kind === "escalated_command") {
     if (
       !scoped ||

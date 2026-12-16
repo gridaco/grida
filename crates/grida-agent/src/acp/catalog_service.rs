@@ -399,6 +399,8 @@ async fn connect_catalog(
     let transcript_session = session.clone();
     let outline_service = catalog.clone();
     let outline_session = session.clone();
+    let chat_service = catalog.clone();
+    let chat_session = session.clone();
     let transcript_delivery = delivery.clone();
     let cancel = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<()>>));
     let replace = cancel.clone();
@@ -414,6 +416,7 @@ async fn connect_catalog(
                     Some(READ_STATE),
                     private_stdio.then_some(TRANSCRIPT),
                     private_stdio.then_some(TRANSCRIPT_OUTLINE),
+                    private_stdio.then_some(crate::host::chats::CAPABILITY),
                 ];
                 let mut state = init.lock().unwrap();
                 if state.initialized {
@@ -453,6 +456,35 @@ async fn connect_catalog(
                                 ),
                         ),
                 )
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: extensions::chats::Inspect, responder, _| {
+                let result = async {
+                    require(&chat_session, crate::host::chats::CAPABILITY)?;
+                    let location = || {
+                        chat_service
+                            .visible(Some(&request.cwd))
+                            .map_err(host_error)?
+                            .pop()
+                            .ok_or_else(|| unavailable("chat_scope_unavailable"))
+                    };
+                    let workspace = location()?;
+                    let reply = crate::host::chats::query_catalog(
+                        workspace.cwd.clone(),
+                        workspace.state_dir.clone(),
+                        request.query,
+                    )
+                    .await
+                    .map_err(host_error)?;
+                    if location()? != workspace {
+                        return Err(unavailable("chat_scope_unavailable"));
+                    }
+                    Ok(reply)
+                }
+                .await;
+                responder.respond_with_result(result)
             },
             on_receive_request!(),
         )

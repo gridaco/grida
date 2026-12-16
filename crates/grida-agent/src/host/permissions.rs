@@ -50,6 +50,7 @@ pub(super) struct MaterialTools {
 
 #[derive(Default)]
 pub(super) struct WaitTools {
+    pub(super) chats: Option<Arc<chats::Access>>,
     pub(super) scheduled: Option<Arc<wakeups::WakeupAccess>>,
     pub(super) clock: Option<clock::Access>,
 }
@@ -85,6 +86,7 @@ impl ToolAuthority {
             && material.skills.is_none()
             && waits.scheduled.is_none()
             && waits.clock.is_none()
+            && waits.chats.is_none()
             && hooks.completion.is_none()
             && hooks.before_tool.is_none()
             && hooks.lifecycle.is_none()
@@ -151,9 +153,14 @@ impl AuthorityValidator for ToolAuthority {
         }
         if self
             .waits
-            .scheduled
+            .chats
             .as_ref()
             .is_some_and(|scope| scope.accepts(&request.selection))
+            || self
+                .waits
+                .scheduled
+                .as_ref()
+                .is_some_and(|scope| scope.accepts(&request.selection))
             || self
                 .waits
                 .clock
@@ -241,6 +248,14 @@ impl ToolAuthority {
             .filter(|scope| scope.handles(&admission.grants))
         {
             return Box::pin(async move { before_tool.admit(&admission, &context) });
+        }
+        if let Some(chats) = self
+            .waits
+            .chats
+            .as_ref()
+            .filter(|chats| chats.accepts(&admission.grants))
+        {
+            return chats.decide(admission, context);
         }
         if let Some(clock) = self
             .waits
@@ -590,6 +605,7 @@ pub(super) fn approval_review_facts(state: &TurnState) -> Result<Vec<ApprovalRev
 pub(super) fn approval_review_action(request: &ApprovalRequest) -> Option<(String, bool)> {
     use crate::permissions::ApprovalEffect;
     let action = match &request.effect {
+        ApprovalEffect::ChatDelivery { .. } => return None,
         ApprovalEffect::Read { relative_path, .. } => {
             request.root.join(relative_path).display().to_string()
         }

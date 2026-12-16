@@ -22,6 +22,7 @@ import create_menu, {
 } from "./menu";
 import { createDesktopArchives } from "./main/native-desktop-archives";
 import { createDesktopChatCatalog } from "./main/native-desktop-chat-catalog";
+import { NativeChatCli } from "./main/native-chat-cli";
 import {
   configureVideoEditor,
   create_desktop_window,
@@ -208,6 +209,7 @@ const workspaceReview = new NativeWorkspaceReview(
 );
 let chatMedia: FxChatMedia | undefined;
 let nativeDesktopAgent: NativeDesktopAgent | undefined;
+let nativeChatCli: NativeChatCli | undefined;
 let nativeDocuments: NativeDocumentFiles | undefined;
 let nativeFileWorkspaces: NativeWorkspaceCatalog | undefined;
 let recentFiles: RecentStore;
@@ -1397,6 +1399,24 @@ app.on("ready", async () => {
   // Native-OS IPC handlers are needed before any window opens —
   // otherwise the renderer's first bridge call races the registration.
   const native = nativeDesktopAgent;
+  const chatCatalog = createDesktopChatCatalog(native, profile.resourcesPath);
+  if (native && chatCatalog && chatSelections) {
+    const route = native.bindChatRoutes(
+      chatCatalog.live,
+      chatSelections,
+      () => entryWindow?.isMain === true
+    );
+    if (process.env.GRIDA_DESKTOP_CHAT_CLI === "1") {
+      try {
+        nativeChatCli = await NativeChatCli.start(
+          native.catalogRegistryDirectory,
+          route
+        );
+      } catch {
+        console.warn("[grida] The local chat socket is unavailable");
+      }
+    }
+  }
   try {
     browserHistory = await BrowserHistory.open(profile.userData);
   } catch {
@@ -1472,9 +1492,13 @@ app.on("ready", async () => {
     },
     voice,
     archives: createDesktopArchives(native, profile.resourcesPath),
-    chat_catalog: createDesktopChatCatalog(native, profile.resourcesPath),
+    chat_catalog: chatCatalog,
     open_restored_chat: (workspaceId, sessionId) =>
       focusNativeChat(workspaceId, { sessionId }, windowAdmission),
+    open_chat_reference: (workspaceId, sessionId, current) =>
+      windowAdmission.can_open() &&
+      current() &&
+      focusNativeChat(workspaceId, { sessionId }, windowAdmission, current),
     open_native_chat_window: (workspaceId, target, event, current) =>
       openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
@@ -1695,6 +1719,7 @@ app.on("will-quit", (event) => {
     browserHistory
       ?.flush()
       .catch(() => console.warn("[grida] browser history could not be saved")),
+    nativeChatCli?.close(),
     nativeDesktopAgent?.close(),
     chatMedia?.close(),
     nativeEditorMcp?.close(),

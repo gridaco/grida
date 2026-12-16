@@ -3,8 +3,10 @@
 //! GRIDA-SEC-004 — a catalog connection can update only a visible chat's read position.
 
 use super::*;
+use agent_kit_core::messages::OutcomeStatus;
 use catalog::{
-    ConversationAnchor, ConversationOrder, ConversationPage, ConversationReadState, ReadStateUpdate,
+    CatalogRecord, ConversationAnchor, ConversationOrder, ConversationPage, ConversationReadState,
+    ReadStateUpdate,
 };
 use history::{HistorySeed, ReplayCursor, ReplayTurnSource, ReplayWindow, read_replay_window};
 use rusqlite::OpenFlags;
@@ -14,6 +16,15 @@ use std::time::SystemTime;
 pub const CHANGE_FILE: &str = "catalog.changed";
 pub const LEASE_PREFIX: &str = "catalog.lease-";
 const ACTIVE_BUCKET: u8 = 0;
+
+/// Membership and the newest turn started in the current view. A retained
+/// prefix can contain earlier replies while the replacement is still queued.
+const OBSERVE_SESSION: &str = "
+    SELECT s.revision,s.paused,h.view,
+        (SELECT id FROM turns WHERE session=s.id AND ordinal>h.after_ordinal
+         ORDER BY ordinal DESC LIMIT 1)
+    FROM sessions AS s JOIN history_views AS h ON h.session=s.id AND h.end_ordinal IS NULL
+    WHERE s.id=?1 AND s.conversation_group=?2";
 
 struct LeaseFiles {
     directory: PathBuf,
@@ -225,6 +236,96 @@ pub struct CatalogReader {
     leases: LeaseFiles,
 }
 
+/// Public session facts from a single committed snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationObservation {
+    pub record: CatalogRecord,
+    pub session_revision: SessionRevision,
+    pub admission_paused: bool,
+    /// History view shared with replay windows.
+    pub view: SessionRevision,
+    /// Latest turn started in this view. Inherited replies never supply a head.
+    pub latest: Option<ObservedTurn>,
+    /// Present only for an explicitly requested input retained by this session.
+    pub input: Option<ObservedInput>,
+}
+
+/// A turn head without the private account, evidence, or request contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedTurn {
+    pub binding: TurnBinding,
+    pub position: JournalPosition,
+    pub controls: ControlSnapshot,
+    pub disposition: TurnDisposition,
+    pub pending_request_schemas: BTreeSet<agent_kit_core::SchemaId>,
+    /// Identifies the unanswered request set within this session and turn.
+    /// Stable across suspension and recovery. Absent when no request is pending.
+    pub pending_request_fingerprint: Option<Fingerprint>,
+    pub outcome: Option<OutcomeStatus>,
+}
+
+impl ObservedTurn {
+    fn from_view(turn: &TurnView, pending_request_fingerprint: Option<Fingerprint>) -> Self {
+        Self {
+            binding: turn.binding.clone(),
+            position: turn.position,
+            controls: turn.controls.clone(),
+            disposition: turn.disposition,
+            pending_request_schemas: turn.pending_request_schemas.clone(),
+            pending_request_fingerprint,
+            outcome: turn.outcome.as_ref().map(|outcome| outcome.status),
+        }
+    }
+}
+
+/// A receipt can outlive its history view. Match its turn to the observed
+/// head before attributing that outcome to this input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedInput {
+    pub position: u64,
+    pub disposition: InputDisposition,
+}
+
+fn observe_input(
+    connection: &Connection,
+    session: &SessionId,
+    input: &ChangeId,
+) -> Result<Option<ObservedInput>> {
+    let row = connection
+        .prepare_cached(
+            "SELECT s.position,s.state,s.turn,s.replacement,c.checkout,t.turn
+             FROM submissions AS s
+             LEFT JOIN queue_checkouts AS c ON c.session=s.session AND c.input=s.id
+             LEFT JOIN queue_transfers AS t ON t.session=s.session AND t.input=s.id
+             WHERE s.session=?1 AND s.id=?2",
+        )
+        .map_err(database_error)?
+        .query_row(params![session.as_str(), input.as_str()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .optional()
+        .map_err(database_error)?;
+    row.map(|(position, state, turn, replacement, checkout, transfer)| {
+        Ok(ObservedInput {
+            position: unsigned(position)?,
+            disposition: input_disposition(&state, turn, replacement, checkout, transfer)?,
+        })
+    })
+    .transpose()
+}
+
+fn observe_turn(leases: &LeaseFiles, facts: turn_layout::HeadFacts) -> Result<TurnView> {
+    let running = !facts.suspended && facts.outcome.is_none() && live(leases, &facts.binding)?;
+    Ok(view_with_owner(facts, running))
+}
+
 impl CatalogReader {
     /// Open only an existing, recognized database. A caller may separately
     /// ask the normal writer to migrate an older store once its owner closes.
@@ -338,7 +439,28 @@ impl CatalogReader {
         inclusive: bool,
         limit: usize,
     ) -> Result<ConversationPage> {
-        self.list_active(group, order, after, inclusive, limit, false)
+        self.read_page(
+            group,
+            ACTIVE_BUCKET,
+            order,
+            (after, inclusive),
+            limit,
+            false,
+        )
+        .map(|(page, _)| page)
+    }
+
+    /// Seek exclusively after an observed boundary within one authorized
+    /// group and bucket. The page size is between one and 32 inclusive.
+    pub fn list_bucket(
+        &mut self,
+        group: &str,
+        bucket: u8,
+        order: ConversationOrder,
+        after: Option<&ConversationAnchor>,
+        limit: usize,
+    ) -> Result<ConversationPage> {
+        self.read_page(group, bucket, order, (after, false), limit, false)
             .map(|(page, _)| page)
     }
 
@@ -351,34 +473,32 @@ impl CatalogReader {
         after: Option<&ConversationAnchor>,
         limit: usize,
     ) -> Result<(ConversationPage, bool)> {
-        self.list_active(group, order, after, false, limit, true)
+        self.read_page(group, ACTIVE_BUCKET, order, (after, false), limit, true)
     }
 
-    fn list_active(
+    fn read_page(
         &mut self,
         group: &str,
+        bucket: u8,
         order: ConversationOrder,
-        after: Option<&ConversationAnchor>,
-        inclusive: bool,
+        boundary: (Option<&ConversationAnchor>, bool),
         limit: usize,
         include_unread: bool,
     ) -> Result<(ConversationPage, bool)> {
-        if !(1..=32).contains(&limit) || after.is_some_and(|a| a.value < -1) {
+        if !(1..=32).contains(&limit) || boundary.0.is_some_and(|a| a.value < -1) {
             return Err(error(ErrorKind::InvalidInput, "invalid_conversation_page"));
         }
         let tx = self.connection.transaction().map_err(database_error)?;
         let page = catalog::conversation_page(
             &tx,
             Some(group),
-            ACTIVE_BUCKET,
+            bucket,
             order,
-            (after, inclusive),
+            boundary,
             limit,
             |entry| {
                 catalog::record_with_view(&tx, entry, |session, turn| {
-                    let facts = turn_layout::read_facts(&tx, session, turn)?;
-                    let running = live(&self.leases, &facts.binding)?;
-                    Ok(view_with_owner(facts, running))
+                    observe_turn(&self.leases, turn_layout::read_facts(&tx, session, turn)?)
                 })
             },
         )?;
@@ -389,10 +509,66 @@ impl CatalogReader {
                      WHERE conversation_group=?1 AND bucket=?2 AND unread=1)",
                 )
                 .map_err(database_error)?
-                .query_row(params![group, ACTIVE_BUCKET], |row| row.get(0))
+                .query_row(params![group, bucket], |row| row.get(0))
                 .map_err(database_error)?;
         tx.commit().map_err(database_error)?;
         Ok((page, has_unread))
+    }
+
+    /// Observe a public conversation in any bucket. The caller supplies the
+    /// authorized group on every read. Missing, private and foreign sessions
+    /// all return `session_catalog_scope_mismatch`. The optional input lookup
+    /// returns disposition metadata independently of the view's latest turn.
+    pub fn observe(
+        &mut self,
+        group: &str,
+        session: &SessionId,
+        input: Option<&ChangeId>,
+    ) -> Result<ConversationObservation> {
+        let tx = self.connection.transaction().map_err(database_error)?;
+        let (revision, admission_paused, view, latest) = tx
+            .prepare_cached(OBSERVE_SESSION)
+            .map_err(database_error)?
+            .query_row(params![session.as_str(), group], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .optional()
+            .map_err(database_error)?
+            .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))?;
+        let (head, latest) = if let Some(id) = latest {
+            let (facts, pending) =
+                turn_layout::read_observed_facts(&tx, session, &TurnId::new(id)?)?;
+            let head = observe_turn(&self.leases, facts)?;
+            let observed = ObservedTurn::from_view(&head, pending);
+            (Some(head), Some(observed))
+        } else {
+            (None, None)
+        };
+        let entry = catalog::lookup(&tx, session)?;
+        // Use the same probe for both projections, even if the lease is
+        // released while this snapshot is open.
+        let record = catalog::record_with_view(&tx, entry, |_, active| {
+            head.filter(|turn| turn.binding.turn == *active)
+                .ok_or_else(|| error(ErrorKind::InvalidState, "active_turn_mismatch"))
+        })?;
+        let input = match input {
+            Some(id) => observe_input(&tx, session, id)?,
+            None => None,
+        };
+        tx.commit().map_err(database_error)?;
+        Ok(ConversationObservation {
+            record,
+            session_revision: SessionRevision(unsigned(revision)?),
+            admission_paused,
+            view: SessionRevision(unsigned(view)?),
+            latest,
+            input,
+        })
     }
 
     fn history_bucket(tx: &Transaction<'_>, group: &str, session: &SessionId) -> Result<u8> {
@@ -481,6 +657,26 @@ impl CatalogReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_seeks_the_current_view_and_its_local_tail() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        schema::install_for_test(&mut connection);
+        let plan = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {OBSERVE_SESSION}"))
+            .unwrap()
+            .query_map(["session", "group"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("history_views_current"), "{plan}");
+        assert!(plan.contains("turns_by_session"), "{plan}");
+        assert!(
+            !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+    }
 
     #[test]
     fn reclaimed_leases_belong_only_to_the_reopened_database() {

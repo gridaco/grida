@@ -3,10 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type {
+  DesktopNativeChat,
   NativeChatMessage,
   NativeSubagentLifecycleEvent,
 } from "@grida/desktop-bridge";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
+import { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
 import { NativeTurnActivity } from "./native-turn-activity";
 import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 import "@/app/ui.css";
@@ -392,6 +394,171 @@ it("discloses a live group by keyboard and opens the exact child after replay", 
     expect(fixture!.controller.read().input).toBe(second.inputId)
   );
   expect(fixture.calls.conversations.at(-1)?.childId).toBe(second.childId);
+});
+
+it("keeps distinct chat operations through live settlement and replay and only opens the chosen target", async () => {
+  await page.viewport(420, 900);
+  const container = document.createElement("main");
+  container.style.cssText =
+    "width:320px;padding:12px;background:white;color:#171717";
+  document.body.append(container);
+  root = createRoot(container);
+  const open = vi.fn<NonNullable<DesktopNativeChat["openChatReference"]>>(
+    async () => true
+  );
+  const references = new NativeChatReferences({
+    resolveChatReference: async ({ session }) => ({
+      workspaceId: "film",
+      sessionId: session,
+      title: session === "lights" ? "Lighting" : "Colour pass",
+    }),
+    openChatReference: open,
+  });
+  const lighting = { ownerId: "local", cwd: "/film", threadId: "lights" };
+  const colour = { ...lighting, threadId: "colour" };
+  const action = (title: string, input: unknown, structured?: unknown) => ({
+    title,
+    input,
+    kind: "other" as const,
+    callId: title,
+    outcome:
+      structured === undefined ? ("running" as const) : ("succeeded" as const),
+    ...(structured !== undefined && {
+      output: { text: "", truncated: false, structured },
+    }),
+  });
+  const render = (waiting: boolean, finished = false) =>
+    act(async () => {
+      const block = turn_activity.group(
+        [
+          {
+            messageId: "request",
+            turnId: "main",
+            role: "user",
+            text: "Find the palette, then send the correction.",
+          },
+          {
+            messageId: "activity",
+            turnId: "main",
+            role: "assistant",
+            text: "",
+            phase: "progress",
+            activity: [
+              action(
+                "list_threads",
+                {},
+                { ...lighting, threads: [{ ...lighting, title: "Lighting" }] }
+              ),
+              action("read_thread", lighting, {
+                ...lighting,
+                title: "Lighting",
+                items: [{ id: "blue" }],
+              }),
+              action(
+                "create_thread",
+                { title: "Colour pass", message: "Use blue." },
+                {
+                  ...colour,
+                  created: true,
+                  status: "accepted",
+                  inputId: "first",
+                }
+              ),
+              action(
+                "send_message_to_thread",
+                { message: "Use cobalt blue." },
+                {
+                  ...colour,
+                  status: "accepted",
+                  disposition: "steered",
+                  inputId: "next",
+                }
+              ),
+              action(
+                "wait_threads",
+                { targets: [lighting, colour] },
+                waiting
+                  ? undefined
+                  : {
+                      wake: { ...lighting, reason: "actionableStatus" },
+                      observations: [
+                        { ...lighting, status: "needsApproval", changed: true },
+                      ],
+                      unobserved: [colour],
+                    }
+              ),
+            ],
+          },
+        ],
+        [
+          {
+            turnId: "main",
+            status: finished ? "succeeded" : null,
+            startedAtMs: 0,
+          },
+        ],
+        finished ? null : { turnId: "main" }
+      )[0];
+      if (block.kind !== "turn") throw new Error("fixture_turn_missing");
+      root!.render(
+        <NativeTurnActivity
+          block={block}
+          references={references}
+          renderMessage={(m) => <p key={m.messageId}>{m.text}</p>}
+        />
+      );
+    });
+  await render(true);
+  const waiting = page.getByRole("button", { name: /Waiting for chats/ });
+  await expect.element(waiting).toBeVisible();
+  const initial = waiting.element();
+  const operations = () => container.querySelectorAll("[data-chat-operation]");
+  expect(operations()).toHaveLength(5);
+  const send = page.getByRole("button", { name: /Sent message to chat/ });
+  await act(async () => send.click());
+  await expect
+    .element(page.getByText("Use cobalt blue.", { exact: true }))
+    .toBeVisible();
+  await render(false);
+  const settled = page.getByRole("button", {
+    name: /Waited for chats.*Needs approval/,
+  });
+  await expect.element(settled).toBeVisible();
+  expect(settled.element()).toBe(initial);
+  await act(async () => {
+    (settled.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  await expect
+    .element(page.getByText("Not observed", { exact: true }))
+    .toBeVisible();
+  await expect
+    .poll(() => operations()[4].querySelectorAll("button").length)
+    .toBe(2);
+  const label =
+    operations()[3].querySelector<HTMLButtonElement>("button[title]")!;
+  expect(label.textContent).toBe("Colour pass");
+  expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+  expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
+  await page.screenshot({
+    path: "../../../../output/playwright/chat-coordination/operations.png",
+    element: container,
+  });
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => {
+    await userEvent.keyboard("{Tab}{Enter}");
+  });
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    session: "lights",
+    workspace: "/film",
+    owner: "local",
+  });
+  act(() => root!.unmount());
+  root = createRoot(container);
+  await render(false, true);
+  expect(operations()).toHaveLength(5);
+  await expect.element(settled).toBeVisible();
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it("keeps one agent wait row through live settlement and replay while hiding clock sleeps", async () => {

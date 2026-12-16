@@ -1018,6 +1018,17 @@ const bridge: DesktopBridge = {
     create: () => nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CREATE),
     load: (sessionId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_LOAD, sessionId),
+    resolveChatReference: (reference) =>
+      workspaceRoute()
+        ? nativeChatInvoke(
+            IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
+            reference
+          )
+        : Promise.resolve(null),
+    openChatReference: (reference) =>
+      workspaceRoute()
+        ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_REFERENCE, reference)
+        : Promise.resolve(false),
     openWindow: (...args) =>
       workspaceRoute()
         ? nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, ...args)
@@ -1496,7 +1507,8 @@ const bridge: DesktopBridge = {
       observationId,
       acceptsCommandRetries,
       acceptsManagedOutbound,
-      acceptsCommandSessions
+      acceptsCommandSessions,
+      acceptsChatDelivery
     ) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_APPROVALS,
@@ -1504,7 +1516,8 @@ const bridge: DesktopBridge = {
         observationId,
         acceptsCommandRetries,
         acceptsManagedOutbound,
-        acceptsCommandSessions
+        acceptsCommandSessions,
+        acceptsChatDelivery
       ),
     reconsiderDenial: (attachmentId, turnId, reviewId) =>
       nativeChatInvoke(

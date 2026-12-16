@@ -1,9 +1,11 @@
 //! Render live and replayed activity in the same transcript by protocol identity.
 
+pub(crate) use crate::chat_activity::chat_status;
 use crate::protocol::{COMPACTION, LIVE, WINDOW};
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionNotification, SessionUpdate, ToolCallStatus,
 };
+use agent_kit_core::messages::DeliveryOrigin;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -40,6 +42,7 @@ enum ItemId {
 enum Body {
     Message {
         by_user: bool,
+        sender: Option<String>,
         text: String,
     },
     Compaction(String),
@@ -51,12 +54,13 @@ enum Body {
 
 #[derive(Clone)]
 enum ToolActivity {
+    Chat(Vec<String>),
     Command(String),
     WaitForAgents,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ToolOutcome {
+pub(crate) enum ToolOutcome {
     Pending,
     Succeeded,
     Failed,
@@ -92,6 +96,7 @@ enum Observation {
         turn: Option<String>,
         id: String,
         by_user: bool,
+        sender: Option<String>,
         order: Option<u64>,
         text: String,
         offset: Option<usize>,
@@ -254,7 +259,19 @@ impl Transcript {
             let mut placed = BTreeSet::new();
             for item in items {
                 match &item.body {
-                    Body::Message { by_user, text } => {
+                    Body::Message {
+                        sender: Some(sender),
+                        text,
+                        ..
+                    } => {
+                        if !lines.is_empty() {
+                            lines.push(String::new());
+                        }
+                        lines.push(format!("• Sent by Grida from {sender}"));
+                        lines.extend(text.split('\n').map(|line| format!("  {}", one_line(line))));
+                        lines.push(String::new());
+                    }
+                    Body::Message { by_user, text, .. } => {
                         let (prefix, text) = if *by_user {
                             ("You:", crate::file_picker::project_paths(text))
                         } else {
@@ -278,13 +295,18 @@ impl Transcript {
                             ToolOutcome::Cancelled => " · Stopped",
                             ToolOutcome::Uncertain => " · Outcome unknown",
                         };
-                        lines.push(match (activity, outcome) {
-                            (ToolActivity::Command(text), _) => format!("Command: {text}{suffix}"),
-                            (ToolActivity::WaitForAgents, ToolOutcome::Pending) => {
-                                "Waiting for agents".into()
+                        match (activity, outcome) {
+                            (ToolActivity::Chat(rows), _) => lines.extend(rows.iter().cloned()),
+                            (ToolActivity::Command(text), _) => {
+                                lines.push(format!("Command: {text}{suffix}"))
                             }
-                            (ToolActivity::WaitForAgents, _) => format!("Finished waiting{suffix}"),
-                        });
+                            (ToolActivity::WaitForAgents, ToolOutcome::Pending) => {
+                                lines.push("Waiting for agents".into())
+                            }
+                            (ToolActivity::WaitForAgents, _) => {
+                                lines.push(format!("Finished waiting{suffix}"))
+                            }
+                        }
                         if let ItemId::Tool(call) = &item.id {
                             placed.insert(call.as_str());
                             lines.extend(
@@ -334,6 +356,7 @@ impl Transcript {
                 turn,
                 id,
                 by_user,
+                sender,
                 order,
                 text,
                 offset,
@@ -343,11 +366,20 @@ impl Transcript {
                     .turn(turn)
                     .item(ItemId::Message(id), order, || Body::Message {
                         by_user,
+                        sender: sender.clone(),
                         text: String::new(),
                     });
-                let Body::Message { text: current, .. } = &mut item.body else {
+                let Body::Message {
+                    text: current,
+                    by_user: user,
+                    sender: prior,
+                } = &mut item.body
+                else {
                     return true;
                 };
+                if *user != by_user || *prior != sender {
+                    return true;
+                }
                 let offset = offset.unwrap_or(current.len());
                 if replace {
                     if offset != 0 {
@@ -418,9 +450,18 @@ impl Turn {
                 continue;
             };
             match (&mut current.body, &item.body) {
-                (Body::Message { text: current, .. }, Body::Message { text: prior, .. })
-                    if prior.starts_with(current.as_str()) =>
-                {
+                (
+                    Body::Message {
+                        text: current,
+                        sender: now,
+                        by_user: user,
+                    },
+                    Body::Message {
+                        text: prior,
+                        sender: before,
+                        by_user: old,
+                    },
+                ) if now == before && user == old && prior.starts_with(current.as_str()) => {
                     current.clone_from(prior)
                 }
                 (Body::Compaction(current), Body::Compaction(prior)) if current == "running" => {
@@ -492,6 +533,13 @@ impl Review {
 
 fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Option<Observation> {
     if let SessionUpdate::ToolCall(call) = &notification.update {
+        let outcome = match (meta["outcome"].as_str(), call.status) {
+            (Some("cancelled"), _) => ToolOutcome::Cancelled,
+            (Some("uncertain"), _) => ToolOutcome::Uncertain,
+            (_, ToolCallStatus::Completed) => ToolOutcome::Succeeded,
+            (_, ToolCallStatus::Failed) => ToolOutcome::Failed,
+            _ => ToolOutcome::Pending,
+        };
         let activity = match call.title.as_str() {
             "exec_command" => ToolActivity::Command(one_line(
                 call.raw_input
@@ -500,14 +548,12 @@ fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Opt
                     .unwrap_or("Shell command"),
             )),
             "wait_agent" => ToolActivity::WaitForAgents,
-            _ => return None,
-        };
-        let outcome = match (meta["outcome"].as_str(), call.status) {
-            (Some("cancelled"), _) => ToolOutcome::Cancelled,
-            (Some("uncertain"), _) => ToolOutcome::Uncertain,
-            (_, ToolCallStatus::Completed) => ToolOutcome::Succeeded,
-            (_, ToolCallStatus::Failed) => ToolOutcome::Failed,
-            _ => ToolOutcome::Pending,
+            name => ToolActivity::Chat(crate::chat_activity::lines(
+                name,
+                call.raw_input.as_ref().unwrap_or(&Value::Null),
+                call.raw_output.as_ref().unwrap_or(&Value::Null),
+                outcome,
+            )?),
         };
         return Some(Observation::Tool {
             turn: meta["turnId"].as_str()?.into(),
@@ -520,7 +566,7 @@ fn activity(notification: &SessionNotification, meta: &Value, live: bool) -> Opt
     text(notification, meta, live)
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut preview = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
@@ -554,6 +600,21 @@ fn text(notification: &SessionNotification, meta: &Value, live: bool) -> Option<
         turn: meta["turnId"].as_str().map(str::to_owned),
         id: chunk.message_id.as_ref()?.to_string(),
         by_user,
+        sender: if by_user {
+            meta.get("delivery").map(|raw| {
+                let Ok(origin) = serde_json::from_value::<DeliveryOrigin>(raw.clone()) else {
+                    return "an unavailable chat".into();
+                };
+                let label = if origin.temporary() {
+                    "Side chat"
+                } else {
+                    origin.label().unwrap_or("another chat")
+                };
+                format!("{} [{}]", one_line(label), origin.session().as_str())
+            })
+        } else {
+            None
+        },
         order: meta["activityOrder"].as_u64(),
         text: content.text.clone(),
         offset: if live {

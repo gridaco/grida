@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import type {
   NativeChatApproval,
   NativeChatApprovalDecision,
@@ -25,10 +26,13 @@ const REVIEW_FAILURE = {
 
 export function AgentApprovalPrompt({
   approval,
+  recipient,
   disabled,
   onDecision,
 }: {
   approval: NativeChatApproval;
+  /** Optional host-resolved shortcut. The exact reviewed IDs remain visible. */
+  recipient?: ReactNode;
   disabled?: boolean;
   onDecision: (decision: NativeChatApprovalDecision) => void | Promise<void>;
 }) {
@@ -38,36 +42,97 @@ export function AgentApprovalPrompt({
   const confined =
     command?.sandboxPermissions !== "require_escalated" ? command : undefined;
   const scope = command?.scope;
+  const delivery =
+    approval.tool === "send_message_to_thread" ||
+    approval.tool === "create_thread";
   const verified =
     scope && (!escalated || (escalated.access && escalated.network));
-  const description = escalated
-    ? "Allow this command to run with additional access?"
-    : confined
-      ? confined.network
-        ? "Allow this command to connect to the requested destination?"
-        : "Allow this command to run in the sandbox?"
-      : approval.tool === "write_file" || approval.tool === "edit_file"
-        ? "The agent is asking to change its settings file."
-        : "The agent is asking for additional read access.";
+  const description =
+    approval.tool === "create_thread"
+      ? "Create a saved chat and send this message?"
+      : approval.tool === "send_message_to_thread"
+        ? "Send this message to the other chat? It can start or steer its work."
+        : escalated
+          ? "Allow this command to run with additional access?"
+          : confined
+            ? confined.network
+              ? "Allow this command to connect to the requested destination?"
+              : "Allow this command to run in the sandbox?"
+            : approval.tool === "write_file" || approval.tool === "edit_file"
+              ? "The agent is asking to change its settings file."
+              : "The agent is asking for additional read access.";
   return (
     <AgentPromptCard
       role="group"
       aria-label="Permission approval"
-      className="shrink-0"
+      className={
+        delivery ? "min-h-40 grid-rows-[auto_minmax(0,1fr)_auto]" : "shrink-0"
+      }
     >
-      <div className="flex min-h-6 items-center gap-2 px-2 text-muted-foreground">
-        <ShieldAlertIcon aria-hidden="true" className="size-4" />
-        Permission approval
+      <div className="flex min-h-6 items-center gap-2 px-2">
+        <ShieldAlertIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        {delivery ? (
+          description
+        ) : (
+          <span className="text-muted-foreground">Permission approval</span>
+        )}
       </div>
-      <div className="min-w-0 px-2">
-        <p>{description}</p>
-        <div className="mt-1 max-h-24 overflow-y-auto break-all font-mono text-xs text-foreground/80">
+      <div
+        className={
+          delivery
+            ? "max-h-[min(40vh,16rem)] min-w-0 overflow-y-auto px-2 wrap-anywhere [scrollbar-width:thin]"
+            : "min-w-0 px-2"
+        }
+        role={delivery ? "region" : undefined}
+        aria-label={delivery ? "Message and destination" : undefined}
+        tabIndex={delivery ? 0 : undefined}
+      >
+        {!delivery && <p>{description}</p>}
+        {approval.tool === "send_message_to_thread" && recipient && (
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="text-muted-foreground">To</span>
+            {recipient}
+          </div>
+        )}
+        <div
+          className={
+            delivery
+              ? "space-y-0.5 text-xs text-foreground/80"
+              : "mt-1 max-h-24 overflow-y-auto break-all font-mono text-xs text-foreground/80"
+          }
+        >
           {approval.reviewFailure && (
             <p className="font-sans">
               {REVIEW_FAILURE[approval.reviewFailure]}
             </p>
           )}
-          {approval.tool === "exec_command" ? (
+          {delivery ? (
+            <>
+              {approval.title && (
+                <div>New chat {reviewText(approval.title)}</div>
+              )}
+              <p className="py-1 text-sm whitespace-pre-wrap text-foreground">
+                Message {reviewText(approval.message)}
+              </p>
+              {approval.model && <div>Model {reviewText(approval.model)}</div>}
+              {approval.reasoningEffort && (
+                <div>Reasoning {approval.reasoningEffort}</div>
+              )}
+              {approval.speed && <div>Speed {approval.speed}</div>}
+              <div>Working folder {reviewText(approval.cwd)}</div>
+              {approval.tool === "send_message_to_thread" && (
+                <>
+                  <div>Chat ID {reviewText(approval.threadId)}</div>
+                  {approval.ownerId && (
+                    <div>Owner {reviewText(approval.ownerId)}</div>
+                  )}
+                </>
+              )}
+            </>
+          ) : approval.tool === "exec_command" ? (
             <>
               <div>
                 {confined?.network ? (

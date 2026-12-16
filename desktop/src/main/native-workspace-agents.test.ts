@@ -146,6 +146,113 @@ function fixture() {
   };
 }
 
+it("holds one workspace owner during delivery and never starts an owner for a receipt", async () => {
+  const { launch, workspace, owners } = fixture();
+  const childOwner = child(1, { closeOnEof: true });
+  spawn.mockReturnValueOnce(childOwner.handle);
+  const cold = vi.fn<() => Promise<undefined>>(async () => undefined);
+  const opened = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const check = () => {};
+  try {
+    await expect(
+      owners.withDelivery(workspace, check, undefined, async () => {})
+    ).rejects.toThrow("chat_scope_unavailable");
+    expect(spawn).not.toHaveBeenCalled();
+    const operation = owners.withDelivery(
+      workspace,
+      check,
+      cold,
+      async (chat, current) => {
+        opened.resolve();
+        await release.promise;
+        current();
+        return chat;
+      }
+    );
+    await opened.promise;
+    const active = await owners.open(workspace);
+    expect(
+      await owners.withDelivery(workspace, check, cold, async (chat) => chat)
+    ).toBe(active.chat);
+    await expect(
+      owners.open(workspace, {
+        id: "replacement",
+        prepare: async () => ({ launch }),
+      })
+    ).rejects.toThrow("native_chat_model_change_busy");
+    expect(cold).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+    release.resolve();
+    expect(await operation).toBe(active.chat);
+    const retained = await owners.withDelivery(
+      workspace,
+      check,
+      undefined,
+      async (_chat, current) => current
+    );
+    await owners.closeWorkspace(workspace.id);
+    expect(retained).toThrow("chat_scope_unavailable");
+  } finally {
+    release.resolve();
+    await owners.close();
+  }
+});
+
+it("revokes a cold delivery if its workspace closes during provider resolution", async () => {
+  const { workspace, owners } = fixture();
+  try {
+    await expect(
+      owners.withDelivery(
+        workspace,
+        () => {},
+        async () => {
+          await owners.closeWorkspace(workspace.id);
+          return undefined;
+        },
+        async () => {}
+      )
+    ).rejects.toThrow("chat_scope_unavailable");
+    expect(spawn).not.toHaveBeenCalled();
+  } finally {
+    await owners.close();
+  }
+});
+
+it("refuses to retarget a cold delivery if a different connection wins startup", async () => {
+  const { launch, workspace, owners } = fixture();
+  const childOwner = child(1, { closeOnEof: true });
+  spawn.mockReturnValueOnce(childOwner.handle);
+  const opening = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const dispatch = vi.fn<() => Promise<void>>(async () => {});
+  try {
+    const operation = owners.withDelivery(
+      workspace,
+      () => {},
+      async () => {
+        opening.resolve();
+        await resume.promise;
+        return undefined;
+      },
+      dispatch
+    );
+    await opening.promise;
+    const current = await owners.open(workspace, {
+      id: "choice",
+      prepare: async () => ({ launch }),
+    });
+    resume.resolve();
+    await expect(operation).rejects.toThrow("chat_scope_unavailable");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(owners.catalogOwner(workspace.id)).toBe(current);
+    expect(spawn).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    await owners.close();
+  }
+});
+
 it("lets a closed-store catalog read finish before opening the worker, then uses its live owner", async () => {
   const { workspace, owners } = fixture();
   spawn.mockReturnValueOnce(child(1, { closeOnEof: true }).handle);

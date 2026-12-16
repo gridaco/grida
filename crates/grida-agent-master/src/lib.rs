@@ -21,6 +21,7 @@ pub mod retained_file;
 mod retry;
 pub mod side_chat;
 pub mod subagents;
+pub mod threads;
 pub mod turn_options;
 pub mod usage;
 pub mod wakeups;
@@ -893,6 +894,17 @@ impl Master {
             } else {
                 turn.view()
             };
+            // Steering can arrive during an asynchronous input check. Review
+            // the new boundary before capturing a request at that position.
+            if continuation.request.is_none()
+                && input_view.state.history().position() != view.state.history().position()
+                && self
+                    .lifecycle_hooks
+                    .as_ref()
+                    .is_some_and(|execution| execution.hooks.required_inputs().next().is_some())
+            {
+                continue;
+            }
             let retry = continuation.pending_retry();
             let prepared = delay.and(checked).and_then(|_| {
                 let request = match &continuation.request {

@@ -299,15 +299,55 @@ A malformed tool request can be corrected without losing the conversation.
 Repeated failed corrections eventually produce a clear limitation or request
 for help. They do not run indefinitely.
 
+## Work across saved chats
+
+A person can ask one chat to consult another, start a separate conversation,
+deliver a correction, or wait for a decision. Each conversation retains its
+own history, execution and permissions. The person can continue either one
+independently. Neither conversation owns the other.
+
+Suppose two project folders each contain a chat called Lighting. A person
+working in Film master asks for the first palette decision from one project.
+The agent identifies the folder and conversation, checks earlier messages
+and shows which chat supplied the decision. A renamed chat keeps its
+identity. A removed chat cannot redirect the request to a namesake. A
+long discussion, an intervening summary or a page of hidden material must
+not strand a reachable earlier decision. Reading leaves Lighting's draft,
+unread state and running work untouched.
+
+The person asks to start Colour pass with that decision alone. Before
+anything is sent, the person can inspect the destination, settings and
+exact message. Declining leaves no new conversation. Once approved,
+creation can succeed independently of the first delivery. A failure at
+either point must leave the person able to tell what exists and what was
+accepted. A lost acknowledgement calls for checking that operation's
+receipt. The agent must never guess from similar text.
+
+When the person sends a correction through Film master, an eligible busy
+Colour pass receives it in the current turn. The original request and
+execution settings remain in force. If admission requires another decision,
+show where to resolve it. An independently queued human request retains its
+place, even when its wording is identical. The recipient shows the sending
+chat separately from the message. It remains possible to read the message
+after the sender closes or becomes inaccessible.
+
+The person may ask to wait for either chat. A new answer, failure, request
+for attention or inactive chat can end the wait. The result distinguishes
+work still running from a chat that could not be checked. Watching a
+correction must never present an earlier answer as its result. For a group,
+retain progress on the remaining conversations. Show a pending decision
+once and direct the person to its owner. Stopping the observation leaves
+both conversations alone.
+
 ## Ask in a side chat
 
 A side chat lets the person ask a focused question using context from the main
 conversation while its work continues. It is an ordinary conversation forked
 from the main conversation's committed history, with the same model, settings,
-tools and permission rules. Everything a conversation can do — streaming,
+workspace tools and permission rules. Everything a conversation can do — streaming,
 queueing, stopping, questions and approvals, transcript reading — works the
-same way. The main conversation does not change, and the side chat's later
-discussion stays separate.
+same way. Opening the side chat leaves the main conversation unchanged.
+Later discussion stays separate unless the person selects text to send back.
 
 A side chat differs from an ordinary fork only by policy:
 
@@ -351,6 +391,11 @@ Opening or closing a side chat preserves the main task's independent controls.
 Returning to the main chat changes the view. Bringing back an answer or using it
 to steer the main task is an explicit action. A side chat can use its copy for
 background and request a fresh observation when it needs current task status.
+For an explicit return message the destination is always the immediate
+parent, even if the parent itself began as a fork. A new instruction and
+approval after the boundary cover only the selected message. Closing the
+side chat discards its private discussion. An accepted message and its
+attribution stay with the parent.
 
 ## Work with subagents
 

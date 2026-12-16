@@ -3,8 +3,8 @@ use grida_agent::process::RunQuestions;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AgentAction, AgentRunArgs, Command, GenerationSource, Invocation, MeshOperation, MeshSource,
-    ModelSelection, Request, RiggingSource, Selector,
+    AgentAction, AgentRunArgs, ChatAction, ChatDestination, Command, GenerationSource, Invocation,
+    MeshOperation, MeshSource, ModelSelection, Request, RiggingSource, Selector,
 };
 
 type Object = Map<String, Value>;
@@ -135,6 +135,75 @@ pub fn project(invocation: &Invocation) -> Value {
             optional(&mut object, "prompt", command.prompt.as_deref());
             put(&mut object, "deadlineMs", command.deadline_ms);
             "agent run-external"
+        }
+        Command::AgentChat(command) => {
+            put(&mut object, "cwd", json!(command.cwd));
+            optional(
+                &mut object,
+                "socket",
+                command.socket.as_ref().map(|p| json!(p)),
+            );
+            match &command.action {
+                ChatAction::List {
+                    archived,
+                    limit,
+                    cursor,
+                } => {
+                    put(&mut object, "archived", *archived);
+                    optional(&mut object, "limit", *limit);
+                    optional(&mut object, "cursor", cursor.as_deref());
+                    "agent chat list"
+                }
+                ChatAction::Status {
+                    session,
+                    owner_id,
+                    input_id,
+                    after_cursor,
+                } => {
+                    put(&mut object, "session", session.as_str());
+                    optional(
+                        &mut object,
+                        "ownerId",
+                        owner_id.as_ref().map(|id| id.as_str()),
+                    );
+                    optional(
+                        &mut object,
+                        "inputId",
+                        input_id.as_ref().map(|id| id.as_str()),
+                    );
+                    optional(&mut object, "afterCursor", after_cursor.as_deref());
+                    "agent chat status"
+                }
+                ChatAction::Message {
+                    destination,
+                    text,
+                    request_id,
+                    receipt_only,
+                } => {
+                    optional(&mut object, "text", text.as_deref());
+                    optional(
+                        &mut object,
+                        "requestId",
+                        request_id.as_ref().map(|id| id.as_str()),
+                    );
+                    put(&mut object, "receiptOnly", *receipt_only);
+                    match destination {
+                        ChatDestination::New { title } => {
+                            optional(&mut object, "title", title.as_deref());
+                            "agent chat new"
+                        }
+                        ChatDestination::Existing { session, owner_id } => {
+                            put(&mut object, "session", session.as_str());
+                            optional(
+                                &mut object,
+                                "ownerId",
+                                owner_id.as_ref().map(|id| id.as_str()),
+                            );
+                            "agent chat send"
+                        }
+                    }
+                }
+            }
         }
         Command::Docs(topic) => {
             put(&mut object, "topic", topic.name());

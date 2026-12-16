@@ -37,6 +37,8 @@ macro_rules! identity {
 
 identity!(
     MessageId,
+    ConversationOwnerId,
+    DeliveryId,
     ToolCallId,
     ToolId,
     ModelId,

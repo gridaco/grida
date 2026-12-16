@@ -53,7 +53,10 @@ export function parseNativeChatMessageContext(
   if (
     !displayParts ||
     displayParts.some(
-      ({ kind }) => kind === "skill" || kind === "library.references"
+      ({ kind }) =>
+        kind === "skill" ||
+        kind === "library.references" ||
+        kind === "chat.delivery"
     )
   )
     return null;

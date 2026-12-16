@@ -61,6 +61,9 @@ Type `/fork` to branch the chat and try another approach, or `/compact` to
 summarize a long conversation.
 [Return to work and manage chat history](./history.md)
 
+You can also ask Grida to [read another chat or send it a message](./history.md#work-with-another-chat)
+and [wait for the result](./controls.md#wait-for-another-chat).
+
 ## Give larger work room
 
 Choose **Ultra** effort in the model picker when the agent should be able to

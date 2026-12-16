@@ -36,7 +36,27 @@ ask “Run the tests and fix what fails.” The composer shows the current mode.
   offline, and can write only to private temporary storage.
 - The global agent settings file stays in protected storage. Edit the
   file while Desktop is closed to change the context settings for future
-  messages. [Change agent settings](./settings.md#edit-the-file-yourself)
+  messages. [Change agent settings](./settings.md)
+
+## Review a message to another chat
+
+Reading a saved chat can bring its messages into the current model's
+context. Choose the project folder deliberately. Check the text before
+passing information from one project to another.
+
+In **Act**, creating a saved chat or sending to one requires your approval
+for that specific message, even in **Auto**. Check the folder, chat ID,
+message and any settings. A linked title helps you inspect the destination.
+In a narrow Desktop pane or at high zoom, focus **Message and destination**
+and use the arrow keys to scroll through the full request.
+**Allow once** covers only this action. **Decline** leaves the destination
+alone. **Plan** can look up chats and check progress.
+
+An incoming message can start work or correct a running turn. Its contents
+are attributed to the sending chat. A quoted instruction or an incoming
+“yes” grants no extra access, answers no approval and cannot authorize
+another send. Review pending actions in the chat that requested them.
+[Work with another chat](./history.md#work-with-another-chat)
 
 ## Choose who reviews extra access
 

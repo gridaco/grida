@@ -1560,6 +1560,24 @@ impl CommandRetryNetwork {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApprovalEffect {
+    /// Deliberately manual even when command review is delegated.
+    ChatDelivery {
+        tool: ToolId,
+        cwd: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: Option<SessionId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        owner_id: Option<agent_kit_core::ConversationOwnerId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<agent_kit_core::ModelId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<agent_kit_core::inference::ReasoningEffort>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        speed: Option<agent_kit_core::inference::ResponseSpeed>,
+    },
     Read {
         tool: ToolId,
         relative_path: PathBuf,
@@ -2675,7 +2693,9 @@ impl TurnPermissions {
             ApprovalEffect::Read { .. } => false,
             ApprovalEffect::Write { .. } if state.read_only => return Err(denied()),
             ApprovalEffect::Write { .. } => true,
-            ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
+            ApprovalEffect::ChatDelivery { .. }
+            | ApprovalEffect::Command { .. }
+            | ApprovalEffect::EscalatedCommand { .. } => {
                 return Err(denied());
             }
         };
@@ -3072,6 +3092,7 @@ impl AuthorityValidator for TurnPermissions {
                 let state = self.state()?;
                 let ready = current(&state, &request.operation, request.action)?;
                 let selection = match ready.request.effect {
+                    ApprovalEffect::ChatDelivery { .. } => return Err(denied()),
                     ApprovalEffect::Read { .. } if ready.feeds_command() => &self.commands,
                     ApprovalEffect::Read { .. } | ApprovalEffect::Write { .. } => &self.files,
                     ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
@@ -3224,6 +3245,47 @@ pub(crate) fn approved(wait: &WaitRecord, request: &ApprovalRequest) -> Result<b
         return Err(approval_invalid());
     }
     Ok(answer.decision == ApprovalDecision::ApproveOnce)
+}
+
+/// A conversation delivery cannot inherit a command grant or an automatic
+/// review. Only the exact human reply on this turn can clear its wait.
+pub(crate) async fn confirm_delivery(
+    request: ApprovalRequest,
+    context: AdmissionContext,
+) -> Result<ToolDecision> {
+    let id = wait_id(&request.operation)?;
+    let view = context.operations.view();
+    if let Some(wait) = view.state.waits().get(&id) {
+        if read_approval(wait)? != request || wait.request.schema().as_str() != REQUEST {
+            return Err(problem(ErrorKind::Conflict, "permission_action_changed"));
+        }
+        if wait.is_pending() {
+            return Ok(ToolDecision::Defer(id));
+        }
+        return Ok(
+            if matches!(
+                bound_approval_decision(wait, &request)?,
+                Some((ApprovalDecision::ApproveOnce, None))
+            ) {
+                ToolDecision::Permit
+            } else {
+                ToolDecision::Deny(Denial {
+                    reason: problem(ErrorKind::Unavailable, "permission_declined"),
+                })
+            },
+        );
+    }
+    context
+        .operations
+        .request_input(WaitRecord {
+            id: id.clone(),
+            request: encode(REQUEST, &request)?,
+            response: response_contract()?,
+            answer: None,
+            withdrawn: false,
+        })
+        .await?;
+    Ok(ToolDecision::Defer(id))
 }
 
 fn response_contract() -> Result<ResponseContract> {

@@ -723,7 +723,7 @@ fn decode_entry(row: rusqlite::Result<StoredEntry>) -> Result<CatalogEntry> {
     })
 }
 
-fn lookup(connection: &Connection, session: &SessionId) -> Result<CatalogEntry> {
+pub(super) fn lookup(connection: &Connection, session: &SessionId) -> Result<CatalogEntry> {
     let row = connection
         .query_row(
             "SELECT id,bucket,label,catalog_revision FROM sessions WHERE id=?1",

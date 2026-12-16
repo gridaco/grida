@@ -369,7 +369,7 @@ impl ConversationSeed {
                     .content
                     .iter()
                     .any(|part| !matches!(part, Content::Text(_)))
-                || (editable && message.role != Role::User)
+                || (editable && !is_editable_user(message))
             {
                 return Err(invalid_seed());
             }
@@ -403,6 +403,7 @@ impl ConversationSeed {
 pub fn is_editable_user(message: &Message) -> bool {
     message.role == Role::User
         && message.provenance.kind != ProvenanceKind::Observed
+        && message.provenance.delivery_origin().is_none()
         && !matches!(
             message.provenance.source.as_str(),
             questions::ANSWER_SOURCE | questions::TOOL_ANSWER_SOURCE
@@ -441,8 +442,12 @@ fn lower_message(
                     kind: ProvenanceKind::Transformed,
                     fingerprint: Some(fingerprint),
                 }
-            } else if role == Role::User && message.provenance.kind == ProvenanceKind::Observed {
-                // Host observations remain attributed as data, including in derived chats.
+            } else if role == Role::User
+                && (message.provenance.kind == ProvenanceKind::Observed
+                    || message.provenance.delivery_origin().is_some())
+            {
+                // The seed tracks the copy's lineage separately. Preserve the
+                // original attribution of observations and delivered messages.
                 message.provenance
             } else {
                 Provenance {

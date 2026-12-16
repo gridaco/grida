@@ -18,6 +18,9 @@ import {
   ToolCallGroupView,
 } from "@/kits/agent-chat";
 import { native_tool_parts } from "@/lib/agent-chat/native-tool-parts";
+import { ChatOperations } from "@/lib/agent-chat/chat-operations";
+import type { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
+import { NativeChatOperation } from "./native-chat-operation";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { reviewText } from "../shared/agent-approval";
@@ -31,6 +34,7 @@ import { NativeSubagentIdentity } from "./native-subagent-identity";
  */
 export function NativeTurnActivity({
   block,
+  references,
   missingWork,
   reveal,
   renderMessage,
@@ -47,6 +51,7 @@ export function NativeTurnActivity({
   loadGeneratedMedia,
 }: {
   block: Extract<turn_activity.Block, { kind: "turn" }>;
+  references?: NativeChatReferences;
   /** A direct jump and the live tail can cover opposite ends of a long turn. */
   missingWork?: ReactNode;
   reveal?: { messageId: string; dismiss(): void };
@@ -92,18 +97,18 @@ export function NativeTurnActivity({
     subagentEvents,
     block.turnId
   );
-  const isGeneratedResult = (item: turn_activity.TimelineItem) =>
-    item.kind === "activity" &&
-    item.calls.some(
-      (call) =>
-        (!!loadGeneratedMedia &&
-          (call.output?.generatedImage !== undefined ||
-            call.output?.generatedVideo !== undefined)) ||
-        !!call.fxOperations?.length
-    );
-  const visibleWork = open
-    ? timeline.work
-    : timeline.work.filter(isGeneratedResult);
+  const staysVisible = (item: turn_activity.TimelineItem) =>
+    (item.kind === "commentary" && !!item.message.delivery) ||
+    (item.kind === "activity" &&
+      item.calls.some(
+        (call) =>
+          ChatOperations.is(call) ||
+          (!!loadGeneratedMedia &&
+            (call.output?.generatedImage !== undefined ||
+              call.output?.generatedVideo !== undefined)) ||
+          !!call.fxOperations?.length
+      ));
+  const visibleWork = open ? timeline.work : timeline.work.filter(staysVisible);
   const visibleReviews = approvalReviews?.filter(
     (review) =>
       review.decision !== "approved" && review.failure !== "interrupted"
@@ -136,7 +141,7 @@ export function NativeTurnActivity({
     (review) => review.decision !== "reviewing"
   );
   const hasWork =
-    (timeline.work.some((item) => !isGeneratedResult(item)) ||
+    (timeline.work.some((item) => !staysVisible(item)) ||
       timeline.unplaced.length > 0 ||
       !!visibleReviews?.length) &&
     !stopped;
@@ -224,6 +229,10 @@ export function NativeTurnActivity({
             summary={item.compaction.summary}
             elapsedMs={compactionDurations?.get(item.compaction.id)}
           />
+        ) : item.kind === "commentary" && item.message.delivery ? (
+          <Fragment key={item.message.messageId}>
+            {renderMessage(item.message)}
+          </Fragment>
         ) : item.kind === "commentary" ? (
           <ChatMessageView
             key={item.message.messageId}
@@ -249,6 +258,12 @@ export function NativeTurnActivity({
             group={item}
             onOpen={onOpenSubagent}
             reviewCounts={reviewCounts}
+          />
+        ) : ChatOperations.is(item.calls[0]) ? (
+          <NativeChatOperation
+            key={item.key}
+            call={item.calls[0]}
+            references={references}
           />
         ) : (
           <ToolCallGroupView

@@ -146,6 +146,11 @@ type RegisterIpcHandlersOptions = {
   archives?: NativeArchives;
   chat_catalog?: DesktopChatCatalog;
   open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
+  open_chat_reference?: (
+    workspaceId: string,
+    sessionId: string,
+    current: () => boolean
+  ) => boolean;
   open_native_chat_window?: (
     workspaceId: string,
     target: NativeChatWindowTarget,
@@ -549,7 +554,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   );
   const catalogIpc = new DesktopChatCatalogIpc(
     options.chat_catalog,
-    (sender) => admittedWindow(sender) !== null
+    (sender) => admittedWindow(sender) !== null,
+    options.open_chat_reference
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
+    (event, reference: unknown) => catalogIpc.resolveReference(event, reference)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_OPEN_REFERENCE,
+    (event, reference: unknown) => catalogIpc.openReference(event, reference)
   );
   guarded(
     IPC_CHANNELS.CHAT_CATALOG_OBSERVE,
@@ -1452,7 +1466,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       observation: string,
       acceptsCommandRetries?: unknown,
       acceptsManagedOutbound?: unknown,
-      acceptsCommandSessions?: unknown
+      acceptsCommandSessions?: unknown,
+      acceptsChatDelivery?: unknown
     ) =>
       nativeChat.approvals(
         event,
@@ -1460,7 +1475,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         observation,
         acceptsCommandRetries,
         acceptsManagedOutbound,
-        acceptsCommandSessions
+        acceptsCommandSessions,
+        acceptsChatDelivery
       )
   );
   guarded(

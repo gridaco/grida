@@ -21,8 +21,18 @@ afterEach(async () => {
 async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), "grida-chat-catalog-"));
   roots.push(directory);
-  const a = { id: "aaaaaaaaaaaaaaaa", cwd: "/a", stateDir: "/private/a" };
-  const b = { id: "bbbbbbbbbbbbbbbb", cwd: "/b", stateDir: "/private/b" };
+  const a = {
+    id: "aaaaaaaaaaaaaaaa",
+    cwd: "/a",
+    stateDir: "/private/a",
+    checkRoute: vi.fn<() => void>(),
+  };
+  const b = {
+    id: "bbbbbbbbbbbbbbbb",
+    cwd: "/b",
+    stateDir: "/private/b",
+    checkRoute: vi.fn<() => void>(),
+  };
   let locations = [a, b];
   const listLocations = vi.fn<() => Promise<typeof locations>>(
     async () => locations
@@ -42,6 +52,7 @@ async function fixture() {
     const end = Promise.withResolvers<{ code: number | null; signal: null }>();
     return {
       connected: true,
+      acceptsChatCoordination: true,
       acceptsCatalogTranscript: true,
       acceptsTranscriptOutline: true,
       terminated: end.promise,
@@ -112,6 +123,130 @@ async function fixture() {
     },
   };
 }
+
+it("resolves only active references belonging to the exact workspace, owner and session", async () => {
+  const { catalog, peers, a, b, revokeA } = await fixture();
+  try {
+    await catalog.list({}, () => {});
+    const child = peers[0];
+    const ref = { workspace: b.cwd, owner: "owner", session: "session" };
+    const result = {
+      cwd: b.cwd,
+      ownerId: "owner",
+      threadId: "session",
+      archived: false,
+      title: "New title",
+      status: "idle",
+      private: "unpublished",
+    };
+    const resolve = () => catalog.resolveReference(a.id, ref, () => {});
+    child.request.mockClear().mockResolvedValueOnce(result);
+    const verified = await resolve();
+    expect(verified.result).toEqual({
+      workspaceId: b.id,
+      sessionId: "session",
+      title: "New title",
+    });
+    b.checkRoute.mockImplementationOnce(() => {
+      throw new Error("workspace_replaced");
+    });
+    expect(verified.check).toThrow("workspace_replaced");
+    expect(child.request).toHaveBeenCalledExactlyOnceWith(
+      "_co.grida/chat/query",
+      {
+        cwd: b.cwd,
+        query: {
+          action: "read",
+          metadataOnly: true,
+          ownerId: ref.owner,
+          threadId: ref.session,
+        },
+      },
+      8000
+    );
+    await expect(
+      catalog.resolveReference(a.id, { ...ref, workspace: "/other" }, () => {})
+    ).rejects.toThrow("chat_scope_unavailable");
+    await expect(
+      catalog.resolveReference("absent", ref, () => {})
+    ).rejects.toThrow("chat_scope_unavailable");
+    expect(child.request).toHaveBeenCalledOnce();
+    for (const invalid of [
+      { archived: true },
+      { cwd: a.cwd },
+      { ownerId: "other" },
+      { threadId: "unrelated" },
+      { title: "unsafe\ncontent" },
+    ]) {
+      child.request.mockResolvedValueOnce({ ...result, ...invalid });
+      await expect(resolve()).rejects.toThrow("chat_scope_unavailable");
+    }
+    revokeA();
+    await catalog.membershipChanged();
+    expect(verified.check).toThrow("chat_scope_unavailable");
+    await expect(resolve()).rejects.toThrow("chat_scope_unavailable");
+  } finally {
+    await catalog.reset(true);
+  }
+});
+
+it("keeps passive chat reads on the providerless owner and fences revoked or ambiguous roots", async () => {
+  const { catalog, peers, a, b, revokeA, listLocations } = await fixture();
+  try {
+    await expect(catalog.captureRoute("/unregistered")).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+    const admitted = await catalog.captureRoute(a.cwd);
+    expect(admitted.id).toBe(a.id);
+    expect(peers).toHaveLength(0);
+    await catalog.list({}, () => {});
+    const child = peers[0];
+    child.request.mockClear();
+    const query = { action: "status", threadId: "session" };
+    const request = { kind: "query" as const, cwd: a.cwd, query };
+    const result = {
+      cwd: a.cwd,
+      ownerId: "owner",
+      threadId: "session",
+      status: "idle",
+    };
+    child.request.mockResolvedValueOnce(result);
+    const reply = await catalog.queryChat(request, admitted.check);
+    expect(reply.result).toBe(result);
+    expect(child.request.mock.calls).toEqual([
+      ["_co.grida/chat/query", { cwd: a.cwd, query }, 8000],
+    ]);
+    child.acceptsChatCoordination = false;
+    await expect(catalog.queryChat(request, admitted.check)).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+    expect(child.request).toHaveBeenCalledOnce();
+    child.acceptsChatCoordination = true;
+    const reading = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<object>();
+    child.request.mockImplementationOnce(async () => {
+      reading.resolve();
+      return pending.promise;
+    });
+    const inflight = catalog.queryChat(request, admitted.check);
+    await reading.promise;
+    revokeA();
+    await catalog.membershipChanged();
+    pending.resolve(result);
+    await expect(inflight).rejects.toThrow("chat_scope_unavailable");
+    expect(reply.check).toThrow("chat_scope_unavailable");
+    await expect(catalog.captureRoute(a.cwd)).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+    listLocations.mockResolvedValue([b, { ...a, cwd: b.cwd }]);
+    await catalog.membershipChanged();
+    await expect(catalog.captureRoute(b.cwd)).rejects.toThrow(
+      "chat_scope_unavailable"
+    );
+  } finally {
+    await catalog.reset(true);
+  }
+});
 
 it("replays the exact admitted transcript while full catalog admission is waiting", async () => {
   const {

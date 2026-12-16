@@ -7,6 +7,9 @@ mod approvals;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "process/attachment_batches.rs"]
 mod attachment_batches;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "process/chats.rs"]
+mod chats;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,

@@ -1,4 +1,4 @@
-//! The harness observes one native session through the ACP v1 SDK.
+//! The harness observes native sessions on one private ACP v1 connection.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -24,6 +24,11 @@ const FOLLOW_UP: &str = "co.grida/session/follow-up";
 const INPUT: &str = "co.grida/session/input";
 const SELECTION: &str = "co.grida/session/selection";
 const EFFORT: &str = "co.grida/session/effort";
+const CHATS: &str = "co.grida/chat/coordination";
+const SIDE_OPEN: &str = "co.grida/side-chat/open";
+const SIDE_CLOSE: &str = "co.grida/side-chat/close";
+const APPROVALS: &str = "co.grida/session/approvals";
+const ANSWER_APPROVAL: &str = "co.grida/session/answer-approval";
 const MAX_SUMMARY_BYTES: usize = 8 * 1024;
 
 const CAPABILITIES: &[&str] = &[
@@ -53,6 +58,11 @@ pub struct Session {
     follow_up: bool,
     selection: bool,
     effort: bool,
+    pub roots: std::sync::Arc<[PathBuf]>,
+    pub coordination: bool,
+    pub side_chats: bool,
+    pub parent: Option<String>,
+    approvals: bool,
 }
 
 impl Session {
@@ -64,14 +74,26 @@ impl Session {
         connection: ConnectionTo<Agent>,
         workspace: PathBuf,
         id: Option<String>,
+        roots: Vec<PathBuf>,
     ) -> Result<Self> {
-        let capabilities = ClientCapabilities::new().meta(
-            CAPABILITIES
-                .iter()
-                .chain([&TURN_SUMMARY, &FOLLOW_UP, &INPUT, &SELECTION, &EFFORT])
-                .map(|capability| (capability.to_string(), json!(1)))
-                .collect::<Map<_, _>>(),
-        );
+        let mut meta = CAPABILITIES
+            .iter()
+            .chain([
+                &TURN_SUMMARY,
+                &FOLLOW_UP,
+                &INPUT,
+                &SELECTION,
+                &EFFORT,
+                &CHATS,
+                &SIDE_OPEN,
+                &SIDE_CLOSE,
+                &APPROVALS,
+                &ANSWER_APPROVAL,
+            ])
+            .map(|capability| (capability.to_string(), json!(1)))
+            .collect::<Map<_, _>>();
+        meta.insert("co.grida/chat/workspaces".into(), json!(roots));
+        let capabilities = ClientCapabilities::new().meta(meta);
         let initialized = bounded(
             connection
                 .send_request(
@@ -127,11 +149,16 @@ impl Session {
             follow_up: supports(FOLLOW_UP) && supports(INPUT),
             selection: supports(SELECTION),
             effort: supports(EFFORT),
+            roots: roots.into(),
+            coordination: supports(CHATS),
+            side_chats: supports(SIDE_OPEN) && supports(SIDE_CLOSE),
+            approvals: supports(APPROVALS) && supports(ANSWER_APPROVAL),
+            parent: None,
         })
     }
 
     pub async fn input_settings(&self) -> Result<InputSettings> {
-        if !self.selection {
+        if !self.selection || self.parent.is_some() {
             return Ok(InputSettings::Launch);
         }
         let saved = self
@@ -225,6 +252,148 @@ impl Session {
         Ok(questions)
     }
 
+    pub async fn approval(&self, turn: &Turn) -> Result<Option<crate::approval::Approval>> {
+        if !self.approvals {
+            return Ok(None);
+        }
+        let list: grida_agent::host::Approvals = self
+            .request(
+                "approvals",
+                &json!({"sessionId":self.id,"turnId":turn.turn_id}),
+            )
+            .await?;
+        if list.session_id.as_str() != self.id
+            || list.turn_id.as_str() != turn.turn_id
+            || list.control_revision.0 != turn.control_revision
+        {
+            return Err(failure("Approval no longer matches this turn"));
+        }
+        Ok(crate::approval::Approval::from_list(list))
+    }
+
+    pub async fn list_chats(
+        &self,
+        cwd: &Path,
+        archived: bool,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let page = self
+            .query(
+                cwd,
+                json!({"action":"list","archived":archived,"cursor":cursor}),
+            )
+            .await?;
+        if page["archived"] != archived || !page["threads"].is_array() {
+            return Err(failure("The chat list changed. Refresh to try again."));
+        }
+        Ok(page)
+    }
+
+    async fn query(&self, cwd: &Path, query: Value) -> Result<Value> {
+        if !self.coordination || !self.roots.iter().any(|root| root == cwd) {
+            return Err(failure("This chat directory is unavailable"));
+        }
+        let response: Value = self
+            .extension("_co.grida/chat/query", &json!({"cwd":cwd,"query":query}))
+            .await?;
+        if response["cwd"] != json!(cwd) || !response["ownerId"].is_string() {
+            return Err(failure("The chat owner could not be verified"));
+        }
+        Ok(response)
+    }
+
+    pub async fn open_saved(
+        &self,
+        cwd: PathBuf,
+        id: String,
+        owner: Option<String>,
+    ) -> Result<Self> {
+        let row = self
+            .query(
+                &cwd,
+                json!({"action":"read","threadId":id,"ownerId":owner,"metadataOnly":true}),
+            )
+            .await?;
+        if row["threadId"] != id
+            || owner
+                .as_ref()
+                .is_some_and(|key| row["ownerId"] != key.as_str())
+        {
+            return Err(failure("The selected chat changed"));
+        }
+        bounded(
+            self.connection
+                .send_request(
+                    LoadSessionRequest::new(id.clone(), cwd.clone())
+                        .meta(Map::from_iter([(WINDOW.into(), json!({"kind":"attach"}))])),
+                )
+                .block_task(),
+        )
+        .await?;
+        Ok(Self {
+            id,
+            workspace: cwd,
+            parent: None,
+            ..self.clone()
+        })
+    }
+
+    pub async fn new_chat(&self, cwd: PathBuf) -> Result<Self> {
+        if !self.roots.contains(&cwd) {
+            return Err(failure("Directory not admitted"));
+        }
+        let id = bounded(
+            self.connection
+                .send_request(NewSessionRequest::new(cwd.clone()))
+                .block_task(),
+        )
+        .await?
+        .session_id
+        .0
+        .to_string();
+        Ok(Self {
+            id,
+            workspace: cwd,
+            parent: None,
+            ..self.clone()
+        })
+    }
+
+    pub async fn start_side(&self, key: String) -> Result<Self> {
+        if self.parent.is_some() || !self.side_chats {
+            return Err(failure("Open a side chat from a saved chat"));
+        }
+        let result: Value = self
+            .extension(
+                "_co.grida/side-chat/open",
+                &json!({"sessionId":self.id,"requestId":key}),
+            )
+            .await?;
+        let id = result["sideChatId"]
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && *s != self.id
+                    && result["parentSessionId"] == self.id
+                    && result["temporary"] == true
+            })
+            .ok_or_else(|| failure("Wrong side chat"))?;
+        Ok(Self {
+            id: id.to_owned(),
+            parent: Some(self.id.clone()),
+            ..self.clone()
+        })
+    }
+
+    pub async fn discard_side(&self) -> Result<()> {
+        if self.parent.is_none() {
+            return Err(failure("Only a temporary side chat can be closed"));
+        }
+        self.extension::<Value>("_co.grida/side-chat/close", &json!({"sideChatId":self.id}))
+            .await?;
+        Ok(())
+    }
+
     pub async fn receipt(&self, request: &str) -> Result<Option<Receipt>> {
         let found: ReceiptLookup = self
             .request(
@@ -275,7 +444,12 @@ impl Session {
     }
 
     async fn request<T: DeserializeOwned>(&self, method: &str, params: &Value) -> Result<T> {
-        let message = UntypedMessage::new(&format!("_co.grida/session/{method}"), params)?;
+        self.extension(&format!("_co.grida/session/{method}"), params)
+            .await
+    }
+
+    async fn extension<T: DeserializeOwned>(&self, method: &str, params: &Value) -> Result<T> {
+        let message = UntypedMessage::new(method, params)?;
         let response = bounded(self.connection.send_request(message).block_task()).await?;
         serde_json::from_value(response).map_err(|error| failure(error.to_string()))
     }

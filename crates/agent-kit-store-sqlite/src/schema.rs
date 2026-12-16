@@ -693,6 +693,14 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(
+            crate::catalog_reader::CatalogReader::open(&path, false)
+                .err()
+                .unwrap()
+                .code,
+            "catalog_migration_required"
+        );
+        assert_eq!(version(), 1);
+        assert_eq!(
             SqliteStore::open(&path).err().unwrap().code,
             "store_profile_mismatch"
         );

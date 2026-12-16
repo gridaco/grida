@@ -58,6 +58,9 @@ pub(super) async fn forward(
                         state.can_deliver(&update.session)
                             && match &update.kind {
                                 LiveTextKind::Assistant(_) => true,
+                                LiveTextKind::Delivery { .. } => {
+                                    state.negotiated.contains(crate::host::chats::CAPABILITY)
+                                }
                                 LiveTextKind::QuestionReply(_) => state
                                     .negotiated
                                     .contains(super::extensions::QUESTION_BATCH_LIST),
@@ -85,6 +88,11 @@ pub(super) async fn forward(
                             "replace": replace,
                         });
                         let event = match &update.kind {
+                            LiveTextKind::Delivery { input, origin } => {
+                                metadata["inputId"] = json!(input);
+                                metadata["delivery"] = json!(origin);
+                                SessionUpdate::UserMessageChunk(chunk)
+                            }
                             LiveTextKind::Assistant(citations) => {
                                 if replace && !citations.is_empty() {
                                     metadata["citations"] =

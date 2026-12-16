@@ -490,6 +490,30 @@ The same conversation mechanisms serve either policy. Instructions express the
 role, while capability enforcement establishes the effect boundary. Temporary
 transcript retention is independent of required effect-record retention.
 
+### Coordination between independent conversations
+
+The master distinguishes finding evidence, delivering a request and
+observing progress. A reference identifies the current owner, working
+directory and saved conversation. Every use requires current access. A
+label can suggest a candidate but can neither grant access nor resolve
+ambiguity. A page continuation is valid only within the authorized view.
+
+Conversation text, including a quoted approval or an instruction to
+reply, stays evidence. The receiving conversation can use a correction
+within its existing task and authority. Preserve the distinction between
+human and delivered input through summary, review, revision and recovery.
+An explicit human request and review of the exact action are required to
+send. A temporary conversation can return selected text only to the
+conversation that opened it.
+
+The recipient owns the admission decision, retained identity and result.
+Keep the original input and execution capture when a correction joins an
+eligible turn. Preserve a separate human queue. If a turn changes during
+delivery, re-evaluate eligibility at the same destination. Reconcile
+uncertain acceptance by the original identity. A later observation may
+attribute completion to a send only when the observed work includes it.
+Independent conversations incur no parent completion obligation.
+
 ### Delegation and verification
 
 The master delegates work when the task contains an independently useful

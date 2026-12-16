@@ -92,6 +92,7 @@ import { NativeComposerPrediction } from "./native-composer-prediction";
 import { NativeSubagentController } from "./native-subagent-controller";
 import { NativeBackgroundProcessController } from "./native-background-process-controller";
 import { NativeChatOutgoing } from "./native-chat-outgoing";
+import { NativeChatReferences } from "./native-chat-references";
 import { NativeChatDraftHandoff } from "./native-chat-draft-handoff";
 import { NativeChatFindHistory } from "./native-chat-find-history";
 import { AttachmentBatch } from "./attachment-batch";
@@ -897,6 +898,7 @@ export class NativeChatController {
   }
   /** The current {@link startChat} call, until it sends or declines. */
   private chatStart?: object;
+  readonly references: NativeChatReferences;
 
   constructor(
     private readonly bridge: DesktopNativeChat,
@@ -910,6 +912,7 @@ export class NativeChatController {
     private readonly firstRequestGuidance?: string
   ) {
     this.composerPrediction = new NativeComposerPrediction(bridge);
+    this.references = new NativeChatReferences(bridge);
     if (fixed)
       this.view = {
         ...this.view,
@@ -8280,6 +8283,7 @@ export class NativeChatController {
   static isRevisionCandidate(message: NativeChatMessage): boolean {
     return (
       message.role === "user" &&
+      !message.delivery &&
       // Both native steering paths identify mid-turn inputs with this prefix.
       !message.messageId.startsWith("steer/") &&
       !message.questionReply &&
@@ -8964,6 +8968,7 @@ export class NativeChatController {
       const message = messages[i];
       if (
         message.role === "user" &&
+        !message.delivery &&
         (message.text.trim() || message.attachments?.length) &&
         !message.questionReply &&
         !message.questionReplies?.length
@@ -11213,6 +11218,13 @@ export class NativeChatController {
     scope.subagents?.dispose();
     // Switching chats leaves background processes running.
     scope.backgroundProcesses?.dispose();
+    // These attachments outlive the view. Detach clears presentation for
+    // the others, and a retired view can no longer report visibility.
+    const retained = this.fixed ? scope.attachment : retainRevisionAttachment;
+    if (retained)
+      void this.bridge
+        .setPresented?.(retained.attachmentId, false)
+        .catch(() => {});
     // A fixed session belongs to the chat that opened it, which ends it.
     if (this.fixed) return;
     this.attachments = this.attachments.then(async () => {
@@ -11935,6 +11947,7 @@ export class NativeChatController {
         observation.observationId,
         true,
         true,
+        true,
         true
       );
       if (!this.owns(scope)) return;
@@ -12236,6 +12249,7 @@ export class NativeChatController {
     if (
       !known &&
       update.role === "user" &&
+      !patch.delivery &&
       patch.inputId &&
       scope.submission &&
       this.view.turnRecords.every(
@@ -12550,6 +12564,7 @@ export class NativeChatController {
         !next.messages.some(
           (message) =>
             message.role === "user" &&
+            !message.delivery &&
             message.inputId === inputId &&
             message.turnId === expectedTurnId
         )
@@ -12964,6 +12979,18 @@ function applyText(
     return null;
   const inputId =
     update.role === "user" ? (update.inputId ?? previousInput) : undefined;
+  // Text may be replaced or replayed as a prefix. It cannot be reattributed.
+  const origin =
+    previous?.turnId === update.turnId ? previous.delivery : undefined;
+  if (
+    (origin && update.role !== "user") ||
+    (origin &&
+      update.delivery &&
+      !activityPayloadEqual(origin, update.delivery))
+  )
+    return null;
+  const delivery =
+    update.role === "user" ? (origin ?? update.delivery) : undefined;
   const displayParts =
     update.role === "user"
       ? (update.displayParts ??
@@ -12991,6 +13018,7 @@ function applyText(
     )
       return previous &&
         (previous.inputId !== inputId ||
+          previous.delivery !== delivery ||
           !activityPayloadEqual(previous.displayParts, displayParts) ||
           previous.activityOrder !==
             (previous.activityOrder ?? update.activityOrder) ||
@@ -13000,6 +13028,7 @@ function applyText(
         ? {
             ...previous,
             ...(inputId && { inputId }),
+            ...(delivery && { delivery }),
             ...(displayParts && { displayParts }),
             ...activityOrderMetadata(previous, update),
           }
@@ -13012,6 +13041,7 @@ function applyText(
     role: update.role,
     turnId: update.turnId,
     ...(inputId && { inputId }),
+    ...(delivery && { delivery }),
     bytes: bytes + added.length,
     text: (existing?.text ?? "") + update.text,
     ...(displayParts && { displayParts }),

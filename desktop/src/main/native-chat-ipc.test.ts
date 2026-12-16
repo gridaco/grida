@@ -3996,6 +3996,96 @@ describe("native chat IPC", () => {
     expect(answer).toHaveBeenCalledOnce();
   });
 
+  it("shows the complete delivery and revokes the decision when its message changes", async () => {
+    const { ipc, first, second, chat } = setup();
+    const one = await ipc.create(first.event);
+    const two = await ipc.load(second.event, one.sessionId);
+    const basis = await ipc.observe(first.event, one.attachmentId);
+    const action = {
+      tool: "send_message_to_thread",
+      cwd: "/destination",
+      ownerId: "owner",
+      threadId: "thread",
+      message: "First line\nSecond line",
+      model: "fixture/model",
+      reasoningEffort: "high",
+    } as const;
+    const review = {
+      sessionId: one.sessionId,
+      turnId: "turn",
+      waitId: "wait",
+      sessionRevision: basis.snapshot.sessionRevision,
+      controlRevision: basis.snapshot.current!.controlRevision,
+      directory: "chats/" + "b".repeat(64),
+      root: "/source",
+      ...action,
+    };
+    const list = vi.spyOn(chat, "approvals").mockResolvedValue([review]);
+    const answer = vi.spyOn(chat, "answerApproval");
+    const [legacy] = await ipc.approvals(
+      first.event,
+      one.attachmentId,
+      basis.observationId
+    );
+    await expect(
+      ipc.answerApproval(
+        first.event,
+        one.attachmentId,
+        legacy.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    const show = () =>
+      ipc.approvals(
+        first.event,
+        one.attachmentId,
+        basis.observationId,
+        true,
+        true,
+        true,
+        true
+      );
+    const [displayed] = await show();
+    expect(legacy.reviewId).not.toBe(displayed.reviewId);
+    expect(displayed).toEqual({
+      ...action,
+      reviewId: expect.any(String),
+      root: "/source",
+    });
+    const revised = { ...review, message: "Changed instruction" };
+    list.mockResolvedValue([revised]);
+    const [updated] = await show();
+    expect(updated.reviewId).not.toBe(displayed.reviewId);
+    await expect(
+      ipc.answerApproval(
+        first.event,
+        one.attachmentId,
+        displayed.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    await expect(
+      ipc.answerApproval(
+        second.event,
+        two.attachmentId,
+        updated.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    expect(answer).not.toHaveBeenCalled();
+    await ipc.answerApproval(
+      first.event,
+      one.attachmentId,
+      updated.reviewId,
+      "approve_once"
+    );
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: one.sessionId },
+      revised,
+      "approve_once"
+    );
+  });
+
   it("issues stable exact approval tokens only to their observing attachment", async () => {
     const { ipc, first, second, chat } = setup();
     const one = await ipc.create(first.event);

@@ -5,6 +5,7 @@ import path from "node:path";
 import type {
   DesktopChatCatalogPage,
   DesktopChatCatalogQuery,
+  NativeChatReference,
   NativeChatReadChange,
   NativeChatRetainedTranscriptPage,
   NativeChatTranscriptOutline,
@@ -16,8 +17,15 @@ import {
 } from "./native-agent-chat";
 import { NativeAgentProcess } from "./native-agent-process";
 import { ChatStartupTiming } from "./chat-startup-timing";
+import { NativeChatRoutes } from "./native-chat-routes";
 
-type Location = { id: string; cwd: string; stateDir: string };
+type Location = {
+  id: string;
+  cwd: string;
+  stateDir: string;
+  /** A regular workspace grant captured by Main, never written to the manifest. */
+  checkRoute?: () => void;
+};
 type Connection = Pick<
   NativeAgentProcess,
   "connected" | "request" | "close" | "terminated"
@@ -25,7 +33,9 @@ type Connection = Pick<
   Partial<
     Pick<
       NativeAgentProcess,
-      "acceptsCatalogTranscript" | "acceptsTranscriptOutline"
+      | "acceptsCatalogTranscript"
+      | "acceptsTranscriptOutline"
+      | "acceptsChatCoordination"
     >
   >;
 type Options = {
@@ -55,6 +65,7 @@ export class LiveChatCatalog {
   private fullSync?: Promise<void>;
   private readonly transcripts = new Map<string, RetainedTranscriptReplay>();
   private transcriptReads = 0;
+  private referenceReads = 0;
   private connection?: Connection;
   private subscribed?: Connection;
   private observation = Promise.resolve();
@@ -157,11 +168,134 @@ export class LiveChatCatalog {
   }
 
   private async replaceLocations(locations: Location[], generation: number) {
+    if (
+      new Set(locations.map(({ cwd }) => cwd)).size !== locations.length ||
+      new Set(locations.map(({ id }) => id)).size !== locations.length
+    )
+      throw NativeChatRoutes.unavailable();
     await this.publish(locations);
     this.locations = new Map(
       locations.map((location) => [location.cwd, location])
     );
     this.manifestGeneration = generation;
+  }
+
+  /** Pin a canonical destination to one admission in the complete registry.
+   * Paths from requests are comparison keys only, never filesystem grants. */
+  async captureRoute(cwd: string) {
+    await this.sync();
+    const generation = this.generation;
+    const location = this.locations.get(cwd);
+    const checkDirectory = location?.checkRoute;
+    if (!location || !checkDirectory) throw NativeChatRoutes.unavailable();
+    const check = () => {
+      if (
+        this.closed ||
+        generation !== this.generation ||
+        this.fullGeneration !== generation ||
+        this.locations.get(cwd) !== location
+      )
+        throw NativeChatRoutes.unavailable();
+      checkDirectory();
+    };
+    const validate = async () => {
+      check();
+      if ((await this.options.resolve(location.id)).root !== cwd)
+        throw NativeChatRoutes.unavailable();
+      check();
+    };
+    await validate();
+    return { id: location.id, check, validate };
+  }
+
+  /** Read only through the providerless catalog, including for live stores.
+   * There is no fallback to execution or detached writer commands. */
+  async queryChat(
+    request: Extract<NativeChatRoutes.Request, { kind: "query" }>,
+    check: () => void
+  ): Promise<NativeChatRoutes.Reply> {
+    check();
+    const child = await this.connect();
+    if (!child?.acceptsChatCoordination) throw NativeChatRoutes.unavailable();
+    const current = () => {
+      check();
+      if (
+        !child.connected ||
+        this.connection !== child ||
+        !child.acceptsChatCoordination
+      )
+        throw NativeChatRoutes.unavailable();
+    };
+    current();
+    const result = await child.request(
+      NativeChatRoutes.inspect,
+      { cwd: request.cwd, query: request.query },
+      8000
+    );
+    current();
+    return {
+      result: NativeChatRoutes.queryResult(request, result),
+      check: current,
+    };
+  }
+
+  /** Resolve both ends of a link against the current complete registry. Only
+   * the current label and native navigation IDs may leave Main. */
+  async resolveReference(
+    from: string,
+    reference: NativeChatReference,
+    check: () => void
+  ) {
+    if (this.referenceReads >= 16) throw NativeChatRoutes.unavailable();
+    this.referenceReads++;
+    try {
+      check();
+      const target = await this.captureRoute(reference.workspace);
+      const sender = [...this.locations.values()].find(({ id }) => id === from);
+      if (!sender) throw NativeChatRoutes.unavailable();
+      const source =
+        from === target.id ? target : await this.captureRoute(sender.cwd);
+      const current = () => {
+        check();
+        target.check();
+        source.check();
+        if (source.id !== from) throw NativeChatRoutes.unavailable();
+      };
+      const { result, check: active } = await this.queryChat(
+        {
+          kind: "query",
+          cwd: reference.workspace,
+          query: {
+            action: "read",
+            metadataOnly: true,
+            ownerId: reference.owner,
+            threadId: reference.session,
+          },
+        },
+        current
+      );
+      if (
+        result.archived !== false ||
+        (result.title !== null &&
+          (typeof result.title !== "string" ||
+            Buffer.byteLength(result.title) > 1024 ||
+            /\p{Control}|\p{Surrogate}/u.test(result.title)))
+      )
+        throw NativeChatRoutes.unavailable();
+      if (source !== target) await source.validate();
+      await target.validate();
+      active();
+      return {
+        result: {
+          workspaceId: target.id,
+          sessionId: reference.session,
+          title: result.title,
+        },
+        check: active,
+      };
+    } finally {
+      this.referenceReads--;
+    }
   }
 
   private async admitTranscript(workspaceId: string) {

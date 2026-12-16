@@ -1,0 +1,12 @@
+Usage: grida agent chat list --cwd DIRECTORY [--socket PATH] [--json]
+
+Options:
+  --archived      Show archived chats only. Omit for unarchived chats.
+  --limit N       Set the page size from 1 to 32 (default 10).
+  --cursor TOKEN  Continue with next_cursor and the same limit and filter.
+  --no-input      Disable terminal interaction.
+
+Lists recent chats without opening them or marking them read. Use an absolute
+workspace directory and --socket or GRIDA_DESKTOP_CHAT_SOCKET.
+
+Documentation: https://grida.co/docs/cli/agent

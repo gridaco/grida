@@ -82,11 +82,27 @@ pub const INTERRUPTED_GUIDANCE: &str = "The user interrupted the previous respon
 /// on rather than treat the interruption as the person's latest request.
 pub const RESUMED_GUIDANCE: &str = "The user paused the previous response and then resumed it. Continue the task from where it stopped, taking any later messages into account. If any tools or commands were aborted, they may have partially executed.";
 
-/// The history a model reads for one turn. It differs from the transcript in
-/// one way: a response the person interrupted (by pausing or stopping) is
-/// replaced by a note. Within a turn that continued after a pause, the note is
-/// [`RESUMED_GUIDANCE`]; a stopped turn ends with [`INTERRUPTED_GUIDANCE`].
-/// The transcript keeps showing the interrupted text.
+/// Original message IDs withheld by required input checks, including the
+/// corresponding observations. Apply this before transforming IDs for a
+/// derived conversation, evidence projection or remote history read. A turn's
+/// own transcript uses [`project`] and still shows the accepted input.
+pub fn excluded_inputs(state: &TurnState) -> BTreeSet<MessageId> {
+    crate::lifecycle_hooks::excluded_inputs(state, None)
+}
+
+/// Use the exact hook selection captured for this turn when reading an
+/// active submission, including before its first check has been recorded.
+/// Later settings cannot substitute for that selection.
+pub fn excluded_inputs_with_hooks(
+    state: &TurnState,
+    hooks: &crate::lifecycle_hooks::LifecycleHooks,
+) -> BTreeSet<MessageId> {
+    crate::lifecycle_hooks::excluded_inputs(state, Some(hooks))
+}
+
+/// Model history omits inputs withheld by required checks. A response the
+/// person interrupted is replaced by [`RESUMED_GUIDANCE`] on resumption or
+/// [`INTERRUPTED_GUIDANCE`] after Stop. Both remain visible in the transcript.
 pub fn model_context(state: &TurnState) -> Vec<HistoryRecord> {
     model_context_with(state, crate::compaction::inline_context(state).as_ref())
 }
@@ -96,14 +112,19 @@ pub(super) fn model_context_with(
     compacted: Option<&crate::compaction::InlineContext>,
 ) -> Vec<HistoryRecord> {
     let records = project(state);
+    let excluded = excluded_inputs(state);
     let interrupted = interrupted_responses(state);
     let mut output = Vec::with_capacity(records.len() + 1);
     let mut previous_dropped = false;
     for record in records {
         let item = message(&record);
+        if excluded.contains(&item.id) {
+            continue;
+        }
         // A required answer already reaches the model through its tool result.
         // Keep its attributed reply in the transcript exactly once.
-        if item.role == Role::User && item.provenance.source == crate::questions::TOOL_ANSWER_SOURCE
+        if crate::questions::is_answer_contribution(item)
+            && item.provenance.source == crate::questions::TOOL_ANSWER_SOURCE
         {
             continue;
         }
@@ -219,7 +240,9 @@ pub fn project(state: &TurnState) -> Vec<HistoryRecord> {
         .enumerate()
         .filter_map(|(index, record)| {
             let user = message(record);
-            if user.provenance.source != crate::questions::TOOL_ANSWER_SOURCE {
+            if !crate::questions::is_answer_contribution(user)
+                || user.provenance.source != crate::questions::TOOL_ANSWER_SOURCE
+            {
                 return None;
             }
             Some((user.id.as_str(), index + 1))

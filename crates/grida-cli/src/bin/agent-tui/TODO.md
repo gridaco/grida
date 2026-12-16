@@ -1,27 +1,25 @@
 # Agent TUI backlog
 
-The harness drives one chat with live output, recent transcript replay,
-direct steering, queue controls, blocking questions and compaction.
+The harness switches between saved and temporary chats with separate
+drafts, live output, recent transcript replay, delivery review, direct
+steering, queue controls, blocking questions and compaction.
 Use the [native ACP contract](../../../../grida-agent/docs/rust-client-protocol.md)
 for shared behavior and the [feature catalog](../../../../../docs/agent/features.md)
 for current Desktop coverage.
 
 ## Workflows already in Desktop
 
-- [ ] **Temporary side chats.** Open a side question, switch between the
-      parent and its side chats while they run, and close a side chat through ACP.
-      Keep separate drafts and route pending input to the session that requested it.
 - [ ] **Subagent activity.** Browse the current chat's workers and inspect
       their live and retained conversations using the read-only observation capability.
-- [ ] **Chat management.** Start, list, search, switch and reopen chats from
-      the terminal. Add rename, unread state, archive, restore and guarded deletion.
+- [ ] **Chat management.** Add search, rename, unread state, archive,
+      restore and guarded deletion to the chat picker.
 - [ ] **Fork and revise.** Fork at a supported transcript anchor and revise an
       eligible earlier message using the host's retained history.
 - [ ] **Turn controls and recovery.** Pause, resume or stop the exact active
-      turn. Show interrupted and uncertain work, keep drafts across chat switches,
+      turn. Show interrupted and uncertain work
       and restore observation without starting a new turn.
 - [ ] **Permissions and approvals.** Show the chat's access mode, handle
-      pending approvals and display automatic review outcomes and available retry actions.
+      file and command approvals and display automatic review outcomes and available retry actions.
 - [ ] **Questions.** Add optional prompts, navigation within a batch and an
       explicit final submission. Show answered or skipped questions in replay.
 - [ ] **Plan, Goals and execution settings.** Select Plan or Act, start and

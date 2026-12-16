@@ -1,6 +1,7 @@
-Grida Agent — headless tasks and ACP
+Grida Agent — saved chats, headless tasks and ACP
 
 Commands:
+  chat          List, start, message and check saved Desktop chats
   run           Run one prompt through Grida Gateway and print JSON Lines
   run-external  Run one prompt through a reviewed local ACP peer
   serve         Serve an Agent Client Protocol client over stdio

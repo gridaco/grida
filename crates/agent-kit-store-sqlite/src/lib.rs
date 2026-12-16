@@ -674,19 +674,29 @@ impl SqliteStore {
         self.acquire(request, Some(change), None).await
     }
 
-    /// Accept and claim a new submission against an idle, empty queue, with
-    /// the driver state update in the same transaction as both receipts.
+    /// Accept and claim a new submission with no active turn or runnable queue,
+    /// with the driver state update in the same transaction as both receipts.
     pub async fn submit_and_claim(
         &self,
         request: ClaimRequest,
         input: Submission,
         change: DriverStateChange,
     ) -> Result<ClaimOutcome> {
-        if !matches!(&request.selection, TurnSelection::New { inputs, .. } if inputs == std::slice::from_ref(&input.id))
-        {
-            return Err(error(ErrorKind::InvalidInput, "claim_submission_mismatch"));
-        }
-        self.acquire(request, Some(change), Some(input)).await
+        self.acquire(request, Some(change), Some((input, ClaimQueue::NoRunnable)))
+            .await
+    }
+
+    /// Accept exactly one new input and issue its turn lease in the same
+    /// transaction, carrying forward the driver's snapshot and revision.
+    /// Admission must be open, with no active turn, queued input or checkout.
+    /// Repeat both arguments unchanged to observe a prior claim without a lease.
+    pub async fn submit_and_claim_preserving_driver_state(
+        &self,
+        request: ClaimRequest,
+        input: Submission,
+    ) -> Result<ClaimOutcome> {
+        self.acquire(request, None, Some((input, ClaimQueue::Empty)))
+            .await
     }
 
     /// Atomically create and claim one independent turn from a live tool
@@ -769,8 +779,13 @@ impl SqliteStore {
             if let Some(create) = create {
                 record_creation(&transaction, &create, inner, Fingerprint::of(&create)?)?;
             }
-            let prepared =
-                prepare_claim(inner, &transaction, claim, Some(driver_state), Some(input))?;
+            let prepared = prepare_claim(
+                inner,
+                &transaction,
+                claim,
+                Some(driver_state),
+                Some((input, ClaimQueue::NoRunnable)),
+            )?;
             let PreparedClaim::Acquired(claim) = &prepared else {
                 return Err(error(
                     ErrorKind::Conflict,
@@ -835,10 +850,15 @@ impl SqliteStore {
         &self,
         request: ClaimRequest,
         state_change: Option<DriverStateChange>,
-        submission: Option<Submission>,
+        submission: Option<(Submission, ClaimQueue)>,
     ) -> BoxFuture<'_, Result<ClaimOutcome>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
+            if let Some((input, _)) = &submission
+                && !matches!(&request.selection, TurnSelection::New { inputs, .. } if inputs == std::slice::from_ref(&input.id))
+            {
+                return Err(error(ErrorKind::InvalidInput, "claim_submission_mismatch"));
+            }
             let prepared = execute(Arc::clone(&inner), move |inner, connection| {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -856,15 +876,22 @@ impl SqliteStore {
     }
 }
 
+enum ClaimQueue {
+    /// A checked-out input keeps its place while other work runs.
+    NoRunnable,
+    /// Every queue slot must be free, including any reserved for editing.
+    Empty,
+}
+
 fn prepare_claim(
     inner: &Inner,
     transaction: &Transaction<'_>,
     request: ClaimRequest,
     state_change: Option<DriverStateChange>,
-    submission: Option<Submission>,
+    submission: Option<(Submission, ClaimQueue)>,
 ) -> Result<PreparedClaim> {
     let fingerprint = match (&state_change, &submission) {
-        (change, Some(input)) => Fingerprint::of(&(&request, change, input))?,
+        (change, Some((input, _))) => Fingerprint::of(&(&request, change, input))?,
         (Some(change), None) => Fingerprint::of(&(&request, change))?,
         (None, None) => Fingerprint::of(&request)?,
     };
@@ -898,7 +925,7 @@ fn prepare_pending_claim(
     transaction: &Transaction<'_>,
     request: ClaimRequest,
     state_change: Option<DriverStateChange>,
-    submission: Option<Submission>,
+    submission: Option<(Submission, ClaimQueue)>,
     fingerprint: Fingerprint,
     resume: Option<resume::ResumeRecord>,
 ) -> Result<Acquired> {
@@ -923,13 +950,17 @@ fn prepare_pending_claim(
             if let Some(change) = state_change {
                 session.driver_state.apply(change)?;
             }
-            if let Some(input) = submission {
+            if let Some((input, queue)) = submission {
+                let query = match queue {
+                    ClaimQueue::NoRunnable => {
+                        "SELECT EXISTS(SELECT 1 FROM runnable_queue WHERE session=?1)"
+                    }
+                    ClaimQueue::Empty => {
+                        "SELECT EXISTS(SELECT 1 FROM submissions WHERE session=?1 AND queue_order IS NOT NULL)"
+                    }
+                };
                 let waiting: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM runnable_queue WHERE session=?1)",
-                        [request.session.as_str()],
-                        |row| row.get(0),
-                    )
+                    .query_row(query, [request.session.as_str()], |row| row.get(0))
                     .map_err(database_error)?;
                 if waiting {
                     return Err(error(ErrorKind::Conflict, "session_queue_waiting"));
@@ -2188,7 +2219,32 @@ fn find_input(
         .map_err(database_error)? else {
             return Ok(None);
         };
-    let disposition = match (state.as_str(), turn, replacement, checkout, transfer) {
+    let disposition = input_disposition(&state, turn, replacement, checkout, transfer)?;
+    let input = Submission {
+        id: id.clone(),
+        payload: decode(&bytes)?,
+    };
+    if fingerprint.as_slice() != Fingerprint::of(&input)?.bytes() {
+        return Err(error(
+            ErrorKind::InvalidState,
+            "stored_input_fingerprint_mismatch",
+        ));
+    }
+    Ok(Some(InputView {
+        input,
+        position: unsigned(position)?,
+        disposition,
+    }))
+}
+
+fn input_disposition(
+    state: &str,
+    turn: Option<String>,
+    replacement: Option<String>,
+    checkout: Option<String>,
+    transfer: Option<String>,
+) -> Result<InputDisposition> {
+    Ok(match (state, turn, replacement, checkout, transfer) {
         ("queued", None, None, None, None) => InputDisposition::Queued,
         ("queued", None, None, Some(checkout), None) => InputDisposition::CheckedOut {
             checkout: ChangeId::new(checkout)?,
@@ -2212,22 +2268,7 @@ fn find_input(
                 "stored_input_disposition_invalid",
             ));
         }
-    };
-    let input = Submission {
-        id: id.clone(),
-        payload: decode(&bytes)?,
-    };
-    if fingerprint.as_slice() != Fingerprint::of(&input)?.bytes() {
-        return Err(error(
-            ErrorKind::InvalidState,
-            "stored_input_fingerprint_mismatch",
-        ));
-    }
-    Ok(Some(InputView {
-        input,
-        position: unsigned(position)?,
-        disposition,
-    }))
+    })
 }
 
 fn turn_inputs(

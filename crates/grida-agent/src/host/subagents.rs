@@ -839,6 +839,7 @@ mod tests {
                 SESSION_SCHEMA,
                 SESSION_VERSION,
                 &SessionConfiguration {
+                    creation: None,
                     inherited_route: None,
                     extension_id: None,
                     cwd: PathBuf::from("/workspace"),

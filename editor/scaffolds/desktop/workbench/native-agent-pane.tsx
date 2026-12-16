@@ -83,6 +83,7 @@ import { DeferredTranscript } from "./deferred-transcript";
 import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
 import { NativeDisplayedReply } from "./native-displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
+import { ChatReference, NativeMessageSender } from "./native-chat-reference";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
@@ -1082,11 +1083,14 @@ function NativeChatPane({
   useEffect(() => {
     if (!attachmentId || !bridge.setPresented) return;
     const report = (visible: boolean) => {
+      // Focus can arrive from another window. The controller may have
+      // released this attachment before React runs the previous cleanup.
+      if (controller.presentedAttachmentId !== attachmentId) return;
       void bridge.setPresented?.(attachmentId, visible).catch(() => {});
     };
     report(panelPresented && !activityOpen);
     return () => report(false);
-  }, [attachmentId, bridge, panelPresented, activityOpen]);
+  }, [attachmentId, bridge, controller, panelPresented, activityOpen]);
   const composerModule = useDeferredModule(
     loadComposer,
     "Couldn’t load the composer"
@@ -1196,6 +1200,7 @@ function NativeChatPane({
       finalAnswer.set(message.turnId, message.messageId);
     else if (
       message.role === "user" &&
+      !message.delivery &&
       !message.questionReply &&
       !message.questionReplies &&
       message.turnId &&
@@ -1250,6 +1255,16 @@ function NativeChatPane({
     return (
       <ChatMessageView
         key={message.messageId}
+        sentBy={
+          message.role === "user" &&
+          message.delivery && (
+            <NativeMessageSender
+              delivery={message.delivery}
+              controller={controller}
+              sides={state.sideChats}
+            />
+          )
+        }
         revealText={finding?.reveal === message.messageId}
         ref={replyId === message.messageId ? bindReply : undefined}
         loadAttachmentPreview={loadAttachmentPreview}
@@ -1395,7 +1410,7 @@ function NativeChatPane({
             <ConversationContent
               scrollbar="custom"
               className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
-              scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4"
+              scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
             >
               {sessionId && readState && (
                 <NativeDisplayedReply
@@ -1443,6 +1458,7 @@ function NativeChatPane({
                         newer}
                       <NativeTurnActivity
                         block={block}
+                        references={controller.references}
                         missingWork={block.turnId === splitTurn && newer}
                         reveal={
                           finding?.reveal
@@ -1740,6 +1756,20 @@ function NativeChatPane({
             {approval && (
               <AgentApprovalPrompt
                 approval={approval}
+                recipient={
+                  approval.tool === "send_message_to_thread" &&
+                  approval.ownerId && (
+                    <ChatReference
+                      reference={{
+                        workspace: approval.cwd,
+                        owner: approval.ownerId,
+                        session: approval.threadId,
+                      }}
+                      references={controller.references}
+                      fallback="Other chat"
+                    />
+                  )
+                }
                 disabled={state.acting}
                 onDecision={(decision) =>
                   controller.answerApproval(approval.reviewId, decision)

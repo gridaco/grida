@@ -94,6 +94,7 @@ pub(super) async fn prior_instructions(
                     return Ok(None);
                 }
             } else if message.role == Role::User
+                && message.provenance.delivery_origin().is_none()
                 && message.provenance.kind != ProvenanceKind::Observed
             {
                 for part in message.content.iter().rev() {
@@ -125,9 +126,18 @@ pub(super) async fn prior_instructions(
 /// The review uses the public transcript's order. Strip non-text assistant
 /// content before it crosses the history paging or private review boundary.
 fn review_transcript(turn: &TurnState) -> Vec<HistoryRecord> {
+    let mut transcript = grida_agent_master::questions::transcript(turn);
+    let excluded = grida_agent_master::history::excluded_inputs(turn);
+    // Removing a rejected instruction could attach a later "yes" to the
+    // wrong assistant reply. Preserve the gap without retaining the input.
+    for HistoryRecord::Message(message) in &mut transcript {
+        if excluded.contains(&message.id) {
+            crate::host::history::redact_input(message);
+        }
+    }
     project_conversation(
         turn.history().records(),
-        grida_agent_master::questions::transcript(turn),
+        transcript,
         &grida_agent_master::history::interrupted_responses(turn),
         crate::host::preceding_turn_fingerprint(&turn.binding().session, &turn.binding().turn).ok(),
     )
@@ -255,6 +265,10 @@ impl ReverseConversation {
     }
 
     fn push(&mut self, message: &Message) -> Option<()> {
+        if message.provenance.delivery_origin().is_some() {
+            self.awaiting = Awaiting::Neither;
+            return Some(());
+        }
         if message.role == Role::Assistant {
             let awaiting = std::mem::replace(&mut self.awaiting, Awaiting::Neither);
             if matches!(awaiting, Awaiting::Neither) {
@@ -370,6 +384,7 @@ pub(super) fn prior_manual_decisions(state: &TurnState) -> Result<Vec<String>> {
             continue;
         };
         let target = match &request.effect {
+            ApprovalEffect::ChatDelivery { .. } => continue,
             ApprovalEffect::Command {
                 network: Some(destination),
                 ..

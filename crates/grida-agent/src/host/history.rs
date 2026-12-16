@@ -15,7 +15,10 @@ use grida_agent_master::conversation_seed::{
     ConversationSource, EDITOR_OBSERVATION_SOURCE, SeedEntry, SeedOmissions, SeedProvenance,
     is_editable_user,
 };
-use grida_agent_master::history::{model_context, project};
+use grida_agent_master::history::{
+    excluded_inputs, excluded_inputs_with_hooks, model_context, project,
+};
+use grida_agent_master::lifecycle_hooks::LifecycleHooks;
 use grida_agent_master::side_chat::inherited_records;
 use std::borrow::Cow;
 
@@ -23,6 +26,69 @@ mod outline;
 pub(crate) use outline::{TranscriptOutline, read_catalog_outline};
 
 const HISTORY_PAGE: usize = 128;
+
+pub(super) fn captured_checks(inputs: &[Submission]) -> Result<Option<LifecycleHooks>> {
+    for input in inputs.iter().filter(|i| is_stored_input(&i.payload)) {
+        let stored: StoredPrompt = decode_input(input)?;
+        if stored.lifecycle_hooks.is_some() {
+            return Ok(stored.lifecycle_hooks);
+        }
+    }
+    Ok(None)
+}
+
+impl Host {
+    /// A side or fork can open before the first check has reached the journal.
+    /// Consult the submitted selection. A concurrent new turn is outside the
+    /// captured scope and cannot supply unchecked content to this seed.
+    pub(super) async fn seed_projection(
+        &self,
+        session: &SessionId,
+    ) -> Result<impl Fn(&TurnState) -> Vec<HistoryRecord> + Clone + Send + use<>> {
+        let active = if let Some(turn) = self.store.inspect(session.clone()).await?.current {
+            let id = turn.binding.turn;
+            let inputs = self
+                .store
+                .turn_submissions(session.clone(), id.clone())
+                .await?;
+            Some((id, captured_checks(&inputs)?))
+        } else {
+            None
+        };
+        Ok(move |state: &TurnState| {
+            let excluded = if state.outcome().is_some() {
+                excluded_inputs(state)
+            } else {
+                match &active {
+                    Some((id, checks)) if *id == state.binding().turn => {
+                        checks.as_ref().map_or_else(
+                            || excluded_inputs(state),
+                            |hooks| excluded_inputs_with_hooks(state, hooks),
+                        )
+                    }
+                    _ => return Vec::new(),
+                }
+            };
+            let mut records = project(state);
+            if !excluded.is_empty() {
+                records.retain(|HistoryRecord::Message(m)| !excluded.contains(&m.id));
+            }
+            records
+        })
+    }
+}
+
+/// Keep a non-authoritative gap for private review and stable paging.
+/// No rejected text, provenance or media crosses the boundary.
+pub(super) fn redact_input(message: &mut Message) {
+    message.content.clear();
+    message.provenance = Provenance {
+        kind: ProvenanceKind::Synthetic,
+        source: "excluded-input".into(),
+        fingerprint: None,
+    };
+}
+
 const HISTORY_PREVIEW_BYTES: usize = 256;
 const MAX_HISTORY_OFFSET: usize = 4096;
 /// Forked chats followed back when numbering a chat's processes.
@@ -287,7 +353,11 @@ impl Host {
             .await?;
         let history = self
             .store
-            .retained_history_with(session.clone(), HistorySelection::Current, project)
+            .retained_history_with(
+                session.clone(),
+                HistorySelection::Current,
+                self.seed_projection(&session).await?,
+            )
             .await?;
         let anchor = latest_anchor(&history, 0)
             .ok_or_else(|| problem(ErrorKind::InvalidInput, "history_anchor_missing"))?;
@@ -799,6 +869,7 @@ impl Host {
                     let source_config = session_configuration(&source_view)?;
                     let execution = host.execution()?;
                     let configuration = SessionConfiguration {
+                        creation: None,
                         inherited_route: None,
                         extension_id: source_config.extension_id,
                         cwd: canonical_workspace(&source_config.cwd)?,
@@ -829,7 +900,7 @@ impl Host {
                             Fingerprint::of(&cut)?
                         },
                     },
-                    project,
+                    host.seed_projection(&source).await?,
                     move |history| lower_seed(source, cut, history),
                 )
                 .await?;
@@ -1289,6 +1360,17 @@ fn history_message(
         || message_context::is_supplemental(message)
     {
         return None;
+    }
+    if message.provenance.delivery_origin().is_some() {
+        let text = super::chats::received_text(message)?;
+        let mut preview = format!("Sent by Grida · {text}");
+        preview.truncate(preview.floor_char_boundary(HISTORY_PREVIEW_BYTES));
+        return Some(HistoryMessage {
+            anchor,
+            role: message.role,
+            editable: false,
+            preview,
+        });
     }
     if let Some(replies) = grida_agent_master::questions::visible_replies(message) {
         let text = super::question_reply_text(&replies);

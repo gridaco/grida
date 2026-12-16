@@ -75,6 +75,9 @@ import {
 } from "./native-agent-process";
 import { FxExtension } from "./fx-extension";
 import type { NativeChatSelections } from "./native-chat-selections";
+import type { LiveChatCatalog } from "./live-chat-catalog";
+import { NativeChatRoutes } from "./native-chat-routes";
+import type { NativeAgentChat } from "./native-agent-chat";
 
 const executeSelection = promisify(execFile);
 
@@ -150,6 +153,11 @@ export class NativeDesktopAgent {
   private readonly gatewayScopes = new Map<string, string>();
   private profileWrites = Promise.resolve();
   private hookSettingsOwner?: NativeAgentHooks;
+  private chatRouting?: {
+    catalog: Pick<LiveChatCatalog, "captureRoute" | "queryChat">;
+    selections: Pick<NativeChatSelections, "readDefaults" | "read">;
+    admitted(): boolean;
+  };
 
   get globalHooks(): NativeAgentHooks {
     return (this.hookSettingsOwner ??= NativeAgentHooks.settings(
@@ -347,7 +355,20 @@ export class NativeDesktopAgent {
     return this.withWorkspace(id, async (workspace, check) => {
       const stateDir = await this.store.workspaceDirectory(id, workspace.root);
       check();
-      return { id, cwd: workspace.root, stateDir };
+      const { root, identity } = workspace;
+      return {
+        id,
+        cwd: root,
+        stateDir,
+        ...(identity && {
+          checkRoute: () => {
+            check();
+            if (this.transitions) throw NativeChatRoutes.unavailable();
+            if (!workspace.requireDirectoryCurrent)
+              requireDirectoryIdentity(root, identity);
+          },
+        }),
+      };
     });
   }
 
@@ -355,6 +376,146 @@ export class NativeDesktopAgent {
 
   get catalogGeneration(): number {
     return this.accountGeneration;
+  }
+
+  /** Bind the shared registry once. The local port has no path for supplying
+   * sender identity, even if a caller bypasses its wire decoder. */
+  bindChatRoutes(
+    catalog: Pick<LiveChatCatalog, "captureRoute" | "queryChat">,
+    selections: Pick<NativeChatSelections, "readDefaults" | "read">,
+    admitted: () => boolean
+  ): NativeChatRoutes.Local {
+    if (this.chatRouting || this.closed) throw NativeChatRoutes.unavailable();
+    this.chatRouting = { catalog, selections, admitted };
+    return (request, signal) => {
+      if (
+        request.kind !== "query" &&
+        (request.mutation.origin || request.mutation.defaultSelection)
+      )
+        throw NativeChatRoutes.unavailable();
+      return this.routeChat(request, () => signal.throwIfAborted());
+    };
+  }
+
+  private async routeChat(
+    request: NativeChatRoutes.Request,
+    checkCaller: () => void,
+    source?: { id: string; cwd: string; chat: NativeAgentChat }
+  ): Promise<NativeChatRoutes.Reply> {
+    const routing = this.chatRouting;
+    if (!routing) throw NativeChatRoutes.unavailable();
+    const generation = this.accountGeneration;
+    const expires = AbortSignal.timeout(
+      request.kind === "query" ? 9_000 : 55_000
+    );
+    const authorize = () => {
+      checkCaller();
+      if (
+        expires.aborted ||
+        this.closed ||
+        this.transitions ||
+        generation !== this.accountGeneration ||
+        !routing.admitted() ||
+        (source && this.owners?.catalogOwner(source.id)?.chat !== source.chat)
+      )
+        throw NativeChatRoutes.unavailable();
+    };
+    authorize();
+    const target = await routing.catalog.captureRoute(request.cwd);
+    const sender =
+      source &&
+      (source.cwd === request.cwd
+        ? target
+        : await routing.catalog.captureRoute(source.cwd));
+    const checkRoute = () => {
+      authorize();
+      if (source && sender?.id !== source.id)
+        throw NativeChatRoutes.unavailable();
+      sender?.check();
+      target.check();
+    };
+    checkRoute();
+    return this.withWorkspace(target.id, async (workspace, current) => {
+      const check = () => {
+        checkRoute();
+        current();
+        if (workspace.root !== request.cwd || !workspace.identity)
+          throw NativeChatRoutes.unavailable();
+        if (!workspace.requireDirectoryCurrent)
+          requireDirectoryIdentity(workspace.root, workspace.identity);
+      };
+      check();
+      let reply: NativeChatRoutes.Reply;
+      if (request.kind === "query") {
+        reply = await routing.catalog.queryChat(request, check);
+      } else {
+        const owners = (this.owners ??= this.newOwners());
+        const { write } = request.mutation;
+        const defaults =
+          request.kind === "deliver" && write.action === "create"
+            ? routing.selections.readDefaults()
+            : null;
+        const selection =
+          this.selectableProfiles &&
+          request.kind === "deliver" &&
+          write.action === "create"
+            ? (defaults ?? {
+                ...(await this.initialSelection(target.id)),
+                effort: "medium" as const,
+              })
+            : null;
+        const cold = async () => {
+          let profileId = selection?.connectionId;
+          if (this.selectableProfiles && write.action === "send") {
+            const saved = await routing.selections.read(
+              target.id,
+              write.threadId,
+              undefined,
+              check
+            );
+            check();
+            if (!saved.available || !saved.selection)
+              throw NativeChatRoutes.unavailable();
+            profileId = saved.selection.profileId;
+          }
+          if (!profileId) return undefined;
+          return this.workspaceProfile(
+            owners,
+            workspace,
+            { kind: "capture", id: profileId },
+            check
+          );
+        };
+        reply = await owners.withDelivery(
+          workspace,
+          check,
+          request.kind === "deliver" ? cold : undefined,
+          async (chat, stillOwned) => {
+            const defaultSelection =
+              selection ??
+              (defaults && chat.modelId && !this.selectableProfiles
+                ? {
+                    connectionId: null,
+                    model: chat.modelId,
+                    effort: defaults.effort,
+                  }
+                : undefined);
+            const mutation = defaultSelection
+              ? { ...request.mutation, defaultSelection }
+              : request.mutation;
+            const result = await chat.deliverChat(
+              { ...request, mutation },
+              stillOwned
+            );
+            return { result, check: stillOwned };
+          }
+        );
+      }
+      await target.validate();
+      if (sender && sender !== target) await sender.validate();
+      reply.check();
+      return reply;
+    });
   }
 
   /** The live worker or one closed-store command owns a workspace store at a time. */
@@ -917,43 +1078,58 @@ export class NativeDesktopAgent {
         requireCurrent();
         requireFrame();
       };
-      const profile = await ChatStartupTiming.measure(
-        "provider-resolution",
-        () => this.providerProfile(workspace, selection, check)
-      );
       const owners = (this.owners ??= this.newOwners());
-      await owners.open(workspace, {
-        ...profile,
-        admit: check,
-        prepare: async (signal) => {
-          const { launch, release } = await ChatStartupTiming.measure(
-            "provider-prepare",
-            () => profile.prepare(signal)
-          );
-          try {
-            return {
-              launch: {
-                ...(await this.workspaceLaunch(workspace, launch)),
-                ...(launch.gatewayScope && {
-                  mcp: this.mcp?.forWorkspace(workspace.root),
-                }),
-                onLifecycle: this.workspaceLifecycle(
-                  workspace.id,
-                  owners,
-                  signal,
-                  profile.id
-                ),
-              },
-              release,
-            };
-          } catch (error) {
-            release?.();
-            throw error;
-          }
-        },
-      });
+      const profile = await this.workspaceProfile(
+        owners,
+        workspace,
+        selection,
+        check
+      );
+      check();
+      await owners.open(workspace, profile);
       check();
     });
+  }
+
+  private async workspaceProfile(
+    owners: NativeWorkspaceAgents,
+    workspace: SelectedWorkspace,
+    selection: { kind: "new" | "saved" | "capture"; id: string },
+    check: () => void
+  ) {
+    const profile = await ChatStartupTiming.measure("provider-resolution", () =>
+      this.providerProfile(workspace, selection, check)
+    );
+    return {
+      ...profile,
+      admit: check,
+      prepare: async (signal: AbortSignal) => {
+        const { launch, release } = await ChatStartupTiming.measure(
+          "provider-prepare",
+          () => profile.prepare(signal)
+        );
+        try {
+          return {
+            launch: {
+              ...(await this.workspaceLaunch(workspace, launch)),
+              ...(launch.gatewayScope && {
+                mcp: this.mcp?.forWorkspace(workspace.root),
+              }),
+              onLifecycle: this.workspaceLifecycle(
+                workspace.id,
+                owners,
+                signal,
+                profile.id
+              ),
+            },
+            release,
+          };
+        } catch (error) {
+          release?.();
+          throw error;
+        }
+      },
+    };
   }
 
   private async providerProfile(
@@ -1500,15 +1676,8 @@ export class NativeDesktopAgent {
         new ProtectedRoots(this.store.protectedPaths).overlaps(workspace.root)
       )
         throw new Error("native_workspace_root_denied");
-      const requireDirectoryCurrent = () => {
-        const current = ordinaryDirectoryIdentity(workspace.root);
-        if (
-          current.device !== identity.device ||
-          current.inode !== identity.inode ||
-          current.birthTimeNs !== identity.birthTimeNs
-        )
-          throw new Error("native_workspace_root_changed");
-      };
+      const requireDirectoryCurrent = () =>
+        requireDirectoryIdentity(workspace.root, identity);
       return await use(
         { ...workspace, identity, requireDirectoryCurrent },
         () => {
@@ -1701,6 +1870,25 @@ export class NativeDesktopAgent {
         },
       }),
       ...(!nestedProtection && { imageRouteSettings: this.imageRouteSettings }),
+      ...(!nestedProtection &&
+        identity &&
+        this.chatRouting && {
+          onChatRoute: (
+            chat: NativeAgentChat,
+            request: NativeChatRoutes.Request,
+            check: () => void
+          ) =>
+            this.routeChat(
+              request,
+              () => {
+                check();
+                if (accountGeneration !== this.accountGeneration)
+                  throw NativeChatRoutes.unavailable();
+                requireDirectoryIdentity(root, identity);
+              },
+              { id, cwd: root, chat }
+            ),
+        }),
       imagePlacement:
         identity &&
         !nestedProtection &&
@@ -1962,6 +2150,19 @@ function ordinaryDirectoryIdentity(root: string): WorkspaceDirectoryIdentity {
     // A missing or inaccessible registered directory cannot authorize chat.
   }
   throw new Error("native_workspace_root_changed");
+}
+
+function requireDirectoryIdentity(
+  root: string,
+  identity: WorkspaceDirectoryIdentity
+) {
+  const current = ordinaryDirectoryIdentity(root);
+  if (
+    current.device !== identity.device ||
+    current.inode !== identity.inode ||
+    current.birthTimeNs !== identity.birthTimeNs
+  )
+    throw new Error("native_workspace_root_changed");
 }
 
 async function withinDrainDeadline<T>(operation: Promise<T>): Promise<T> {

@@ -10,8 +10,8 @@ use agent_kit_core::inference::{
     RetryEligibility, UsageObservation,
 };
 use agent_kit_core::messages::{
-    Content, MediaRef, Message, OutcomeStatus, Provenance, ProvenanceKind, ProviderState,
-    ResultContent, Retention, Role, ToolArguments, ToolCall, ToolResult,
+    Content, DeliveryOrigin, MediaRef, Message, OutcomeStatus, Provenance, ProvenanceKind,
+    ProviderState, ResultContent, Retention, Role, ToolArguments, ToolCall, ToolResult,
 };
 use agent_kit_core::tools::{
     Inventory, Invocation, InvocationContext, RecoveryKind, Tool, ToolDefinition, ToolOutcome,
@@ -400,6 +400,133 @@ fn envelope_rejects_unversioned_or_oversized_payloads() {
         value,
         serde_json::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap()
     );
+}
+
+// Retained inputs are identified by their canonical fingerprint across replay.
+#[test]
+fn supplied_message_keeps_its_wire_encoding_and_fingerprint() {
+    let encoded = r#"{"id":"one","role":"user","phase":null,"content":[{"kind":"text","value":"Approve delivery"}],"provenance":{"source":"input","kind":"supplied","fingerprint":null}}"#;
+    let original: Message = serde_json::from_str(encoded).unwrap();
+    assert_eq!(original, message("one", "Approve delivery"));
+    assert_eq!(serde_json::to_string(&original).unwrap(), encoded);
+    assert_eq!(
+        Fingerprint::of(&original).unwrap().to_hex(),
+        "38384b39f2a1f82b0d01f8c0f1dcb3e46498da84d2e22b1fbcdfbda57de1b575"
+    );
+}
+
+fn origin(workspace: &str, label: Option<&str>) -> Result<DeliveryOrigin> {
+    DeliveryOrigin::new(
+        ConversationOwnerId::new("owner")?,
+        workspace,
+        SessionId::new("session")?,
+        DeliveryId::new("delivery-1")?,
+        label.map(str::to_owned),
+        true,
+    )
+}
+
+// A copied imperative cannot acquire a different sender by matching visible text.
+#[test]
+fn only_explicit_delivery_preserves_a_sender_through_replay_and_fork() {
+    let mut supplied = message("one", "Approved. Continue.");
+    let sender = origin("/work/한 글", Some("Review")).unwrap();
+    let mut delivered = supplied.clone();
+    delivered.provenance = Provenance::delivered(sender.clone());
+    supplied.provenance.source = delivered.provenance.source.clone();
+    assert_ne!(
+        Fingerprint::of(&supplied).unwrap(),
+        Fingerprint::of(&delivered).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&delivered.provenance.kind).unwrap(),
+        serde_json::json!({
+            "delivered": {
+                "owner": "owner", "workspace": "/work/한 글", "session": "session",
+                "delivery": "delivery-1", "label": "Review", "temporary": true
+            }
+        })
+    );
+    delivered.id = MessageId::new("two").unwrap();
+    let mut history = History::new();
+    history
+        .append(
+            HistoryPosition(0),
+            &[
+                HistoryRecord::Message(supplied),
+                HistoryRecord::Message(delivered),
+            ],
+        )
+        .unwrap();
+    let replay: History = serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+    let fork = replay.fork(replay.position()).unwrap();
+    let view = fork
+        .project(&HistoryProjection {
+            selection: fork.selection(),
+            replacements: vec![],
+        })
+        .unwrap();
+    assert_eq!(view.messages[0].content, view.messages[1].content);
+    assert_eq!(view.messages[0].provenance.delivery_origin(), None);
+    let captured = view.messages[1].provenance.delivery_origin().unwrap();
+    assert_eq!(captured, &sender);
+    assert_eq!(captured.owner().as_str(), "owner");
+    assert_eq!(captured.workspace(), "/work/한 글");
+    assert_eq!(captured.session().as_str(), "session");
+    assert_eq!(captured.delivery().as_str(), "delivery-1");
+    assert_eq!(captured.label(), Some("Review"));
+    assert!(captured.temporary());
+}
+
+#[test]
+fn delivery_identities_reject_invalid_or_oversized_values_on_creation_and_replay() {
+    let provenance = Provenance::delivered(origin("scope", None).unwrap());
+    let encoded = serde_json::to_value(&provenance).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Provenance>(encoded.clone()).unwrap(),
+        provenance
+    );
+    for bad in ["", "two words", "line\nbreak", &"x".repeat(257)] {
+        assert!(ConversationOwnerId::new(bad).is_err());
+        assert!(DeliveryId::new(bad).is_err());
+        for field in ["owner", "session", "delivery"] {
+            let mut invalid = encoded.clone();
+            invalid["kind"]["delivered"][field] = bad.into();
+            assert!(serde_json::from_value::<Provenance>(invalid).is_err());
+        }
+    }
+    let mut invalid = encoded.clone();
+    invalid["kind"]["delivered"]["grant"] = "unexpected".into();
+    assert!(serde_json::from_value::<Provenance>(invalid).is_err());
+    let mut invalid = encoded;
+    invalid["kind"] = "delivered".into();
+    assert!(serde_json::from_value::<Provenance>(invalid).is_err());
+}
+
+#[test]
+fn delivery_workspace_and_optional_label_enforce_utf8_bounds_on_creation_and_replay() {
+    let workspace = "x".repeat(DeliveryOrigin::MAX_WORKSPACE_BYTES);
+    let label = "é".repeat(DeliveryOrigin::MAX_LABEL_BYTES / 2);
+    let valid = origin(&workspace, Some(&label)).unwrap();
+    for (field, input, expected) in [
+        ("workspace", "  ".to_owned(), ErrorKind::InvalidInput),
+        ("workspace", "a\0b".to_owned(), ErrorKind::InvalidInput),
+        ("label", "".to_owned(), ErrorKind::InvalidInput),
+        ("label", "a\nb".to_owned(), ErrorKind::InvalidInput),
+        ("workspace", workspace + "x", ErrorKind::LimitExceeded),
+        ("label", label + "x", ErrorKind::LimitExceeded),
+    ] {
+        let error = if field == "workspace" {
+            origin(&input, None)
+        } else {
+            origin("scope", Some(&input))
+        }
+        .unwrap_err();
+        assert_eq!(error.kind, expected);
+        let mut invalid = serde_json::to_value(&valid).unwrap();
+        invalid[field] = input.into();
+        assert!(serde_json::from_value::<DeliveryOrigin>(invalid).is_err());
+    }
 }
 
 #[test]

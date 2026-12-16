@@ -226,6 +226,35 @@ async fn serve_connection(
                 );
                 let routed =
                     reviewer && provider.is_some() && offered(crate::supervised_provider::ROUTES);
+                if reviewer && offered(crate::host::chats::CAPABILITY) {
+                    let roots = request
+                        .client_capabilities
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.get(crate::host::chats::ROOTS))
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default();
+                    let supervisor =
+                        offered(crate::host::chats::ROUTES).then(|| connection.clone());
+                    let manual_approval = offered("co.grida/session/approvals")
+                        && offered("co.grida/session/answer-approval");
+                    let batches = offered("co.grida/session/questions-v2")
+                        && offered("co.grida/session/answer-question-v2");
+                    let questions = (
+                        batches
+                            || (offered("co.grida/session/questions")
+                                && offered("co.grida/session/answer-question")),
+                        batches,
+                    );
+                    if let Err(error) = initialized_host.attach_chat_scope(
+                        roots,
+                        supervisor,
+                        manual_approval,
+                        questions,
+                    ) {
+                        return responder.respond_with_error(host_error(error));
+                    }
+                }
                 let library_references = crate::host::library::REFERENCES_CAPABILITY;
                 let library_references_negotiated =
                     reviewer && files && offered(library_references);

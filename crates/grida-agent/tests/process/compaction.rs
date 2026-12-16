@@ -1022,7 +1022,7 @@ async fn seed_oversized_context(
     .await
 }
 
-async fn seed_compaction_history(
+pub(super) async fn seed_compaction_history(
     state: &Path,
     session: &str,
     turns: impl IntoIterator<Item = (&'static str, usize, usize, Vec<HistoryRecord>)>,

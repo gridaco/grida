@@ -679,7 +679,7 @@ export function NativeChatComposerPane({
               : undefined,
           onRefresh: () => {
             if (selectionRead === "failed")
-              void controller.select(state.selected);
+              void controller.select(state.selected, { reattach: true });
             void controller.readProfiles();
           },
           refreshError: state.profileReadError,

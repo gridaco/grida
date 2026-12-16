@@ -282,6 +282,128 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("binds manual chat decisions to a negotiated root and exact destination", async () => {
+    const effect = {
+      kind: "chat_delivery",
+      tool: "send_message_to_thread",
+      cwd: "/destination",
+      thread_id: "target",
+      owner_id: "peer",
+      message: "Please check\nthis line.",
+      model: "fixture/model",
+      reasoning_effort: "high",
+    };
+    const basis = {
+      session: "session",
+      turn: "turn",
+      directory: "chats/" + "a".repeat(64),
+      root: "/project",
+      effect,
+    };
+    const row = { waitId: "approval/delivery", request: basis };
+    let pending: object = row;
+    const request = vi.fn<
+      (method: string, params: unknown) => Promise<unknown>
+    >(async (method) =>
+      method.endsWith("/snapshot")
+        ? {
+            sessionId: "session",
+            sessionRevision: 5,
+            current: { turnId: "turn", controlRevision: 1 },
+          }
+        : {
+            sessionId: "session",
+            turnId: "turn",
+            controlRevision: 1,
+            approvals: [pending],
+          }
+    );
+    const permissions = new NativeAgentPermissions(
+      request,
+      new Map(),
+      undefined,
+      () => "/project"
+    );
+    const list = () => permissions.list("session", "turn");
+    const [review] = await list();
+    expect(review).toEqual({
+      waitId: row.waitId,
+      directory: basis.directory,
+      root: basis.root,
+      sessionId: "session",
+      turnId: "turn",
+      sessionRevision: 5,
+      controlRevision: 1,
+      cwd: effect.cwd,
+      tool: effect.tool,
+      message: effect.message,
+      model: effect.model,
+      threadId: "target",
+      ownerId: "peer",
+      reasoningEffort: "high",
+    });
+    await expect(
+      permissions.answer({ ...review }, "approve_once")
+    ).rejects.toThrow("native_agent_approval_invalid");
+    await expect(
+      new NativeAgentPermissions(
+        request,
+        new Map(),
+        undefined,
+        () => "/other"
+      ).answer(review, "approve_once")
+    ).rejects.toThrow("native_agent_approval_invalid");
+    await expect(
+      new NativeAgentPermissions(request, new Map()).list("session", "turn")
+    ).rejects.toThrow("native_agent_approval_invalid");
+    pending = {
+      ...row,
+      request: {
+        ...basis,
+        effect: {
+          kind: "chat_delivery",
+          tool: "create_thread",
+          cwd: "/destination",
+          message: "Create a draft",
+          title: "Draft",
+          speed: "fast",
+        },
+      },
+    };
+    await expect(list()).resolves.toMatchObject([
+      {
+        tool: "create_thread",
+        title: "Draft",
+        speed: "fast",
+        message: "Create a draft",
+      },
+    ]);
+    for (const invalid of [
+      { ...row, reviewing: true },
+      { ...row, reviewFailure: "needs_human" },
+      ...[
+        { root: "/other" },
+        { directory: "project" },
+        ...[
+          { command: "injected" },
+          { cwd: "/project/../destination" },
+          { message: "x".repeat(32769) },
+          { thread_id: null },
+          { reasoning_effort: "unknown" },
+          { speed: "fast" },
+        ].map((details) => ({ effect: { ...effect, ...details } })),
+      ].map((details) => ({ ...row, request: { ...basis, ...details } })),
+    ]) {
+      pending = invalid;
+      await expect(list()).rejects.toThrow("native_agent_approval_invalid");
+    }
+    expect(
+      request.mock.calls.every(
+        ([method]) => method !== NativeAgentPermissions.answerMethod
+      )
+    ).toBe(true);
+  });
+
   it("offers a manual decision only after automatic review hands it off", async () => {
     const row = {
       waitId: "approval/network/destination",

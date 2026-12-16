@@ -17,6 +17,7 @@ import {
   type NativeEditorSurfaceSnapshot,
 } from "@grida/desktop-bridge";
 import { NativeProviderRoutes } from "./native-provider-routes";
+import { NativeChatRoutes } from "./native-chat-routes";
 import { ChatStartupTiming } from "./chat-startup-timing";
 import { NativeProviderSelection } from "./native-provider-selection";
 import { NativeAgentArtifacts } from "./native-agent-artifacts";
@@ -172,6 +173,7 @@ export type NativeAgentLaunch = {
   library?: NativeLibraryReferences.Service;
   reviewImageReference?: ImageReferenceReview;
   capabilities?: Readonly<Record<string, 1>>;
+  routeChat?: NativeChatRoutes.Handler;
   onSessionUpdate?: (params: unknown) => void;
   onFxActivity?: (
     sessionId: string,
@@ -279,6 +281,8 @@ export class NativeAgentProcess {
   private transcriptWindow = false;
   private transcriptOutline = false;
   private catalogTranscript = false;
+  private chatCoordination = false;
+  private routeChat?: NativeChatRoutes.Handler;
   private activityOrder = false;
   private compactionItems = false;
   private optionalQuestions = false;
@@ -358,7 +362,8 @@ export class NativeAgentProcess {
       this.permissions = new NativeAgentPermissions(
         (method, params) => this.call(method, params),
         permissions.askRoots,
-        permissions.scopedAccess
+        permissions.scopedAccess,
+        () => (this.acceptsChatCoordination ? workspaceRoot : undefined)
       );
     }
     let diagnostics = "";
@@ -567,6 +572,10 @@ export class NativeAgentProcess {
 
   get acceptsCatalogTranscript(): boolean {
     return this.connected && this.catalogTranscript;
+  }
+
+  get acceptsChatCoordination(): boolean {
+    return this.connected && this.chatCoordination;
   }
 
   get acceptsActivityOrder(): boolean {
@@ -910,6 +919,7 @@ export class NativeAgentProcess {
     try {
       const capabilities = {
         [CATALOG_QUERY]: 1,
+        [NativeChatRoutes.capability]: 1,
         "co.grida/catalog/watch": 1,
         "co.grida/session/read-state": 1,
         ...(onSessionUpdate && {
@@ -935,6 +945,7 @@ export class NativeAgentProcess {
       }
       owner.catalogTranscript =
         !!onSessionUpdate && advertised?.[CATALOG_TRANSCRIPT] === 1;
+      owner.chatCoordination = advertised?.[NativeChatRoutes.capability] === 1;
       owner.transcriptOutline =
         owner.catalogTranscript &&
         advertised?.[CATALOG_TRANSCRIPT_OUTLINE] === 1;
@@ -1041,6 +1052,15 @@ export class NativeAgentProcess {
       ...(options.hooks ? NativeAgentHooks.capabilities : {}),
       ...(permissionProfile ? NativeAgentPermissions.capabilities : {}),
     };
+    // A document, nested deck or unbound launch can never negotiate routing
+    // through the generic capability bag.
+    delete capabilities[NativeChatRoutes.capability];
+    delete capabilities[NativeChatRoutes.routes];
+    delete capabilities[NativeChatRoutes.roots];
+    const chatRoot =
+      options.routeChat && workspace?.allowScopedAccess
+        ? workspace.primary.path
+        : undefined;
     if (options.subagents) {
       // Review support is negotiated with the worker, independently of the
       // connection's provider and any optional monetary spending capability.
@@ -1183,6 +1203,11 @@ export class NativeAgentProcess {
             clientCapabilities: {
               _meta: {
                 ...capabilities,
+                ...(chatRoot && {
+                  [NativeChatRoutes.capability]: 1,
+                  [NativeChatRoutes.routes]: 1,
+                  [NativeChatRoutes.roots]: [chatRoot],
+                }),
                 ...(permissionProfile && {
                   [NativeAgentPermissions.reconsideration]: 1,
                 }),
@@ -1304,6 +1329,15 @@ export class NativeAgentProcess {
         !!permissionProfile &&
         advertised?.[NativeAgentPermissions.reconsideration] === 1;
       processOwner.transcriptWindow = advertised?.[TRANSCRIPT_WINDOW] === 1;
+      if (
+        chatRoot &&
+        processOwner.transcriptWindow &&
+        advertised?.[NativeChatRoutes.capability] === 1 &&
+        advertised?.[NativeChatRoutes.routes] === 1
+      ) {
+        processOwner.chatCoordination = true;
+        processOwner.routeChat = options.routeChat;
+      }
       processOwner.transcriptOutline =
         processOwner.transcriptWindow && advertised?.[TRANSCRIPT_OUTLINE] === 1;
       processOwner.compactionItems = advertised?.[COMPACTION_ITEMS] === 1;
@@ -1805,7 +1839,7 @@ export class NativeAgentProcess {
     id: string | number,
     invoke: (signal: AbortSignal) => Promise<T | null>,
     busy: () => T | null,
-    replyGuard: (reply: T) => () => T | undefined
+    replyGuard: (reply: T) => () => T | null | undefined
   ): void {
     if (this.editorRequests.has(id) || this.editorBusyReplies.has(id))
       throw new Error("native_agent_editor_request_id_reused");
@@ -1827,7 +1861,9 @@ export class NativeAgentProcess {
             check &&
               (() => {
                 const revoked = check();
-                return revoked && this.editorReplyFrame(id, revoked);
+                return revoked === undefined
+                  ? undefined
+                  : this.editorReplyFrame(id, revoked);
               })
           );
         },
@@ -1937,6 +1973,35 @@ export class NativeAgentProcess {
       if (message.id !== undefined) {
         if (typeof message.id !== "string" && typeof message.id !== "number")
           throw new Error("native_agent_invalid_message");
+        const route = this.routeChat;
+        if (
+          this.connected &&
+          route &&
+          message.method === NativeChatRoutes.route
+        ) {
+          // Share the bounded reverse-request queue and revalidate at every
+          // write attempt, including a reply delayed by pipe backpressure.
+          let current: (() => void) | undefined;
+          this.startEditorRequest(
+            message.id,
+            async (signal) => {
+              const reply = await route(message.params, signal);
+              current = reply.check;
+              return reply.result;
+            },
+            () => null,
+            () => () => {
+              try {
+                if (!current) return null;
+                current();
+                return undefined;
+              } catch {
+                return null;
+              }
+            }
+          );
+          return;
+        }
         if (
           this.connected &&
           ((message.method === NativeProviderRoutes.turnMethod &&
