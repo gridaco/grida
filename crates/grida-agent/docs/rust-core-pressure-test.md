@@ -1022,6 +1022,13 @@ In the last-slot race, verify that the same turn is still running and the
 queue contains 255 entries before racing two independent submissions. Keep
 the provider connected until the assertions finish so no slot can drain.
 
+Settle a turn on the writer during a [catalog replay](../../agent-kit-store-sqlite/tests/catalog.rs).
+The first snapshot must keep its running head, claimed input and original
+message. The next must include the completed input and answer. Repeat the
+[native wait](../tests/process/chats/observation.rs) while an approval
+resolves and a held correction publishes. Progress alone must never end
+the wait with a conflict.
+
 Check the item count at the supervising connection. An initial read and a
 turn continuation request 32, an item continuation requests 100, explicit
 limits survive and a metadata query has no item limit. Direct terminal

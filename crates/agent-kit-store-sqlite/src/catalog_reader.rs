@@ -529,6 +529,54 @@ impl CatalogReader {
         input: Option<&ChangeId>,
     ) -> Result<ConversationObservation> {
         let tx = self.connection.transaction().map_err(database_error)?;
+        let observation = Self::read_observation(&tx, &self.leases, group, session, input)?;
+        tx.commit().map_err(database_error)?;
+        Ok(observation)
+    }
+
+    /// Couple the scoped head and optional input to a bounded history window.
+    /// A writer can advance the journal during replay without changing which
+    /// committed turn, submissions or answer this projection sees.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_with_replay<T>(
+        &mut self,
+        group: &str,
+        session: &SessionId,
+        input: Option<&ChangeId>,
+        cursor: Option<ReplayCursor>,
+        project: fn(&TurnState) -> Vec<HistoryRecord>,
+        measure: fn(&HistoryRecord) -> usize,
+        seed_start: impl Fn(&HistorySeed) -> Result<usize>,
+        mut value: T,
+        mut enrich: impl FnMut(
+            &mut T,
+            &ConversationObservation,
+            &TurnState,
+            ReplayTurnSource<'_>,
+        ) -> Result<()>,
+    ) -> Result<(ConversationObservation, ReplayWindow, T)> {
+        let tx = self.connection.transaction().map_err(database_error)?;
+        let observation = Self::read_observation(&tx, &self.leases, group, session, input)?;
+        let window = read_replay_window(
+            &tx,
+            session,
+            cursor,
+            project,
+            measure,
+            seed_start,
+            |state, source| enrich(&mut value, &observation, state, source),
+        )?;
+        tx.commit().map_err(database_error)?;
+        Ok((observation, window, value))
+    }
+
+    fn read_observation(
+        tx: &Transaction<'_>,
+        leases: &LeaseFiles,
+        group: &str,
+        session: &SessionId,
+        input: Option<&ChangeId>,
+    ) -> Result<ConversationObservation> {
         let (revision, admission_paused, view, latest) = tx
             .prepare_cached(OBSERVE_SESSION)
             .map_err(database_error)?
@@ -545,25 +593,24 @@ impl CatalogReader {
             .ok_or_else(|| error(ErrorKind::InvalidInput, "session_catalog_scope_mismatch"))?;
         let (head, latest) = if let Some(id) = latest {
             let (facts, pending) =
-                turn_layout::read_observed_facts(&tx, session, &TurnId::new(id)?)?;
-            let head = observe_turn(&self.leases, facts)?;
+                turn_layout::read_observed_facts(tx, session, &TurnId::new(id)?)?;
+            let head = observe_turn(leases, facts)?;
             let observed = ObservedTurn::from_view(&head, pending);
             (Some(head), Some(observed))
         } else {
             (None, None)
         };
-        let entry = catalog::lookup(&tx, session)?;
+        let entry = catalog::lookup(tx, session)?;
         // Use the same probe for both projections, even if the lease is
         // released while this snapshot is open.
-        let record = catalog::record_with_view(&tx, entry, |_, active| {
+        let record = catalog::record_with_view(tx, entry, |_, active| {
             head.filter(|turn| turn.binding.turn == *active)
                 .ok_or_else(|| error(ErrorKind::InvalidState, "active_turn_mismatch"))
         })?;
         let input = match input {
-            Some(id) => observe_input(&tx, session, id)?,
+            Some(id) => observe_input(tx, session, id)?,
             None => None,
         };
-        tx.commit().map_err(database_error)?;
         Ok(ConversationObservation {
             record,
             session_revision: SessionRevision(unsigned(revision)?),

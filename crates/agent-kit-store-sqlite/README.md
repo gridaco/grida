@@ -77,6 +77,9 @@ group for each request, including use of a particular bucket or input ID.
   checks the exact turn lease for liveness. Its head exposes status, control
   and journal positions, and pending request schemas. Configuration, driver
   state, input text, wait bodies and the settlement account stay private.
+- `observe_with_replay` reads those facts and a bounded replay window in
+  one transaction. If the writer commits a reply during replay, the next
+  observation sees that reply and its corresponding turn state together.
 
 `ObservedTurn.pending_request_fingerprint` identifies pending requests in
 a session and turn. Answered and withdrawn requests are excluded. The
