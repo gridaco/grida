@@ -2,9 +2,10 @@
 //! projections. Cursors locate evidence, never authorize access to a database.
 use super::*;
 use agent_kit_core::messages::{MessagePhase, OutcomeStatus, ResultContent};
+use agent_kit_core::turn::TurnState;
 use agent_kit_store_sqlite::catalog::{CatalogRecord, ConversationAnchor, ConversationOrder};
 use agent_kit_store_sqlite::catalog_reader::{CatalogReader, ConversationObservation};
-use agent_kit_store_sqlite::history::{ReplayCursor, ReplayWindow};
+use agent_kit_store_sqlite::history::{ReplayCursor, ReplayTurnSource, ReplayWindow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 #[cfg(test)]
@@ -287,22 +288,7 @@ fn replay(
     before: Option<ReplayCursor>,
     obs: &ConversationObservation,
 ) -> Result<ReplayWindow> {
-    replay_with_transfer(reader, space, id, before, obs, None).map(|(page, _)| page)
-}
-
-fn replay_with_transfer(
-    reader: &mut CatalogReader,
-    space: &Workspace,
-    id: &SessionId,
-    before: Option<ReplayCursor>,
-    obs: &ConversationObservation,
-    transfer: Option<&ChangeId>,
-) -> Result<(ReplayWindow, bool)> {
-    let message = transfer
-        .map(queue_actions::steering_message_id)
-        .transpose()?;
-    let mut published = false;
-    let (mut page, withheld, bucket) = reader.history_replay_window_with(
+    let (page, withheld, bucket) = reader.history_replay_window_with(
         group(space)?,
         id.clone(),
         before,
@@ -310,39 +296,37 @@ fn replay_with_transfer(
         measure,
         |_| Ok(0),
         BTreeMap::new(),
-        |withheld, state, source| {
-            // A transfer receipt may precede its publication, or survive a
-            // Stop. Check the full turn even if the message is off this page.
-            if let Some(id) = &message
-                && obs
-                    .latest
-                    .as_ref()
-                    .is_some_and(|head| head.binding == *state.binding())
-            {
-                published = state
-                    .history()
-                    .records()
-                    .iter()
-                    .any(|HistoryRecord::Message(m)| m.id == *id && queue_actions::is_transfer(m));
-            }
-            // An active turn may not yet have a journaled hook operation.
-            // Read its captured policy in the same transaction as the page.
-            let excluded = if state.outcome().is_none()
-                && let Some(hooks) = crate::host::history::captured_checks(&source.submissions()?)?
-            {
-                grida_agent_master::history::excluded_inputs_with_hooks(state, &hooks)
-            } else {
-                grida_agent_master::history::excluded_inputs(state)
-            };
-            if !excluded.is_empty() {
-                withheld.insert(state.binding().turn.clone(), excluded);
-            }
-            Ok(())
-        },
+        collect_exclusions,
     )?;
     if page.view != obs.view || bucket != obs.record.entry.bucket {
         return Err(stale());
     }
+    Ok(redact(page, &withheld))
+}
+
+type Exclusions = BTreeMap<TurnId, BTreeSet<MessageId>>;
+
+fn collect_exclusions(
+    withheld: &mut Exclusions,
+    state: &TurnState,
+    source: ReplayTurnSource<'_>,
+) -> Result<()> {
+    // An active turn may not yet have a journaled hook operation.
+    // Read its captured policy in the same transaction as the page.
+    let excluded = if state.outcome().is_none()
+        && let Some(hooks) = crate::host::history::captured_checks(&source.submissions()?)?
+    {
+        grida_agent_master::history::excluded_inputs_with_hooks(state, &hooks)
+    } else {
+        grida_agent_master::history::excluded_inputs(state)
+    };
+    if !excluded.is_empty() {
+        withheld.insert(state.binding().turn.clone(), excluded);
+    }
+    Ok(())
+}
+
+fn redact(mut page: ReplayWindow, withheld: &Exclusions) -> ReplayWindow {
     // Keep indexes stable for continuation, even if an input becomes
     // shareable while the reader pages through a long live turn.
     for record in &mut page.records {
@@ -356,7 +340,52 @@ fn replay_with_transfer(
             crate::host::history::redact_input(message);
         }
     }
-    Ok((page, published))
+    page
+}
+
+fn observed_replay(
+    reader: &mut CatalogReader,
+    space: &Workspace,
+    id: &SessionId,
+    input: Option<&ChangeId>,
+) -> Result<(ConversationObservation, ReplayWindow, bool)> {
+    let mut published = false;
+    let (obs, page, withheld) = reader.observe_with_replay(
+        group(space)?,
+        id,
+        input,
+        None,
+        grida_agent_master::questions::transcript,
+        measure,
+        |_| Ok(0),
+        BTreeMap::new(),
+        |withheld, obs, state, source| {
+            // A receipt can precede publication or survive Stop. Search the
+            // complete turn in this snapshot, even for an off-page message.
+            if let Some(input) = input
+                && matches!(
+                    obs.input.as_ref().map(|entry| &entry.disposition),
+                    Some(InputDisposition::Transferred { .. })
+                )
+                && obs
+                    .latest
+                    .as_ref()
+                    .is_some_and(|head| head.binding == *state.binding())
+            {
+                let id = queue_actions::steering_message_id(input)?;
+                published = state
+                    .history()
+                    .records()
+                    .iter()
+                    .any(|HistoryRecord::Message(m)| m.id == id && queue_actions::is_transfer(m));
+            }
+            collect_exclusions(withheld, state, source)
+        },
+    )?;
+    if page.view != obs.view {
+        return Err(stale());
+    }
+    Ok((obs, redact(page, &withheld), published))
 }
 
 fn answers(page: &ReplayWindow) -> BTreeSet<MessageId> {
@@ -720,21 +749,23 @@ fn turn_status(obs: &ConversationObservation) -> (&'static str, Option<&'static 
 fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Result<Value> {
     space.check_owner(target.owner_id.as_ref())?;
     let id = &target.thread_id;
-    let latest = || problem(ErrorKind::Conflict, "chat_observation_changed");
-    let mut obs = reader.observe(group(space)?, id, target.input_id.as_ref())?;
-    // A notification is a hint only. Couple any answer with the *same* head
-    // on both sides of its replay window before claiming it as a completion.
+    // The turn, input, published correction and visible reply share a single
+    // SQLite snapshot. Ordinary progress after that instant is a new event,
+    // not a reason to discard this observation and fail an active wait.
     for _ in 0..3 {
-        let transfer = target.input_id.as_ref().filter(|_| {
-            matches!(
-                obs.input.as_ref().map(|input| &input.disposition),
-                Some(InputDisposition::Transferred { .. })
-            )
-        });
-        let (page, published) = replay_with_transfer(reader, space, id, None, &obs, transfer)?;
+        let (obs, page, published) = observed_replay(reader, space, id, target.input_id.as_ref())?;
         let checked = reader.observe(group(space)?, id, target.input_id.as_ref())?;
-        if checked != obs {
-            obs = checked;
+        // A replacement view or changed membership can revoke the page. A
+        // writer lease lives outside SQLite and may have ended after the
+        // snapshot opened. Confirm apparent interruption against fresh state.
+        if checked.view != obs.view
+            || checked.record.entry != obs.record.entry
+            || (obs
+                .latest
+                .as_ref()
+                .is_some_and(|head| head.disposition == TurnDisposition::Interrupted)
+                && checked.latest != obs.latest)
+        {
             continue;
         }
         let (status, wake) = turn_status(&obs);
@@ -844,5 +875,5 @@ fn observe(space: &Workspace, reader: &mut CatalogReader, target: Target) -> Res
         }
         return Ok(reply);
     }
-    Err(latest())
+    Err(problem(ErrorKind::Conflict, "chat_observation_changed"))
 }

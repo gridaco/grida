@@ -255,6 +255,120 @@ async fn catalog_replay_reads_the_same_scoped_page_and_submissions_as_the_writer
     assert_eq!(closed.records, expected.records);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settlement_during_replay_is_visible_only_on_the_next_observation() {
+    use agent_kit_core::MessageId;
+    use agent_kit_core::history::HistoryRecord;
+    use agent_kit_core::messages::{Content, Message, Provenance, ProvenanceKind, Role};
+
+    let directory = private_directory();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("sessions.sqlite");
+    let store = conversation_store(&path);
+    let session = support::session();
+    store.create(create(session.as_str(), "a")).await.unwrap();
+    let input = submission("input", "message");
+    store.submit(session.clone(), input.clone()).await.unwrap();
+    let claimed = support::claim(&store, "claim", vec![input.id.clone()]).await;
+    let message = |id: &str| {
+        HistoryRecord::Message(Message {
+            id: MessageId::new(id).unwrap(),
+            role: Role::Assistant,
+            phase: None,
+            content: vec![Content::Text(id.into())],
+            provenance: Provenance {
+                source: "fixture".into(),
+                kind: ProvenanceKind::Generated,
+                fingerprint: None,
+            },
+        })
+    };
+    support::commit(
+        &claimed,
+        "publish",
+        vec![JournalAction::AppendHistory(vec![message("progress")])],
+    )
+    .await;
+    let mut reader = CatalogReader::open(&path, false).unwrap().unwrap();
+    let before = reader.observe("a", &session, Some(&input.id)).unwrap();
+    let mut read = |group, settle| {
+        reader.observe_with_replay(
+            group,
+            &session,
+            Some(&input.id),
+            None,
+            |state| state.history().records().to_vec(),
+            |_| 1,
+            |_| Ok(0),
+            Vec::new(),
+            |inputs, observation, state, source| {
+                let head = observation.latest.as_ref().unwrap();
+                assert_eq!(head.position, state.position());
+                assert_eq!(&head.binding, state.binding());
+                if settle {
+                    // Finish on the independent writer before reading the
+                    // rest of this page. No scheduling delay is assumed.
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(support::commit(
+                            &claimed,
+                            "finish",
+                            vec![
+                                JournalAction::AppendHistory(vec![message("answer")]),
+                                JournalAction::Settle(TurnOutcome {
+                                    status: OutcomeStatus::Succeeded,
+                                    account: None,
+                                    evidence: vec![],
+                                }),
+                            ],
+                        ))
+                    });
+                }
+                inputs.extend(source.submissions()?);
+                Ok(())
+            },
+        )
+    };
+    assert_eq!(
+        read("b", true).err().unwrap().code,
+        "session_catalog_scope_mismatch"
+    );
+    let (running, page, inputs) = read("a", true).unwrap();
+    assert_eq!(running, before);
+    assert_eq!(
+        running.latest.unwrap().disposition,
+        TurnDisposition::Running
+    );
+    assert_eq!(
+        running.input.unwrap().disposition,
+        InputDisposition::Claimed {
+            turn: support::turn()
+        }
+    );
+    assert_eq!(page.turns[0].status, None);
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].record, message("progress"));
+    assert_eq!(inputs, std::slice::from_ref(&input));
+
+    let (settled, page, inputs) = read("a", false).unwrap();
+    assert_eq!(
+        settled.latest.unwrap().disposition,
+        TurnDisposition::Settled
+    );
+    assert_eq!(
+        settled.input.unwrap().disposition,
+        InputDisposition::Completed {
+            turn: support::turn()
+        }
+    );
+    assert_eq!(page.turns[0].status, Some(OutcomeStatus::Succeeded));
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(page.records[1].record, message("answer"));
+    assert_eq!(inputs, [input]);
+}
+
 #[tokio::test]
 async fn bucket_pages_preserve_scope_order_and_active_only_read_updates() {
     use agent_kit_store_sqlite::catalog::{

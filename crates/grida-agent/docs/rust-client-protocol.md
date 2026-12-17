@@ -338,6 +338,12 @@ returned the directory, the owner and the chat ID. A very long path may be
 absent. Keep the ID and cursor intact. Individual shortened answers have
 their own `truncated` flag.
 
+Read the turn, input disposition, publication of a correction and visible
+answer from one committed snapshot. A recipient can keep writing during
+the read. Its progress becomes visible on the next observation. Recheck
+membership, the history view and any apparent loss of the writer lease
+before returning a result.
+
 An unchanged terminal state cannot satisfy another wait with the returned
 cursor. Omit the previous answer and tool marker on unchanged observations.
 If every successfully observed target is an unchanged terminal turn,

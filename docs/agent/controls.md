@@ -266,8 +266,9 @@ means the previous result is still the latest. Neither means success.
 When every watched chat has already finished and nothing changed,
 Desktop can return immediately. A repeated check leaves out the old answer.
 If a correction is waiting behind an approval, the chat’s earlier answer
-doesn’t count as a response to the correction. Stopping that receiving
-turn before you decide discards the pending correction.
+doesn’t count as a response to the correction. You can keep waiting while
+the recipient resumes and answers. Stopping that receiving turn before
+you decide discards the pending correction.
 If a result says **Shortened**, ask Grida to read that chat for the rest
 of the answer. A long folder name can leave a result without a link.
 Find the chat by its ID in the original folder.
