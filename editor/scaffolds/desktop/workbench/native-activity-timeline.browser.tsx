@@ -734,7 +734,22 @@ it("opens an inline thread reference only from an unambiguous tool result", asyn
   );
   const link = reply.getByRole("button", { name: "Cobalt Sky" });
   await expect.element(link).toBeVisible();
-  expect(link.element().querySelector("svg[aria-hidden]")).not.toBeNull();
+  const button = link.element();
+  const icon = button.querySelector("svg[aria-hidden]")!;
+  const textRange = document.createRange();
+  textRange.selectNodeContents(button.querySelector("bdi")!);
+  const labelBounds = textRange.getBoundingClientRect();
+  textRange.selectNodeContents(button.previousSibling!);
+  const sentenceBounds = textRange.getBoundingClientRect();
+  expect(Math.abs(labelBounds.bottom - sentenceBounds.bottom)).toBeLessThan(1);
+  const iconBounds = icon.getBoundingClientRect();
+  expect(
+    Math.abs(
+      iconBounds.top +
+        iconBounds.height / 2 -
+        (sentenceBounds.top + sentenceBounds.height / 2)
+    )
+  ).toBeLessThan(3);
   await expect.element(reply.getByText("Ambiguous chat")).toBeVisible();
   await expect.element(reply.getByText("Unknown chat")).toBeVisible();
   await expect

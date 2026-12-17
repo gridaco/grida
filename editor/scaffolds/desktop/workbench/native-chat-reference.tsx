@@ -12,7 +12,8 @@ import type {
 } from "@/lib/agent-chat/native-chat-controller";
 
 const linkStyle =
-  "min-w-0 cursor-pointer truncate text-blue-600 hover:underline focus-visible:underline dark:text-blue-400";
+  "cursor-pointer text-blue-600 hover:underline focus-visible:underline dark:text-blue-400";
+const rowLinkStyle = "min-w-0 truncate " + linkStyle;
 
 /** A displayed title never selects a chat. The host checks the identity again on click. */
 export function ChatReference({
@@ -79,10 +80,7 @@ function VerifiedChatLink({
     <button
       type="button"
       className={
-        inline
-          ? linkStyle +
-            " inline-flex max-w-full items-center gap-1 align-baseline"
-          : linkStyle
+        inline ? "inline max-w-full align-baseline " + linkStyle : rowLinkStyle
       }
       title={label + "\n" + workspace + "\n" + session}
       disabled={opening}
@@ -94,7 +92,11 @@ function VerifiedChatLink({
       }}
     >
       {inline && (
-        <MessageCircleIcon aria-hidden size="1em" className="shrink-0" />
+        <MessageCircleIcon
+          aria-hidden
+          size="1em"
+          className="me-1 inline align-[-0.15em]"
+        />
       )}
       <bdi>{label}</bdi>
     </button>
@@ -124,7 +126,7 @@ export function NativeMessageSender({
         side ? (
           <button
             type="button"
-            className={linkStyle}
+            className={rowLinkStyle}
             onClick={() => void controller.showSideChat(delivery.session)}
           >
             <bdi>{side.chat.sideChatTitle()}</bdi>
