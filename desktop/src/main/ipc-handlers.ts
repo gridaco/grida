@@ -265,9 +265,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       admits: (sender) => admittedWindow(sender) !== null,
       ensure: options.ensure_native_chat,
     },
-    async (sender, title, ownedChildren) => {
+    async (sender, title, ownedChildren, target) => {
       const window = admittedWindow(sender);
-      return window ? confirmChatDeletion(window, title, ownedChildren) : false;
+      return window
+        ? confirmChatDeletion(window, title, ownedChildren, target)
+        : false;
     },
     async (sender) => {
       const window = admittedWindow(sender);
@@ -589,6 +591,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     (event, id: unknown, revision: unknown) =>
       archives.unarchive(event, id, revision)
   );
+  guarded(
+    IPC_CHANNELS.ARCHIVES_DELETE,
+    (event, id: unknown, revision: unknown) =>
+      archives.deleteSavedChat(event, id, revision, (title, count, target) => {
+        const window = admittedWindow(event.sender);
+        return window
+          ? confirmChatDeletion(window, title, count, target)
+          : Promise.resolve(false);
+      })
+  );
   guarded(IPC_CHANNELS.ARCHIVES_OPEN_RESTORED, (event, id: unknown) =>
     archives.openRestored(event, id)
   );
@@ -866,6 +878,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     IPC_CHANNELS.NATIVE_CHAT_ORGANIZE,
     (event, id: string, change: unknown) =>
       nativeChat.organize(event, id, change)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RENAME_SAVED,
+    (event, id: unknown, change?: unknown) =>
+      nativeChat.renameSavedChat(event, id, change)
   );
   guarded(IPC_CHANNELS.NATIVE_CHAT_UNDO_ARCHIVE, (event, receipt: unknown) =>
     nativeChat.undoArchive(event, receipt)
@@ -1463,7 +1480,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       acceptsCommandRetries?: unknown,
       acceptsManagedOutbound?: unknown,
       acceptsCommandSessions?: unknown,
-      acceptsChatDelivery?: unknown
+      acceptsChatDelivery?: unknown,
+      acceptsChatLifecycle?: unknown
     ) =>
       nativeChat.approvals(
         event,
@@ -1472,7 +1490,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         acceptsCommandRetries,
         acceptsManagedOutbound,
         acceptsCommandSessions,
-        acceptsChatDelivery
+        acceptsChatDelivery,
+        acceptsChatLifecycle
       )
   );
   guarded(

@@ -2668,14 +2668,7 @@ export class NativeChatController {
             );
           }
           const scope = this.scope;
-          if (
-            scope &&
-            (!pickerVisible() ||
-              !this.catalog?.readStates?.some(
-                (row) => row.sessionId === scope.attachment?.sessionId
-              ))
-          )
-            await this.readCatalogEntry(scope, "quiet");
+          if (scope) await this.readCatalogEntry(scope, "quiet");
           if (scope?.readReceipt) await this.deliverReadReceipt(scope);
           if (observer.signal.aborted || !readUnreadChats) continue;
           const hasUnreadChats = await readUnreadChats().catch(
@@ -3937,6 +3930,7 @@ export class NativeChatController {
     return (
       !!this.scope &&
       !this.scope.preparedStart &&
+      (!this.view.catalogEntry?.archived || !!pending) &&
       !this.scope.workbenchOpening &&
       (!this.scope.pendingCompactionStart || !this.supportsCompactionStart) &&
       (!this.scope.draftReady || this.scope.draftRestored === true) &&
@@ -5360,7 +5354,7 @@ export class NativeChatController {
       undo:
         receipt && this.bridge.undoArchive
           ? async () => {
-              await this.undoArchive(receipt);
+              const result = await this.undoArchive(receipt);
               const draft = this.composerDraft();
               // Only replace the empty draft this archive opened.
               if (
@@ -5374,17 +5368,19 @@ export class NativeChatController {
               ) {
                 await this.focusChat(saved.sessionId, profileId);
               }
+              return result;
             }
           : undefined,
     };
   }
 
-  private async undoArchive(receipt: string): Promise<void> {
+  private async undoArchive(receipt: string) {
     const connection = this.catalogConnection;
     if (!connection || !this.bridge.undoArchive)
       throw new Error("native_chat_archive_undo_unavailable");
-    await this.bridge.undoArchive(receipt);
+    const result = await this.bridge.undoArchive(receipt);
     if (this.catalogConnection === connection) void this.listChats();
+    return result;
   }
 
   get canDeleteSavedChat(): boolean {
@@ -5470,6 +5466,26 @@ export class NativeChatController {
 
   async readChatDetails(): Promise<void> {
     if (this.scope) await this.readCatalogEntry(this.scope);
+  }
+
+  get canRenameSavedChat(): boolean {
+    return !!this.bridge.renameSavedChat && !this.fixed;
+  }
+
+  async renameSavedChat(
+    sessionId: string,
+    change?: Readonly<{ title: string | null; revision: number }>
+  ): Promise<NativeChatCatalogEntry> {
+    const connection = this.catalogConnection;
+    if (!connection || !this.bridge.renameSavedChat)
+      throw new Error("native_chat_lifecycle_unavailable");
+    const result = await this.bridge.renameSavedChat(sessionId, change);
+    if (this.catalogConnection !== connection || result.sessionId !== sessionId)
+      throw new Error("native_chat_scope_changed");
+    if (change && this.view.selected === sessionId)
+      this.installCatalogEntry(result);
+    if (change) void this.listChats(this.view.catalogCursor);
+    return result;
   }
 
   readonly readAttachmentPreview = async (previewId: string): Promise<Blob> => {
@@ -6694,6 +6710,7 @@ export class NativeChatController {
   ): boolean {
     return (
       !this.fixed &&
+      !this.view.catalogEntry?.archived &&
       !this.view.queueDraft &&
       !this.scope?.pending &&
       !this.view.goalIntent &&
@@ -8387,10 +8404,13 @@ export class NativeChatController {
     }
     if (this.view.commandRunning || this.view.acting)
       throw new Error("native_chat_command_in_progress");
+    const activeFork =
+      command === "fork" && this.view.catalogEntry?.activeForkAvailable;
     if (
-      this.view.attachmentDraft ||
-      this.view.batchAttachments?.length ||
-      this.view.attachmentReading
+      !activeFork &&
+      (this.view.attachmentDraft ||
+        this.view.batchAttachments?.length ||
+        this.view.attachmentReading)
     ) {
       this.update({
         error: "Remove the pending attachment before using a chat command.",
@@ -8408,11 +8428,10 @@ export class NativeChatController {
       });
       throw new Error("native_chat_command_pending");
     }
-    // Fork and compaction start from settled history, so they wait for the
-    // agent; the command stays listed and says so. A retained request is
-    // retried as is, to confirm its outcome.
+    // A supported fork uses the last committed anchor while the source runs.
+    // Retry a retained request with its original anchor.
     const snapshot = scope.observation?.snapshot;
-    if (!retained && snapshot?.current) {
+    if (!retained && !activeFork && snapshot?.current) {
       this.update({
         error: `/${command} is unavailable while the agent is working.`,
       });
@@ -11652,7 +11671,11 @@ export class NativeChatController {
         this.update({ titleArrived: entry.sessionId });
       return installed;
     } catch (error) {
-      if (purpose === "restore" && missingChat(error)) throw error;
+      if (missingChat(error)) {
+        if (purpose === "restore") throw error;
+        if (this.owns(scope)) this.forgetDeletedChat(scope);
+        return null;
+      }
       if (showDetails && purpose !== "quiet" && this.owns(scope))
         this.update({ catalogEntryError: "Couldn't load the chat details." });
       return null;
@@ -12250,6 +12273,7 @@ export class NativeChatController {
       const approvals = await this.bridge.approvals(
         attachment.attachmentId,
         observation.observationId,
+        true,
         true,
         true,
         true,

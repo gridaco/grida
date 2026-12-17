@@ -124,7 +124,7 @@ async function fixture() {
   };
 }
 
-it("resolves only active references belonging to the exact workspace, owner and session", async () => {
+it("resolves retained references belonging to the exact workspace, owner and session", async () => {
   const { catalog, peers, a, b, revokeA } = await fixture();
   try {
     await catalog.list({}, () => {});
@@ -171,8 +171,10 @@ it("resolves only active references belonging to the exact workspace, owner and 
       catalog.resolveReference("absent", ref, () => {})
     ).rejects.toThrow("chat_scope_unavailable");
     expect(child.request).toHaveBeenCalledOnce();
+    child.request.mockResolvedValueOnce({ ...result, archived: true });
+    await expect(resolve()).resolves.toMatchObject({ result: verified.result });
     for (const invalid of [
-      { archived: true },
+      { archived: "true" },
       { cwd: a.cwd },
       { ownerId: "other" },
       { threadId: "unrelated" },

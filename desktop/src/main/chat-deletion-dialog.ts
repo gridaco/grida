@@ -10,7 +10,8 @@ const ACTION = "https://chat-deletion.invalid/";
 export async function confirmChatDeletion(
   parent: BrowserWindow,
   title: string | null,
-  ownedChildren?: number
+  ownedChildren?: number,
+  target?: Readonly<{ sessionId: string; cwd: string }>
 ): Promise<boolean> {
   if (parent.isDestroyed()) return false;
   const owner = parent.webContents;
@@ -31,6 +32,7 @@ export async function confirmChatDeletion(
   const data = JSON.stringify({
     title,
     ownedChildren,
+    target,
     action: ACTION,
   }).replaceAll("<", "\\u003c");
   const html = `<!doctype html>
@@ -54,7 +56,7 @@ export async function confirmChatDeletion(
     modal: true,
     title: "Delete chat",
     width: 512,
-    height: ownedChildren ? 264 : 236,
+    height: target ? 360 : ownedChildren ? 264 : 236,
     useContentSize: true,
     frame: false,
     show: false,

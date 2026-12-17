@@ -1,6 +1,6 @@
 //! GRIDA-SEC-004 — turn-bound grants and the sender's captured review policy.
 use super::*;
-use crate::permissions::{ApprovalEffect, ApprovalRequest, PermissionMode, confirm_delivery};
+use crate::permissions::{ApprovalEffect, ApprovalRequest, PermissionMode, confirm_chat_action};
 use agent_kit_core::authority::Denial;
 use agent_kit_core::messages::{OutcomeStatus, ToolArguments};
 use agent_kit_core::tools::{
@@ -23,6 +23,8 @@ pub(crate) struct Offer {
     scoped_review: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     product_effort: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lifecycle: bool,
 }
 
 impl Offer {
@@ -58,6 +60,7 @@ impl Offer {
             write: regime.is_act() && connection.manual_approval,
             scoped_review: true,
             product_effort: true,
+            lifecycle: connection.lifecycle && host.deletion_available(),
         }))
     }
 }
@@ -68,7 +71,7 @@ pub(crate) struct Access {
     pub(super) binding: TurnBinding,
     pub(super) parent: Option<SessionId>,
     pub(in crate::host) surface: Surface,
-    mode: PermissionMode,
+    pub(super) mode: PermissionMode,
     grants: BTreeMap<ToolId, GrantSelection>,
 }
 
@@ -88,7 +91,9 @@ impl Access {
         let workspace = host.chat_workspace(cwd)?;
         workspace.check_owner(Some(&offer.owner))?;
         if host.chats.get().is_none_or(|c| {
-            c.supervisor.is_some() != offer.desktop || (offer.write && !c.manual_approval)
+            c.supervisor.is_some() != offer.desktop
+                || (offer.write && !c.manual_approval)
+                || (offer.lifecycle && !c.lifecycle)
         }) {
             return Err(denied());
         }
@@ -96,6 +101,9 @@ impl Access {
         if offer.write {
             if parent.is_none() {
                 names.push(CREATE);
+                if offer.lifecycle {
+                    names.extend(LIFECYCLE_TOOLS);
+                }
             }
             names.push(SEND);
         }
@@ -205,7 +213,7 @@ impl Access {
     /// The proposing inference must have received the direct request and any
     /// clarification. A steer appended while it was running cannot authorize
     /// its response. Never reach past a peer message or into a previous turn.
-    fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
+    pub(super) fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
         let inputs = state
             .history()
             .records()
@@ -343,11 +351,14 @@ impl ToolGate for Access {
                 return Err(denied());
             }
             self.require_caller().await?;
-            let Action::Write(mut write) =
-                Action::parse(id.as_str(), admission.invocation.arguments(), self.surface)?
-            else {
-                return Ok(ToolDecision::Permit);
-            };
+            let mut write =
+                match Action::parse(id.as_str(), admission.invocation.arguments(), self.surface)? {
+                    Action::Lifecycle(intent) => {
+                        return self.admit_lifecycle(admission, context, intent).await;
+                    }
+                    Action::Write(write) => write,
+                    _ => return Ok(ToolDecision::Permit),
+                };
             if !self.has_direct_request(&context.operations.view().state, &admission.operation) {
                 return Ok(ToolDecision::Deny(Denial {
                     reason: problem(ErrorKind::Unavailable, "chat_direct_request_required"),
@@ -389,7 +400,7 @@ impl ToolGate for Access {
                 root: self.workspace.cwd.clone(),
                 effect,
             };
-            confirm_delivery(request, context, self.mode).await
+            confirm_chat_action(request, context, self.mode).await
         })
     }
 }
@@ -423,6 +434,11 @@ impl ChatTool {
             self.access.surface,
         )?;
         match action {
+            Action::Lifecycle(intent) => {
+                access
+                    .apply_lifecycle(invocation, intent, &state.state, context, recovery)
+                    .await
+            }
             Action::Write(write) => {
                 let mutation = access.mutation(op, write).await?;
                 let cwd = mutation.cwd.clone();
@@ -453,6 +469,12 @@ impl ChatTool {
             _ if recovery => Ok(json!({"status":"cancelled","observing":false})),
             Action::Query(mut query) => {
                 let cwd = access.resolve(query.cwd())?;
+                query.include_catalog_revision(
+                    access
+                        .grants
+                        .keys()
+                        .any(|tool| LIFECYCLE_TOOLS.contains(&tool.as_str())),
+                );
                 if let Query::Read(read) = &mut query {
                     access.resolve_parent(&mut read.thread_id);
                     if cwd == access.workspace.cwd && read.thread_id == access.binding.session {
@@ -501,10 +523,10 @@ impl ChatTool {
     }
 }
 
-fn outcome(result: Result<Value>) -> ToolOutcome {
+fn outcome(result: Result<Value>, name: &str) -> ToolOutcome {
     match result {
         Ok(value) => {
-            if reader::size(&value) > OUTPUT_BYTES {
+            if reader::size(&value) > output_bytes(name) {
                 return ToolOutcome::failed("chat_metadata_too_large");
             }
             let status = match value["status"].as_str() {
@@ -560,14 +582,24 @@ impl Tool for ChatTool {
         invocation: Invocation,
         context: InvocationContext,
     ) -> BoxFuture<'_, ToolOutcome> {
-        Box::pin(async move { outcome(self.act(invocation, &context, false).await) })
+        Box::pin(async move {
+            outcome(
+                self.act(invocation, &context, false).await,
+                self.definition.id.as_str(),
+            )
+        })
     }
     fn recover(
         &self,
         recovery: InvocationRecovery,
         context: InvocationContext,
     ) -> BoxFuture<'_, ToolOutcome> {
-        Box::pin(async move { outcome(self.act(recovery.invocation, &context, true).await) })
+        Box::pin(async move {
+            outcome(
+                self.act(recovery.invocation, &context, true).await,
+                self.definition.id.as_str(),
+            )
+        })
     }
 }
 

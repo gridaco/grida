@@ -188,6 +188,7 @@ describe("parseNativeChatDeliveryAction", () => {
         acceptsManagedOutbound?: true,
         acceptsCommandSessions?: true,
         acceptsChatDelivery?: true,
+        acceptsChatLifecycle?: true,
       ]
     >();
     const commands: Request = ["attachment", "observation", true, true, true];
@@ -201,6 +202,7 @@ describe("parseNativeChatDeliveryAction", () => {
     ];
     expect(commands[5]).toBeUndefined();
     expect(delivery[5]).toBe(true);
+    expect(delivery[6]).toBeUndefined();
   });
 
   it("keeps the exact destination, message and explicit settings for a single decision", () => {

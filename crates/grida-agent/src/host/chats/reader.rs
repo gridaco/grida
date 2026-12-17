@@ -116,7 +116,7 @@ fn attention(
     )
 }
 
-fn metadata(record: &CatalogRecord) -> Value {
+fn metadata(record: &CatalogRecord, include_catalog_revision: bool) -> Value {
     let status = attention(
         &record.pending_request_schemas,
         record.current_turn_disposition,
@@ -129,6 +129,9 @@ fn metadata(record: &CatalogRecord) -> Value {
     });
     let mut row = json!({"threadId":record.entry.session,"title":record.entry.label,"archived":record.entry.bucket==catalog::ARCHIVED,
         "lastMessageAtMs":record.last_message_ms,"status":status});
+    if include_catalog_revision {
+        row["catalogRevision"] = json!(record.entry.revision);
+    }
     if let Some(title) = record.entry.label.as_deref() {
         let (text, clipped) = clip(title, 160);
         if clipped {
@@ -187,7 +190,7 @@ fn list(space: &Workspace, reader: Option<&mut CatalogReader>, options: List) ->
     let count = page.entries.len();
     for (i, row) in page.entries.into_iter().enumerate() {
         let id = &row.record.entry.session;
-        let mut item = metadata(&row.record);
+        let mut item = metadata(&row.record, options.include_catalog_revision);
         let current = reader.observe(group(space)?, id, None)?;
         let latest = replay(reader, space, id, None, &current)?;
         if let Some((text, clipped)) = preview(&latest) {
@@ -504,7 +507,7 @@ fn read(space: &Workspace, reader: &mut CatalogReader, options: Read) -> Result<
     space.check_owner(options.owner_id.as_ref())?;
     let id = &options.thread_id;
     let obs = reader.observe(group(space)?, id, None)?;
-    let mut result = metadata(&obs.record);
+    let mut result = metadata(&obs.record, options.include_catalog_revision);
     result["ownerId"] = json!(space.owner);
     result["cwd"] = json!(space.cwd);
     result["view"] = json!(obs.view);

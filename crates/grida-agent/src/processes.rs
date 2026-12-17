@@ -610,6 +610,16 @@ impl ProcessSessions {
         self.state().unverified_chats.contains(session)
     }
 
+    pub(crate) fn archive_idle(&self, session: &SessionId) -> bool {
+        let state = self.state();
+        !state.unverified_chats.contains(session)
+            && !state.launching.values().any(|(owner, _)| owner == session)
+            && !state
+                .supervised
+                .values()
+                .any(|entry| &entry.session == session)
+    }
+
     /// Stop every process of a chat that is being deleted and keep it from
     /// starting more until [`Self::release`]. Cleanup that native evidence
     /// cannot confirm is recorded for host shutdown.

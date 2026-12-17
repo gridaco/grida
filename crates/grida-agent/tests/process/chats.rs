@@ -11,6 +11,8 @@ mod admission;
 mod delivery;
 #[path = "chats/history.rs"]
 mod history;
+#[path = "chats/lifecycle.rs"]
+mod lifecycle;
 #[path = "chats/observation.rs"]
 mod observation;
 #[path = "chats/review.rs"]
@@ -57,7 +59,16 @@ async fn start(state: &Path, endpoint: &str, roots: &[PathBuf], routed: bool) ->
     .await
 }
 
-async fn connect(mut client: Client, roots: &[PathBuf], routed: bool) -> Client {
+async fn connect(client: Client, roots: &[PathBuf], routed: bool) -> Client {
+    connect_with_lifecycle(client, roots, routed, false).await
+}
+
+async fn connect_with_lifecycle(
+    mut client: Client,
+    roots: &[PathBuf],
+    routed: bool,
+    lifecycle: bool,
+) -> Client {
     let mut init = extension_initialize();
     let caps = &mut init["clientCapabilities"]["_meta"];
     for key in [
@@ -91,6 +102,9 @@ async fn connect(mut client: Client, roots: &[PathBuf], routed: bool) -> Client 
     }
     if routed {
         caps["co.grida/chat/routes"] = json!(1);
+    }
+    if lifecycle {
+        caps["co.grida/chat/lifecycle"] = json!(1);
     }
     let result = call(&mut client, "initialize", init).await;
     assert_eq!(result["agentCapabilities"]["_meta"][CAP], 1);
@@ -229,6 +243,8 @@ async fn human_creation_and_queue_are_idempotent_across_restart_and_scoped_reads
     ] {
         assert!(request["tools"].to_string().contains(name), "{name}");
     }
+    assert!(!request["tools"].to_string().contains("set_thread_title"));
+    assert!(!request["tools"].to_string().contains("delete_thread"));
     settled(&mut client, id).await;
     let before = snapshot(&mut client, id).await;
     let read = query(&mut client, &cwd, json!({"action":"read","threadId":id})).await;

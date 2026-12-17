@@ -1,5 +1,6 @@
 //! The harness observes native sessions on one private ACP v1 connection.
 
+use crate::saved_chats::{CHAT_LIFECYCLE, DELETE_CHAT, PREVIEW_DELETE};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -25,6 +26,7 @@ const INPUT: &str = "co.grida/session/input";
 const SELECTION: &str = "co.grida/session/selection";
 const EFFORT: &str = "co.grida/session/effort";
 const CHATS: &str = "co.grida/chat/coordination";
+const ORGANIZE: &str = "co.grida/session/organize";
 const SIDE_OPEN: &str = "co.grida/side-chat/open";
 const SIDE_CLOSE: &str = "co.grida/side-chat/close";
 const APPROVALS: &str = "co.grida/session/approvals";
@@ -60,8 +62,12 @@ pub struct Session {
     effort: bool,
     pub roots: std::sync::Arc<[PathBuf]>,
     pub coordination: bool,
+    pub chat_lifecycle: bool,
+    pub delete_chat: bool,
     pub side_chats: bool,
     pub parent: Option<String>,
+    pub archived: bool,
+    pub title: Option<String>,
     approvals: bool,
 }
 
@@ -85,6 +91,10 @@ impl Session {
                 &SELECTION,
                 &EFFORT,
                 &CHATS,
+                &ORGANIZE,
+                &CHAT_LIFECYCLE,
+                &DELETE_CHAT,
+                &PREVIEW_DELETE,
                 &SIDE_OPEN,
                 &SIDE_CLOSE,
                 &APPROVALS,
@@ -119,6 +129,7 @@ impl Session {
                 return Err(failure(format!("The host does not offer {capability} v1")));
             }
         }
+        let reopening = id.is_some();
         let id = if let Some(id) = id {
             bounded(
                 connection
@@ -141,7 +152,7 @@ impl Session {
             .0
             .to_string()
         };
-        Ok(Self {
+        let mut attached = Self {
             connection,
             id,
             workspace,
@@ -151,10 +162,20 @@ impl Session {
             effort: supports(EFFORT),
             roots: roots.into(),
             coordination: supports(CHATS),
+            chat_lifecycle: supports(CHATS) && supports(CHAT_LIFECYCLE) && supports(ORGANIZE),
+            delete_chat: supports(DELETE_CHAT) && supports(PREVIEW_DELETE),
             side_chats: supports(SIDE_OPEN) && supports(SIDE_CLOSE),
             approvals: supports(APPROVALS) && supports(ANSWER_APPROVAL),
             parent: None,
-        })
+            archived: false,
+            title: None,
+        };
+        if reopening && attached.chat_lifecycle {
+            let entry = attached.current_entry().await?;
+            attached.archived = entry.archived;
+            attached.title = entry.title;
+        }
+        Ok(attached)
     }
 
     pub async fn input_settings(&self) -> Result<InputSettings> {
@@ -168,6 +189,16 @@ impl Session {
             )
             .await?;
         InputSettings::for_session(&self.id, saved, self.effort)
+    }
+
+    pub async fn current_entry(&self) -> Result<crate::saved_chats::Entry> {
+        let response: Value = self
+            .request("catalog-entry", &json!({"sessionId":self.id}))
+            .await?;
+        if response["sessionId"] != self.id {
+            return Err(failure("Invalid current chat details"));
+        }
+        serde_json::from_value(response).map_err(|_| failure("Invalid current chat details"))
     }
 
     pub async fn closed(&self) {
@@ -308,19 +339,7 @@ impl Session {
         id: String,
         owner: Option<String>,
     ) -> Result<Self> {
-        let row = self
-            .query(
-                &cwd,
-                json!({"action":"read","threadId":id,"ownerId":owner,"metadataOnly":true}),
-            )
-            .await?;
-        if row["threadId"] != id
-            || owner
-                .as_ref()
-                .is_some_and(|key| row["ownerId"] != key.as_str())
-        {
-            return Err(failure("The selected chat changed"));
-        }
+        let row = self.saved_metadata(&cwd, &id, owner.as_deref()).await?;
         bounded(
             self.connection
                 .send_request(
@@ -334,8 +353,23 @@ impl Session {
             id,
             workspace: cwd,
             parent: None,
+            archived: row["archived"] == true,
+            title: row["title"].as_str().map(str::to_owned),
             ..self.clone()
         })
+    }
+
+    async fn saved_metadata(&self, cwd: &Path, id: &str, owner: Option<&str>) -> Result<Value> {
+        let row = self
+            .query(
+                cwd,
+                json!({"action":"read","threadId":id,"ownerId":owner,"metadataOnly":true}),
+            )
+            .await?;
+        if row["threadId"] != id || owner.is_some_and(|key| row["ownerId"] != key) {
+            return Err(failure("The selected chat changed"));
+        }
+        Ok(row)
     }
 
     pub async fn new_chat(&self, cwd: PathBuf) -> Result<Self> {
@@ -355,6 +389,8 @@ impl Session {
             id,
             workspace: cwd,
             parent: None,
+            archived: false,
+            title: None,
             ..self.clone()
         })
     }
@@ -381,6 +417,7 @@ impl Session {
         Ok(Self {
             id: id.to_owned(),
             parent: Some(self.id.clone()),
+            title: None,
             ..self.clone()
         })
     }
@@ -448,7 +485,11 @@ impl Session {
             .await
     }
 
-    async fn extension<T: DeserializeOwned>(&self, method: &str, params: &Value) -> Result<T> {
+    pub(super) async fn extension<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Result<T> {
         let message = UntypedMessage::new(method, params)?;
         let response = bounded(self.connection.send_request(message).block_task()).await?;
         serde_json::from_value(response).map_err(|error| failure(error.to_string()))

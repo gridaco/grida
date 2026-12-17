@@ -338,31 +338,15 @@ impl Host {
         })
     }
 
-    /// Change only catalog placement, keeping execution, turns and hooks untouched.
+    /// Restore from Settings without attaching or enabling execution.
     pub async fn unarchive_catalog(
         &self,
         cwd: PathBuf,
         session: SessionId,
         revision: u64,
-    ) -> Result<()> {
-        let cwd = tokio::task::spawn_blocking(move || canonical_workspace(&cwd))
+    ) -> Result<SavedChatOrganizationOutcome> {
+        self.organize_saved_chat(cwd, session, revision, SavedChatOrganization::Restore)
             .await
-            .map_err(|_| problem(ErrorKind::Unavailable, "workspace_unavailable"))??;
-        let mut entry = self
-            .store
-            .scoped_catalog_entry(workspace_scope(&cwd)?, session)
-            .await?;
-        if entry.revision != revision {
-            return Err(problem(
-                ErrorKind::Conflict,
-                "session_catalog_revision_changed",
-            ));
-        }
-        if entry.bucket != ACTIVE {
-            entry.bucket = ACTIVE;
-            self.store.replace_catalog_entry(entry).await?;
-        }
-        Ok(())
     }
 
     pub async fn list_sessions(
@@ -391,46 +375,11 @@ impl Host {
         self.read_with_title_state(&id, self.store.catalog_record(id.clone()))
             .await
     }
-
-    pub(crate) async fn organize_session(
-        &self,
-        id: SessionId,
-        revision: u64,
-        title: Option<String>,
-        archived: bool,
-    ) -> Result<CatalogRecord> {
-        let title = normalize_title(title)?;
-        // Archiving closes delivery admission. Order that change with the
-        // last eligibility check and the write for a start, steer or queue
-        // entry. Naming a new root already runs inside that critical section.
-        let _admission = if archived {
-            Some(self.configuration_admission.lock().await)
-        } else {
-            None
-        };
-        self.refuse_in_side_chat(&id, side_chats::Refusal::Catalog)
-            .await?;
-        let entry = self
-            .store
-            .replace_catalog_entry(CatalogEntry {
-                session: id,
-                bucket: bucket(archived),
-                label: title,
-                revision,
-            })
-            .await?;
-        // The placement receipt needs no fallible observation after commit.
-        // Read-only observations supply current turn activity.
-        Ok(CatalogRecord {
-            entry,
-            read_state: ConversationReadState::default(),
-            latest_turn_activity_ms: None,
-            last_message_ms: None,
-            current_turn_disposition: None,
-            pending_request_schemas: BTreeSet::new(),
-        })
-    }
 }
+
+mod organization;
+pub(crate) use organization::SavedChatOrganization;
+pub use organization::{SavedChatOrganizationFailure, SavedChatOrganizationOutcome};
 
 pub(super) fn normalize_title(title: Option<String>) -> Result<Option<String>> {
     let title = title.map(|title| title.trim().to_owned());

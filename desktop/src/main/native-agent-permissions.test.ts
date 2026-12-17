@@ -480,6 +480,82 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     ]);
   });
 
+  it("retains exact lifecycle authorization facts for a host-issued deletion review", async () => {
+    const effect = {
+      kind: "saved_chat_lifecycle",
+      tool: "delete_thread",
+      cwd: "/target-project",
+      thread_id: "other-chat",
+      owner_id: "owner",
+      title: "Archived lighting",
+      catalog_revision: 3,
+      action: {
+        kind: "delete",
+        session_revision: 7,
+        owned_children: 2,
+        owned_children_basis: "a".repeat(64),
+      },
+    };
+    const request =
+      vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+    const permissions = new NativeAgentPermissions(
+      request,
+      new Map(),
+      undefined,
+      () => "/project"
+    );
+    const list = (details = effect) => {
+      request
+        .mockResolvedValueOnce({
+          sessionId: "caller",
+          sessionRevision: 5,
+          current: { turnId: "turn", controlRevision: 1 },
+        })
+        .mockResolvedValueOnce({
+          sessionId: "caller",
+          turnId: "turn",
+          controlRevision: 1,
+          approvals: [
+            {
+              waitId: "approval/delete",
+              request: {
+                session: "caller",
+                turn: "turn",
+                directory: "chats/" + "b".repeat(64),
+                root: "/project",
+                effect: details,
+              },
+            },
+          ],
+        });
+      return permissions.list("caller", "turn");
+    };
+    await expect(list()).resolves.toMatchObject([
+      {
+        tool: "saved_chat_lifecycle",
+        cwd: effect.cwd,
+        title: effect.title,
+        threadId: effect.thread_id,
+        action: { kind: "delete", ownedChildren: 2 },
+        targetBasis: {
+          ownerId: "owner",
+          catalogRevision: 3,
+          sessionRevision: 7,
+          ownedChildrenBasis: "a".repeat(64),
+        },
+      },
+    ]);
+    await expect(list({ ...effect, thread_id: "caller" })).rejects.toThrow(
+      "native_agent_approval_invalid"
+    );
+    await expect(
+      list({
+        ...effect,
+        action: { ...effect.action, owned_children_basis: "invalid" },
+      })
+    ).rejects.toThrow("native_agent_approval_invalid");
+  });
+
   it("binds external reads and network commands to a workspace launch and the issuing workspace", async () => {
     const command = {
       kind: "command",

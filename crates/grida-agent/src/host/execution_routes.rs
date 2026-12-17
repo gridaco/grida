@@ -520,6 +520,7 @@ impl Host {
     }
 
     pub(super) async fn check_new_submission(&self, view: &SessionView) -> Result<()> {
+        self.require_chat_admission(&view.session).await?;
         if self.has_routes()
             && self.selected_route.is_some()
             && session_configuration(view)?.subagent.is_none()

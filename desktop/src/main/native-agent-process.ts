@@ -337,6 +337,7 @@ export class NativeAgentProcess {
   private chatSelection = false;
   private permissionMode = false;
   private readonly commandCapabilities = new Set<string>();
+  private chatLifecycle = false;
   private observedExit = false;
   private shutdown: Promise<void> | undefined;
   private failure: Error | undefined;
@@ -749,6 +750,10 @@ export class NativeAgentProcess {
 
   get acceptsSavedChatDeletion(): boolean {
     return this.connected && this.savedChatDeletion;
+  }
+
+  get acceptsChatLifecycle(): boolean {
+    return this.connected && this.chatLifecycle;
   }
 
   get acceptsSavedChatDeletionPreview(): boolean {
@@ -1207,6 +1212,9 @@ export class NativeAgentProcess {
                   [NativeChatRoutes.capability]: 1,
                   [NativeChatRoutes.routes]: 1,
                   [NativeChatRoutes.roots]: [chatRoot],
+                  ...(requestDeletion && {
+                    [NativeChatRoutes.lifecycleCapability]: 1,
+                  }),
                 }),
                 ...(permissionProfile && {
                   [NativeAgentPermissions.reconsideration]: 1,
@@ -1489,6 +1497,10 @@ export class NativeAgentProcess {
       processOwner.savedChatDeletionPreview =
         requestDeletion &&
         advertised?.[NativeAgentDeletion.previewCapability] === 1;
+      processOwner.chatLifecycle =
+        !!chatRoot &&
+        requestDeletion &&
+        advertised?.[NativeChatRoutes.lifecycleCapability] === 1;
       processOwner.editorSurfaces =
         providerEgress !== undefined &&
         advertised?.[NativeEditorSurfaceEndpoints.capability] === 1;

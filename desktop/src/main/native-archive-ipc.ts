@@ -49,7 +49,8 @@ export class NativeArchiveIpc {
         : undefined;
     const restored = await this.archives!.unarchive(id, revision, check);
     check();
-    if (!owner || this.restored.get(event.sender) !== owner) return;
+    if (!owner || this.restored.get(event.sender) !== owner)
+      return restored.outcome;
     owner.chats.set(id, {
       ...restored,
       expiresAt: Date.now() + RESTORED_CHAT_TTL_MS,
@@ -58,6 +59,7 @@ export class NativeArchiveIpc {
       const oldest = owner.chats.keys().next().value;
       if (oldest) owner.chats.delete(oldest);
     }
+    return restored.outcome;
   }
 
   async openRestored(event: IpcMainInvokeEvent, id: unknown): Promise<void> {
@@ -84,6 +86,24 @@ export class NativeArchiveIpc {
       !this.openChat(restored.workspaceId, restored.sessionId)
     )
       throw new Error("native_archive_restored_chat_unavailable");
+  }
+
+  async deleteSavedChat(
+    event: IpcMainInvokeEvent,
+    id: unknown,
+    revision: unknown,
+    confirm: Parameters<NativeArchives["deleteSavedChat"]>[2]
+  ): Promise<boolean> {
+    const check = this.capture(event);
+    if (
+      typeof id !== "string" ||
+      id.length > 128 ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 0
+    )
+      throw new Error("native_archive_handle_invalid");
+    return this.archives!.deleteSavedChat(id, revision, confirm, check);
   }
 
   private restoredFrame(

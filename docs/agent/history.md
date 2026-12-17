@@ -97,22 +97,45 @@ choose **Rename**. Press Enter or click elsewhere to save, or press Escape
 to cancel. Your saved title takes precedence even if the agent is still
 generating one.
 
-**Archive** moves a chat out of the active list and lets any ongoing
-work continue. After confirmation, Desktop opens a new-chat draft and shows
-**Chat archived**. Choose **View** to open that chat. On compatible builds,
-choose **Undo** to return it to the active list. Undo also reopens the chat
-if you're still on the empty draft that archiving opened.
+**Archive** moves a chat out of the active list and stops work in the saved
+chat and its spawned subagents. Its history stays available. If the chat is
+still selected when archiving finishes, Desktop opens a new-chat draft. Choose
+**View** to open the archived chat or **Undo** to restore it. Undo reopens it
+only while you're still on the empty draft that archiving opened.
 
 Open **Settings → Archived chats** to find archived chats across your
-workspaces. **Unarchive** returns a chat to its workspace's active list and
-leaves Settings open. Restoring works without a model connection. On compatible
-builds, choose **View** on the **Chat unarchived** toast to open the restored
-chat in its workspace. The chat picker shows active chats only.
-When **Permanently delete** is available, it
-removes the chat's private data and its named subagents. Saved project files
-and independent forks stay in place. A chat with running, paused, queued or
-uncertain work, or an unfinished goal, cannot be deleted; Desktop explains why
-after you confirm.
+workspaces. **Unarchive** restores the selected chat and its archived spawned
+subagents without starting model work. If one subagent fails to restore, the
+successful changes stay in place. Choose **View** to open the restored chat
+when that action is available.
+
+In the terminal, press **F9** to open the session picker. Switch to archived
+chats with **A** and use **O** on a saved chat to see its actions. You can rename, archive,
+restore, fork, and permanently delete eligible chats from the picker. Open a
+saved chat separately when you want to read or continue it.
+
+**Permanently delete** removes a chat's private data and its owned named
+subagents. Authored project files, saved exports, and independent forks stay
+available. A chat with running, paused, queued, or unresolved work or an
+unfinished goal is ineligible. Confirm the exact target before the host
+removes it.
+
+### Ask Grida to organize a saved chat
+
+In a compatible Desktop project chat or terminal session, you can ask Grida
+to rename, archive, restore, or fork a saved chat in the workspace owned
+by the current host. If multiple chats share a title, identify the one you want
+before applying the change.
+
+- “Rename the old lighting chat to Lighting study.”
+- “Archive Lighting study if it's no longer used.” This leaves it alone if
+  Grida finds running, waiting, queued, or unverifiable work in its owned family.
+- “Restore Lighting study.” This restores the catalog placement without opening it.
+- “Fork Lighting study.” This creates an independent chat with the completed
+  history while the source keeps working.
+- “Permanently delete the duplicate lighting chat.” Review the exact saved chat
+  in the confirmation. The calling chat stays open and neither archive nor
+  permanent delete can target it through its own tools.
 
 ## Work with another chat
 
@@ -263,9 +286,9 @@ data does not reset a connection.
 
 ## Try a different direction
 
-- Send **`/fork`** on its own to make a separate chat from the latest saved
-  message. Choose **Open fork** to switch; the original chat can keep working.
-  Both chats work on the same project files.
+- Use **`/fork`** to make a separate chat from completed turns. Choose **Open
+  fork** to switch. The original chat can keep working, and both chats use the
+  same project files.
 - Hover an earlier message that started a turn and choose **Edit and resubmit** to
   revise the conversation from that point. The panel shows how many later
   messages the edit replaces. The chat must be idle or have a paused turn, with

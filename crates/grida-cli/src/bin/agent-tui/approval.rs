@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use grida_agent::{
     command::CommandAccess,
     host::{ApprovalReviewFailure, Approvals},
-    permissions::{ApprovalEffect, ApprovalRequest, CommandRetryNetwork},
+    permissions::{ApprovalEffect, ApprovalRequest, CommandRetryNetwork, SavedChatLifecycleAction},
 };
 use ratatui::{
     Frame,
@@ -28,6 +28,7 @@ pub struct Approval {
     reason: String,
     status: Option<&'static str>,
     allow: bool,
+    deletion: bool,
     details: Vec<String>,
     scroll: usize,
 }
@@ -44,6 +45,10 @@ impl Approval {
             let (reason, details, allow) = match pending.request.effect {
                 ApprovalEffect::ChatDelivery { .. } => {
                     let (reason, details) = delivery_details(&pending.request)?;
+                    (reason, details, true)
+                }
+                ApprovalEffect::SavedChatLifecycle { .. } => {
+                    let (reason, details) = lifecycle_details(&pending.request)?;
                     (reason, details, true)
                 }
                 ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
@@ -81,6 +86,13 @@ impl Approval {
                 reason,
                 status,
                 allow,
+                deletion: matches!(
+                    pending.request.effect,
+                    ApprovalEffect::SavedChatLifecycle {
+                        action: SavedChatLifecycleAction::Delete { .. },
+                        ..
+                    }
+                ),
                 details,
                 scroll: 0,
             })
@@ -119,7 +131,7 @@ impl Approval {
     }
 
     pub fn key(&mut self, key: KeyEvent, area: Rect, revision: u64) -> Option<Mutation> {
-        let (body, _, _) = layout(area, self.allow)?;
+        let (body, _, _) = layout(area, self.allow, self.deletion)?;
         let rows = usize::from(body.height);
         match key {
             KeyEvent {
@@ -166,7 +178,7 @@ impl Approval {
 
     pub fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        let Some((body, footer, keys)) = layout(area, self.allow) else {
+        let Some((body, footer, keys)) = layout(area, self.allow, self.deletion) else {
             frame.render_widget(
                 Paragraph::new("Resize to review").wrap(Wrap { trim: true }),
                 area,
@@ -203,12 +215,24 @@ impl Approval {
     }
 }
 
-fn layout(area: Rect, allow: bool) -> Option<(Rect, Rect, &'static str)> {
-    let (height, keys) = match (area.width, allow) {
-        (0..=16, _) => return None,
-        (_, false) => (2, "Ctrl+N Decline\n↑/↓ PgUp/PgDn"),
-        (17..=33, true) => (3, "Ctrl+Y Allow once\nCtrl+N Decline\n↑/↓ PgUp/PgDn"),
-        (_, true) => (
+fn layout(area: Rect, allow: bool, deletion: bool) -> Option<(Rect, Rect, &'static str)> {
+    let (height, keys) = match (area.width, allow, deletion) {
+        (0..=16, _, _) => return None,
+        (_, false, _) => (2, "Ctrl+N Decline\n↑/↓ PgUp/PgDn"),
+        (17..=25, true, true) => (
+            4,
+            "Ctrl+Y Permanently\ndelete\nCtrl+N Decline\n↑/↓ PgUp/PgDn",
+        ),
+        (26..=47, true, true) => (
+            3,
+            "Ctrl+Y Permanently delete\nCtrl+N Decline\n↑/↓ PgUp/PgDn",
+        ),
+        (_, true, true) => (
+            2,
+            "Ctrl+Y Permanently delete · Ctrl+N Decline\n↑/↓ PgUp/PgDn · Home/End",
+        ),
+        (17..=33, true, false) => (3, "Ctrl+Y Allow once\nCtrl+N Decline\n↑/↓ PgUp/PgDn"),
+        (_, true, false) => (
             2,
             "Ctrl+Y Allow once · Ctrl+N Decline\n↑/↓ PgUp/PgDn · Home/End",
         ),
@@ -219,6 +243,56 @@ fn layout(area: Rect, allow: bool) -> Option<(Rect, Rect, &'static str)> {
     let [body, footer] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(area);
     Some((body, footer, keys))
+}
+
+fn lifecycle_details(request: &ApprovalRequest) -> Option<(String, Vec<String>)> {
+    let ApprovalEffect::SavedChatLifecycle {
+        tool,
+        cwd,
+        thread_id,
+        title,
+        action,
+        ..
+    } = &request.effect
+    else {
+        return None;
+    };
+    if !absolute(&request.root) || !absolute(cwd) {
+        return None;
+    }
+    let mut details = vec![
+        format!(
+            "Chat  {}",
+            quoted(title.as_deref().unwrap_or("Untitled chat"))
+        ),
+        format!("Chat ID  {}", quoted(thread_id.as_str())),
+        format!("Working directory  {}", quoted(cwd.to_str()?)),
+    ];
+    let reason = match (tool.as_str(), action) {
+        ("set_thread_title", SavedChatLifecycleAction::Rename { title }) => {
+            details.push(format!("New title  {}", quoted(title)));
+            "Rename this saved chat?"
+        }
+        ("archive_thread", SavedChatLifecycleAction::Archive { if_idle: true }) => {
+            "Archive this chat if it and its owned work are idle?"
+        }
+        ("archive_thread", SavedChatLifecycleAction::Archive { if_idle: false }) => {
+            "Archive this chat and stop its owned work?"
+        }
+        ("unarchive_thread", SavedChatLifecycleAction::Restore) => {
+            "Restore this chat and its archived spawned chats?"
+        }
+        ("fork_thread", SavedChatLifecycleAction::Fork) => "Fork this chat's completed history?",
+        ("delete_thread", SavedChatLifecycleAction::Delete { owned_children, .. })
+            if *thread_id != request.session =>
+        {
+            details.push(format!("Owned spawned chats  {owned_children}"));
+            details.push("This permanently removes the chat and its owned data. Project files and independent forks stay.".into());
+            "Permanently delete this saved chat?"
+        }
+        _ => return None,
+    };
+    Some((reason.into(), details))
 }
 
 /// Hard-wrap without dropping the spaces at a wrap boundary. The exact values
@@ -549,7 +623,7 @@ fn absolute(path: &Path) -> bool {
     path.is_absolute() && path.to_str().is_some_and(|text| !text.contains('\0'))
 }
 
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     safe_text(&json!(text).to_string(), true)
 }
 

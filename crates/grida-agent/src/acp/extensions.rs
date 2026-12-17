@@ -23,6 +23,7 @@ pub(super) use processes::PROCESSES;
 mod questions;
 mod queue_actions;
 mod routes;
+mod saved_chats;
 mod selection;
 mod side_chats;
 mod skills;
@@ -238,6 +239,7 @@ fn capability_keys(
         .chain(lifecycle::CAPABILITIES)
         .chain(reviewer.then_some(queue_actions::CAPABILITY))
         .chain(reviewer.then_some(crate::host::chats::CAPABILITY))
+        .chain(reviewer.then_some(crate::host::chats::LIFECYCLE))
         .chain(reviewer.then_some(crate::host::chats::ROUTES))
         .chain(reviewer.then_some(lifecycle::FOLLOW_UP))
         .chain(reviewer.then_some(attachments::CAPABILITY))
@@ -784,6 +786,11 @@ pub(super) fn handlers(
         .extend(questions::handlers(host.clone(), sessions.clone()))
         .extend(queue_actions::handlers(host.clone(), sessions.clone()))
         .extend(chats::handlers(host.clone(), sessions.clone()))
+        .extend(saved_chats::handlers(
+            host.clone(),
+            sessions.clone(),
+            side_chats.clone(),
+        ))
         .extend(approvals::handlers(
             host.clone(),
             sessions.clone(),

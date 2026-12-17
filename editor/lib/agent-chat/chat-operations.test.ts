@@ -125,6 +125,62 @@ it("distinguishes an empty archive, an earlier history page and a clipped contin
   expect(JSON.stringify(read)).not.toContain("private decision");
 });
 
+it("links saved lifecycle outcomes from their verified result and explains partial changes", () => {
+  for (const [tool, status] of [
+    ["set_thread_title", "renamed"],
+    ["archive_thread", "archived"],
+    ["unarchive_thread", "restored"],
+    ["fork_thread", "forked"],
+  ] as const) {
+    const display = ChatOperations.describe(
+      call(tool, other, { ...target, status, title: "Lighting" })
+    );
+    expect(display.target?.reference).toEqual({
+      workspace: "/film",
+      owner: "local",
+      session: "lighting",
+    });
+  }
+  const partial = ChatOperations.describe(
+    call(
+      "unarchive_thread",
+      {},
+      {
+        ...target,
+        status: "partial",
+        targetStatus: "restored",
+        failures: [{ threadId: "lighting-preview", error: "session_missing" }],
+      }
+    )
+  );
+  expect(partial.title).toBe("Restored chat with exceptions");
+  expect(partial.target?.reference?.session).toBe("lighting");
+  expect(
+    partial.rows.map((item) => [item.name, item.status, item.reference])
+  ).toEqual([["lighting-preview", "Unavailable", undefined]]);
+  const requested = ChatOperations.describe(
+    call("archive_thread", target, undefined, "running")
+  );
+  expect(requested.target?.reference).toBeUndefined();
+});
+
+it("describes permanent deletion without linking the retired chat", () => {
+  const deleted = ChatOperations.describe(
+    call("delete_thread", target, {
+      ...target,
+      status: "deleted",
+      title: "Lighting",
+      ownedChildren: 1,
+    })
+  );
+  expect(deleted.title).toBe("Permanently deleted chat");
+  expect(deleted.target?.name).toBe("Lighting");
+  expect(deleted.target?.reference).toBeUndefined();
+  expect(deleted.details).toContain(
+    "1 chat spawned from this chat also deleted"
+  );
+});
+
 it("separates the creation, first acceptance and settings receipts", () => {
   const input = {
     title: "Colour pass",

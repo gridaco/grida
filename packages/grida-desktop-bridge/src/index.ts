@@ -450,7 +450,11 @@ export type DesktopBridge = {
   /** Fixed Settings archive operations, absent on older protocol-1 hosts. */
   archives?: {
     list: (cursor?: string | null) => Promise<DesktopArchivedChatPage>;
-    unarchive: (id: string, revision: number) => Promise<void>;
+    unarchive: (
+      id: string,
+      revision: number
+    ) => Promise<import("./native-chat").NativeChatLifecycleOutcome | void>;
+    deleteSavedChat?: (id: string, revision: number) => Promise<boolean>;
     /** Opens the chat restored from this Settings window using the same row id. */
     openRestored?: (id: string) => Promise<void>;
   };

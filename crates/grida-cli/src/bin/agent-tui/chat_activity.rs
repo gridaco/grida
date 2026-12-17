@@ -78,6 +78,15 @@ pub fn activity(
             "Sent message to chat",
             "Couldn’t send message to chat",
         ),
+        "set_thread_title" => ("Renaming chat", "Renamed chat", "Couldn’t rename chat"),
+        "archive_thread" => ("Archiving chat", "Archived chat", "Couldn’t archive chat"),
+        "unarchive_thread" => ("Restoring chat", "Restored chat", "Couldn’t restore chat"),
+        "fork_thread" => ("Forking chat", "Forked chat", "Couldn’t fork chat"),
+        "delete_thread" => (
+            "Requesting permanent deletion",
+            "Permanently deleted chat",
+            "Couldn’t delete chat",
+        ),
         "wait_threads" if check => (
             "Checking chat status",
             "Checked chat status",
@@ -102,6 +111,7 @@ pub fn activity(
         ToolOutcome::Uncertain => "Chat outcome unknown",
         ToolOutcome::Failed => failed,
         ToolOutcome::Succeeded if result["status"] == "input" => "Wait interrupted by new input",
+        ToolOutcome::Succeeded if result["status"] == "cancelled" => "Chat action cancelled",
         ToolOutcome::Succeeded => done,
     };
     let rows = |key: &str| result[key].as_array().map_or(&[][..], Vec::as_slice);
@@ -179,7 +189,8 @@ pub fn activity(
             }
         }
     } else {
-        if (outcome == ToolOutcome::Succeeded || result["created"] == true)
+        if name != "delete_thread"
+            && (outcome == ToolOutcome::Succeeded || result["created"] == true)
             && let Some(link) = Link::observed(result, result)
         {
             links.insert(0, link);
@@ -195,6 +206,19 @@ pub fn activity(
             target = format!("{} {target}", one_line(text));
         }
         add(target);
+        if result["status"] == "partial" {
+            details.push(format!(
+                "Some spawned chats could not be changed ({}).",
+                result["failedCount"].as_u64().unwrap_or_default()
+            ));
+            for row in rows("failures") {
+                details.push(format!(
+                    "{} · {}",
+                    named(row),
+                    one_line(row["error"].as_str().unwrap_or("Unavailable"))
+                ));
+            }
+        }
         if name == "read_thread" {
             if let Some(items) = result["items"].as_array() {
                 details.push(format!("{} records", items.len()));

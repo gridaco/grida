@@ -394,6 +394,15 @@ impl Host {
         }
     }
 
+    pub(super) async fn side_chat_ids_of(&self, parent: &SessionId) -> Result<Vec<SessionId>> {
+        Ok(self
+            .side_sessions()
+            .await?
+            .into_iter()
+            .filter_map(|(id, side)| (&side.parent == parent).then_some(id))
+            .collect())
+    }
+
     /// Discard the side chats forked from `parent`, returning those removed.
     pub(super) async fn discard_side_chats_of(&self, parent: &SessionId) -> Vec<SessionId> {
         let mut discarded = Vec::new();

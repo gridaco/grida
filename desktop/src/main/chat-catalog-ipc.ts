@@ -39,7 +39,8 @@ type Admitted = (sender: WebContents) => boolean;
 function frameLease(
   { sender, senderFrame: frame }: IpcMainInvokeEvent,
   admitted: Admitted,
-  onRevoke?: () => void
+  onRevoke?: () => void,
+  allowSettings?: true
 ) {
   const href = frame?.url;
   let revoked = false;
@@ -53,7 +54,9 @@ function frameLease(
       sender.mainFrame !== frame ||
       frame.url !== href ||
       !admitted(sender) ||
-      (route !== "/desktop/welcome" && route !== "/desktop/workspace")
+      (route !== "/desktop/welcome" &&
+        route !== "/desktop/workspace" &&
+        !(allowSettings && route === "/desktop/settings"))
     )
       throw new Error("chat_catalog_unavailable");
   };
@@ -196,7 +199,7 @@ export class DesktopChatCatalogIpc {
       lease.release();
       observers.delete(token);
     };
-    const lease = frameLease(event, this.admitted, release);
+    const lease = frameLease(event, this.admitted, release, true);
     observers.set(token, release);
     try {
       stop = await this.catalog.live.observe(query.workspaceId, () => {

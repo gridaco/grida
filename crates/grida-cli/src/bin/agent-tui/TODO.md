@@ -11,9 +11,8 @@ for current Desktop coverage.
 
 - [ ] **Subagent activity.** Browse the current chat's workers and inspect
       their live and retained conversations using the read-only observation capability.
-- [ ] **Chat management.** Add search, rename, unread state, archive,
-      restore and guarded deletion to the chat picker.
-- [ ] **Fork and revise.** Fork at a supported transcript anchor and revise an
+- [ ] **Chat management.** Add search and unread state to the chat picker.
+- [ ] **Fork and revise.** Choose a transcript anchor to fork from and revise an
       eligible earlier message using the host's retained history.
 - [ ] **Turn controls and recovery.** Pause, resume or stop the exact active
       turn. Show interrupted and uncertain work

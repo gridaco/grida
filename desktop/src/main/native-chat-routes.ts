@@ -23,6 +23,8 @@ export namespace NativeChatRoutes {
   export const roots = "co.grida/chat/workspaces";
   export const route = "_co.grida/chat/route";
   export const inspect = "_co.grida/chat/query";
+  export const lifecycleCapability = "co.grida/chat/lifecycle";
+  export const lifecycle = `_${lifecycleCapability}`;
 
   export type Delivery = ({ kind: "deliver" } | { kind: "receipt" }) & {
     cwd: string;
@@ -141,7 +143,7 @@ export namespace NativeChatRoutes {
     const { action } = query;
     const keys =
       action === "list"
-        ? ["archived", "limit", "cursor"]
+        ? ["archived", "limit", "cursor", "includeCatalogRevision"]
         : action === "status"
           ? ["threadId", "ownerId", "afterCursor", "inputId"]
           : action === "read" && peer
@@ -149,6 +151,7 @@ export namespace NativeChatRoutes {
                 "threadId",
                 "ownerId",
                 "metadataOnly",
+                "includeCatalogRevision",
                 "turnLimit",
                 "turnCursor",
                 "itemLimit",
@@ -224,6 +227,7 @@ export namespace NativeChatRoutes {
           "title",
           "archived",
           "lastMessageAtMs",
+          "catalogRevision",
           "status",
           "preview",
           "truncated",
@@ -231,6 +235,10 @@ export namespace NativeChatRoutes {
         if (
           !identity(row.threadId) ||
           seen.has(row.threadId) ||
+          (row.catalogRevision !== undefined &&
+            (typeof row.catalogRevision !== "number" ||
+              !Number.isSafeInteger(row.catalogRevision) ||
+              row.catalogRevision < 0)) ||
           row.archived !== result.archived
         )
           throw unavailable();
@@ -263,6 +271,13 @@ export namespace NativeChatRoutes {
       if ((result.inputId ?? null) !== (request.query.inputId ?? null))
         throw unavailable();
       if (result.lastTool != null) fields(result.lastTool, ["id", "tool"]);
+    } else if (
+      result.catalogRevision !== undefined &&
+      (typeof result.catalogRevision !== "number" ||
+        !Number.isSafeInteger(result.catalogRevision) ||
+        result.catalogRevision < 0)
+    ) {
+      throw unavailable();
     }
     return result;
   }

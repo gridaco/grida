@@ -843,6 +843,36 @@ impl Host {
         Ok((selection, true))
     }
 
+    pub(super) async fn completed_fork_selection_receipt(
+        &self,
+        source: &SessionId,
+        destination: &SessionId,
+        request: &ChangeId,
+        basis: Option<Fingerprint>,
+    ) -> Result<bool> {
+        let store = SelectionStore::new(self)?;
+        let Some(intent) = store.fork(destination)? else {
+            return Ok(false);
+        };
+        if &intent.source != source
+            || &intent.request_id != request
+            || basis.is_some_and(|basis| intent.basis != basis)
+        {
+            return Err(problem(
+                ErrorKind::Conflict,
+                "chat_selection_fork_identity_reused",
+            ));
+        }
+        match self.store.configuration(destination.clone()).await {
+            Ok(_) => {
+                self.finish_fork_selection(destination).await?;
+                Ok(true)
+            }
+            Err(error) if error.code == "session_missing" => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The immutable inheritance receipt survives compaction and changes to
     /// the visible history. An incomplete fork is not a routing relationship.
     pub(super) fn is_fork_source(

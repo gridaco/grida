@@ -760,6 +760,30 @@ export class NativeDesktopAgent {
     });
   }
 
+  /** Take the existing workspace writer, or start one without opening a chat. */
+  withArchivedChatWriter<T>(
+    workspaceId: string,
+    root: string,
+    check: () => void,
+    use: (chat: NativeAgentChat, current: () => void) => Promise<T>
+  ): Promise<T> {
+    return this.withWorkspace(workspaceId, (workspace, registered) => {
+      if (workspace.root !== root)
+        throw new Error("native_archive_workspace_changed");
+      const current = () => {
+        check();
+        registered();
+      };
+      const owners = (this.owners ??= this.newOwners());
+      return owners.withDelivery(
+        workspace,
+        current,
+        async () => undefined,
+        use
+      );
+    });
+  }
+
   /** Reuse workspace registration/root admission without preparing a provider. */
   catalogWorkspace(workspaceId: string): Promise<{ root: string }> {
     return this.withWorkspace(

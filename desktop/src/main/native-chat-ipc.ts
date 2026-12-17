@@ -28,6 +28,7 @@ import type {
   NativeChatApproval,
   NativeChatBackgroundProcess,
   NativeChatCatalogEntry,
+  NativeChatLifecycleOutcome,
   NativeChatCommand,
   NativeChatCommandResult,
   NativeChatCompactionAdmission,
@@ -211,6 +212,7 @@ export type ActiveNativeChat = Readonly<{
         | "acceptsSavedChatDeletion"
         | "deleteSavedChat"
         | "previewSavedChatDeletion"
+        | "renameSavedChat"
         | "ownsSession"
         | "commands"
         | "runCommand"
@@ -461,6 +463,8 @@ export class NativeChatIpc {
   // Frame authority can expire before the shared workspace worker finishes opening.
   private readonly workspaceOpenings = new KeyedSerialQueue();
   private readonly deleting = new WeakSet<NativeChatSession>();
+  private readonly reviewingDeletion = new WeakSet<NativeApprovalReview>();
+  private readonly confirmedDeletion = new WeakSet<NativeApprovalReview>();
   private readonly savingArtifact = new WeakSet<WebContents>();
   private readonly readingInputImages = new WeakMap<Owner, number>();
   private readonly readingToolImages = new WeakMap<Owner, number>();
@@ -509,7 +513,8 @@ export class NativeChatIpc {
     private readonly confirmDeletion?: (
       sender: WebContents,
       title: string | null,
-      ownedChildren?: number
+      ownedChildren?: number,
+      target?: Readonly<{ sessionId: string; cwd: string }>
     ) => Promise<boolean>,
     private readonly selectArtifactDestination?: (
       sender: WebContents
@@ -2764,16 +2769,36 @@ export class NativeChatIpc {
     attachmentId: string
   ): Promise<NativeChatCatalogEntry> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const entry = await owner.active.chat.catalogEntry(attachment.session);
-    this.revalidate(owner, attachment);
-    return this.deletableEntry(owner, entry);
+    const { chat } = owner.active;
+    try {
+      if (chat.ownsSession && !chat.ownsSession(attachment.session))
+        throw new Error("session_missing");
+      const entry = await chat.catalogEntry(attachment.session);
+      this.revalidate(owner, attachment);
+      return this.deletableEntry(owner, entry);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ["session_missing", "session_catalog_entry_missing"].includes(
+          error.message
+        )
+      ) {
+        this.revalidate(owner, attachment);
+        this.retireAttachments(owner.active, attachment.session);
+        throw new Error("native_chat_session_deleted");
+      }
+      throw error;
+    }
   }
 
   async organize(
     event: IpcMainInvokeEvent,
     attachmentId: string,
     change: unknown
-  ): Promise<NativeChatCatalogEntry & { archiveUndo?: string }> {
+  ): Promise<
+    NativeChatCatalogEntry &
+      NativeChatLifecycleOutcome & { archiveUndo?: string }
+  > {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const { chat } = owner.active;
     const archiveRevision =
@@ -2820,10 +2845,28 @@ export class NativeChatIpc {
     return { ...result, archiveUndo: receipt };
   }
 
+  async renameSavedChat(
+    event: IpcMainInvokeEvent,
+    id: unknown,
+    change?: unknown
+  ): Promise<NativeChatCatalogEntry> {
+    const owner = this.owner(event);
+    const { chat } = owner.active;
+    if (
+      ipc_sender.pathname(owner.href) !== "/desktop/workspace" ||
+      !chat.renameSavedChat ||
+      typeof id !== "string"
+    )
+      throw new Error("native_chat_lifecycle_unavailable");
+    const result = await chat.renameSavedChat(id, change);
+    this.revalidate(owner);
+    return result;
+  }
+
   async undoArchive(
     event: IpcMainInvokeEvent,
     receipt: unknown
-  ): Promise<void> {
+  ): Promise<NativeChatLifecycleOutcome | undefined> {
     const owner = this.owners.get(event.sender);
     if (
       !owner ||
@@ -2838,8 +2881,12 @@ export class NativeChatIpc {
     const { chat } = owner.active;
     if (!target || target.expiresAt <= Date.now() || !chat.unarchiveCatalog)
       throw new Error("native_chat_archive_undo_unavailable");
-    await chat.unarchiveCatalog(target.sessionId, target.revision);
+    const result = await chat.unarchiveCatalog(
+      target.sessionId,
+      target.revision
+    );
     this.revalidate(owner);
+    return result;
   }
 
   async deleteSavedChat(
@@ -4865,7 +4912,8 @@ export class NativeChatIpc {
     acceptsCommandRetries?: unknown,
     acceptsManagedOutbound?: unknown,
     acceptsCommandSessions?: unknown,
-    acceptsChatDelivery?: unknown
+    acceptsChatDelivery?: unknown,
+    acceptsChatLifecycle?: unknown
   ): Promise<readonly NativeChatApproval[]> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const snapshot = requireObservation(attachment, observationId);
@@ -4876,9 +4924,18 @@ export class NativeChatIpc {
     this.revalidate(owner, attachment);
     // An older approval card could mistake delivery for file access. Withhold
     // the action and revoke any delivery token previously shown here.
-    const canDisplay = ({ tool }: (typeof reviews)[number]) =>
-      acceptsChatDelivery === true ||
-      (tool !== "create_thread" && tool !== "send_message_to_thread");
+    const canDisplay = (review: NativeApprovalReview) => {
+      const { tool } = review;
+      if (tool === "saved_chat_lifecycle")
+        return (
+          acceptsChatLifecycle === true &&
+          (review.action.kind !== "delete" || !!this.confirmDeletion)
+        );
+      return (
+        acceptsChatDelivery === true ||
+        (tool !== "create_thread" && tool !== "send_message_to_thread")
+      );
+    };
     for (const [id, previous] of attachment.approvals)
       if (!canDisplay(previous.review)) attachment.approvals.delete(id);
     const visible = reviews.filter(canDisplay).slice(0, MAX_REVIEWS);
@@ -4902,7 +4959,8 @@ export class NativeChatIpc {
       const reviewId = retainReview(
         attachment.approvals,
         { review, declineOnly },
-        isDeepStrictEqual
+        isDeepStrictEqual,
+        { preserveValue: review.tool === "saved_chat_lifecycle" }
       );
       const basis = {
         reviewId,
@@ -4910,6 +4968,10 @@ export class NativeChatIpc {
         ...(review.reviewHandoff && { reviewHandoff: review.reviewHandoff }),
         ...(review.reviewFailure && { reviewFailure: review.reviewFailure }),
       };
+      if (review.tool === "saved_chat_lifecycle") {
+        const { tool, cwd, threadId, title, action } = review;
+        return { ...basis, tool, cwd, threadId, title, action };
+      }
       if (
         review.tool === "create_thread" ||
         review.tool === "send_message_to_thread"
@@ -5102,9 +5164,47 @@ export class NativeChatIpc {
       : undefined;
     if (!retained || (retained.declineOnly && decision !== "decline"))
       throw new Error("native_chat_approval_unavailable");
+    const review = retained.review;
+    if (
+      decision === "approve_once" &&
+      review.tool === "saved_chat_lifecycle" &&
+      review.action.kind === "delete"
+    ) {
+      if (!this.confirmDeletion || this.reviewingDeletion.has(review))
+        throw new Error("native_chat_approval_unavailable");
+      this.reviewingDeletion.add(review);
+      try {
+        let answer: "approve_once" | "decline" = decision;
+        if (!this.confirmedDeletion.has(review)) {
+          const confirmed = await this.confirmDeletion(
+            owner.sender,
+            review.title,
+            review.action.ownedChildren,
+            { sessionId: review.threadId, cwd: review.cwd }
+          );
+          this.revalidate(owner, attachment);
+          if (attachment.approvals.get(reviewId) !== retained)
+            throw new Error("native_chat_approval_unavailable");
+          if (confirmed) this.confirmedDeletion.add(review);
+          else answer = "decline";
+        }
+        return await this.submitApproval(owner, attachment, review, answer);
+      } finally {
+        this.reviewingDeletion.delete(review);
+      }
+    }
+    return this.submitApproval(owner, attachment, review, decision);
+  }
+
+  private async submitApproval(
+    owner: Owner,
+    attachment: Attachment,
+    review: NativeApprovalReview,
+    decision: "approve_once" | "decline"
+  ): Promise<NativeChatControlReceipt> {
     const receipt = await owner.active.chat.answerApproval(
       attachment.session,
-      retained.review,
+      review,
       decision
     );
     this.revalidate(owner, attachment);

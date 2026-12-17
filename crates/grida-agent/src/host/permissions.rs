@@ -628,6 +628,9 @@ pub(super) fn approval_review_action(request: &ApprovalRequest) -> Option<(Strin
                 false,
             ));
         }
+        ApprovalEffect::SavedChatLifecycle { action, .. } => {
+            return Some((format!("Saved chat {}", action.kind()), false));
+        }
         ApprovalEffect::Read { relative_path, .. } => {
             request.root.join(relative_path).display().to_string()
         }

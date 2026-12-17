@@ -147,11 +147,13 @@ impl SqliteStore {
                         "session_deletion_dependencies_changed",
                     ));
                 }
-                for child in actual.sessions {
-                    let saved = load_session(&transaction, &child)?;
-                    require_idle(inner, &transaction, &child, saved.active_turn.is_some())?;
+                for child in &actual.sessions {
+                    let saved = load_session(&transaction, child)?;
+                    require_idle(inner, &transaction, child, saved.active_turn.is_some())?;
                     check_dependent(&saved.configuration, &saved.driver_state)?;
-                    scan.check_turns(&transaction, &child, &mut check_turn)?;
+                    scan.check_turns(&transaction, child, &mut check_turn)?;
+                }
+                for child in actual.sessions {
                     let child_fingerprint =
                         Fingerprint::of(&("delete-dependent-session-v1", fingerprint, &child))?;
                     delete_rows(

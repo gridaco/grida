@@ -251,6 +251,7 @@ async fn serve_connection(
                         supervisor,
                         manual_approval,
                         questions,
+                        offered(crate::host::chats::LIFECYCLE),
                     ) {
                         return responder.respond_with_error(host_error(error));
                     }

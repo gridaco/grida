@@ -923,6 +923,12 @@ const bridge: DesktopBridge = {
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_LIST_ARCHIVED, cursor),
     catalogEntry: (attachmentId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CATALOG_ENTRY, attachmentId),
+    renameSavedChat: (sessionId, change) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_RENAME_SAVED,
+        sessionId,
+        change
+      ),
     organize: (attachmentId, change) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_ORGANIZE, attachmentId, change),
     undoArchive: (receipt) =>
@@ -1512,7 +1518,8 @@ const bridge: DesktopBridge = {
       acceptsCommandRetries,
       acceptsManagedOutbound,
       acceptsCommandSessions,
-      acceptsChatDelivery
+      acceptsChatDelivery,
+      acceptsChatLifecycle
     ) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_APPROVALS,
@@ -1521,7 +1528,8 @@ const bridge: DesktopBridge = {
         acceptsCommandRetries,
         acceptsManagedOutbound,
         acceptsCommandSessions,
-        acceptsChatDelivery
+        acceptsChatDelivery,
+        acceptsChatLifecycle
       ),
     reconsiderDenial: (attachmentId, turnId, reviewId) =>
       nativeChatInvoke(
@@ -1630,6 +1638,8 @@ const bridge: DesktopBridge = {
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_LIST, cursor ?? null),
     unarchive: (id, revision) =>
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_UNARCHIVE, id, revision),
+    deleteSavedChat: (id, revision) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_DELETE, id, revision),
     openRestored: (id) =>
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_OPEN_RESTORED, id),
   },

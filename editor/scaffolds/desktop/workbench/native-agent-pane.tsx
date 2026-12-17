@@ -1858,6 +1858,14 @@ function NativeChatPane({
             )}
           </div>
         )}
+        {state.catalogEntry?.archived && (
+          <p
+            role="status"
+            className={`py-2 text-xs text-muted-foreground ${layout.contentInset}`}
+          >
+            Unarchive this chat to send a message.
+          </p>
+        )}
         {composerModule === "error" ? (
           <p
             role="alert"

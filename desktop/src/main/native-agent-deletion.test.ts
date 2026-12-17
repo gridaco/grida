@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { IPC_CHANNELS } from "../bridge/contract";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeAgentDeletion } from "./native-agent-deletion";
+import { NativeArchives } from "./native-archives";
 import { NativeChatIpc } from "./native-chat-ipc";
 import { NativeGatewayConnection } from "./native-gateway-connection";
 
@@ -122,6 +123,121 @@ describe("NativeAgentDeletion", () => {
 });
 
 const packaged = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
+
+it.runIf(Boolean(packaged) && process.platform !== "win32")(
+  "confirms or cancels Settings deletion without opening the archived chat or affecting the caller",
+  async () => {
+    const root = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), "grida-archived-chat-deletion-")
+    );
+    const cwd = path.join(root, "workspace");
+    fs.mkdirSync(cwd, { mode: 0o700 });
+    const authored = path.join(cwd, "authored.txt");
+    fs.writeFileSync(authored, "Keep the project file.");
+    const directory = { id: "workspace", name: "Project", path: cwd };
+    const workspace = {
+      id: directory.id,
+      name: directory.name,
+      root: cwd,
+      opened_at: 0,
+      pinned: false,
+    };
+    let chat: NativeAgentChat | undefined;
+    try {
+      const launch = {
+        resourcesPath: packaged!,
+        stateDirectory: path.join(root, "state"),
+        configHome: path.join(root, "grida-home"),
+        cwd,
+        workspace: {
+          id: directory.id,
+          primary: directory,
+          additionalReadRoots: [],
+          allowScopedAccess: true,
+          protectedPaths: [],
+        },
+        provider: "openai-compatible",
+        endpoint: "http://127.0.0.1:1/v1",
+        model: "fixture",
+        onChatRoute: async () => {
+          throw new Error("Settings deletion uses the local writer.");
+        },
+      } as const;
+      chat = await NativeAgentChat.start(launch);
+      expect(chat.acceptsArchivedChatDeletion).toBe(true);
+      const target = await chat.create();
+      const caller = await chat.create();
+      await chat.organize(target, {
+        revision: 0,
+        title: "Old title",
+        archived: true,
+      });
+      await chat.close();
+      chat = await NativeAgentChat.start(launch);
+      const load = vi.spyOn(chat, "load");
+      const archives = new NativeArchives({
+        resourcesPath: packaged!,
+        workspaces: async () => [workspace],
+        resolve: async () => ({ root: cwd }),
+        withStore: async (_workspace, use) => use(chat!, null),
+        withWriter: async (_workspace, check, use) => use(chat!, check),
+      });
+      const before = await chat.renameSavedChat(target.id);
+      await expect(
+        chat.renameSavedChat(target.id, {
+          revision: before.revision,
+          title: "Archived duplicate",
+        })
+      ).resolves.toMatchObject({ title: "Archived duplicate", archived: true });
+      const result = await archives.list();
+      const [row] = result.entries;
+      const confirm =
+        vi.fn<
+          (
+            title: string | null,
+            count: number,
+            target: { sessionId: string; cwd: string }
+          ) => Promise<boolean>
+        >();
+      confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const check = () => {};
+      await expect(
+        archives.deleteSavedChat(row.id, row.revision, confirm, check)
+      ).resolves.toBe(false);
+      expect((await chat.list(null, true)).sessionIds).toEqual([target.id]);
+      await expect(
+        archives.deleteSavedChat(row.id, row.revision, confirm, check)
+      ).resolves.toBe(true);
+      expect(confirm).toHaveBeenLastCalledWith("Archived duplicate", 0, {
+        sessionId: target.id,
+        cwd,
+      });
+      expect((await chat.list(null, true)).sessionIds).toEqual([]);
+      expect((await chat.list()).sessionIds).toEqual([caller.id]);
+      expect(load).not.toHaveBeenCalled();
+      const source = await chat.load(caller.id);
+      const fork = await chat.runCommand(
+        source,
+        "fork",
+        randomUUID(),
+        () => {}
+      );
+      expect(fork.command).toBe("fork");
+      if (fork.command !== "fork") throw new Error("Expected fork receipt");
+      const forked = await chat.load(fork.sessionId);
+      expect(forked.id).not.toBe(source.id);
+      expect((await chat.observe(forked)).current).toBeNull();
+      expect(fs.readFileSync(authored, "utf8")).toBe("Keep the project file.");
+    } finally {
+      try {
+        await chat?.close();
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  },
+  30_000
+);
 
 it.runIf(Boolean(packaged) && process.platform !== "win32").each([false, true])(
   "confirms exact saved chat deletion through a built native host with named child %s",

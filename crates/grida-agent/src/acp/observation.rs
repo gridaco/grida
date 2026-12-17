@@ -100,6 +100,25 @@ impl Retirement {
         if !state.attached.contains(session) {
             return Ok(None);
         }
+        Self::register(sessions, session, &mut state).map(Some)
+    }
+
+    /// Detached organizer operations can retire a verified saved identity
+    /// before any client attaches it. Fence concurrent attachment as well.
+    pub(super) fn begin_detached(
+        sessions: &Arc<Mutex<ConnectionSessions>>,
+        session: &SessionId,
+    ) -> Result<Self> {
+        let mut state = sessions.lock().unwrap();
+        state.ensure_observable(session)?;
+        Self::register(sessions, session, &mut state)
+    }
+
+    fn register(
+        sessions: &Arc<Mutex<ConnectionSessions>>,
+        session: &SessionId,
+        state: &mut ConnectionSessions,
+    ) -> Result<Self> {
         if state.active.contains_key(session)
             || state.observing.contains_key(session)
             || state.catalog_observers != 0
@@ -107,10 +126,10 @@ impl Retirement {
             return Err(unavailable("session_deletion_observation_in_progress"));
         }
         state.retiring.insert(session.clone());
-        Ok(Some(Self {
+        Ok(Self {
             sessions: sessions.clone(),
             session: session.clone(),
-        }))
+        })
     }
 
     pub(super) fn revoke(&self) {

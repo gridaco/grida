@@ -60,8 +60,11 @@ pub(crate) mod tool_images;
 mod wakeups;
 pub use access::{PermissionModeReceipt, PermissionModeSnapshot, PermissionModeUpdate};
 pub(crate) use catalog::is_archived;
-pub(crate) use catalog::{CatalogListing, ListedSession};
-pub use catalog::{CatalogOrder, SessionCatalog, needs_user_input};
+pub(crate) use catalog::{CatalogListing, ListedSession, SavedChatOrganization};
+pub use catalog::{
+    CatalogOrder, SavedChatOrganizationFailure, SavedChatOrganizationOutcome, SessionCatalog,
+    needs_user_input,
+};
 pub use compaction::{CompactRequest, CompactionReport, CompactionStatus};
 pub use goals::{GoalAction, GoalControl, GoalInspection, GoalRequest, GoalView};
 pub use grida_agent_master::approval_review::AskReason as ApprovalReviewFailure;
@@ -373,7 +376,7 @@ impl Work {
     }
 
     fn defer(&mut self, ready: ReadyWork) {
-        if self.retiring.contains(ready.session()) {
+        if self.retiring.contains(ready.session()) && !matches!(&ready, ReadyWork::Stop(..)) {
             return;
         }
         if let ReadyWork::Queue(session, incoming) = &ready
@@ -1659,7 +1662,7 @@ impl Host {
         if work.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
-        if work.retiring.contains(&session) {
+        if work.retiring.contains(&session) && !matches!(&launch, Launch::RecoverStopped(_)) {
             return Err(problem(ErrorKind::Conflict, "session_deletion_in_progress"));
         }
         if work.active.len() >= MAX_ACTIVE_RUNS {
@@ -1923,6 +1926,14 @@ impl Host {
         if self.work.lock().await.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
+        // Sponsored and delegated admission verify the retained parent. A
+        // stopped turn may acquire a lease solely to finalize cancellation.
+        if !matches!(
+            &launch,
+            Launch::Sponsored(_) | Launch::Delegated(_) | Launch::RecoverStopped(_)
+        ) {
+            self.require_chat_admission(session).await?;
+        }
         if matches!(
             &launch,
             Launch::Prompt { .. }
@@ -1945,6 +1956,7 @@ impl Host {
                 ..
             } => {
                 let _admission = self.configuration_admission.lock().await;
+                self.require_chat_admission(session).await?;
                 let view = self.store.inspect(session.clone()).await?;
                 self.check_execution(&view).await?;
                 require_idle(&view)?;
@@ -2026,6 +2038,9 @@ impl Host {
         } else {
             None
         };
+        if !matches!(&launch, Launch::RecoverStopped(_)) {
+            self.require_chat_admission(session).await?;
+        }
         let view = self.store.inspect(session.clone()).await?;
         if let Launch::Queued(_, Some(revision)) = &launch
             && revision != &view.revision
@@ -4214,6 +4229,9 @@ impl Host {
 
     async fn kick_queue_at(&self, session: SessionId, recovery: Option<SessionRevision>) {
         if self.work.lock().await.closed {
+            return;
+        }
+        if self.require_chat_admission(&session).await.is_err() {
             return;
         }
         let Ok(view) = self.store.inspect(session.clone()).await else {

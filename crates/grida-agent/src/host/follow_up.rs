@@ -106,6 +106,7 @@ impl Host {
             if self.work.lock().await.closed {
                 return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
             }
+            self.require_chat_admission(session).await?;
             let view = self.store.inspect(session.clone()).await?;
             if !queue_actions::main_chat(&view)? || view.latest.is_none() {
                 return Err(problem(
@@ -173,6 +174,7 @@ impl Host {
             return Ok(receipt);
         }
         let session = request.session.clone();
+        self.require_chat_admission(&session).await?;
         let view = self.store.inspect(session.clone()).await?;
         // An absent revision may use launch settings only when there is no
         // saved selection. An explicit revision is checked by capture_input.

@@ -6,6 +6,7 @@ mod chats;
 mod file_picker;
 mod message_view;
 mod protocol;
+mod saved_chats;
 mod screen;
 mod state;
 #[cfg(test)]
@@ -256,6 +257,8 @@ struct App {
     awaiting_compaction_snapshot: bool,
     refresh: bool,
     replay: bool,
+    archived: bool,
+    chat_title: Option<String>,
 }
 
 struct TerminalSummaryRead {
@@ -267,6 +270,9 @@ type Jobs = FuturesUnordered<LocalBoxFuture<'static, Completed>>;
 
 impl App {
     fn schedule(&mut self, session: &Session, jobs: &Jobs) {
+        if self.chats.retired() {
+            return;
+        }
         if matches!(self.settings, InputSettings::Loading) && !self.acting {
             self.acting = true;
             let session = session.clone();
@@ -505,6 +511,13 @@ impl App {
         {
             return approval.key(key, area, snapshot.session_revision);
         }
+        if self.archived
+            && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(2..=7))
+            && key.modifiers.is_empty()
+        {
+            self.status = "Restore this chat from F9 Chats before sending.".into();
+            return None;
+        }
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             || (key.kind == KeyEventKind::Repeat
                 && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(7)))
@@ -616,6 +629,8 @@ async fn interact(
         chats: chats::Navigation::new(session.coordination, session.side_chats),
         refresh: true,
         replay: true,
+        archived: session.archived,
+        chat_title: session.title.clone(),
         ..App::default()
     };
     if let Some(id) = receipt {
@@ -675,13 +690,15 @@ async fn interact(
                         MouseEventKind::ScrollDown => app.state.scroll = app.state.scroll.saturating_sub(3),
                         _ => {}
                     },
-                    Some(Ok(Event::Paste(text))) if !app.chats.visible() && app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
+                    Some(Ok(Event::Paste(text))) if app.chats.visible() => app.chats.paste(&text),
+                    Some(Ok(Event::Paste(text))) if app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
                     Some(Err(error)) => return Err(io_failure(error)),
                     None => break false,
                     _ => {}
                 }
             }
             _ = tick.tick() => {
+                app.chats.observe_catalog(&session, &jobs);
                 app.refresh |= app.awaiting_compaction_snapshot || app.state.snapshot.as_ref().is_none_or(|view|
                     view.current.is_some() || view.queue_checkout.is_some() || !view.queue.is_empty());
             }

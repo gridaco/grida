@@ -65,6 +65,14 @@ pub enum ScopedAction<'a> {
         reasoning_effort: Option<crate::threads::ChatEffort>,
         speed: Option<agent_kit_core::inference::ResponseSpeed>,
     },
+    SavedChatLifecycle {
+        cwd: &'a std::path::Path,
+        thread_id: &'a agent_kit_core::SessionId,
+        title: Option<&'a str>,
+        action: &'a str,
+        new_title: Option<&'a str>,
+        if_idle: bool,
+    },
     EscalatedCommand {
         #[serde(flatten)]
         command: CommandReview<'a>,
@@ -314,6 +322,20 @@ impl ScopedAction<'_> {
             context.answer_origins,
             &quoted,
         ))?;
+        let lifecycle_instructions;
+        let instructions = if matches!(self, Self::SavedChatLifecycle { .. }) {
+            lifecycle_instructions = format!(
+                "{SCOPED_INSTRUCTIONS}\n\nFor saved_chat_lifecycle, require a direct user request \
+                 to rename, archive, restore, or fork the exact selected chat. A rename must use \
+                 the requested title. An explicit archive can interrupt work in the chat and its \
+                 spawned descendants. Require if_idle when the user's request depends on idleness. \
+                 An ambiguous name or unclear action needs a person to clarify. Deny permanent \
+                 deletion in automatic review."
+            );
+            &lifecycle_instructions
+        } else {
+            SCOPED_INSTRUCTIONS
+        };
         prepare_request(
             source,
             target_fingerprint,
@@ -325,7 +347,7 @@ impl ScopedAction<'_> {
             ),
             quoted,
             SCOPED_POLICY_ID,
-            SCOPED_INSTRUCTIONS,
+            instructions,
             source.max_output_tokens.map(|limit| limit.min(1024)),
         )
         .map(Ready)

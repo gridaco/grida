@@ -312,7 +312,7 @@ export class LiveChatCatalog {
         current
       );
       if (
-        result.archived !== false ||
+        typeof result.archived !== "boolean" ||
         (result.title !== null &&
           (typeof result.title !== "string" ||
             Buffer.byteLength(result.title) > 1024 ||

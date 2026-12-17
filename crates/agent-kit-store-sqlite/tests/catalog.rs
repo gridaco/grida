@@ -1861,3 +1861,89 @@ async fn catalog_timing_uses_latest_ordinal_and_only_projects_returned_entries()
     assert_eq!(error.kind, ErrorKind::InvalidState);
     assert_eq!(error.code, "negative_stored_position");
 }
+
+#[tokio::test]
+async fn placement_replays_the_original_partial_result_after_newer_edits() {
+    use agent_kit_store_sqlite::catalog::CatalogEdit;
+
+    let directory = private_directory();
+    let path = directory.path().join("sessions.sqlite");
+    let store = conversation_store(&path);
+    let parent = SessionId::new("parent").unwrap();
+    let available = SessionId::new("available-child").unwrap();
+    let missing = SessionId::new("missing-child").unwrap();
+    for (id, scope) in [(&parent, "a"), (&available, "b")] {
+        store.create(create(id.as_str(), scope)).await.unwrap();
+    }
+    let workspace = project(&payload("a")).unwrap();
+    let children = project(&payload("b")).unwrap();
+    store
+        .edit_catalog(
+            workspace,
+            parent.clone(),
+            None,
+            CatalogEdit::Place {
+                bucket: 1,
+                children: vec![(children, available.clone())],
+                unavailable: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let request = change("restore");
+    let basis = Fingerprint::of(&"original restore intent").unwrap();
+    let edit = || CatalogEdit::Place {
+        bucket: 0,
+        children: vec![(children, missing.clone()), (children, available.clone())],
+        unavailable: Vec::new(),
+    };
+    let result = store
+        .edit_catalog(
+            workspace,
+            parent.clone(),
+            Some((request.clone(), basis)),
+            edit(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.changed, [parent.clone(), available.clone()]);
+    assert_eq!(result.failed[0].session_id, missing);
+    let foreign = Fingerprint::of(&"changed catalog intent").unwrap();
+    assert_eq!(
+        store
+            .edit_catalog(
+                workspace,
+                parent.clone(),
+                Some((request.clone(), foreign)),
+                edit()
+            )
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "request_identity_reused"
+    );
+    let mut current = store.catalog_entry(parent.clone()).await.unwrap();
+    current.label = Some("A newer title".into());
+    store.replace_catalog_entry(current).await.unwrap();
+    drop(store);
+
+    let reopened = conversation_store(&path);
+    let receipt = reopened
+        .catalog_edit_receipt(workspace, parent.clone(), request, Some(basis))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.changed, result.changed);
+    assert_eq!(receipt.failed[0].session_id, missing);
+    assert_eq!(receipt.entry, result.entry);
+    assert_eq!(
+        reopened
+            .catalog_entry(parent)
+            .await
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("A newer title")
+    );
+}

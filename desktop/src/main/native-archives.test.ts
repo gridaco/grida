@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 — opaque catalog access never loads or starts a model.
 import { describe, expect, it, vi } from "vitest";
 import { NativeArchives } from "./native-archives";
+import { readNativeChatLifecycleOutcome } from "./native-agent-chat";
 import type { Workspace } from "@grida/daemon/server";
 
 const a: Workspace = {
@@ -48,6 +49,9 @@ function fixture() {
 }
 
 describe("Settings archives", () => {
+  it("accepts the null restore receipt from older workspace owners", () => {
+    expect(readNativeChatLifecycleOutcome(null)).toBeUndefined();
+  });
   it.each([false, true])(
     "preserves retained activity using the active owner: %s",
     async (open) => {

@@ -1087,6 +1087,49 @@ impl Candidate {
                     .await?
             }
             (
+                ReviewPolicy::ApproveForMe { .. },
+                ApprovalEffect::SavedChatLifecycle {
+                    cwd,
+                    thread_id,
+                    title,
+                    action,
+                    ..
+                },
+            ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW
+                && !matches!(
+                    action,
+                    crate::permissions::SavedChatLifecycleAction::Delete { .. }
+                ) =>
+            {
+                if manually_declined_delivery(state, &approval)? {
+                    return Ok(None);
+                }
+                use crate::permissions::SavedChatLifecycleAction;
+                reviewer
+                    .scoped_request(
+                        state,
+                        &basis,
+                        source.request(),
+                        approval_review::ScopedAction::SavedChatLifecycle {
+                            cwd,
+                            thread_id,
+                            title: title.as_deref(),
+                            action: action.kind(),
+                            new_title: match action {
+                                SavedChatLifecycleAction::Rename { title } => Some(title),
+                                _ => None,
+                            },
+                            if_idle: matches!(
+                                action,
+                                SavedChatLifecycleAction::Archive { if_idle: true }
+                            ),
+                        },
+                        &approval,
+                        false,
+                    )
+                    .await?
+            }
+            (
                 ReviewPolicy::ConfiguredRead(profile),
                 ApprovalEffect::Read {
                     tool,

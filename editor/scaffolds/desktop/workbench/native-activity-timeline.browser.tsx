@@ -10,6 +10,7 @@ import type {
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
 import { NativeTurnActivity } from "./native-turn-activity";
+import { NativeChatOperation } from "./native-chat-operation";
 import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 import "@/app/ui.css";
 
@@ -559,6 +560,77 @@ it("keeps distinct chat operations through live settlement and replay and only o
   expect(operations()).toHaveLength(5);
   await expect.element(settled).toBeVisible();
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("links the verified saved outcome without opening a chat or moving the composer", async () => {
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  const open = vi.fn<NonNullable<DesktopNativeChat["openChatReference"]>>(
+    async () => true
+  );
+  const references = new NativeChatReferences({
+    resolveChatReference: async ({ session }) => ({
+      workspaceId: "film",
+      sessionId: session,
+      title: "Lighting study",
+    }),
+    openChatReference: open,
+  });
+  await act(async () => {
+    root!.render(
+      <>
+        <textarea aria-label="Draft" defaultValue="Keep this draft" />
+        <NativeChatOperation
+          references={references}
+          call={{
+            callId: "archive",
+            title: "archive_thread",
+            kind: "other",
+            outcome: "succeeded",
+            input: { threadId: "different-request-id" },
+            output: {
+              text: "",
+              truncated: false,
+              structured: {
+                status: "partial",
+                targetStatus: "archived",
+                cwd: "/film",
+                ownerId: "local",
+                threadId: "lighting",
+                title: "Lighting study",
+                failures: [
+                  { threadId: "private-child", error: "session_missing" },
+                ],
+              },
+            },
+          }}
+        />
+      </>
+    );
+  });
+  const draft = page.getByRole("textbox", { name: "Draft" });
+  await act(async () => (draft.element() as HTMLTextAreaElement).focus());
+  expect(document.activeElement).toBe(draft.element());
+  expect(open).not.toHaveBeenCalled();
+  const result = page.getByRole("button", {
+    name: /Archived chat with exceptions/,
+  });
+  await act(async () => result.click());
+  await expect.element(page.getByText("private-child")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "private-child" }))
+    .not.toBeInTheDocument();
+  expect(open).not.toHaveBeenCalled();
+  await act(async () =>
+    page.getByRole("button", { name: "Lighting study" }).click()
+  );
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    session: "lighting",
+    workspace: "/film",
+    owner: "local",
+  });
+  await expect.element(draft).toHaveValue("Keep this draft");
 });
 
 it("keeps one agent wait row through live settlement and replay while hiding clock sleeps", async () => {

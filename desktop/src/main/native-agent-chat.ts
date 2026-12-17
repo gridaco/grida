@@ -8,6 +8,7 @@ import type {
   NativeChatBackgroundProcess,
   NativeChatCatalogChange,
   NativeChatCatalogEntry,
+  NativeChatLifecycleOutcome,
   NativeChatCommand,
   NativeChatCommandResult,
   NativeChatCompactionAdmission,
@@ -102,7 +103,11 @@ import type {
 } from "./native-editor-surfaces";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
 import type { NativeApprovalReview } from "./native-agent-permissions";
-import { NativeAgentDeletion } from "./native-agent-deletion";
+import {
+  NativeAgentDeletion,
+  type NativeArchivedChatDeletion,
+} from "./native-agent-deletion";
+import { NativeAgentFingerprint } from "./native-agent-fingerprint";
 import { NativeAgentCommands } from "./native-agent-commands";
 import { NativeAgentRevisions } from "./native-agent-revisions";
 import { NativeAgentSubagents } from "./native-agent-subagents";
@@ -379,8 +384,16 @@ type PreviewProjection = {
 
 export class NativeAgentChat {
   private readonly attachmentBatch = new NativeAttachmentBatch();
-  private readonly chatCommands = new NativeAgentCommands((method, params) =>
-    this.process.request(method, params)
+  private readonly chatCommands = new NativeAgentCommands(
+    (method, params) => this.process.request(method, params),
+    async (sessionId) => {
+      if (!this.process.acceptsChatLifecycle) return null;
+      const { address, metadata } = await this.savedChatAddress(sessionId);
+      return {
+        ...address,
+        catalogRevision: revision(metadata.catalogRevision),
+      };
+    }
   );
   private readonly revisions = new NativeAgentRevisions((method, params) =>
     this.process.request(method, params)
@@ -596,6 +609,14 @@ export class NativeAgentChat {
 
   get acceptsSavedChatDeletion(): boolean {
     return this.connected && this.process.acceptsSavedChatDeletion;
+  }
+
+  get acceptsArchivedChatDeletion(): boolean {
+    return (
+      this.connected &&
+      this.process.acceptsChatLifecycle &&
+      this.process.acceptsSavedChatDeletionPreview
+    );
   }
 
   get acceptsBackgroundProcesses(): boolean {
@@ -816,13 +837,17 @@ export class NativeAgentChat {
     });
   }
 
-  async unarchiveCatalog(sessionId: string, revision: number): Promise<void> {
+  async unarchiveCatalog(
+    sessionId: string,
+    revision: number
+  ): Promise<NativeChatLifecycleOutcome | undefined> {
     this.requireOpen();
-    await this.process.request("_co.grida/settings/unarchive", {
+    const result = await this.process.request("_co.grida/settings/unarchive", {
       cwd: this.cwd,
       sessionId,
       revision,
     });
+    return readNativeChatLifecycleOutcome(result);
   }
 
   commands(session: NativeChatSession): readonly NativeChatCommand[] {
@@ -1080,7 +1105,10 @@ export class NativeAgentChat {
       timeoutMs
     );
     this.requireAttached(session);
-    return catalogEntry(result, sessionId);
+    const entry = catalogEntry(result, sessionId);
+    return this.process.acceptsChatLifecycle
+      ? { ...entry, activeForkAvailable: true }
+      : entry;
   }
 
   async deleteSavedChat(
@@ -1101,6 +1129,100 @@ export class NativeAgentChat {
       expectedCatalogRevision: revision(catalogRevision),
       ...(expectedOwnedChildren && { expectedOwnedChildren }),
     });
+    await this.removeDeletedChat(sessionId);
+  }
+
+  async previewArchivedDeletion(sessionId: string, catalogRevision: number) {
+    this.requireOpen();
+    if (!this.acceptsArchivedChatDeletion)
+      throw new Error("native_chat_deletion_unavailable");
+    const { address, metadata } = await this.savedChatAddress(sessionId);
+    if (!metadata.archived) throw new Error("session_catalog_revision_changed");
+    const result = object(
+      await this.process.request(NativeChatRoutes.lifecycle, {
+        ...address,
+        action: "previewDelete",
+        catalogRevision,
+      })
+    );
+    const entry = detachedCatalogEntry(result, address);
+    const ownedChildren = revision(result.ownedChildren);
+    if (
+      entry.revision !== catalogRevision ||
+      !entry.archived ||
+      ownedChildren > 128 ||
+      !NativeAgentFingerprint.is(result.ownedChildrenBasis)
+    )
+      throw invalidResponse();
+    return Object.freeze({
+      ...address,
+      title: entry.title,
+      ownedChildren,
+      expectedSessionRevision: revision(result.sessionRevision),
+      expectedCatalogRevision: catalogRevision,
+      expectedOwnedChildren: result.ownedChildrenBasis,
+    });
+  }
+
+  async renameSavedChat(id: string, change?: unknown) {
+    const { address, metadata } = await this.savedChatAddress(id);
+    if (change === undefined) return detachedCatalogEntry(metadata, address);
+    const input = object(change);
+    if (Object.keys(input).length !== 2) throw invalidResponse();
+    const title = catalogTitle(input.title);
+    const catalogRevision = revision(input.revision);
+    const result = await this.process.request(NativeChatRoutes.lifecycle, {
+      ...address,
+      action: "rename",
+      title,
+      catalogRevision,
+    });
+    const saved = detachedCatalogEntry(result, address);
+    if (saved.title !== title || saved.revision < catalogRevision)
+      throw invalidResponse();
+    return saved;
+  }
+
+  private async savedChatAddress(sessionId: string) {
+    this.requireOpen();
+    if (!this.process.acceptsChatLifecycle)
+      throw new Error("native_chat_lifecycle_unavailable");
+    const lookup = {
+      kind: "query" as const,
+      cwd: this.cwd,
+      query: {
+        action: "read",
+        metadataOnly: true,
+        includeCatalogRevision: true,
+        threadId: identity(sessionId),
+      },
+    };
+    const metadata = NativeChatRoutes.queryResult(
+      lookup,
+      await this.process.request(NativeChatRoutes.inspect, {
+        cwd: lookup.cwd,
+        query: lookup.query,
+      })
+    );
+    return {
+      address: {
+        cwd: this.cwd,
+        ownerId: identity(metadata.ownerId),
+        threadId: sessionId,
+      },
+      metadata,
+    };
+  }
+
+  async deleteArchivedChat(review: NativeArchivedChatDeletion): Promise<void> {
+    this.requireOpen();
+    if (!this.acceptsArchivedChatDeletion || review.cwd !== this.cwd)
+      throw new Error("native_chat_deletion_unavailable");
+    await this.deletion.retireArchived(review);
+    await this.removeDeletedChat(review.threadId);
+  }
+
+  private async removeDeletedChat(sessionId: string): Promise<void> {
     try {
       await this.process.forgetFxActivity?.(sessionId);
     } catch (cause) {
@@ -1109,7 +1231,6 @@ export class NativeAgentChat {
     }
     // The host discards the deleted chat's side chats with it.
     this.sideChats.forgetParent(sessionId);
-    if (!this.ownsSession(session)) return;
     this.forget(sessionId);
   }
 
@@ -1135,7 +1256,7 @@ export class NativeAgentChat {
   async organize(
     session: NativeChatSession,
     value: unknown
-  ): Promise<NativeChatCatalogEntry> {
+  ): Promise<NativeChatCatalogEntry & NativeChatLifecycleOutcome> {
     const sessionId = this.requireAttached(session);
     const change = catalogChange(value);
     const result = await this.process.request("_co.grida/session/organize", {
@@ -1150,7 +1271,11 @@ export class NativeAgentChat {
       saved.revision < change.revision
     )
       throw invalidResponse();
-    return saved;
+    return {
+      ...saved,
+      ...(this.process.acceptsChatLifecycle && { activeForkAvailable: true }),
+      ...readNativeChatLifecycleOutcome(result),
+    };
   }
 
   async create(extensionId?: string): Promise<NativeChatSession> {
@@ -5615,6 +5740,55 @@ function catalogEntry(
     }),
     ...(lastActivityAtMs !== undefined && { lastActivityAtMs }),
   });
+}
+
+export function readNativeChatLifecycleOutcome(
+  value: unknown
+): NativeChatLifecycleOutcome | undefined {
+  if (value === null) return;
+  const result = object(value);
+  if (result.changed === undefined && result.failed === undefined) return;
+  const { changed = [], failed = [] } = result;
+  const limit = 1024;
+  if (
+    !Array.isArray(changed) ||
+    changed.length > limit ||
+    !changed.every((id) => typeof id === "string") ||
+    !Array.isArray(failed) ||
+    failed.length > limit
+  )
+    throw invalidResponse();
+  return {
+    changed: changed.map(identity),
+    failed: failed.map((value) => {
+      const failure = object(value);
+      if (
+        typeof failure.code !== "string" ||
+        !/^[a-z0-9_]{1,96}$/.test(failure.code)
+      )
+        throw invalidResponse();
+      return { sessionId: identity(failure.sessionId), code: failure.code };
+    }),
+  };
+}
+
+function detachedCatalogEntry(
+  value: unknown,
+  address: Readonly<{ cwd: string; ownerId: string; threadId: string }>
+): NativeChatCatalogEntry {
+  const result = object(value);
+  if (
+    result.cwd !== address.cwd ||
+    result.ownerId !== address.ownerId ||
+    result.threadId !== address.threadId
+  )
+    throw invalidResponse();
+  return {
+    sessionId: address.threadId,
+    title: catalogTitle(result.title),
+    archived: flag(result.archived),
+    revision: revision(result.catalogRevision),
+  };
 }
 
 function catalogIds(

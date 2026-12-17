@@ -798,6 +798,142 @@ it("copies the saved chat ID and workspace path and forks through the existing c
   }
 });
 
+it("forks the completed history of a running chat and preserves the source draft", async () => {
+  const fork = crypto.randomUUID();
+  const runCommand = vi
+    .fn<NonNullable<DesktopNativeChat["runCommand"]>>()
+    .mockResolvedValue({ command: "fork", sessionId: fork });
+  const f = await setup({
+    commands: async () => ["fork"],
+    runCommand,
+    catalogEntry: async (id) => ({
+      sessionId: id,
+      revision: 0,
+      title: "Running source",
+      archived: false,
+      activeForkAvailable: true,
+    }),
+    observe: async (id) => ({
+      observationId: "open-turn",
+      snapshot: {
+        sessionId: id,
+        sessionRevision: 1,
+        queuedInputs: 0,
+        admissionPaused: false,
+        current: {
+          turnId: "running-turn",
+          epoch: 1,
+          controlRevision: 1,
+          historyPosition: 1,
+          journalPosition: 1,
+          paused: false,
+          cancelled: false,
+          disposition: "running",
+          status: null,
+        },
+        latest: null,
+      },
+    }),
+  });
+  await act(async () => userEvent.fill(f.composer, "Draft for the source"));
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Fork chat" }).click()
+  );
+  await expect
+    .element(page.getByRole("button", { name: "Open fork" }))
+    .toBeVisible();
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith(
+    f.first,
+    "fork",
+    expect.any(String)
+  );
+  expect(f.composer.textContent).toBe("Draft for the source");
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.bridge.submit).not.toHaveBeenCalled();
+});
+
+it("refreshes another chat after it changes while keeping this chat and its draft focused", async () => {
+  let invalidate!: () => void;
+  const f = await setup({
+    observeCatalog: async (changed) => {
+      invalidate = changed;
+      return () => {};
+    },
+  });
+  await act(async () => userEvent.fill(f.composer, "Keep this draft focused"));
+  await act(async () => {
+    f.entries.set(f.second, {
+      ...f.entries.get(f.second)!,
+      revision: 1,
+      title: "New title from another window",
+    });
+    invalidate();
+  });
+  await expectComposerFocus(f.composer, "Keep this draft focused");
+  await click("Open chat list");
+  await expect
+    .element(page.getByText("New title from another window"))
+    .toBeVisible();
+  await act(async () => {
+    f.entries.delete(f.second);
+    invalidate();
+  });
+  await expect
+    .element(page.getByText("New title from another window"))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.composer.textContent).toBe("Keep this draft focused");
+  expect(f.bridge.create).not.toHaveBeenCalled();
+  expect(f.bridge.submit).not.toHaveBeenCalled();
+});
+
+it("renames a closed chat from its list row without selecting it", async () => {
+  let entries: Map<string, NativeChatCatalogEntry>;
+  const renameSavedChat = vi.fn<
+    NonNullable<DesktopNativeChat["renameSavedChat"]>
+  >(async (id, change) => {
+    const entry = entries.get(id)!;
+    if (!change) return entry;
+    expect(change.revision).toBe(entry.revision);
+    const renamed = { ...entry, title: change.title, revision: 1 };
+    entries.set(id, renamed);
+    return renamed;
+  });
+  const f = await setup({ renameSavedChat });
+  entries = f.entries;
+  await act(async () =>
+    userEvent.fill(f.composer, "Keep my current conversation draft")
+  );
+  await click("Open chat list");
+  await userEvent.hover(page.getByRole("option", { name: "Second chat" }));
+  await click("Options for Second chat");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+  );
+  const dialog = page.getByRole("dialog", { name: "Rename saved chat" });
+  await expect.element(dialog).toBeVisible();
+  await act(async () =>
+    userEvent.fill(
+      dialog.getByRole("textbox", { name: "Chat title" }),
+      "Studio"
+    )
+  );
+  await act(async () =>
+    dialog.getByRole("button", { name: "Rename", exact: true }).click()
+  );
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(renameSavedChat).toHaveBeenNthCalledWith(1, f.second, undefined);
+  expect(renameSavedChat).toHaveBeenNthCalledWith(2, f.second, {
+    revision: 0,
+    title: "Studio",
+  });
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.composer.textContent).toBe("Keep my current conversation draft");
+  await click("Open chat list");
+  await expect.element(page.getByText("Studio")).toBeVisible();
+});
+
 it("shows the workspace unread dot while the picker is closed", async () => {
   let invalidate!: () => void;
   const workspace = {

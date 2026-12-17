@@ -848,13 +848,19 @@ async fn auxiliary_command(name: &str, args: &ArgMatches) -> Result<u8> {
             .expect("required cwd")
             .clone();
         if let Some(session) = args.get_one::<String>("unarchive") {
-            host.unarchive_catalog(
-                cwd,
-                SessionId::new(session)?,
-                *args.get_one::<u64>("revision").expect("required revision"),
-            )
+            let outcome = host
+                .unarchive_catalog(
+                    cwd,
+                    SessionId::new(session)?,
+                    *args.get_one::<u64>("revision").expect("required revision"),
+                )
+                .await?;
+            process::write_record(&json!({
+                "restored": true,
+                "changed": outcome.changed,
+                "failed": outcome.failed,
+            }))
             .await?;
-            process::write_record(&json!({ "restored": true })).await?;
         } else {
             let cursor = args
                 .get_one::<String>("cursor")

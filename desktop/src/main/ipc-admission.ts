@@ -194,12 +194,19 @@ export namespace ipc_admission {
           );
         if (channel === IPC_CHANNELS.CHAT_CATALOG_READ)
           return pathname === "/desktop/workspace";
+        if (channel === IPC_CHANNELS.NATIVE_CHAT_RENAME_SAVED)
+          return pathname === "/desktop/workspace";
         if (
-          channel === IPC_CHANNELS.CHAT_CATALOG_LIST ||
           channel === IPC_CHANNELS.CHAT_CATALOG_OBSERVE ||
           channel === IPC_CHANNELS.CHAT_CATALOG_UNOBSERVE ||
           channel === IPC_CHANNELS.CHAT_CATALOG_CHANGED
         )
+          return (
+            pathname === "/desktop/welcome" ||
+            pathname === "/desktop/workspace" ||
+            pathname === "/desktop/settings"
+          );
+        if (channel === IPC_CHANNELS.CHAT_CATALOG_LIST)
           return (
             pathname === "/desktop/welcome" || pathname === "/desktop/workspace"
           );
@@ -228,6 +235,7 @@ export namespace ipc_admission {
         if (
           channel === IPC_CHANNELS.ARCHIVES_LIST ||
           channel === IPC_CHANNELS.ARCHIVES_UNARCHIVE ||
+          channel === IPC_CHANNELS.ARCHIVES_DELETE ||
           channel === IPC_CHANNELS.ARCHIVES_OPEN_RESTORED
         ) {
           return pathname === "/desktop/settings";

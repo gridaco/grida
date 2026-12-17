@@ -448,12 +448,12 @@ in place, including after restart. A manual rename takes precedence even if
 generation finishes between the client's read and its rename request.
 `_co.grida/session/organize` replaces the title and archive state at that
 revision. Send a null title to clear it. On a revision conflict, read the
-current entry before asking the user to reapply the edit. Archiving and
-restoring preserve chat identity and leave execution controls unchanged.
-Mutation receipts omit activity and read state. Clients retain their last
-observed values until the next catalog read. Use the read-state operation to
-acknowledge a reply or mark a chat unread. Organize accepts only placement and
-title changes.
+current entry before asking the user to reapply the edit. An explicit
+archive closes writer admission and stops the saved chat's owned work before
+moving catalog placement. The saved spawn family follows it. Restore moves
+archived members back and starts no model work. Placement preserves history,
+identity, and the current title. Mutation receipts omit activity and read state.
+Clients retain their last observed values until the next catalog read.
 
 Settings clients can negotiate `co.grida/settings/archive-catalog` version 1.
 `_co.grida/settings/archive-catalog` takes an absolute workspace `cwd` and an
@@ -472,6 +472,37 @@ second database owner.
 Normal and detached listings read the same bounded retained timing projection
 without decoding turn history, attaching a session, or starting work. Rename,
 archive, restore and exact retries do not manufacture a new activity time.
+
+Private clients with an admitted coordination workspace can negotiate
+`co.grida/chat/lifecycle` version 1. `_co.grida/chat/lifecycle` accepts the
+absolute `cwd`, opaque `ownerId`, stable `threadId`, and an action.
+`inspect` observes the current saved entry. `rename` takes a `title`
+or null. `archive`, `archiveIfIdle`, `restore`, and `rename` take the
+observed `catalogRevision`. Include an operation-specific `requestId` for
+exact retry of a committed result. They return the owner and entry with
+`changed` and `failed` lists. A replay returns the original outcome. Each failure identifies the child
+`sessionId` and error `code`. A detached action starts no session attachment.
+The idle check covers the writer's admission gate, saved and live work,
+pending decisions and Goals, the spawn family, transient sides and
+unverifiable cleanup. Already archived entries remain archived.
+
+`fork` takes `catalogRevision` and a stable `requestId`, then returns
+`forkedThreadId`. Its portable seed uses completed turns and inherited
+history. A source with only an ongoing first turn can produce an empty
+fork. The source keeps its live turn and queue. The explicit message-anchor
+fork endpoint remains available for historical cuts.
+
+`previewDelete` takes `catalogRevision` and returns the target's observed
+`sessionRevision`, `ownedChildren`, and `ownedChildrenBasis`. After the
+person confirms that exact target, send `delete` with the original
+`requestId`, `expectedSessionRevision`, `expectedCatalogRevision`, and
+`expectedOwnedChildren` basis. The eventual response identifies the same
+request. Changes to the reviewed basis require a new confirmation.
+A catalog change is published after its commit. Requests from saved-chat tools
+use the same writer, with a retained decision and an exact operation receipt
+when a catalog edit commits. Permanent deletion accepts only a one-time
+human confirmation bound to the immutable request. It declines automatic
+review, persistent grants, and ambiguous names.
 
 On macOS and Linux, negotiate `co.grida/session/delete` version 1 on private
 stdio. Send `_co.grida/session/delete` with `sessionId`, absolute workspace

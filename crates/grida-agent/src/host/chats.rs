@@ -2,6 +2,7 @@
 //! binds workspace membership. Neither an ID nor the text of a tool call can
 //! select a writer, identify its sender, or grant permission to deliver.
 mod delivery;
+mod lifecycle;
 mod reader;
 mod schema;
 mod tools;
@@ -14,17 +15,19 @@ use agent_kit_core::turn::TurnBinding;
 use agent_kit_core::{ConversationOwnerId, DeliveryId};
 pub(crate) use delivery::received_text;
 pub(super) use delivery::{Creation, Delivered};
+pub(crate) use schema::Read as ChatRead;
 use schema::*;
-pub(crate) use schema::{MAX_MESSAGE_BYTES, OUTPUT_BYTES, Query, Write};
+pub(crate) use schema::{MAX_MESSAGE_BYTES, Query, Write, output_bytes};
 use serde_json::{Value, json};
 pub(super) use tools::{Access, Offer};
 
 pub(crate) const CAPABILITY: &str = "co.grida/chat/coordination";
 pub(crate) const ROUTES: &str = "co.grida/chat/routes";
 pub(crate) const ROOTS: &str = "co.grida/chat/workspaces";
+pub(crate) const LIFECYCLE: &str = "co.grida/chat/lifecycle";
 
 pub(crate) fn is_tool(name: &str) -> bool {
-    matches!(name, LIST | READ | CREATE | SEND | WAIT)
+    matches!(name, LIST | READ | CREATE | SEND | WAIT) || LIFECYCLE_TOOLS.contains(&name)
 }
 
 /// The direct terminal host can admit multiple directories in its one store.
@@ -33,6 +36,7 @@ pub(super) struct Connection {
     roots: BTreeMap<PathBuf, ConversationOwnerId>,
     supervisor: Option<ConnectionTo<Client>>,
     manual_approval: bool,
+    lifecycle: bool,
     questions: (bool, bool),
 }
 
@@ -119,6 +123,7 @@ impl Host {
         supervisor: Option<ConnectionTo<Client>>,
         manual_approval: bool,
         questions: (bool, bool),
+        lifecycle: bool,
     ) -> Result<()> {
         if roots.is_empty() || roots.len() > 256 || (supervisor.is_some() && roots.len() != 1) {
             return Err(denied());
@@ -136,6 +141,7 @@ impl Host {
                 roots: checked,
                 supervisor,
                 manual_approval,
+                lifecycle,
                 questions,
             })
             .map_err(|_| denied())
@@ -147,6 +153,10 @@ impl Host {
         let space = Workspace::new(cwd.to_owned(), self.state_dir.clone().ok_or_else(denied)?)?;
         space.check_owner(Some(owner))?;
         Ok(space)
+    }
+
+    pub(crate) fn verify_chat_owner(&self, cwd: &Path, owner: &ConversationOwnerId) -> Result<()> {
+        self.chat_workspace(cwd)?.check_owner(Some(owner))
     }
 
     pub(crate) async fn query_chat(&self, cwd: PathBuf, query: Query) -> Result<Value> {
@@ -168,6 +178,7 @@ impl Host {
             thread_id: thread?.clone(),
             owner_id: Some(owner?.clone()),
             metadata_only: true,
+            include_catalog_revision: false,
             cwd: None,
             turn_limit: None,
             turn_cursor: None,

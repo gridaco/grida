@@ -160,7 +160,7 @@ pub struct ConversationPage {
 }
 
 /// A session's owner-defined catalog placement and display label.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEntry {
     pub session: SessionId,
     /// Owner-defined group within the scope, such as active or archived.
@@ -170,6 +170,31 @@ pub struct CatalogEntry {
     /// Advances with every change to this entry; updates are conditional on it.
     pub revision: u64,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEditFailure {
+    pub session_id: SessionId,
+    pub code: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CatalogEditReceipt {
+    pub entry: CatalogEntry,
+    pub changed: Vec<SessionId>,
+    pub failed: Vec<CatalogEditFailure>,
+}
+
+pub enum CatalogEdit {
+    Replace(CatalogEntry),
+    Place {
+        bucket: u8,
+        children: Vec<(Fingerprint, SessionId)>,
+        unavailable: Vec<CatalogEditFailure>,
+    },
+}
+
+const CATALOG_EDIT: &str = "catalog_edit";
 
 /// The owner can propose a label at first input acceptance, or reserve an
 /// untitled entry for a later conditional suggestion.
@@ -418,51 +443,115 @@ impl SqliteStore {
     pub async fn replace_catalog_entry(&self, entry: CatalogEntry) -> Result<CatalogEntry> {
         validate_label(entry.label.as_deref())?;
         execute(Arc::clone(&self.inner), move |inner, connection| {
-            let transaction = connection
+            let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(database_error)?;
-            let current = lookup(&transaction, &entry.session)?;
-            let same_label = current.label == entry.label;
-            let same_bucket = current.bucket == entry.bucket;
-            let manual = label_change(&transaction, &entry.session, MANUAL)?.is_some();
-            let initial = label_change(&transaction, &entry.session, INITIAL)?;
-            let generated = label_change(&transaction, &entry.session, GENERATED)?;
-            let pending = !manual && initial.is_some() && generated.is_none();
-            // A rename can cross automatic label writes only. Any intervening
-            // move or human edit ends that range, including a move away and back.
-            let can_rebase_rename = same_bucket
-                && !manual
-                && generated.or(initial).is_some_and(|change| {
-                    change.revision == current.revision
-                        && (change.basis..change.revision).contains(&entry.revision)
-                });
-            let can_apply = current.revision == entry.revision || can_rebase_rename;
-            // A retry of an already-applied move must not take over the title.
-            if same_label && same_bucket && (!pending || !can_apply) {
-                return Ok(current);
-            }
-            if !can_apply {
-                return Err(error(
-                    ErrorKind::Conflict,
-                    "session_catalog_revision_changed",
-                ));
-            }
-            let revision =
-                write_entry(&transaction, &current, entry.bucket, entry.label.as_deref())?;
-            if !manual && (!same_label || same_bucket) {
-                // Reaffirming the displayed label also claims it. A bucket-only
-                // move preserves both the current label and its pending suggestion.
-                record_label_change(
-                    &transaction,
-                    &entry.session,
-                    MANUAL,
-                    current.revision,
-                    revision,
-                )?;
-            }
-            let updated = lookup(&transaction, &entry.session)?;
-            commit(inner, transaction)?;
+            let updated = replace_entry(&tx, &entry)?;
+            commit(inner, tx)?;
             Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn catalog_edit_receipt(
+        &self,
+        scope: Fingerprint,
+        session: SessionId,
+        request: ChangeId,
+        intent: Option<Fingerprint>,
+    ) -> Result<Option<CatalogEditReceipt>> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            scoped_lookup(connection, scope, &session)?;
+            match intent {
+                Some(intent) => {
+                    let fingerprint = Fingerprint::of(&(scope, &session, &request, intent))?;
+                    lookup_request(connection, &session, CATALOG_EDIT, &request, fingerprint)
+                }
+                None => retained_request(connection, &session, CATALOG_EDIT, &request),
+            }
+        })
+        .await
+    }
+
+    /// Apply one revisioned title change or a family placement with its original
+    /// outcome. Each failed child rolls back only its own catalog update.
+    pub async fn edit_catalog(
+        &self,
+        scope: Fingerprint,
+        session: SessionId,
+        request: Option<(ChangeId, Fingerprint)>,
+        edit: CatalogEdit,
+    ) -> Result<CatalogEditReceipt> {
+        execute(Arc::clone(&self.inner), move |inner, connection| {
+            let mut tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(database_error)?;
+            let current = scoped_lookup(&tx, scope, &session)?;
+            let identity = request
+                .map(|(request, intent)| {
+                    let fingerprint = Fingerprint::of(&(scope, &session, &request, intent))?;
+                    Ok::<_, Error>((request, fingerprint))
+                })
+                .transpose()?;
+            if let Some((request, fingerprint)) = &identity
+                && let Some(receipt) =
+                    lookup_request(&tx, &session, CATALOG_EDIT, request, *fingerprint)?
+            {
+                return Ok(receipt);
+            }
+            let mut changed = Vec::new();
+            let (entry, failed) = match edit {
+                CatalogEdit::Replace(target) => {
+                    if target.session != session {
+                        return Err(error(
+                            ErrorKind::InvalidInput,
+                            "session_catalog_scope_mismatch",
+                        ));
+                    }
+                    validate_label(target.label.as_deref())?;
+                    (replace_entry(&tx, &target)?, Vec::new())
+                }
+                CatalogEdit::Place {
+                    bucket,
+                    children,
+                    mut unavailable,
+                } => {
+                    let entry = place_entry(&tx, &current, bucket)?;
+                    for (scope, child) in children {
+                        let savepoint = tx.savepoint().map_err(database_error)?;
+                        let update = scoped_lookup(&savepoint, scope, &child).and_then(|before| {
+                            place_entry(&savepoint, &before, bucket)
+                                .map(|after| after.revision != before.revision)
+                        });
+                        match update {
+                            Ok(moved) => {
+                                savepoint.commit().map_err(database_error)?;
+                                if moved {
+                                    changed.push(child);
+                                }
+                            }
+                            Err(error) => unavailable.push(CatalogEditFailure {
+                                session_id: child,
+                                code: error.code,
+                            }),
+                        }
+                    }
+                    (entry, unavailable)
+                }
+            };
+            if entry.revision != current.revision {
+                changed.insert(0, session.clone());
+            }
+            let receipt = CatalogEditReceipt {
+                entry,
+                changed,
+                failed,
+            };
+            if let Some((request, fingerprint)) = identity {
+                save_request(&tx, &session, CATALOG_EDIT, &request, fingerprint, &receipt)?;
+            }
+            commit(inner, tx)?;
+            Ok(receipt)
         })
         .await
     }
@@ -581,7 +670,7 @@ fn record_label_change(
 }
 
 fn write_entry(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     current: &CatalogEntry,
     bucket: u8,
     label: Option<&str>,
@@ -755,6 +844,60 @@ fn scoped_lookup(
         ));
     }
     lookup(connection, session)
+}
+
+fn replace_entry(connection: &Transaction<'_>, entry: &CatalogEntry) -> Result<CatalogEntry> {
+    let current = lookup(connection, &entry.session)?;
+    let same_label = current.label == entry.label;
+    let same_bucket = current.bucket == entry.bucket;
+    let manual = label_change(connection, &entry.session, MANUAL)?.is_some();
+    let initial = label_change(connection, &entry.session, INITIAL)?;
+    let generated = label_change(connection, &entry.session, GENERATED)?;
+    let pending = !manual && initial.is_some() && generated.is_none();
+    // A rename can cross automatic label writes only. Any intervening
+    // move or human edit ends that range, including a move away and back.
+    let can_rebase_rename = same_bucket
+        && !manual
+        && generated.or(initial).is_some_and(|change| {
+            change.revision == current.revision
+                && (change.basis..change.revision).contains(&entry.revision)
+        });
+    let can_apply = current.revision == entry.revision || can_rebase_rename;
+    // A retry of an already-applied move must not take over the title.
+    if same_label && same_bucket && (!pending || !can_apply) {
+        return Ok(current);
+    }
+    if !can_apply {
+        return Err(error(
+            ErrorKind::Conflict,
+            "session_catalog_revision_changed",
+        ));
+    }
+    let revision = write_entry(connection, &current, entry.bucket, entry.label.as_deref())?;
+    if !manual && (!same_label || same_bucket) {
+        // Reaffirming the displayed label also claims it. A bucket-only
+        // move preserves both the current label and its pending suggestion.
+        record_label_change(
+            connection,
+            &entry.session,
+            MANUAL,
+            current.revision,
+            revision,
+        )?;
+    }
+    lookup(connection, &entry.session)
+}
+
+fn place_entry(
+    connection: &Connection,
+    current: &CatalogEntry,
+    bucket: u8,
+) -> Result<CatalogEntry> {
+    if current.bucket == bucket {
+        return Ok(current.clone());
+    }
+    write_entry(connection, current, bucket, current.label.as_deref())?;
+    lookup(connection, &current.session)
 }
 
 fn read_record(

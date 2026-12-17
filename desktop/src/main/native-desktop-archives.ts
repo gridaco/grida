@@ -15,5 +15,7 @@ export function createDesktopArchives(
     resolve: (id) => native.catalogWorkspace(id),
     withStore: (workspace, use) =>
       native.withCatalogStore(workspace.id, workspace.root, use),
+    withWriter: (workspace, check, use) =>
+      native.withArchivedChatWriter(workspace.id, workspace.root, check, use),
   });
 }

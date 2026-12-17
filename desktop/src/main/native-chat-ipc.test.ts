@@ -897,11 +897,7 @@ function windowAt(url = WORKSPACE_URL) {
 }
 
 function setup(
-  confirmDeletion?: (
-    sender: WebContents,
-    title: string | null,
-    ownedChildren?: number
-  ) => Promise<boolean>,
+  confirmDeletion?: ConstructorParameters<typeof NativeChatIpc>[3],
   selectArtifactDestination?: (sender: WebContents) => Promise<string | null>,
   hookReview?: ConstructorParameters<typeof NativeChatIpc>[10],
   profiles?: ConstructorParameters<typeof NativeChatIpc>[5],
@@ -4117,6 +4113,129 @@ describe("native chat IPC", () => {
       { tool: "read_file", relativePath: "note.txt" },
     ]);
     expect(await show()).toHaveLength(16);
+  });
+
+  it("requires a native confirmation for the exact other chat before approving deletion", async () => {
+    const dialog = Promise.withResolvers<boolean>();
+    const confirm = vi.fn<
+      NonNullable<ConstructorParameters<typeof NativeChatIpc>[3]>
+    >(() => dialog.promise);
+    const { ipc, first, second, chat } = setup(confirm);
+    const caller = await ipc.create(first.event);
+    const foreign = await ipc.load(second.event, caller.sessionId);
+    const basis = await ipc.observe(first.event, caller.attachmentId);
+    const review = {
+      sessionId: caller.sessionId,
+      turnId: "turn",
+      waitId: "wait",
+      sessionRevision: basis.snapshot.sessionRevision,
+      controlRevision: basis.snapshot.current!.controlRevision,
+      directory: "chats/" + "b".repeat(64),
+      root: "/source",
+      tool: "saved_chat_lifecycle",
+      cwd: "/destination",
+      threadId: "duplicate-chat",
+      title: "Lighting",
+      action: { kind: "delete", ownedChildren: 2 },
+      targetBasis: {
+        ownerId: "target-owner",
+        catalogRevision: 3,
+        sessionRevision: 7,
+        ownedChildrenBasis: "0".repeat(64),
+      },
+    } as const;
+    const list = vi.spyOn(chat, "approvals").mockResolvedValue([review]);
+    const answer = vi.spyOn(chat, "answerApproval");
+    const show = () =>
+      ipc.approvals(
+        first.event,
+        caller.attachmentId,
+        basis.observationId,
+        true,
+        true,
+        true,
+        true,
+        true
+      );
+    const [displayed] = await show();
+    expect(displayed).toMatchObject({
+      threadId: "duplicate-chat",
+      title: "Lighting",
+      action: { kind: "delete", ownedChildren: 2 },
+    });
+    expect(displayed).not.toHaveProperty("targetBasis");
+    await expect(
+      ipc.answerApproval(
+        second.event,
+        foreign.attachmentId,
+        displayed.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    const pending = ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      displayed.reviewId,
+      "approve_once"
+    );
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      first.sender,
+      "Lighting",
+      2,
+      { sessionId: "duplicate-chat", cwd: "/destination" }
+    );
+    expect(answer).not.toHaveBeenCalled();
+    list.mockResolvedValueOnce([{ ...review }]);
+    expect((await show())[0].reviewId).toBe(displayed.reviewId);
+    dialog.resolve(true);
+    await pending;
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: caller.sessionId },
+      review,
+      "approve_once"
+    );
+    answer.mockClear();
+
+    list.mockResolvedValue([
+      {
+        ...review,
+        targetBasis: { ...review.targetBasis, catalogRevision: 4 },
+      },
+    ]);
+    const [updated] = await show();
+    expect(updated.reviewId).not.toBe(displayed.reviewId);
+    const replacement = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(replacement.promise);
+    const stale = ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      updated.reviewId,
+      "approve_once"
+    );
+    list.mockResolvedValue([
+      {
+        ...review,
+        targetBasis: { ...review.targetBasis, catalogRevision: 5 },
+      },
+    ]);
+    const [latest] = await show();
+    replacement.resolve(true);
+    await expect(stale).rejects.toThrow("native_chat_approval_unavailable");
+    expect(answer).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(false);
+    await ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      latest.reviewId,
+      "approve_once"
+    );
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: caller.sessionId },
+      expect.objectContaining({
+        targetBasis: expect.objectContaining({ catalogRevision: 5 }),
+      }),
+      "decline"
+    );
   });
 
   it("issues stable exact approval tokens only to their observing attachment", async () => {

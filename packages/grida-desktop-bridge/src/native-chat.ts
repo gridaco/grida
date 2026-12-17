@@ -441,6 +441,12 @@ export type NativeChatCatalogEntry = Readonly<{
   /** A native titler for this chat is still running. */
   titleGenerationPending?: true;
   deletionAvailable?: true;
+  activeForkAvailable?: true;
+}>;
+
+export type NativeChatLifecycleOutcome = Readonly<{
+  changed?: readonly string[];
+  failed?: readonly Readonly<{ sessionId: string; code: string }>[];
 }>;
 
 export type NativeChatCatalogChange = Pick<
@@ -1251,6 +1257,7 @@ export type NativeChatCommandScope = Readonly<{
 
 export type NativeChatApprovalAction =
   | NativeChatDeliveryAction
+  | NativeChatLifecycleApproval
   | Readonly<{
       tool:
         | "read_file"
@@ -1285,6 +1292,19 @@ export type NativeChatApprovalAction =
       access?: "read" | "read_write";
       network?: NativeChatEscalatedCommandNetwork;
     }>;
+
+export type NativeChatLifecycleApproval = Readonly<{
+  tool: "saved_chat_lifecycle";
+  cwd: string;
+  threadId: string;
+  title: string | null;
+  action:
+    | { kind: "rename"; title: string }
+    | { kind: "archive"; ifIdle: boolean }
+    | { kind: "restore" }
+    | { kind: "fork" }
+    | { kind: "delete"; ownedChildren: number };
+}>;
 
 export type NativeChatEscalatedCommandNetwork =
   | Readonly<{ kind: "denied" }>
@@ -1601,12 +1621,20 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   setReadState?(sessionId: string, change: NativeChatReadChange): Promise<void>;
   listArchived?(cursor?: string | null): Promise<NativeChatPage>;
   catalogEntry?(attachmentId: string): Promise<NativeChatCatalogEntry>;
+  renameSavedChat?(
+    sessionId: string,
+    change?: Readonly<{ title: string | null; revision: number }>
+  ): Promise<NativeChatCatalogEntry>;
   organize?(
     attachmentId: string,
     change: NativeChatCatalogChange
-  ): Promise<NativeChatCatalogEntry & Readonly<{ archiveUndo?: string }>>;
+  ): Promise<
+    NativeChatCatalogEntry &
+      NativeChatLifecycleOutcome &
+      Readonly<{ archiveUndo?: string }>
+  >;
   /** Restores a recently archived chat from this workspace without opening it. */
-  undoArchive?(receipt: string): Promise<void>;
+  undoArchive?(receipt: string): Promise<NativeChatLifecycleOutcome | void>;
   deleteSavedChat?(
     attachmentId: string,
     observationId: string,
@@ -1910,7 +1938,8 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     acceptsCommandRetries?: true,
     acceptsManagedOutbound?: true,
     acceptsCommandSessions?: true,
-    acceptsChatDelivery?: true
+    acceptsChatDelivery?: true,
+    acceptsChatLifecycle?: true
   ): Promise<readonly NativeChatApproval[]>;
   reconsiderDenial?(
     attachmentId: string,

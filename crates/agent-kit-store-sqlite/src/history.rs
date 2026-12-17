@@ -432,37 +432,82 @@ impl SqliteStore {
         project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
         make_seed: impl FnOnce(RetainedHistory) -> Result<HistorySeed> + Send + 'static,
     ) -> Result<SessionCreated> {
+        let fingerprint = Fingerprint::of(&request)?;
+        self.create_from_history(
+            request.create,
+            request.source,
+            fingerprint,
+            Some(request.expected_history),
+            project,
+            make_seed,
+        )
+        .await
+    }
+
+    /// Seed an independent session from the current view before its active turn.
+    /// The cut is selected under the same transaction that commits the fork.
+    pub async fn create_seeded_from_completed(
+        &self,
+        create: CreateSession,
+        source: SessionId,
+        intent: Fingerprint,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+        make_seed: impl FnOnce(RetainedHistory) -> Result<HistorySeed> + Send + 'static,
+    ) -> Result<SessionCreated> {
+        let fingerprint =
+            Fingerprint::of(&("completed-history-fork-v1", &create, &source, intent))?;
+        self.create_from_history(create, source, fingerprint, None, project, make_seed)
+            .await
+    }
+
+    async fn create_from_history(
+        &self,
+        create: CreateSession,
+        source: SessionId,
+        fingerprint: Fingerprint,
+        expected: Option<HistoryBasis>,
+        project: impl Fn(&TurnState) -> Vec<HistoryRecord> + Send + 'static,
+        make_seed: impl FnOnce(RetainedHistory) -> Result<HistorySeed> + Send + 'static,
+    ) -> Result<SessionCreated> {
         execute(Arc::clone(&self.inner), move |inner, connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(database_error)?;
-            let fingerprint = Fingerprint::of(&request)?;
-            let destination = &request.create.id;
+            let destination = &create.id;
             if let Some(receipt) = lookup_request(
                 &transaction,
                 destination,
                 "create",
-                &request.create.request,
+                &create.request,
                 fingerprint,
             )? {
                 return Ok(receipt);
             }
-            let revision = load_session(&transaction, &request.source)?.revision;
+            let retained = load_session(&transaction, &source)?;
+            let selection = if expected.is_none() {
+                retained
+                    .active_turn
+                    .map_or(HistorySelection::Current, HistorySelection::BeforeTurn)
+            } else {
+                HistorySelection::Current
+            };
             let history = read_history(
                 &transaction,
-                &request.source,
-                revision,
-                HistorySelection::Current,
+                &source,
+                retained.revision,
+                selection,
                 &project,
             )?;
-            require_basis(&history.basis, &request.expected_history)?;
+            if let Some(expected) = expected {
+                require_basis(&history.basis, &expected)?;
+            }
             let seed = make_seed(history)?;
-            let receipt = insert_session(&transaction, &request.create, inner, Some(&seed))?;
+            let receipt = insert_session(&transaction, &create, inner, Some(&seed))?;
             save_request(
                 &transaction,
                 destination,
                 "create",
-                &request.create.request,
+                &create.request,
                 fingerprint,
                 &receipt,
             )?;

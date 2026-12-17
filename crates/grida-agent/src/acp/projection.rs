@@ -966,10 +966,9 @@ pub(super) fn activity_update(
         .raw_output(result.map(|result| {
             let mut output = tool_output(result);
             if crate::host::chats::is_tool(call.tool.as_str())
-                && let Some(data) = result
-                    .structured
-                    .as_ref()
-                    .filter(|v| fits_structured(v, crate::host::chats::OUTPUT_BYTES))
+                && let Some(data) = result.structured.as_ref().filter(|v| {
+                    fits_structured(v, crate::host::chats::output_bytes(call.tool.as_str()))
+                })
             {
                 let mut display = data.clone();
                 // A read activity describes which records were inspected.

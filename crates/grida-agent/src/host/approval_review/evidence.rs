@@ -534,7 +534,9 @@ fn prior_manual_decisions(state: &TurnState) -> Result<ManualDecisions> {
             continue;
         };
         let target = match &request.effect {
-            ApprovalEffect::ChatDelivery { .. } => continue,
+            ApprovalEffect::ChatDelivery { .. } | ApprovalEffect::SavedChatLifecycle { .. } => {
+                continue;
+            }
             ApprovalEffect::Command {
                 network: Some(destination),
                 ..

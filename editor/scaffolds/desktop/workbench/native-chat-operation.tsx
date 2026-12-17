@@ -5,6 +5,7 @@ import {
   Clock,
   MessageCircle,
   SquarePen,
+  Trash2,
 } from "lucide-react";
 import { Shimmer } from "@app/ui/ai-elements/shimmer";
 import { ChatOperations } from "@/lib/agent-chat/chat-operations";
@@ -16,6 +17,7 @@ const icons = {
   clock: Clock,
   message: MessageCircle,
   create: SquarePen,
+  delete: Trash2,
 };
 
 function TargetName({

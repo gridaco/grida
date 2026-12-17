@@ -133,6 +133,7 @@ pub(super) fn render_with_links(
         .as_ref()
         .and_then(|view| view.current.as_ref());
     let status = match current {
+        _ if app.archived => "Archived · restore from Chats",
         Some(turn) => turn.disposition.as_str(),
         None if state.snapshot.is_none() => "loading",
         None => "idle",
@@ -140,11 +141,11 @@ pub(super) fn render_with_links(
     frame.render_widget(
         Paragraph::new(format!(
             "{}  {}  ·  {}",
-            if app.chats.side {
+            crate::transcript::one_line(app.chat_title.as_deref().unwrap_or(if app.chats.side {
                 "Side chat"
             } else {
                 "Grida Agent"
-            },
+            })),
             printable(session),
             printable(status)
         )),

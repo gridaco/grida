@@ -353,19 +353,26 @@ the optional `_meta["co.grida/initialTitle"]` string with a first
 Successful generation can replace it, and a manual rename takes precedence.
 
 Clients can negotiate `co.grida/session/organize` to list archived chats in
-the same workspace. For an attached chat, read the current title, archive state,
-and revision before renaming, archiving, or restoring. Archiving leaves active
-work running. An archived chat can still be loaded by its ID.
+the same workspace. Read the current catalog revision before changing an
+attached chat. Explicit archive stops the chat's owned work and moves the
+saved spawn family to the archive. Restore moves archived members back
+without provider work. An archived chat can still be loaded by stable ID.
 
-On macOS and Linux, private stdio clients can negotiate
-`co.grida/session/delete` version 1 to permanently remove an eligible saved
-chat. Attach the chat and read both its execution and catalog revisions before
-asking for confirmation. The host requires idle work and refuses chats with
-pending inputs, unresolved execution, an unfinished Goal, or named
-subagents. Deletion also discards the chat's open side chats and removes its
-private attachments and unpublished working copies. Authored files, saved exports, and independent
-forks stay available. Retry a lost deletion reply with the original request
-ID, workspace, and revisions, even if the chat has disappeared from the list.
+On compatible private hosts, `co.grida/chat/lifecycle` version 1 adds
+workspace-owner operations on saved chats without attaching. Use the stable
+ID, owner ID, and catalog revision from discovery. Conditional archive
+checks the saved family for idleness at admission. A completed-history fork
+creates a new chat without sending a message or interrupting the source.
+
+On macOS and Linux, negotiate `co.grida/session/delete` version 1 to
+permanently remove an eligible saved chat. Read its execution and catalog
+revisions and review the owned-child preview before asking the person to
+confirm the exact target. Idle work, an empty queue, and a resolved Goal are
+required. Deletion discards the chat's open side chats, removes its private
+attachments and unpublished working copies, and retires its reviewed named
+subagents. Authored files, saved exports, and independent forks stay
+available. Retry a lost reply with the original request ID, workspace,
+revisions, and child basis even after the chat disappears from the list.
 
 In Desktop, the chat list, rename, archive and delete are described in
 [Return to work and manage chat history](./history.md#reopen-or-organize-a-chat),

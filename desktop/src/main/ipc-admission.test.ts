@@ -293,10 +293,11 @@ describe("ipc_admission", () => {
     }
   });
 
-  it("keeps archived-chat metadata and restoration in Settings", () => {
+  it("keeps archived-chat metadata and mutations in Settings", () => {
     for (const channel of [
       IPC_CHANNELS.ARCHIVES_LIST,
       IPC_CHANNELS.ARCHIVES_UNARCHIVE,
+      IPC_CHANNELS.ARCHIVES_DELETE,
       IPC_CHANNELS.ARCHIVES_OPEN_RESTORED,
     ]) {
       expect(allowedFor("main", "/desktop/settings")).toContain(channel);
@@ -309,6 +310,12 @@ describe("ipc_admission", () => {
         expect(allowedFor("main", route)).not.toContain(channel);
       }
     }
+    expect(allowedFor("main", "/desktop/settings")).toContain(
+      IPC_CHANNELS.CHAT_CATALOG_OBSERVE
+    );
+    expect(allowedFor("main", "/desktop/settings")).not.toContain(
+      IPC_CHANNELS.CHAT_CATALOG_LIST
+    );
   });
 
   it("keeps workspace archive undo in the workbench", () => {

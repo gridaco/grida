@@ -1722,13 +1722,19 @@ actions.
   rechecks the workspace root and frame before returning it. A read
   acknowledgement or manual unread mark also derives its workspace from the
   admitted workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
-  for renaming or archiving still require an attached chat and its observed
-  organizer revision. [Native process](crates/grida-agent/tests/process/live_catalog.rs),
+  on the original attached route require an attached chat and its observed
+  organizer revision. The [private saved-chat lifecycle route](crates/grida-agent/src/acp/extensions/saved_chats.rs)
+  instead verifies the admitted workspace owner, stable chat ID, and revision
+  before resolving a detached target. The [native organizer](crates/grida-agent/src/host/catalog/organization.rs)
+  fences the verified saved family against new admission during archive.
+  [Native process](crates/grida-agent/tests/process/live_catalog.rs),
   [Main catalog](desktop/src/main/live-chat-catalog.test.ts) and
   [IPC](desktop/src/main/chat-catalog-ipc.test.ts) tests cover these boundaries.
 - [Saved-chat deletion](crates/grida-agent/src/acp/extensions/deletion.rs)
-  requires negotiated private stdio and an attached chat at both observed
-  revisions. An exact scope-bound retry can recover the retirement receipt.
+  requires negotiated private stdio and both observed revisions. The
+  original route requires an attached chat. The detached route fences
+  observation against the verified saved ID. An exact scope-bound retry can
+  recover the retirement receipt.
   A separate negotiated preview captures the exact owned child membership and
   revisions. The [host](crates/grida-agent/src/host/deletion.rs) fences the reviewed
   family under the admission owner, verifies every child belongs to that parent
@@ -1747,7 +1753,11 @@ actions.
   [Main-owned bundled dialog](desktop/src/main/chat-deletion-dialog.ts).
   The isolated dialog runs its bundled UI without the application preload.
   Main intercepts its answer and dismisses it when the requesting frame
-  navigates.
+  navigates. The [saved-chat tool adapter](crates/grida-agent/src/host/chats/lifecycle.rs)
+  binds deletion to a single human confirmation of the exact workspace, target,
+  revisions, and child basis. The answer follows the private approval channel.
+  The [built-host lifecycle tests](crates/grida-agent/tests/process/chats/lifecycle.rs)
+  exercise scoped targeting, denial, and exact confirmation under Auto.
   A lost reply reuses the confirmed request. A matching receipt
   revokes every attachment for that exact chat owner, including subscriptions
   and any in-flight load that could reinstall the retired attachment.

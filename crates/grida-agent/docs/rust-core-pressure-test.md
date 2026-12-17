@@ -165,6 +165,42 @@ Catalog recovery must also preserve observation across a replaced
 store directory and allow a worker to open an older store during discovery.
 Private journal changes should leave an unrelated catalog observer idle.
 
+### Saved chat lifecycle
+
+A rename applies against an observed catalog revision. A concurrent
+automatic title can be replaced by the manual title. A stale conflicting
+human edit fails. Verify a closed target, catalog observers in two clients,
+and a lost reply recovered through the original invocation.
+
+An explicit archive fences the verified family's admission before
+shutdown. A conditional archive refuses an active, queued, paused, waiting
+or unverifiable member and leaves accepted inputs and receipts intact.
+Restore changes placement without starting work. A missing or failed child
+does not undo successful changes. Keep independent forks and authored
+files. The archived chat retains its identity and history. If a writer
+holds a lease the host does not own, archive refuses before cancellation.
+
+The completed-history fork keeps the source live while excluding its
+unsettled turn, pending inputs, and streamed output. Its destination starts
+with no execution. A committed operation is recoverable after restart. The
+historical message-anchor fork keeps its separate cut semantics.
+
+Deletion requires exact target confirmation in both clients. A cancellation,
+automatic suggestion, stale review, unresolved work or foreign ownership
+leaves the target intact. An eligible archived target follows the same
+preflight. Descendant failures leave the entire subtree intact. Independent
+forks and authored files remain. A committed receipt replays the original
+request and does not admit a changed one.
+
+The [built-host chat lifecycle tests](../tests/process/chats/lifecycle.rs)
+and [delivery race](../tests/process/chats/history.rs) exercise tool routing
+and intent against a synthetic provider. The [native retirement tests](../tests/process/deletion.rs)
+cover scoped child shutdown, subtree preflight, and stable deletion
+receipts. The [store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs)
+cover partial outcomes and retry after a newer edit. Desktop and terminal
+interaction checks must separately observe draft and focus preservation,
+exact confirmation, archived discovery, and failure recovery.
+
 ### Discovery audits
 
 Discovery draws on independent sources rather than waiting for a remembered

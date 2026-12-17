@@ -269,6 +269,53 @@ fn decode_approval(pending: &Value) -> Option<approval::Approval> {
     approval::Approval::from_list(serde_json::from_value(pending.clone()).unwrap())
 }
 
+#[test]
+fn delete_approval_shows_exact_saved_target_and_uses_the_current_wait() {
+    let mut effect = json!({
+        "kind":"saved_chat_lifecycle", "tool":"delete_thread", "cwd":SECOND_FOLDER,
+        "thread_id":TARGET, "owner_id":"mine", "title":"Duplicate lighting study",
+        "catalog_revision":6, "action":{"kind":"delete","session_revision":9,
+            "owned_children":2,"owned_children_basis":"a".repeat(64)}
+    });
+    let mut app = with_pending_approval(&pending_approval(effect.clone()));
+    let view = text(&app, 55, 22);
+    for label in [
+        "Permanently delete this saved chat?",
+        TARGET,
+        SECOND_FOLDER,
+        "Duplicate lighting study",
+        "Owned spawned chats  2",
+        "Ctrl+Y Permanently delete",
+    ] {
+        assert!(view.contains(label), "missing {label}: {view}");
+    }
+    let area = Rect::new(0, 0, 55, 22);
+    assert!(
+        app.key(
+            "example",
+            area,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)
+        )
+        .is_none()
+    );
+    for (key, decision) in [('n', "decline"), ('y', "approve_once")] {
+        let action = app
+            .key(
+                "example",
+                area,
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
+            )
+            .unwrap();
+        assert_eq!(action.params["decision"], decision);
+        assert_eq!(action.params["sessionId"], "example");
+        assert_eq!(action.params["turnId"], "active");
+        assert_eq!(action.params["waitId"], "approve");
+        assert!(action.params["threadId"].is_null());
+    }
+    effect["thread_id"] = json!("example");
+    assert!(decode_approval(&pending_approval(effect)).is_none());
+}
+
 fn with_pending_approval(pending: &Value) -> App {
     let mut app = App::default();
     app.state.approval = decode_approval(pending);
@@ -907,6 +954,177 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
         Ok(())
     }
     let client = Client.v1().connect_with(transport, exercise);
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn picker_organizes_and_confirms_exact_archived_chat_without_switching_or_sending() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const SOURCE: &str = "019e60fc-0518-7c21-9596-980fe97225bc";
+    const BASIS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    let (local, remote) = tokio::io::duplex(8192);
+    let (read, write) = tokio::io::split(local);
+    let transport = ByteStreams::new(write.compat_write(), read.compat());
+    let peer = async move {
+        let (read, mut write) = tokio::io::split(remote);
+        let mut requests = BufReader::new(read).lines();
+        let mut title = "Original".to_owned();
+        let mut archived = false;
+        let mut revision = 1;
+        let mut deleted = false;
+        let mut previews = 0;
+        while let Some(line) = requests.next_line().await.unwrap() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let params = &request["params"];
+            let response = match request["method"].as_str().unwrap() {
+                "initialize" => {
+                    json!({"protocolVersion":1,"agentCapabilities":{"_meta":params["clientCapabilities"]["_meta"]}})
+                }
+                "session/new" => json!({"sessionId":SOURCE}),
+                "_co.grida/chat/query" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["query"]["action"], "list");
+                    let filter = params["query"]["archived"] == true;
+                    let rows = (!deleted && filter == archived)
+                        .then(|| json!({"threadId":TARGET,"title":title}));
+                    json!({"cwd":FIRST_FOLDER,"ownerId":"mine","archived":filter,"threads":rows.into_iter().collect::<Vec<_>>()})
+                }
+                "_co.grida/chat/lifecycle" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["ownerId"], "mine");
+                    assert_eq!(params["threadId"], TARGET);
+                    assert!(!deleted);
+                    let mut result = json!({"cwd":FIRST_FOLDER,"ownerId":"mine","threadId":TARGET});
+                    match params["action"].as_str().unwrap() {
+                        "inspect" => {}
+                        "rename" => {
+                            assert_eq!(params["catalogRevision"], revision);
+                            title = params["title"].as_str().unwrap().to_owned();
+                            revision += 1;
+                            result["changed"] = json!([TARGET]);
+                        }
+                        "archive" => {
+                            assert_eq!(params["catalogRevision"], revision);
+                            archived = true;
+                            revision += 1;
+                            result["changed"] = json!([TARGET]);
+                        }
+                        "previewDelete" => {
+                            assert!(archived);
+                            previews += 1;
+                            assert_eq!(params["catalogRevision"], revision);
+                            result["ownedChildren"] = json!(2);
+                            result["ownedChildrenBasis"] = json!(BASIS);
+                            result["sessionRevision"] = json!(12);
+                        }
+                        "delete" => {
+                            assert_eq!(previews, 2, "the first review was cancelled");
+                            assert_eq!(params["expectedCatalogRevision"], revision);
+                            assert_eq!(params["expectedSessionRevision"], 12);
+                            assert_eq!(params["expectedOwnedChildren"], BASIS);
+                            deleted = true;
+                        }
+                        _ => panic!("Unexpected action: {request}"),
+                    }
+                    result["title"] = json!(title);
+                    result["archived"] = json!(archived);
+                    result["catalogRevision"] = json!(revision);
+                    result["failed"] = json!([]);
+                    result["requestId"] = params["requestId"].clone();
+                    result
+                }
+                _ => panic!("Unexpected session work: {request}"),
+            };
+            let response = json!({"jsonrpc":"2.0","id":request["id"],"result":response});
+            write
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        assert!(deleted);
+        assert_eq!(title, "Lighting study");
+    };
+
+    async fn finish(app: &mut App, session: &mut Session, jobs: &mut Jobs) {
+        while !jobs.is_empty() {
+            let Some(Completed::Navigation(result)) = jobs.next().await else {
+                panic!("missing picker operation");
+            };
+            app.navigated(session, jobs, result);
+        }
+    }
+
+    let client = Client
+        .v1()
+        .connect_with(transport, async move |connection| {
+            let mut session = Session::attach(
+                connection,
+                FIRST_FOLDER.into(),
+                None,
+                vec![FIRST_FOLDER.into()],
+            )
+            .await?;
+            let mut app = App::default();
+            let mut jobs = Jobs::new();
+            app.state.ordinary = "draft in the current chat".into();
+            for key in [KeyCode::F(9), KeyCode::Char('o'), KeyCode::Char('r')] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(text(&app, 64, 20).contains("Rename chat"));
+            app.chats.paste("Lighting study");
+            for key in [
+                KeyCode::Enter,
+                KeyCode::Esc,
+                KeyCode::Char('o'),
+                KeyCode::Char('a'),
+            ] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(text(&app, 64, 20).contains("Archive chat?"));
+            for key in [
+                KeyCode::Char('y'),
+                KeyCode::Esc,
+                KeyCode::Char('a'),
+                KeyCode::Char('o'),
+                KeyCode::Char('d'),
+            ] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            let review = text(&app, 56, 22);
+            for label in [
+                "Permanently delete chat?",
+                "Lighting study",
+                TARGET,
+                FIRST_FOLDER,
+                "Owned spawned chats: 2",
+                "Ctrl+Y Permanently delete",
+            ] {
+                assert!(review.contains(label), "missing {label}: {review}");
+            }
+            assert!(app.navigate(&session, &jobs, KeyCode::Char('y').into()));
+            assert!(jobs.is_empty(), "plain y must not confirm deletion");
+            for key in [KeyCode::Esc, KeyCode::Char('o'), KeyCode::Char('d')] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(app.navigate(
+                &session,
+                &jobs,
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)
+            ));
+            finish(&mut app, &mut session, &mut jobs).await;
+            assert!(text(&app, 64, 19).contains("Permanently deleted Lighting study"));
+            assert_eq!(session.id, SOURCE);
+            assert_eq!(app.state.ordinary, "draft in the current chat");
+            Ok(())
+        });
     let (result, ()) =
         tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
             .await

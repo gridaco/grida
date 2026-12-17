@@ -8,17 +8,30 @@ use agent_kit_core::tools::{RecoveryKind, ToolDefinition};
 use serde_json::{Value, json};
 
 use grida_agent_master::threads::Surface;
-pub(super) use grida_agent_master::threads::{CREATE, ChatEffort, LIST, READ, SEND, WAIT};
+pub(super) use grida_agent_master::threads::{
+    CREATE, ChatEffort, LIFECYCLE_TOOLS, LIST, READ, SEND, WAIT,
+};
 pub(super) const MAX_WAIT_MS: u64 = 120_000;
 pub(super) const MAX_TARGETS: usize = 8;
 pub(super) const MAX_READ_ITEMS: usize = 100;
 pub(crate) const OUTPUT_BYTES: usize = 8_000;
 pub(crate) const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 
+pub(crate) fn output_bytes(name: &str) -> usize {
+    if LIFECYCLE_TOOLS.contains(&name) {
+        // An organizer can report failures across the entire bounded spawn tree.
+        32 * 1024
+    } else {
+        OUTPUT_BYTES
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct List {
     pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_catalog_revision: bool,
     #[serde(default)]
     pub archived: bool,
     pub limit: Option<usize>,
@@ -29,6 +42,8 @@ pub(crate) struct List {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Read {
     pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_catalog_revision: bool,
     pub thread_id: SessionId,
     pub owner_id: Option<ConversationOwnerId>,
     #[serde(default)]
@@ -86,6 +101,7 @@ pub(super) enum Action {
     Query(Query),
     Write(Write),
     Wait(Wait),
+    Lifecycle(super::lifecycle::Intent),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,11 +119,11 @@ pub(crate) enum Write {
     Send(SendMessage),
 }
 
-fn invalid() -> Error {
+pub(super) fn invalid() -> Error {
     problem(ErrorKind::InvalidInput, "invalid_chat_arguments")
 }
 
-fn check_scope(cwd: Option<&Path>) -> Result<()> {
+pub(super) fn check_scope(cwd: Option<&Path>) -> Result<()> {
     if let Some(path) = cwd
         && (!path.is_absolute()
             || path.as_os_str().len() > 4096
@@ -124,6 +140,14 @@ fn check_scope(cwd: Option<&Path>) -> Result<()> {
 }
 
 impl Query {
+    pub(super) fn include_catalog_revision(&mut self, include: bool) {
+        match self {
+            Self::List(args) => args.include_catalog_revision = include,
+            Self::Read(args) => args.include_catalog_revision = include,
+            Self::Status(_) => {}
+        }
+    }
+
     pub(crate) fn cwd(&self) -> Option<&Path> {
         match self {
             Self::List(x) => &x.cwd,
@@ -203,6 +227,9 @@ impl Action {
             CREATE => Self::Write(Write::Create(parse(value)?)),
             SEND => Self::Write(Write::Send(parse(value)?)),
             WAIT => Self::Wait(parse(value)?),
+            name if LIFECYCLE_TOOLS.contains(&name) => {
+                Self::Lifecycle(super::lifecycle::Intent::parse(name, value)?)
+            }
             _ => return Err(invalid()),
         };
         match &action {
@@ -227,6 +254,7 @@ impl Action {
                     Query::Status(target.clone()).validate()?;
                 }
             }
+            Self::Lifecycle(_) => {}
         }
         Ok(action)
     }
@@ -289,6 +317,9 @@ pub(super) fn definition(
             json!({"targets":{"type":"array","minItems":1,"maxItems":MAX_TARGETS,"items":{"type":"object","properties":{"cwd":cwd,"threadId":thread,"ownerId":owner,"inputId":string,"afterCursor":string},"required":["threadId"],"additionalProperties":false}},"timeoutMs":{"type":"integer","minimum":0,"maximum":MAX_WAIT_MS}}),
             json!(["targets"]),
         ),
+        name if LIFECYCLE_TOOLS.contains(&name) && !side => {
+            super::lifecycle::definition(name, cwd, thread, owner)?
+        }
         _ => return Err(invalid()),
     };
     Ok(ToolDefinition {
@@ -304,7 +335,7 @@ pub(super) fn definition(
         } else {
             64 * 1024
         },
-        max_output_bytes: 2 * OUTPUT_BYTES + 128,
+        max_output_bytes: 2 * output_bytes(name) + 128,
         recovery: RecoveryKind::Reconcile,
     })
 }

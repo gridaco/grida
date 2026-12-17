@@ -56,6 +56,8 @@ export function AgentApprovalPrompt({
   const delivery =
     approval.tool === "send_message_to_thread" ||
     approval.tool === "create_thread";
+  const lifecycle =
+    approval.tool === "saved_chat_lifecycle" ? approval : undefined;
   const verified =
     scope && (!escalated || (escalated.access && escalated.network));
   const status = approval.reviewFailure
@@ -95,9 +97,11 @@ export function AgentApprovalPrompt({
         aria-label={
           delivery
             ? "Message and destination"
-            : command
-              ? "Command and permissions"
-              : "File and permissions"
+            : lifecycle
+              ? "Saved chat and action"
+              : command
+                ? "Command and permissions"
+                : "File and permissions"
         }
         tabIndex={0}
       >
@@ -134,6 +138,19 @@ export function AgentApprovalPrompt({
                   )}
                 </>
               )}
+            </>
+          ) : approval.tool === "saved_chat_lifecycle" ? (
+            <>
+              <div>Chat {reviewText(approval.title ?? "Untitled chat")}</div>
+              <div>Chat ID {reviewText(approval.threadId)}</div>
+              <div>Working folder {reviewText(approval.cwd)}</div>
+              {approval.action.kind === "rename" && (
+                <div>New title {reviewText(approval.action.title)}</div>
+              )}
+              {approval.action.kind === "delete" &&
+                approval.action.ownedChildren > 0 && (
+                  <div>Spawned chats {approval.action.ownedChildren}</div>
+                )}
             </>
           ) : approval.tool === "exec_command" ? (
             <>
@@ -281,7 +298,9 @@ export function AgentApprovalPrompt({
           disabled={disabled || (command !== undefined && !verified)}
           onClick={() => void onDecision("approve_once")}
         >
-          Allow once
+          {lifecycle?.action.kind === "delete"
+            ? "Review deletion"
+            : "Allow once"}
         </Button>
       </div>
     </AgentPromptCard>
@@ -294,6 +313,21 @@ function approvalReason(approval: NativeChatApproval): string {
       return "Create a saved chat and send this message?";
     case "send_message_to_thread":
       return "Send this message to the other chat? It can start or steer its work.";
+    case "saved_chat_lifecycle":
+      switch (approval.action.kind) {
+        case "rename":
+          return "Rename this saved chat?";
+        case "archive":
+          return approval.action.ifIdle
+            ? "Archive this saved chat and its spawned chats if all are idle?"
+            : "Archive this saved chat and its spawned chats? Ongoing work will stop.";
+        case "restore":
+          return "Restore this saved chat and its archived spawned chats?";
+        case "fork":
+          return "Create a separate chat from this chat’s completed history?";
+        case "delete":
+          return "The agent is asking to permanently delete this saved chat.";
+      }
     case "exec_command":
       if (approval.sandboxPermissions === "require_escalated") {
         const reason = approval.justification?.trim();

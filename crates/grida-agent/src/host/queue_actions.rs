@@ -311,6 +311,7 @@ impl Host {
                 host.kick_queue_at(session, Some(receipt.revision)).await;
                 return Ok(receipt);
             }
+            host.require_chat_admission(&session).await?;
             let result = host.store.control(control).await;
             if intent.is_some() {
                 host.settle_input_assets(&session).await;
@@ -353,6 +354,7 @@ impl Host {
             if let Some(receipt) = host.store.control_receipt(request.clone()).await? {
                 return Ok(receipt);
             }
+            host.require_chat_admission(&request.session).await?;
             let view = host.store.inspect(request.session.clone()).await?;
             let turn = view
                 .current

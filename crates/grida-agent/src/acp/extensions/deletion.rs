@@ -108,36 +108,45 @@ pub(super) fn handlers(
                             .map(Deleted::from)
                             .ok_or_else(|| unavailable("session_setup_required"));
                     };
-                    let host = host.clone();
-                    // The fence follows the admitted mutation even if its requester
-                    // cancels before the durable disposition reaches the connection.
-                    let parent = request.session.clone();
-                    let attached = sessions.clone();
-                    tokio::spawn(async move {
-                        let result = host.delete_saved_chat(request).await;
-                        if result.is_ok()
-                            || result
-                                .as_ref()
-                                .is_err_and(|error| error.kind == ErrorKind::Uncertain)
-                        {
-                            fence.revoke();
-                        }
-                        if result.is_ok() {
-                            // The host discarded the parent's side chats with it.
-                            let closed = sides.forget_parent(&parent).await;
-                            let mut state = attached.lock().unwrap();
-                            for id in closed {
-                                state.attached.remove(&id);
-                            }
-                        }
-                        result.map(Deleted::from).map_err(host_error)
-                    })
-                    .await
-                    .map_err(|_| unavailable("session_deletion_unverified"))?
+                    retire(host.clone(), sessions.clone(), sides, fence, request)
+                        .await
+                        .map(Deleted::from)
                 }
                 .await;
                 responder.respond_with_result(result)
             },
             on_receive_request!(),
         )
+}
+
+pub(super) async fn retire(
+    host: Arc<Host>,
+    sessions: Arc<Mutex<ConnectionSessions>>,
+    sides: Arc<SideChats>,
+    fence: Retirement,
+    request: SavedChatDeletion,
+) -> Result<SessionDeleted> {
+    // The fence follows the admitted mutation even if its requester cancels
+    // before the durable disposition reaches the connection.
+    let parent = request.session.clone();
+    tokio::spawn(async move {
+        let result = host.delete_saved_chat(request).await;
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.kind == ErrorKind::Uncertain)
+        {
+            fence.revoke();
+        }
+        if result.is_ok() {
+            let closed = sides.forget_parent(&parent).await;
+            let mut state = sessions.lock().unwrap();
+            for id in closed {
+                state.attached.remove(&id);
+            }
+        }
+        result.map_err(host_error)
+    })
+    .await
+    .map_err(|_| unavailable("session_deletion_unverified"))?
 }

@@ -2589,6 +2589,16 @@ fn require_revision(session: &SessionRecord, revision: SessionRevision) -> Resul
     Ok(())
 }
 
+impl SqliteStore {
+    /// Check for a live lease, including one whose turn is durably suspended.
+    pub async fn session_has_live_owner(&self, session: SessionId) -> Result<bool> {
+        execute(Arc::clone(&self.inner), move |inner, _| {
+            has_live_session_owner(inner, &session)
+        })
+        .await
+    }
+}
+
 fn has_live_session_owner(inner: &Inner, session: &SessionId) -> Result<bool> {
     Ok(owners(inner)
         .iter()
