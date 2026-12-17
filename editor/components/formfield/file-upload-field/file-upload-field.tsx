@@ -173,7 +173,7 @@ function FilePreview({
   );
 
   return (
-    <div className="relativ h-20e">
+    <div className="relative h-20 flex items-center">
       <FilePreviewBody isImage={isImage} src={src} name={file.name} />
       {(status === "uploading" || status === "pending") && (
         <div className="absolute top-0 left-0 right-0 bottom-0 bg-black/50 flex items-center justify-center">
