@@ -279,11 +279,6 @@ pnpm typecheck
 pnpm turbo test --filter='./packages/*' --filter=editor
 ```
 
-## Pull requests
-
-Use squash merges (`gh pr merge --squash`) for pull requests targeting `main`.
-See the [main branch ruleset](.github/rulesets/main-branch-protection.json).
-
 ## Worktree
 
 This project supports git worktrees. When working in a fresh worktree, run the following setup:
