@@ -3647,7 +3647,9 @@ credential through reuse of an existing browser or daemon bridge.
    or emits signed-in metadata after clearing. Live identity verifies the
    selected bearer before requesting only `scope=local`; failed remote revocation
    is reported rather than changing to global/grant revocation. Only completed
-   200/204 responses confirm logout; their bodies are discarded.
+   200/204 responses confirm logout. The client discards every logout response
+   body and limits CLI failure diagnostics to a fixed stage and, for a response
+   from the issuer, the HTTP status.
 5. **Durable profile authority.** The Node and Rust custody owners bind a private profile to
    canonical home, issuer, client ID, and API origin. Keyring is the initial
    default; explicit file selection is remembered. Backend failure never
@@ -3742,6 +3744,12 @@ credential through reuse of an existing browser or daemon bridge.
 The real local Auth 2.196.0 consumer proof has passed login/denial/consent reuse,
 code replay rejection, bearer credential rejection, rotating refresh, seeded
 organization RLS, and session-local, grant-wide, and account-wide revocation.
+The hosted issuer reported Auth 2.199.0 and returned HTTP 403 for session-local
+logout after a successful CLI login and account read. Auth 2.198.0 began
+rejecting client OAuth sessions at `/logout`. CLI custody was cleared with
+revocation unconfirmed. The
+[Supabase Auth revocation issue](https://github.com/supabase/auth/issues/2998)
+tracks issuer support for ending a single OAuth session.
 The public native organization-page operation also passed the real local API/RLS
 proof: separate users see their own organizations, a temporary non-owner
 membership becomes visible and then disappears with the same native token, and

@@ -22,7 +22,7 @@ pub use credential_continuity::CredentialContinuityStore;
 pub use credential_lock::CredentialLock;
 pub use custody::{Backend, StorageInfo};
 pub use providers::{Presence, ProviderStore};
-pub use wire::{Identity, Logout, Organization, OrganizationsPage, Status};
+pub use wire::{Identity, Logout, Organization, OrganizationsPage, RevocationFailure, Status};
 
 /// Refuse a path whose extended access control list grants any access. On
 /// macOS an "allow" entry fails, a deny-only list passes, and a path that

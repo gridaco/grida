@@ -1,7 +1,8 @@
 // GRIDA-SEC-010 — fixed registration, rotating custody, and local-session revoke.
 // GRIDA-SEC-006 / GRIDA-GG: token — scoped, in-memory native grant handoff.
 use crate::{
-    Backend, Config, Error, Identity, Logout, OrganizationsPage, Result, Status, StorageInfo,
+    Backend, Config, Error, Identity, Logout, OrganizationsPage, Result, RevocationFailure, Status,
+    StorageInfo,
     config::opaque,
     custody::{Session, Store, Transaction},
     wire,
@@ -536,55 +537,65 @@ impl AuthClient {
             tx.write(None)?;
             Ok(session)
         })?;
-        let revocation = if let Some(session) = captured {
-            if self.revoke(&session).is_ok() {
-                "confirmed"
-            } else {
-                "unconfirmed"
-            }
-        } else {
-            "not-needed"
+        let (revocation, revocation_failure) = match captured.as_ref().map(|s| self.revoke(s)) {
+            Some(Ok(())) => ("confirmed", None),
+            Some(Err(failure)) => ("unconfirmed", Some(failure)),
+            None => ("not-needed", None),
         };
         Ok(Logout {
             state: "signed-out",
             revocation,
+            revocation_failure,
         })
     }
-    fn revoke(&self, session: &Session) -> Result<()> {
-        let (session_id, expiry) = self.logout_target(&session.access_token, &session.identity)?;
+    fn revoke(&self, session: &Session) -> std::result::Result<(), RevocationFailure> {
+        let (session_id, expiry) = self
+            .logout_target(&session.access_token, &session.identity)
+            .map_err(|_| RevocationFailure::SessionBinding)?;
         let mut access = Zeroizing::new(session.access_token.clone());
         if session.expires_at.min(expiry) <= now() + 30_000 {
-            let tokens = self.exchange(
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", &self.config.client_id),
-                    ("refresh_token", &session.refresh_token),
-                ],
-                Some(&session.refresh_token),
-            )?;
-            let (renewed, expires) = self.logout_target(&tokens.access, &session.identity)?;
+            let tokens = self
+                .exchange(
+                    &[
+                        ("grant_type", "refresh_token"),
+                        ("client_id", &self.config.client_id),
+                        ("refresh_token", &session.refresh_token),
+                    ],
+                    Some(&session.refresh_token),
+                )
+                .map_err(|_| RevocationFailure::Refresh)?;
+            let (renewed, expires) = self
+                .logout_target(&tokens.access, &session.identity)
+                .map_err(|_| RevocationFailure::SessionBinding)?;
             if renewed != session_id || expires <= now() {
-                return Err(failure("token_rejected"));
+                return Err(RevocationFailure::SessionBinding);
             }
             access = tokens.access;
         }
-        if self.identity(&access)?.id != session.identity.id {
-            return Err(failure("token_rejected"));
+        let verified = self
+            .identity(&access)
+            .map_err(|_| RevocationFailure::Identity)?;
+        if verified.id != session.identity.id {
+            return Err(RevocationFailure::Identity);
         }
-        let response = self.request(Request {
-            url: format!("{}/logout?scope=local", self.config.issuer),
-            method: "POST",
-            headers: BTreeMap::from([
-                ("authorization".into(), format!("Bearer {}", *access)),
-                ("apikey".into(), self.config.publishable_key.clone()),
-            ]),
-            body: None,
-            response_empty: true,
-        })?;
+        let response = self
+            .request(Request {
+                url: format!("{}/logout?scope=local", self.config.issuer),
+                method: "POST",
+                headers: BTreeMap::from([
+                    ("authorization".into(), format!("Bearer {}", *access)),
+                    ("apikey".into(), self.config.publishable_key.clone()),
+                ]),
+                body: None,
+                response_empty: true,
+            })
+            .map_err(|_| RevocationFailure::Transport)?;
         if matches!(response.status, 200 | 204) {
             Ok(())
         } else {
-            Err(failure("unavailable"))
+            Err(RevocationFailure::Issuer {
+                http_status: response.status,
+            })
         }
     }
     fn logout_target(&self, token: &str, identity: &Identity) -> Result<(uuid::Uuid, i64)> {
@@ -1009,6 +1020,19 @@ mod tests {
     fn identity() -> Value {
         json!({"id":"synthetic-user","email":null,"display_name":"Example","untrusted":"discard"})
     }
+    fn logout_access(session: &Session, session_id: &str) -> String {
+        let payload = json!({
+            "iss": session.issuer,
+            "aud": "authenticated",
+            "client_id": session.client_id,
+            "sub": session.identity.id,
+            "session_id": session_id,
+            "exp": session.expires_at / 1000,
+        });
+        format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(payload.to_string()))
+    }
+    const LOGOUT_SESSION: &str = "712e1a6a-dd6d-481f-8eb1-a8e0cbd242a5";
+    const OTHER_LOGOUT_SESSION: &str = "3f7a25cc-07ed-4bb4-9606-6049a7498e11";
     #[test]
     fn transport_preserves_only_the_safe_invalid_response_classification() {
         struct Rejected(&'static str);
@@ -1208,7 +1232,12 @@ mod tests {
             .store
             .exclusive(|tx| tx.write(Some(session(&client.config))))
             .unwrap();
-        assert_eq!(client.logout().unwrap().revocation, "unconfirmed");
+        let logout = client.logout().unwrap();
+        assert_eq!(logout.revocation, "unconfirmed");
+        assert_eq!(
+            logout.revocation_failure,
+            Some(RevocationFailure::SessionBinding)
+        );
         assert_eq!(client.status().unwrap(), Status::SignedOut);
     }
     #[test]
@@ -1219,10 +1248,69 @@ mod tests {
         ]);
         let mut s = session(&client.config);
         s.expires_at = now() + 3_600_000;
-        let payload = json!({"iss":client.config.issuer,"aud":"authenticated","client_id":client.config.client_id,"sub":s.identity.id,"session_id":"712e1a6a-dd6d-481f-8eb1-a8e0cbd242a5","exp":s.expires_at/1000});
-        s.access_token = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(payload.to_string()));
+        s.access_token = logout_access(&s, LOGOUT_SESSION);
         client.store.exclusive(|tx| tx.write(Some(s))).unwrap();
-        assert_eq!(client.logout().unwrap().revocation, "confirmed");
+        let logout = client.logout().unwrap();
+        assert_eq!(logout.revocation, "confirmed");
+        assert_eq!(logout.revocation_failure, None);
+        assert_eq!(client.status().unwrap(), Status::SignedOut);
+        assert!(script.0.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn oauth_logout_issuer_denial_clears_only_captured_custody_without_retry() {
+        let (_temp, target, script) = client(vec![
+            ("https://api.example/api/v1/auth/me", 200, identity()),
+            (
+                "https://identity.example/auth/v1/logout?scope=local",
+                403,
+                json!({"error_code":"no_authorization","msg":"synthetic-private-body"}),
+            ),
+        ]);
+        let (_other_temp, other, _) = client(vec![("/api/v1/auth/me", 200, identity())]);
+        for (client, id) in [(&target, LOGOUT_SESSION), (&other, OTHER_LOGOUT_SESSION)] {
+            let mut s = session(&client.config);
+            s.expires_at = now() + 3_600_000;
+            s.access_token = logout_access(&s, id);
+            client.store.exclusive(|tx| tx.write(Some(s))).unwrap();
+        }
+        let logout = target.logout().unwrap();
+        assert_eq!(logout.revocation, "unconfirmed");
+        assert_eq!(
+            logout.revocation_failure,
+            Some(RevocationFailure::Issuer { http_status: 403 })
+        );
+        assert_eq!(target.status().unwrap(), Status::SignedOut);
+        assert_eq!(target.logout().unwrap().revocation, "not-needed");
+        assert!(matches!(other.verify().unwrap(), Status::SignedIn { .. }));
+        assert!(script.0.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn logout_refuses_detached_refresh_for_a_different_session() {
+        let mut captured = session(&config());
+        captured.access_token = logout_access(&captured, LOGOUT_SESSION);
+        let mut replacement = captured.clone();
+        replacement.expires_at = now() + 3_600_000;
+        let (_temp, client, script) = client(vec![(
+            "/oauth/token",
+            200,
+            json!({
+                "access_token": logout_access(&replacement, OTHER_LOGOUT_SESSION),
+                "refresh_token": "synthetic-new-refresh",
+                "expires_in": 3600,
+                "token_type": "bearer",
+            }),
+        )]);
+        client
+            .store
+            .exclusive(|tx| tx.write(Some(captured)))
+            .unwrap();
+        let logout = client.logout().unwrap();
+        assert_eq!(logout.revocation, "unconfirmed");
+        assert_eq!(
+            logout.revocation_failure,
+            Some(RevocationFailure::SessionBinding)
+        );
+        assert_eq!(client.status().unwrap(), Status::SignedOut);
         assert!(script.0.lock().unwrap().is_empty());
     }
     #[test]
