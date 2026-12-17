@@ -1,6 +1,7 @@
 "use client";
 
 import { Kbd } from "@app/ui/components/kbd";
+import { ScrollArea } from "@app/ui/components/scroll-area";
 import { cn } from "@app/ui/lib/utils";
 import type { JSONContent } from "@tiptap/core";
 import markdownStyles from "@/components/chat-markdown.module.css";
@@ -332,7 +333,7 @@ export function ComposerContent({
   onFiles,
   onDirectories,
   readOnly = false,
-  scrollFade = false,
+  scrollAreaClassName,
   ...props
 }: Omit<HTMLAttributes<HTMLDivElement>, "onSubmit"> & {
   placeholder?: string;
@@ -342,8 +343,8 @@ export function ComposerContent({
   editorAriaLabel?: string;
   /** Keep the mounted document visible while its submission is being confirmed. */
   readOnly?: boolean;
-  /** Fade clipped content when the editor has a constrained height. */
-  scrollFade?: boolean;
+  /** Wrap the draft in a scroll area. Pass a max-height class to constrain it. */
+  scrollAreaClassName?: string;
   editorClassName?: string;
   triggerMenuId?: string;
   onSubmitRequest?: () => void;
@@ -389,6 +390,7 @@ export function ComposerContent({
     triggerMenuId: defaultTriggerMenuId,
   } = useComposerInternals();
   const resolvedTriggerMenuId = triggerMenuId ?? defaultTriggerMenuId;
+  const scrollable = scrollAreaClassName !== undefined;
   const editorRef = useRef<Editor | null>(null);
   // The editor is created once; read the latest callback through a ref so a
   // re-rendered consumer's handler is always the one invoked.
@@ -422,12 +424,7 @@ export function ComposerContent({
         "aria-controls": resolvedTriggerMenuId,
         "aria-expanded": "false",
         ...(editorAriaLabel && { "aria-label": editorAriaLabel }),
-        class: cn(
-          "outline-none",
-          scrollFade &&
-            "data-[scroll-overflow]:scroll-fade-y scroll-fade-3 [--scroll-fade-reveal:0.75rem]",
-          editorClassName
-        ),
+        class: cn("outline-none", editorClassName),
       },
       handleKeyDown(_view, event) {
         return ComposerTiptap.handleKeyDown({
@@ -526,33 +523,6 @@ export function ComposerContent({
     editor?.setEditable(!readOnly);
   }, [editor, readOnly]);
 
-  useEffect(() => {
-    if (!editor || !scrollFade) return;
-
-    const viewport = editor.view.dom;
-    let frame = 0;
-    const measureOverflow = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        // Chromium can retain the last mask when a scroll timeline goes idle.
-        viewport.toggleAttribute(
-          "data-scroll-overflow",
-          viewport.scrollHeight > viewport.clientHeight
-        );
-      });
-    };
-    const observer = new ResizeObserver(measureOverflow);
-    observer.observe(viewport);
-    editor.on("update", measureOverflow);
-    return () => {
-      editor.off("update", measureOverflow);
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      viewport.removeAttribute("data-scroll-overflow");
-    };
-  }, [editor, scrollFade]);
-
   // Keep the placeholder reactive. `useEditor` builds the editor once, so a
   // changed `placeholder` prop never reconfigures the Placeholder extension on
   // its own — the rendered `data-placeholder` would stay frozen at first mount
@@ -602,11 +572,9 @@ export function ComposerContent({
     suggestion,
   ]);
 
-  return (
+  const draft = (
     <div
-      {...props}
-      className={cn("composer-content", markdownStyles.draft, className)}
-      data-composer-content
+      className="composer-draft"
       data-composer-suggestion={suggestion ? "" : undefined}
     >
       {suggestion && (
@@ -629,6 +597,25 @@ export function ComposerContent({
         </div>
       )}
       <EditorContent className="composer-editor" editor={editor} />
+    </div>
+  );
+
+  return (
+    <div
+      {...props}
+      className={cn("composer-content", markdownStyles.draft, className)}
+      data-composer-content
+    >
+      {scrollable ? (
+        <ScrollArea
+          className={cn("composer-scroll-area", scrollAreaClassName)}
+          type="auto"
+        >
+          {draft}
+        </ScrollArea>
+      ) : (
+        draft
+      )}
       {/* Tiptap moves the menu's DOM. Keep the menu mounted when completion
           opens or editability changes. */}
       {editor && (

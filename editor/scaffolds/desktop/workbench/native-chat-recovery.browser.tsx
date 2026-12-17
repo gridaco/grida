@@ -607,6 +607,7 @@ it("shows an inline prediction after a reply, then Tab makes it an editable draf
   await expect
     .poll(() => hint()?.previousElementSibling?.textContent)
     .toBe(suggestion);
+  expect(hint()?.checkVisibility()).toBe(true);
   expect(hint()?.textContent).toContain("Tab");
   expect(composer()?.textContent).toBe("");
   expect(f.submit).toHaveBeenCalledTimes(1);

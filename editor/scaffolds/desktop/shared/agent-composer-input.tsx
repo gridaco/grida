@@ -688,7 +688,7 @@ function AgentComposerInner({
         </ComposerAttachmentStrip>
       )}
       <ComposerContent
-        scrollFade
+        scrollAreaClassName="max-h-48"
         onLinkClick={(event) => handleBrowserLinkClick(event, openLink)}
         onKeyDownCapture={(event) => {
           // ProseMirror prevents Escape even when there is no completion open.
@@ -706,7 +706,7 @@ function AgentComposerInner({
         onTransfer={onAttachmentTransfer}
         placeholder={placeholder}
         className="px-3 pt-2"
-        editorClassName="min-h-9 max-h-48 overflow-y-auto select-text text-[14px] leading-[23px] font-[375] text-[color:color-mix(in_srgb,var(--foreground)_90%,var(--background))]"
+        editorClassName="min-h-9 select-text text-[14px] leading-[23px] font-[375] text-[color:color-mix(in_srgb,var(--foreground)_90%,var(--background))]"
       />
       {notice && (
         <p className="px-3 pb-1 text-xs text-muted-foreground">{notice}</p>

@@ -28,8 +28,8 @@ import {
 ```
 
 `ComposerContent` imports the default editor CSS. The stable styling root is `.composer-content`; call sites can override the CSS variables on that element or pass `className`.
-When `editorClassName` constrains the editor height and enables vertical
-scrolling, `scrollFade` fades the edges where draft text continues offscreen.
+Pass `scrollAreaClassName="max-h-48"` to cap the draft height and use the shared
+ScrollArea. The draft fades at the edges where text continues offscreen.
 
 ## Basic Usage
 
