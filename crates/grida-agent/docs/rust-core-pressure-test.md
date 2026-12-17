@@ -175,10 +175,12 @@ and a lost reply recovered through the original invocation.
 An explicit archive fences the verified family's admission before
 shutdown. A conditional archive refuses an active, queued, paused, waiting
 or unverifiable member and leaves accepted inputs and receipts intact.
-Restore changes placement without starting work. A missing or failed child
-does not undo successful changes. Keep independent forks and authored
-files. The archived chat retains its identity and history. If a writer
-holds a lease the host does not own, archive refuses before cancellation.
+Restore changes placement without starting work. If a child fails and the
+transaction can continue, the receipt records only committed changes. A
+transaction-wide rollback leaves the catalog unchanged and the request
+available to retry. Keep independent forks and authored files. The archived
+chat retains its identity and history. If a writer holds a lease the host
+does not own, archive refuses before cancellation.
 
 The completed-history fork keeps the source live while excluding its
 unsettled turn, pending inputs, and streamed output. Its destination starts
@@ -191,6 +193,10 @@ leaves the target intact. An eligible archived target follows the same
 preflight. Descendant failures leave the entire subtree intact. Independent
 forks and authored files remain. A committed receipt replays the original
 request and does not admit a changed one.
+
+Declining a lifecycle action keeps that action on the same chat with the
+person for the rest of the turn, even if the catalog title or revision changes.
+An approval still requires a match for the captured action and scope.
 
 The [built-host chat lifecycle tests](../tests/process/chats/lifecycle.rs)
 and [delivery race](../tests/process/chats/history.rs) exercise tool routing
@@ -334,6 +340,8 @@ snapshot can repeat a matching prefix and leave a finalized answer to the
 stream. A turn with only commentary remains interrupted. Reported item
 positions, identities, and semantic fields must agree. Failed and incomplete
 responses retain verified sources without dispatching pending local functions.
+A conflicting snapshot leaves the declared failure classification and retry
+advice intact and contributes no new evidence.
 Malformed optional annotations leave the assistant's answer readable.
 
 The [supervised Responses cases](../tests/process/responses.rs) exercise an

@@ -330,7 +330,7 @@ impl Response {
                     failure.source = Some(InferenceFailureSource::StreamError);
                 }
                 self.terminal_metadata(response.id, response.usage)?;
-                self.reconcile_terminal(response.output.as_deref(), false)?;
+                self.retain_partial_evidence(response.output.as_deref());
                 self.finish(status, failure, None);
             }
             Event::Failed { response } => {
@@ -343,7 +343,7 @@ impl Response {
                 }
                 let (status, failure) = provider_error(None, response.error.as_ref(), None);
                 self.terminal_metadata(response.id, response.usage)?;
-                self.reconcile_terminal(response.output.as_deref(), false)?;
+                self.retain_partial_evidence(response.output.as_deref());
                 let status = if self.response_id.is_some() {
                     status
                 } else {
@@ -412,6 +412,12 @@ impl Response {
         call.merge(report);
         let next = call.evidence();
         self.evidence(id, next)
+    }
+
+    fn retain_partial_evidence(&mut self, output: Option<&[Value]>) {
+        // An unsuccessful terminal already declares its outcome. Reconciliation
+        // discards conflicting snapshot evidence without replacing that outcome.
+        let _ = self.reconcile_terminal(output, false);
     }
 
     /// Check the terminal inventory before publishing terminal text or evidence.

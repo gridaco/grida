@@ -64,11 +64,18 @@ export async function refresh({
   }
   const epoch = connectionChanged ? ++operationEpoch : operationEpoch;
   if (readInFlight?.epoch === epoch) return await readInFlight.promise;
-  const promise = readStatus().then((state) =>
-    operationEpoch === epoch && (connectionChanged || !mutationInFlight)
+  const mutation = connectionChanged ? mutationInFlight : undefined;
+  const promise = readStatus().then(async (state) => {
+    // Main can send a connection event before the matching mutation returns.
+    // Re-read after it settles so a transient failure doesn't hide the change.
+    if (state.kind === "error" && mutation && operationEpoch === epoch) {
+      await mutation.catch(() => {});
+      if (operationEpoch === epoch) state = await readStatus();
+    }
+    return operationEpoch === epoch && (connectionChanged || !mutationInFlight)
       ? setCached(state)
-      : state
-  );
+      : state;
+  });
   readInFlight = { epoch, promise };
   try {
     return await promise;

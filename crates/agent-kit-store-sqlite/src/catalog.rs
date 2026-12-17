@@ -530,10 +530,15 @@ impl SqliteStore {
                                     changed.push(child);
                                 }
                             }
-                            Err(error) => unavailable.push(CatalogEditFailure {
-                                session_id: child,
-                                code: error.code,
-                            }),
+                            Err(error) => {
+                                // Record a partial result only if the child savepoint
+                                // rolled back. SQLite may have ended the entire transaction.
+                                savepoint.finish().map_err(database_error)?;
+                                unavailable.push(CatalogEditFailure {
+                                    session_id: child,
+                                    code: error.code,
+                                });
+                            }
                         }
                     }
                     (entry, unavailable)

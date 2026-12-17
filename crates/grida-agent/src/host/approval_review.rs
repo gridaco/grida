@@ -841,44 +841,67 @@ fn denial_limit_reached(outcomes: &[bool]) -> bool {
     outcomes.ends_with(&[true; 3]) || recent >= 10
 }
 
-/// Only for keeping a refusal manual. The supervisor still checks the original
-/// send, including its owner pin. An omitted pin may name the same remote chat.
-fn repeats_declined_delivery(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
-    if let (
-        ApprovalEffect::ChatDelivery {
-            thread_id: Some(_),
-            owner_id: previous,
-            ..
-        },
-        ApprovalEffect::ChatDelivery {
-            thread_id: Some(_),
-            owner_id: current,
-            ..
-        },
-    ) = (&mut declined, proposed)
-        && (previous.is_none() || current.is_none())
-    {
-        previous.clone_from(current);
+/// Match retries that must stay with the person. Approval and execution still
+/// use the exact captured request, including the catalog revision and owner.
+fn repeats_declined_chat_action(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
+    match (&mut declined, proposed) {
+        (
+            ApprovalEffect::SavedChatLifecycle {
+                cwd,
+                thread_id,
+                owner_id,
+                action,
+                ..
+            },
+            ApprovalEffect::SavedChatLifecycle {
+                cwd: proposed_cwd,
+                thread_id: proposed_thread,
+                owner_id: proposed_owner,
+                action: proposed_action,
+                ..
+            },
+        ) => {
+            return cwd == proposed_cwd
+                && thread_id == proposed_thread
+                && owner_id == proposed_owner
+                && action.kind() == proposed_action.kind();
+        }
+        (
+            ApprovalEffect::ChatDelivery {
+                thread_id: Some(_),
+                owner_id: previous,
+                ..
+            },
+            ApprovalEffect::ChatDelivery {
+                thread_id: Some(_),
+                owner_id: current,
+                ..
+            },
+        ) if previous.is_none() || current.is_none() => {
+            // An omitted pin may name the same remote chat.
+            previous.clone_from(current);
+        }
+        _ => {}
     }
     &declined == proposed
 }
 
-/// A fresh operation ID cannot undo a person's refusal of this exact delivery.
-/// Keep that retry with the user without disclosing prior messages to Auto.
-fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> Result<bool> {
+/// Keep a retry with the person who declined it in this turn. Auto receives
+/// neither the earlier request nor the person's response.
+fn manually_declined_chat_action(state: &TurnState, request: &ApprovalRequest) -> Result<bool> {
     for wait in state
         .waits()
         .values()
         .filter(|w| is_approval(w) && w.answer.is_some())
     {
         let prior = read_approval(wait)?;
-        if prior.session == delivery.session
-            && prior.turn == delivery.turn
+        if prior.session == request.session
+            && prior.turn == request.turn
             && matches!(
                 crate::permissions::bound_approval_decision(wait, &prior)?,
                 Some((ApprovalDecision::Decline, None))
             )
-            && repeats_declined_delivery(prior.effect, &delivery.effect)
+            && repeats_declined_chat_action(prior.effect, &request.effect)
         {
             return Ok(true);
         }
@@ -1053,7 +1076,7 @@ impl Candidate {
                     speed,
                 },
             ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW => {
-                if manually_declined_delivery(state, &approval)? {
+                if manually_declined_chat_action(state, &approval)? {
                     return Ok(None);
                 }
                 let parent = reviewer.host.side_parent(&approval.session).await?;
@@ -1101,7 +1124,7 @@ impl Candidate {
                     crate::permissions::SavedChatLifecycleAction::Delete { .. }
                 ) =>
             {
-                if manually_declined_delivery(state, &approval)? {
+                if manually_declined_chat_action(state, &approval)? {
                     return Ok(None);
                 }
                 use crate::permissions::SavedChatLifecycleAction;
@@ -1357,7 +1380,49 @@ mod tests {
             send(None, "palette", "/film"),
             send(None, "lighting", "/elsewhere"),
         ] {
-            assert!(!repeats_declined_delivery(distinct, &retry));
+            assert!(!repeats_declined_chat_action(distinct, &retry));
+        }
+    }
+
+    #[test]
+    fn a_declined_lifecycle_action_stays_manual_after_catalog_changes() {
+        use crate::permissions::SavedChatLifecycleAction;
+        use grida_agent_master::threads::{ARCHIVE, RESTORE};
+
+        let effect = |tool: &str, owner: &str, thread: &str, cwd: &str, title: &str, revision| {
+            ApprovalEffect::SavedChatLifecycle {
+                tool: agent_kit_core::ToolId::new(tool).unwrap(),
+                cwd: cwd.into(),
+                thread_id: SessionId::new(thread).unwrap(),
+                owner_id: agent_kit_core::ConversationOwnerId::new(owner).unwrap(),
+                title: Some(title.into()),
+                catalog_revision: revision,
+                action: match tool {
+                    ARCHIVE => SavedChatLifecycleAction::Archive { if_idle: true },
+                    RESTORE => SavedChatLifecycleAction::Restore,
+                    _ => unreachable!(),
+                },
+            }
+        };
+        let declined = effect(ARCHIVE, "studio", "lighting", "/film", "Untitled", 1);
+        let retry = effect(ARCHIVE, "studio", "lighting", "/film", "Colour pass", 2);
+        assert_ne!(declined, retry);
+        assert!(repeats_declined_chat_action(declined.clone(), &retry));
+
+        for distinct in [
+            effect(ARCHIVE, "other", "lighting", "/film", "Colour pass", 2),
+            effect(ARCHIVE, "studio", "palette", "/film", "Colour pass", 2),
+            effect(
+                ARCHIVE,
+                "studio",
+                "lighting",
+                "/elsewhere",
+                "Colour pass",
+                2,
+            ),
+            effect(RESTORE, "studio", "lighting", "/film", "Colour pass", 2),
+        ] {
+            assert!(!repeats_declined_chat_action(declined.clone(), &distinct));
         }
     }
 

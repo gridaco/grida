@@ -140,6 +140,10 @@ The expected user flow is:
     model; the app never infers provider identity from an `openai/*` model id.
 11. User may sign out from the same provider settings panel.
 
+When a connection notification arrives during sign-in or sign-out and its
+status read fails, Settings rechecks once after that operation finishes.
+A newer connection change determines the status shown.
+
 For a new Desktop user with no persisted provider choice, onboarding SHOULD
 offer this provider first. Skipping, cancelling, or failing sign-in MUST keep
 onboarding usable. A fresh unconfigured session uses a ready ChatGPT

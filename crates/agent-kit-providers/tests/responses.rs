@@ -2513,6 +2513,61 @@ async fn unsuccessful_terminal_search_retains_only_visible_evidence() {
 }
 
 #[tokio::test]
+async fn conflicting_partial_output_keeps_the_declared_failure() {
+    use agent_kit_core::inference::RequestOptions;
+
+    for (event, detail, status, code, retry_after_ms) in [
+        (
+            "response.failed",
+            json!({"error":{"code":"server_is_overloaded","headers":{"Retry-After":"2"}}}),
+            InferenceStatus::Failed,
+            "provider_overloaded",
+            Some(2000),
+        ),
+        (
+            "response.incomplete",
+            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            InferenceStatus::Limited,
+            "output_limit",
+            None,
+        ),
+    ] {
+        let mut terminal = detail;
+        terminal["id"] = json!("failed-attempt");
+        terminal["output"] = json!([
+            {"type":"message","id":"msg_1","role":"assistant","content":[
+                {"type":"output_text","text":"Unverified terminal evidence."}
+            ]},
+            {"type":"function_call","id":"fc_1","status":"incomplete"}
+        ]);
+        let transport = FixtureTransport::new([Ok(response(
+            [
+                call(1, "fc_1", "{}"),
+                json!({"type":event,"response":terminal}),
+            ]
+            .map(frame),
+            true,
+        ))]);
+        let provider = adapter(transport, ResponsesEndpoint::Restricted, "lineage", "live");
+        let mut input = tool_request();
+        input.max_output_tokens = None;
+        input.extension = RequestOptions {
+            web_search: true,
+            ..Default::default()
+        }
+        .extension()
+        .unwrap();
+        let outcome = run(&provider, input, "partial-conflict").await;
+        assert_eq!(outcome.status, status);
+        assert!(outcome.messages.is_empty());
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.code, code);
+        assert_eq!(failure.retry_after_ms, retry_after_ms);
+        assert_eq!(failure.source, Some(InferenceFailureSource::StreamError));
+    }
+}
+
+#[tokio::test]
 async fn unoffered_hosted_activity_is_a_protocol_failure_without_a_local_dispatch() {
     let transport = FixtureTransport::new([Ok(response(
         [frame(

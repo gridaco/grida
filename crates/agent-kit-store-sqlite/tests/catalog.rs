@@ -1947,3 +1947,82 @@ async fn placement_replays_the_original_partial_result_after_newer_edits() {
         Some("A newer title")
     );
 }
+
+#[tokio::test]
+async fn placement_does_not_save_a_receipt_after_sqlite_rolls_back_the_transaction() {
+    use agent_kit_store_sqlite::catalog::CatalogEdit;
+
+    let directory = private_directory();
+    let path = directory.path().join("sessions.sqlite");
+    let store = conversation_store(&path);
+    let parent = SessionId::new("parent").unwrap();
+    let child = SessionId::new("child").unwrap();
+    for (id, group) in [(&parent, "a"), (&child, "b")] {
+        store.create(create(id.as_str(), group)).await.unwrap();
+    }
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    // Induce a full SQLite rollback deterministically while moving the child.
+    connection
+        .execute_batch(
+            "CREATE TRIGGER rollback_child_placement BEFORE UPDATE OF bucket ON sessions
+             WHEN OLD.id = 'child' BEGIN SELECT RAISE(ROLLBACK, 'child placement failed'); END;",
+        )
+        .unwrap();
+
+    let workspace = project(&payload("a")).unwrap();
+    let child_scope = project(&payload("b")).unwrap();
+    let request = change("archive");
+    let basis = Fingerprint::of(&"archive parent and child").unwrap();
+    let edit = || CatalogEdit::Place {
+        bucket: 1,
+        children: vec![(child_scope, child.clone())],
+        unavailable: Vec::new(),
+    };
+    assert!(
+        store
+            .edit_catalog(
+                workspace,
+                parent.clone(),
+                Some((request.clone(), basis)),
+                edit(),
+            )
+            .await
+            .is_err()
+    );
+    for id in [&parent, &child] {
+        assert_eq!(store.catalog_entry(id.clone()).await.unwrap().bucket, 0);
+    }
+    assert!(
+        store
+            .catalog_edit_receipt(workspace, parent.clone(), request.clone(), Some(basis))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    connection
+        .execute_batch("DROP TRIGGER rollback_child_placement;")
+        .unwrap();
+    let retried = store
+        .edit_catalog(
+            workspace,
+            parent.clone(),
+            Some((request.clone(), basis)),
+            edit(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.changed, [parent.clone(), child.clone()]);
+    assert!(retried.failed.is_empty());
+    for id in [&parent, &child] {
+        assert_eq!(store.catalog_entry(id.clone()).await.unwrap().bucket, 1);
+    }
+    let retained = store
+        .catalog_edit_receipt(workspace, parent, request, Some(basis))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.entry, retried.entry);
+    assert_eq!(retained.changed, retried.changed);
+    assert!(retained.failed.is_empty());
+}
