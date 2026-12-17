@@ -45,6 +45,27 @@ export namespace ChatOperations {
     return !call.source && Object.hasOwn(verbs, call.title);
   }
 
+  /** A saved destination and its first message have independent outcomes. */
+  export function createdChat(call: NativeChatActivity) {
+    if (
+      !is(call) ||
+      call.title !== "create_thread" ||
+      call.outcome === "running"
+    )
+      return;
+    const result = row(call.output?.structured);
+    if (
+      result.created !== true ||
+      (result.status !== "accepted" &&
+        result.status !== "failed" &&
+        result.status !== "unconfirmed")
+    )
+      return;
+    const { reference } = target(result);
+    if (reference)
+      return { reference, title: string(row(call.input).title) ?? "New chat" };
+  }
+
   export type Target = {
     name: string;
     id?: string;

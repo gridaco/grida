@@ -1,4 +1,10 @@
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { BoxIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { differenceInCalendarDays } from "date-fns";
 import { models } from "@grida/ai/catalogue";
@@ -20,6 +26,7 @@ import {
 } from "@/kits/agent-chat";
 import { native_tool_parts } from "@/lib/agent-chat/native-tool-parts";
 import { ChatOperations } from "@/lib/agent-chat/chat-operations";
+import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import type { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
 import { NativeChatOperation } from "./native-chat-operation";
 import { ChatReference } from "./native-chat-reference";
@@ -63,7 +70,8 @@ export function NativeTurnActivity({
   onReconsider?: (reviewId: string) => void;
   renderMessage: (
     message: NativeChatMessage,
-    completedAnswer?: boolean
+    completedAnswer?: boolean,
+    createdChats?: readonly ResponseCards.CreatedChat[]
   ) => ReactNode;
   subagentEvents?: readonly NativeSubagentLifecycleEvent[];
   onOpenSubagent?: (childId: string, inputId: string) => void;
@@ -83,6 +91,10 @@ export function NativeTurnActivity({
   loadGeneratedMedia?: (previewId: string) => Promise<Blob>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const createdChats = useMemo(
+    () => ResponseCards.createdChats(block),
+    [block]
+  );
   // A stopped turn shows its partial work as is; there is no answer to keep
   // apart from it.
   const stopped = block.outcome === "cancelled";
@@ -345,12 +357,15 @@ export function NativeTurnActivity({
           )}
         </div>
       )}
-      {block.answers.map((message, index) =>
-        renderMessage(
+      {block.answers.map((message, index) => {
+        const completedAnswer =
+          block.outcome === "succeeded" && index === block.answers.length - 1;
+        return renderMessage(
           message,
-          block.outcome === "succeeded" && index === block.answers.length - 1
-        )
-      )}
+          completedAnswer,
+          completedAnswer ? createdChats : undefined
+        );
+      })}
     </div>
   );
   return (

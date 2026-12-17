@@ -146,6 +146,7 @@ it("resolves retained references belonging to the exact workspace, owner and ses
       workspaceId: b.id,
       sessionId: "session",
       title: "New title",
+      status: "idle",
     });
     b.checkRoute.mockImplementationOnce(() => {
       throw new Error("workspace_replaced");
@@ -172,7 +173,20 @@ it("resolves retained references belonging to the exact workspace, owner and ses
     ).rejects.toThrow("chat_scope_unavailable");
     expect(child.request).toHaveBeenCalledOnce();
     child.request.mockResolvedValueOnce({ ...result, archived: true });
-    await expect(resolve()).resolves.toMatchObject({ result: verified.result });
+    await expect(resolve()).resolves.toMatchObject({
+      result: { ...verified.result, status: "archived" },
+    });
+    for (const status of ["running", "needsApproval", "idle"]) {
+      child.request.mockResolvedValueOnce({ ...result, status });
+      await expect(resolve()).resolves.toMatchObject({
+        result: { ...verified.result, status },
+      });
+    }
+    child.request.mockResolvedValueOnce({
+      ...result,
+      status: "private content",
+    });
+    expect((await resolve()).result).not.toHaveProperty("status");
     for (const invalid of [
       { archived: "true" },
       { cwd: a.cwd },

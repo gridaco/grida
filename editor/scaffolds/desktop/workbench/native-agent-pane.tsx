@@ -84,6 +84,7 @@ import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
 import { NativeDisplayedReply } from "./native-displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
 import { ChatReference, NativeMessageSender } from "./native-chat-reference";
+import { NativeCreatedChatCard } from "./native-created-chat-card";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
@@ -911,6 +912,7 @@ function NativeChatPane({
   windowHandoff?: boolean;
 }) {
   const openWeb = useContext(BrowserOpen);
+  const observeChatCatalog = useDesktopBridge()?.chatCatalog?.observe;
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.read,
@@ -1241,7 +1243,8 @@ function NativeChatPane({
   );
   const renderMessage = (
     message: NativeChatMessage,
-    completedAnswer = false
+    completedAnswer = false,
+    createdChats?: readonly ResponseCards.CreatedChat[]
   ) => {
     if (message.messageId === state.revisionDraft?.messageId)
       return revisionEditor;
@@ -1271,8 +1274,23 @@ function NativeChatPane({
         loadToolImage={loadToolImage}
         loadGeneratedMedia={loadGeneratedMedia}
         responseFooter={
-          openWeb && cards?.length ? (
-            <ChatResponseCards cards={cards} open={openWeb} />
+          cards?.length || createdChats?.length ? (
+            <div className="flex flex-col gap-2">
+              {openWeb && cards?.length ? (
+                <ChatResponseCards cards={cards} open={openWeb} />
+              ) : null}
+              {createdChats?.map((card) => {
+                const { workspace, owner, session } = card.reference;
+                return (
+                  <NativeCreatedChatCard
+                    key={JSON.stringify([workspace, owner, session])}
+                    card={card}
+                    references={controller.references}
+                    observeCatalog={observeChatCatalog}
+                  />
+                );
+              })}
+            </div>
           ) : undefined
         }
         actions={

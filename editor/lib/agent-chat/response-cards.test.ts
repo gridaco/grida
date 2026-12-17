@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import type { NativeChatActivity } from "@grida/desktop-bridge";
 import { ResponseCards } from "./response-cards";
+import type { turn_activity } from "./turn-activity";
 
 const url = "http://localhost:3000/";
 
@@ -64,4 +66,99 @@ describe("ResponseCards.forReply", () => {
       parse.mockRestore();
     }
   });
+});
+
+it("projects only verified creation receipts from the completed turn, deduplicated by destination", () => {
+  const result = {
+    cwd: "/film",
+    ownerId: "local",
+    threadId: "colour",
+    created: true,
+    status: "accepted",
+  };
+  const call = (
+    output: Record<string, unknown>,
+    overrides?: Partial<NativeChatActivity>
+  ): NativeChatActivity => ({
+    callId: "call",
+    title: "create_thread",
+    kind: "other",
+    outcome: "succeeded",
+    input: { title: "Colour pass" },
+    output: { text: "", truncated: false, structured: output },
+    ...overrides,
+  });
+  const turn: Extract<turn_activity.Block, { kind: "turn" }> = {
+    kind: "turn",
+    turnId: "turn",
+    requests: [],
+    finished: true,
+    outcome: "succeeded",
+    durationMs: 0,
+    work: [
+      {
+        kind: "activity",
+        key: "calls",
+        calls: [
+          call(result),
+          call(result, { callId: "retry" }),
+          call(
+            {
+              ...result,
+              cwd: "/other",
+              ownerId: "another",
+              status: "unconfirmed",
+            },
+            { outcome: "uncertain" }
+          ),
+          call(
+            { ...result, threadId: "rejected-message", status: "failed" },
+            { outcome: "failed" }
+          ),
+          call({ ...result, threadId: "invalid", ownerId: "" }),
+          call({ ...result, threadId: "missing", status: "missing" }),
+          call({ ...result, threadId: "prepared", status: "prepared" }),
+          call({ ...result, threadId: "flag", created: "true" }),
+          call({ ...result, threadId: "in-progress" }, { outcome: "running" }),
+          call({ ...result, threadId: "external" }, { source: "external" }),
+          ...[
+            "send_message_to_thread",
+            "read_thread",
+            "wait_threads",
+            "unarchive_thread",
+            "fork_thread",
+          ].map((title) => call({ ...result, threadId: title }, { title })),
+        ],
+      },
+    ],
+    answers: [
+      {
+        messageId: "reply",
+        role: "assistant",
+        text: "[Mention](grida://threads/mentioned)",
+      },
+    ],
+  };
+  expect(ResponseCards.createdChats(turn)).toEqual([
+    {
+      reference: { workspace: "/film", owner: "local", session: "colour" },
+      title: "Colour pass",
+    },
+    {
+      reference: { workspace: "/other", owner: "another", session: "colour" },
+      title: "Colour pass",
+    },
+    {
+      reference: {
+        workspace: "/film",
+        owner: "local",
+        session: "rejected-message",
+      },
+      title: "Colour pass",
+    },
+  ]);
+  for (const outcome of [null, "failed", "cancelled", "uncertain"] as const)
+    expect(ResponseCards.createdChats({ ...turn, outcome })).toEqual([]);
+  expect(ResponseCards.createdChats({ ...turn, work: [] })).toEqual([]);
+  expect(ResponseCards.createdChats({ ...turn, answers: [] })).toEqual([]);
 });

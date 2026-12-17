@@ -1,7 +1,10 @@
 // GRIDA-SEC-004 — lookup results grant no authority to open a chat.
 import { expect, it, vi } from "vitest";
 import type { DesktopNativeChat } from "@grida/desktop-bridge";
-import { NativeChatReferences } from "./native-chat-references";
+import {
+  NativeChatReferences,
+  type ObserveChatCatalog,
+} from "./native-chat-references";
 
 const ref = { workspace: "/film", owner: "owner", session: "lighting" };
 
@@ -52,4 +55,65 @@ it("keeps a label inert for older hosts, a mismatched identity and an unavailabl
   });
   expect(await references.resolve(ref)).toBeNull();
   expect(await references.open(ref)).toBe(false);
+});
+
+it("shares the catalog observer and revalidates visible targets without stale updates", async () => {
+  type Resolve = NonNullable<DesktopNativeChat["resolveChatReference"]>;
+  type Target = Awaited<ReturnType<Resolve>>;
+  type Publish = Parameters<NativeChatReferences["observe"]>[2];
+  const initial = Promise.withResolvers<Target>();
+  const registered = Promise.withResolvers<() => void>();
+  let invalidate: (() => void) | undefined;
+  const stop = vi.fn<() => void>();
+  const observe = vi.fn<NonNullable<ObserveChatCatalog>>((_scope, changed) => {
+    invalidate = changed;
+    return registered.promise;
+  });
+  const resolveChatReference = vi.fn<Resolve>();
+  resolveChatReference
+    .mockReturnValueOnce(initial.promise)
+    .mockResolvedValue(null);
+  const openChatReference = vi.fn<
+    NonNullable<DesktopNativeChat["openChatReference"]>
+  >(async () => true);
+  const references = new NativeChatReferences({
+    resolveChatReference,
+    openChatReference,
+  });
+  const first = vi.fn<Publish>();
+  const second = vi.fn<Publish>();
+  const releaseFirst = references.observe(ref, observe, first);
+  const releaseSecond = references.observe(ref, observe, second);
+  expect(observe).toHaveBeenCalledOnce();
+  expect(resolveChatReference).toHaveBeenCalledOnce();
+
+  registered.resolve(stop);
+  await registered.promise;
+  invalidate!();
+  initial.resolve({
+    sessionId: ref.session,
+    workspaceId: "local",
+    title: "Stale",
+    status: "running",
+  });
+  await vi.waitFor(() => expect(first).toHaveBeenCalledWith(null));
+  expect(first.mock.calls).toEqual([[null]]);
+  expect(second.mock.calls).toEqual([[null]]);
+  expect(resolveChatReference).toHaveBeenCalledTimes(2);
+
+  releaseFirst();
+  expect(stop).not.toHaveBeenCalled();
+  resolveChatReference.mockResolvedValueOnce({
+    sessionId: ref.session,
+    workspaceId: "local",
+    title: "Lighting",
+  });
+  invalidate!();
+  await vi.waitFor(() =>
+    expect(second).toHaveBeenLastCalledWith({ title: "Lighting" })
+  );
+  expect(first).toHaveBeenCalledOnce();
+  releaseSecond();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(openChatReference).not.toHaveBeenCalled();
 });

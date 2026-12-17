@@ -12,6 +12,7 @@ automatable: partial
 covered_by:
   [
     editor/lib/agent-chat/turn-activity.test.ts,
+    editor/lib/agent-chat/response-cards.test.ts,
     editor/lib/agent-chat/native-chat-controller.test.ts,
     editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx,
   ]
@@ -36,6 +37,9 @@ question quoted above the reply. Expanding,
 collapsing, paging and reopening only read recorded work: none of them repeats
 an action or requests another model response. There is no separate execution
 details panel; images the latest turn produced appear below its answer.
+When a successful turn creates a saved chat, its final answer also has a card
+that opens the destination. The card can show that chat working after the
+originating turn has finished.
 
 ## Steps
 
@@ -60,3 +64,9 @@ details panel; images the latest turn produced appear below its answer.
 8. Answer a question while the agent is working. Check that the reply quotes
    the question. After completion, expand **Worked** to find the same bubble,
    then collapse it and confirm the final answer stays visible.
+9. Ask the agent to create a saved chat and have it check some files. After
+   the originating answer finishes, confirm the destination card is directly
+   below it. If the destination is still working, wait for its status to
+   change and check that the card updates. Open it with Enter and verify the
+   correct chat opens. Return to the originating chat and confirm the card
+   is still under the same answer.

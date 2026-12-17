@@ -168,6 +168,12 @@ restore the chat first.
    determines who reviews the message. **Auto** can let it through without
    interrupting you. If asked, check the folder, message and settings,
    then choose **Allow once** or **Decline**.
+   When the originating turn finishes successfully, its answer has a card for
+   each saved chat it created. Select a card to open that chat. The card shows
+   the destination’s current state, such as **Working** or **Needs approval**,
+   when Desktop can check it. Reopening the originating chat shows the same
+   cards with the latest available status. If a long turn spans history pages,
+   its card appears once Desktop loads the page with the creation record.
 2. Ask “Send Colour pass this correction while it works. Use cobalt.”
    An idle chat starts work. An
    eligible running turn takes the correction in that turn and keeps its

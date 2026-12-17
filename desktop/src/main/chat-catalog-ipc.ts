@@ -3,6 +3,7 @@ import type {
   DesktopChatCatalogQuery,
   NativeChatPage,
   NativeChatReadChange,
+  NativeChatReferenceMetadata,
 } from "@grida/desktop-bridge";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { parseNativeChatReference } from "@grida/desktop-bridge";
@@ -143,10 +144,7 @@ export class DesktopChatCatalogIpc {
   private async withReference<T>(
     event: IpcMainInvokeEvent,
     input: unknown,
-    use: (
-      target: { workspaceId: string; sessionId: string; title: string | null },
-      current: () => boolean
-    ) => T
+    use: (target: NativeChatReferenceMetadata, current: () => boolean) => T
   ): Promise<T | null> {
     let lease: ReturnType<typeof frameLease> | undefined;
     try {

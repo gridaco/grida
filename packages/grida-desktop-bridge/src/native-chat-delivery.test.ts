@@ -13,6 +13,7 @@ import {
   type NativeChatMessage,
   type NativeChatMessageInput,
   type NativeChatReference,
+  type NativeChatReferenceMetadata,
   type NativeChatTextUpdate,
 } from "./index";
 
@@ -46,7 +47,7 @@ describe("saved chat references", () => {
     }
   });
 
-  it("keeps passive title lookup and explicit navigation optional and separate", () => {
+  it("keeps passive metadata lookup and explicit navigation optional and separate", () => {
     const legacy: Pick<
       DesktopNativeChat,
       "resolveChatReference" | "openChatReference"
@@ -56,12 +57,15 @@ describe("saved chat references", () => {
     expectTypeOf<
       NonNullable<DesktopNativeChat["resolveChatReference"]>
     >().toEqualTypeOf<
-      (reference: NativeChatReference) => Promise<Readonly<{
-        workspaceId: string;
-        sessionId: string;
-        title: string | null;
-      }> | null>
+      (
+        reference: NativeChatReference
+      ) => Promise<NativeChatReferenceMetadata | null>
     >();
+    expectTypeOf<{
+      workspaceId: string;
+      sessionId: string;
+      title: string | null;
+    }>().toExtend<NativeChatReferenceMetadata>();
     expectTypeOf<
       NonNullable<DesktopNativeChat["openChatReference"]>
     >().toEqualTypeOf<(reference: NativeChatReference) => Promise<boolean>>();

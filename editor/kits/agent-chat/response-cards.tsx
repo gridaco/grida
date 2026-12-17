@@ -21,7 +21,7 @@ import {
   usePagePreview,
   usePagePreviewSnapshot,
 } from "@/lib/desktop/browser-open-context";
-import { observeWebPreview } from "./web-preview-visibility";
+import { observeResponseCard } from "@/lib/agent-chat/response-card-visibility";
 import { PreviewFavicon } from "./preview-favicon";
 
 const previewIconClassName = "size-6 shrink-0 text-blue-500 dark:text-blue-400";
@@ -58,7 +58,7 @@ function WebPreviewCard({
   const host = new URL(url).host;
   useEffect(() => {
     if (!target.current || !preview) return;
-    return observeWebPreview(target.current, preview.request);
+    return observeResponseCard(target.current, preview.request);
   }, [preview]);
   const title = metadata?.title || metadata?.productLabel || "Web preview";
   const product = metadata?.productLabel;

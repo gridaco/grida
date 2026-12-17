@@ -200,6 +200,31 @@ fn pending_finished_cancelled_and_failed_activities_keep_one_row_per_call() {
 }
 
 #[test]
+fn a_created_chat_remains_openable_when_first_delivery_is_unconfirmed() {
+    let input = json!({"title": "Lighting"});
+    let result = json!({"structured": {
+        "created": true,
+        "status": "unconfirmed",
+        "cwd": FIRST_FOLDER,
+        "ownerId": "local",
+        "threadId": TARGET
+    }});
+    let activity = chat_activity::activity(
+        "create_thread",
+        &input,
+        &result,
+        transcript::ToolOutcome::Uncertain,
+    )
+    .unwrap();
+    assert!(activity.lines[0].contains("Created chat"));
+    assert!(activity.lines[1].contains("Delivery unconfirmed"));
+    let link = &activity.links[&0];
+    assert_eq!(link.id, TARGET);
+    assert_eq!(link.owner, "local");
+    assert_eq!(link.cwd, PathBuf::from(FIRST_FOLDER));
+}
+
+#[test]
 fn an_archived_destination_shows_a_restore_hint_instead_of_a_retry() {
     let activity = chat_activity::activity(
         "send_message_to_thread",

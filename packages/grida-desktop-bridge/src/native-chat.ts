@@ -1502,6 +1502,20 @@ export type NativeChatWindowDraft = Readonly<{
   scope?: string;
 }>;
 
+export type NativeChatReferenceMetadata = Readonly<{
+  workspaceId: string;
+  sessionId: string;
+  title: string | null;
+  status?:
+    | "archived"
+    | "idle"
+    | "interrupted"
+    | "needsAnswer"
+    | "needsApproval"
+    | "paused"
+    | "running";
+}>;
+
 export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** This launch cannot provide native chat for an independently opened file. */
   readonly documentUnavailable?: true;
@@ -1669,12 +1683,10 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     input: NativeChatRevisionInput
   ): Promise<NativeChatRevisionReceipt>;
   load(sessionId: string): Promise<NativeChatAttachment>;
-  /** Read the current title of an accessible saved chat without attaching or changing focus. */
-  resolveChatReference?(reference: NativeChatReference): Promise<Readonly<{
-    workspaceId: string;
-    sessionId: string;
-    title: string | null;
-  }> | null>;
+  /** Read metadata of an accessible saved chat without attaching or changing focus. */
+  resolveChatReference?(
+    reference: NativeChatReference
+  ): Promise<NativeChatReferenceMetadata | null>;
   /** On explicit navigation, recheck the exact saved chat. Failure preserves focus. */
   openChatReference?(reference: NativeChatReference): Promise<boolean>;
   /** Open a saved workspace chat from its current top-level attachment. */
