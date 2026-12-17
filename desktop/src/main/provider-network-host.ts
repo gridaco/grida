@@ -162,6 +162,25 @@ export class ProviderNetworkHost {
           signal: AbortSignal,
           version: string
         ) => getModels(chatGptModelsUrl(version))(headers, signal),
+        prepareSubscriptionImage: (headers: Headers) => {
+          const approved = ProviderNetworkPolicy.authorize(
+            authority.nativeGrants(),
+            {
+              grant_id:
+                ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID,
+              method: "POST",
+              url: ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_URL,
+              headers: [...headers.entries()],
+            }
+          );
+          return (body: Buffer, signal: AbortSignal) =>
+            requestThroughSession(networkSession, approved.url.href, {
+              method: approved.method,
+              headers: approved.headers,
+              body: Uint8Array.from(body).buffer,
+              signal,
+            });
+        },
       }),
       ...(grantId === ProviderNetworkPolicy.OPENAI_PROJECT_GRANT_ID && {
         getOpenAiModels: getModels(ProviderNetworkPolicy.OPENAI_MODELS_URL),
@@ -184,6 +203,10 @@ export class ProviderNetworkHost {
       isCurrent: () =>
         authority.nativeGrants().some((grant) => grant.id === grantId),
       prepare: (target, headers) => {
+        if (
+          grantId === ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID
+        )
+          return null;
         const approved = ProviderNetworkPolicy.authorize(
           authority.nativeGrants(),
           {

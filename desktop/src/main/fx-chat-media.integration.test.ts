@@ -30,6 +30,7 @@ import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeImageGeneration } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
+import type { NativeChatGptHost } from "./native-chatgpt-host";
 
 vi.mock("@grida/ai/catalogue", async (original) => {
   const catalogue = await original<typeof import("@grida/ai/catalogue")>();
@@ -112,8 +113,13 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     async function worker(
-      provider: "openrouter" | "vercel" = "openrouter",
-      catalogue = bundledModelCatalogue
+      provider:
+        | "openrouter"
+        | "vercel"
+        | "chatgpt-subscription"
+        | "auto" = "openrouter",
+      catalogue = bundledModelCatalogue,
+      chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"]
     ) {
       const media = await FxChatMedia.open({
         resourcesPath: resources,
@@ -121,6 +127,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         providerHome,
         catalogue,
         outputs,
+        chatgptImages,
         network: async () => ({
           prepare(url, headers) {
             const key = url === VERCEL_IMAGES ? VERCEL_KEY : KEY;
@@ -142,11 +149,242 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         directory,
         chatOutputs: outputs,
         media,
+        reviewChatGptImages: !!chatgptImages,
         request: async () => {
           throw new Error("legacy image path used");
         },
       });
     }
+
+    const subscriptionReview = {
+      authorizeSubscriptionImage: async (
+        _prompt: string,
+        signal: AbortSignal
+      ) => ({
+        kind: "approved" as const,
+        signal,
+        check: () => signal.throwIfAborted(),
+        close: () => {},
+      }),
+    };
+
+    const subscriptionCommand = [
+      "call",
+      "image.generate",
+      "--prompt",
+      "A blue square",
+      "--max-usd",
+      "0",
+      "--live",
+      "--json",
+    ];
+
+    it("isolates subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
+      const selected = "a".repeat(64);
+      let connected = true;
+      const imageScope = async () => (connected ? selected : null);
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+        async () => ({
+          status: "complete" as const,
+          bytes: Buffer.from(PNG, "base64"),
+        })
+      );
+      const host = () => ({ imageScope, generateImage });
+      const automatic = await worker("auto", bundledModelCatalogue, host);
+      const ready = await automatic.resolve(
+        { sessionId: "subscription" },
+        true,
+        true
+      );
+      const routes = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        host
+      );
+      expect(
+        await routes.resolve({ sessionId: "subscription" }, true, false)
+      ).toBeNull();
+      const subscription = await routes.resolve(
+        { sessionId: "subscription" },
+        true,
+        true
+      );
+      expect(subscription).toMatchObject({
+        references: false,
+        media: { video: false },
+      });
+      expect(subscription!.binding).not.toBe(ready!.binding);
+      expect(
+        await routes.hosted(FxChatMedia.routesMethod, 0, {
+          sessionId: "subscription",
+          imageBinding: subscription!.binding,
+        })
+      ).toEqual({ routes: [] });
+      const scope = {
+        sessionId: "subscription",
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: subscription!.binding,
+      };
+      const first = (await routes.openCommand(scope, subscriptionReview))!;
+      const second = (await routes.openCommand(
+        {
+          ...scope,
+          callId: "competing",
+          toolCallId: "competing-tool",
+        },
+        subscriptionReview
+      ))!;
+      const runs = await Promise.allSettled([
+        runCommand(first, subscriptionCommand),
+        runCommand(second, subscriptionCommand),
+      ]);
+      await Promise.all([first.close(), second.close()]);
+      expect(runs.filter(({ status }) => status === "fulfilled")).toHaveLength(
+        1
+      );
+      expect(generateImage).toHaveBeenCalledExactlyOnceWith(
+        selected,
+        "A blue square",
+        expect.any(AbortSignal),
+        expect.any(Function)
+      );
+      expect(submit).not.toHaveBeenCalled();
+      const winner =
+        runs[0]?.status === "fulfilled"
+          ? scope
+          : {
+              ...scope,
+              callId: "competing",
+              toolCallId: "competing-tool",
+            };
+      connected = false;
+      const reopened = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        host
+      );
+      expect(
+        await reopened.resolve({ sessionId: "subscription" }, true, true)
+      ).toBeNull();
+      const [receipt] = await reopened.recoverCommand(winner, "collect");
+      expect(receipt).toMatchObject({
+        status: "ok",
+        capability: "image.generate",
+        outputs: [{ name: "image", mediaType: "image/png" }],
+      });
+      expect(await fs.readFile(receipt!.outputs![0]!.path)).toEqual(
+        Buffer.from(PNG, "base64")
+      );
+      expect(generateImage).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("declines subscription workflows and an unapproved single image before transport", async () => {
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+      const routes = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        () => ({
+          imageScope: async () => "a".repeat(64),
+          generateImage,
+        })
+      );
+      const sessionId = "subscription";
+      const offer = await routes.resolve({ sessionId }, true, true);
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      const authorizeSubscriptionImage = vi
+        .fn<NonNullable<typeof subscriptionReview.authorizeSubscriptionImage>>()
+        .mockRejectedValue(new Error("unexpected image review"));
+      await fs.writeFile(
+        path.join(root, "project", "poster.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: poster",
+          "title: A compass poster",
+          "steps:",
+          "  draw:",
+          "    uses: fx/image.generate@1",
+          "    with: {prompt: A compass}",
+          "outputs:",
+          "  poster: ${{ steps.draw.outputs.image }}",
+          "",
+        ].join("\n")
+      );
+      const workflow = (await routes.openCommand(scope, {
+        authorizeSubscriptionImage,
+      }))!;
+      await expect(
+        runCommand(workflow, ["run", "poster.yaml", "--live", "--no-view"])
+      ).rejects.toThrow(/declined|denied|authorize/i);
+      await workflow.close();
+      expect(authorizeSubscriptionImage).not.toHaveBeenCalled();
+      const cancelled = (await routes.openCommand(scope, {
+        authorizeSubscriptionImage: async () => ({ kind: "declined" }),
+      }))!;
+      await expect(runCommand(cancelled, subscriptionCommand)).rejects.toThrow(
+        "was not submitted"
+      );
+      await cancelled.close();
+      expect(generateImage).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it.each(["unavailable", "uncertain"] as const)(
+      "retains a %s subscription outcome without resubmitting through another command",
+      async (status) => {
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+          async () => ({ status })
+        );
+        const routes = await worker(
+          "chatgpt-subscription",
+          bundledModelCatalogue,
+          () => ({
+            imageScope: async () => "a".repeat(64),
+            generateImage,
+          })
+        );
+        const offer = await routes.resolve(
+          { sessionId: "subscription" },
+          true,
+          true
+        );
+        const scope = {
+          sessionId: "subscription",
+          turnId: "turn",
+          callId: "call",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        };
+        const session = (await routes.openCommand(scope, subscriptionReview))!;
+        await expect(runCommand(session, subscriptionCommand)).rejects.toThrow(
+          /ChatGPT/
+        );
+        await session.close();
+        expect(await routes.recoverCommand(scope, "collect")).toMatchObject([
+          { status: status === "uncertain" ? "uncertain" : "failed" },
+        ]);
+        const repeat = (await routes.openCommand(
+          {
+            ...scope,
+            callId: "repeat",
+            toolCallId: "repeat-tool",
+          },
+          subscriptionReview
+        ))!;
+        await expect(runCommand(repeat, subscriptionCommand)).rejects.toThrow(
+          /declined|denied|authorize/i
+        );
+        await repeat.close();
+        expect(generateImage).toHaveBeenCalledTimes(1);
+      },
+      30_000
+    );
 
     async function runCommand(
       attachment: {

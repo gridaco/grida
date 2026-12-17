@@ -94,6 +94,15 @@ available. You can choose a provider or turn this off in **Settings → Media
 Providers → Chat image generation**. The agent generates one image and can
 honor an explicit background where the image provider supports it.
 
+In a source build with the subscription image preview enabled, choose
+**ChatGPT Subscription** under **Chat image generation**. In a Desktop
+workspace chat, ask for one image from text and confirm the prompt Desktop
+shows. The request uses your ChatGPT plan. The chat shows elapsed time while
+the request is pending and saves the verified PNG with the conversation.
+If Desktop cannot confirm the result after sending, check the original command
+before requesting another image. Choose another provider explicitly if your
+connection is unavailable.
+
 Ask the agent to find Library references. When it pauses to ask you to choose,
 open the picker, refine the suggested search, and select the items you want to
 use. The tool card records your choices. In a supported chat with OpenRouter

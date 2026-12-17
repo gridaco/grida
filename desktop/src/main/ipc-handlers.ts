@@ -40,6 +40,7 @@ import {
   isDesktopChatImageGenerationPreference,
   isDesktopVoiceReady,
   type ChatGptSubscriptionChange,
+  type DesktopChatImageGenerationSettings,
   type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
@@ -164,6 +165,9 @@ type RegisterIpcHandlersOptions = {
     >;
     availableProviders: () => Promise<
       readonly DesktopImageGenerationProvider[]
+    >;
+    chatgptSubscription?: () => Promise<
+      DesktopChatImageGenerationSettings["chatgptSubscription"]
     >;
   };
   personalization?: DesktopPersonalization;
@@ -2075,18 +2079,34 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
   });
   const chatImageGeneration = options.chat_image_generation;
+  const readChatImageAvailability = async (
+    owner: NonNullable<typeof chatImageGeneration>
+  ): Promise<Omit<DesktopChatImageGenerationSettings, "provider">> => {
+    const [availableProviders, chatgptSubscription] = await Promise.all([
+      owner.availableProviders().catch(() => []),
+      owner.chatgptSubscription?.().catch(() => undefined),
+    ]);
+    return {
+      availableProviders,
+      ...(chatgptSubscription && { chatgptSubscription }),
+    };
+  };
   guarded(
     IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET,
     async (_event, ...args: unknown[]) => {
       if (args.length)
         throw new Error("chat_image_generation_provider_invalid");
       if (!chatImageGeneration) return null;
-      const availableProviders = await chatImageGeneration
-        .availableProviders()
-        .catch(() => []);
+      const availability = await readChatImageAvailability(chatImageGeneration);
+      const provider =
+        chatImageGeneration.preferences.getImageGenerationProvider();
       return {
-        provider: chatImageGeneration.preferences.getImageGenerationProvider(),
-        availableProviders,
+        provider:
+          provider === "chatgpt-subscription" &&
+          !availability.chatgptSubscription
+            ? null
+            : provider,
+        ...availability,
       };
     }
   );
@@ -2101,20 +2121,21 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         event,
         "chat_image_generation_settings_denied",
         async (_signal, check) => {
-          const availableProviders: Promise<
-            readonly DesktopImageGenerationProvider[]
-          > = chatImageGeneration.availableProviders().catch(() => []);
-          if (
-            provider !== null &&
-            provider !== "auto" &&
-            !(await availableProviders).includes(provider)
-          )
+          const availability =
+            await readChatImageAvailability(chatImageGeneration);
+          const eligible =
+            provider === "chatgpt-subscription"
+              ? availability.chatgptSubscription?.ready === true
+              : provider === null ||
+                provider === "auto" ||
+                availability.availableProviders.includes(provider);
+          if (!eligible)
             throw new Error("chat_image_generation_provider_unavailable");
           await chatImageGeneration.preferences.setImageGenerationProvider(
             provider,
             check
           );
-          return { provider, availableProviders: await availableProviders };
+          return { provider, ...availability };
         },
         (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
       );

@@ -35,6 +35,11 @@ afterEach(async () => {
 });
 
 type Post = ConstructorParameters<typeof ChatGptSubscriptionHost>[0]["post"];
+type PrepareImage = NonNullable<
+  ConstructorParameters<typeof ChatGptSubscriptionHost>[0]["prepareImage"]
+>;
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
 
 function host(
   post: Post = async () => null,
@@ -136,6 +141,178 @@ it("admits no ceremony after close", async () => {
   await owner.close();
   await expect(owner.status()).rejects.toThrow("chatgpt_host_closed");
   await expect(owner.start(REDIRECT)).rejects.toThrow("chatgpt_host_closed");
+});
+
+it("generates one image on the captured workspace without discovering chat models", async () => {
+  const token = authToken("fixture-person", "fixture-workspace");
+  const post = vi.fn<Post>(async () => tokenExchange(token));
+  const dispatch = vi.fn<NonNullable<ReturnType<PrepareImage>>>(async () =>
+    Response.json({ data: [{ b64_json: PNG }], providerMetadata: "private" })
+  );
+  const prepareImage = vi.fn<PrepareImage>(() => dispatch);
+  const owner = host(post, { prepareImage });
+  expect(await owner.imageScope()).toBeNull();
+  await signIn(owner);
+  expect(await host(post).imageScope()).toBeNull();
+  const scope = (await owner.imageScope())!;
+  expect(scope).toMatch(/^[a-f0-9]{64}$/);
+  expect(scope).not.toBe(await owner.scope());
+  const signal = new AbortController().signal;
+  expect(await owner.generateImage(scope, "One crane", signal)).toEqual({
+    status: "complete",
+    bytes: Buffer.from(PNG, "base64"),
+  });
+  expect(prepareImage).toHaveBeenCalledTimes(1);
+  expect(Object.fromEntries(prepareImage.mock.calls[0]![0])).toEqual({
+    authorization: `Bearer ${token}`,
+    "chatgpt-account-id": "fixture-workspace",
+    originator: CONFIG.originator,
+    accept: "application/json",
+    "content-type": "application/json",
+    "x-codex-image-turn-id": expect.stringMatching(/^[0-9a-f-]{36}$/),
+  });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(dispatch.mock.calls[0]![0].toString())).toEqual({
+    model: "gpt-image-2",
+    prompt: "One crane",
+    n: 1,
+    quality: "auto",
+    size: "auto",
+    background: "opaque",
+  });
+  expect(post).toHaveBeenCalledTimes(1);
+
+  await signIn(owner);
+  expect(await owner.imageScope()).not.toBe(scope);
+  await expect(
+    owner.generateImage(scope, "One crane", signal)
+  ).resolves.toEqual({
+    status: "unavailable",
+  });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a generation if Desktop admission ended during credential refresh", async () => {
+  const token = authToken("fixture-person", "fixture-workspace");
+  let allow = true;
+  const post = vi.fn<Post>(async (_url, _headers, body) => {
+    const grant = new URLSearchParams(body.toString()).get("grant_type");
+    if (grant === "refresh_token") {
+      allow = false;
+      return tokenExchange(token);
+    }
+    return Response.json({
+      access_token: token,
+      refresh_token: "fixture-refresh",
+      expires_in: 1,
+    });
+  });
+  const prepareImage = vi.fn<PrepareImage>(() => null);
+  const owner = host(post, { prepareImage });
+  await signIn(owner);
+  const scope = (await owner.imageScope())!;
+  expect(
+    await owner.generateImage(
+      scope,
+      "One crane",
+      new AbortController().signal,
+      () => {
+        if (!allow) throw new Error("fixture admission ended");
+      }
+    )
+  ).toEqual({
+    status: "unavailable",
+  });
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(prepareImage).not.toHaveBeenCalled();
+  expect(await owner.imageScope()).toBe(scope);
+  const controller = new AbortController();
+  controller.abort();
+  expect(
+    await owner.generateImage(scope, "One crane", controller.signal)
+  ).toEqual({ status: "unavailable" });
+  expect(prepareImage).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["HTTP 401", () => Response.json({ message: "private" }, { status: 401 })],
+  ["HTTP 429", () => Response.json({ message: "private" }, { status: 429 })],
+  ["redirect", () => Response.redirect("https://fixture.invalid/images")],
+  [
+    "URL",
+    () => Response.json({ data: [{ url: "https://fixture.invalid/png" }] }),
+  ],
+  [
+    "multiple images",
+    () => Response.json({ data: [{ b64_json: PNG }, { b64_json: PNG }] }),
+  ],
+  [
+    "damaged PNG",
+    () => Response.json({ data: [{ b64_json: PNG.slice(0, -4) }] }),
+  ],
+  [
+    "transport failure",
+    () => {
+      throw new Error("private");
+    },
+  ],
+])(
+  "leaves %s uncertain without retrying the generation or refreshing OAuth",
+  async (_name, response) => {
+    const post = vi.fn<Post>(async () =>
+      tokenExchange(authToken("fixture-person", "fixture-workspace"))
+    );
+    const dispatch = vi.fn<NonNullable<ReturnType<PrepareImage>>>(async () =>
+      response()
+    );
+    const owner = host(post, { prepareImage: () => dispatch });
+    await signIn(owner);
+    const scope = (await owner.imageScope())!;
+    expect(
+      await owner.generateImage(
+        scope,
+        "One crane",
+        new AbortController().signal
+      )
+    ).toEqual({
+      status: "uncertain",
+    });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  }
+);
+
+it("leaves a submitted generation uncertain when the result read is canceled", async () => {
+  const resultReading = Promise.withResolvers<void>();
+  const bodyCanceled = vi.fn<() => void>();
+  const dispatch = vi.fn<NonNullable<ReturnType<PrepareImage>>>(
+    async () =>
+      new Response(
+        new ReadableStream({
+          pull() {
+            resultReading.resolve();
+            return new Promise(() => {});
+          },
+          cancel: bodyCanceled,
+        }),
+        { headers: { "content-type": "application/json" } }
+      )
+  );
+  const owner = host(
+    async () => tokenExchange(authToken("fixture-person", "fixture-workspace")),
+    {
+      prepareImage: () => dispatch,
+    }
+  );
+  await signIn(owner);
+  const scope = (await owner.imageScope())!;
+  const controller = new AbortController();
+  const pending = owner.generateImage(scope, "One crane", controller.signal);
+  await resultReading.promise;
+  controller.abort();
+  expect(await pending).toEqual({ status: "uncertain" });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(bodyCanceled).toHaveBeenCalledTimes(1);
 });
 
 it("proves the same person and workspace across exchanges while retiring the exact old scope", async () => {

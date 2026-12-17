@@ -92,6 +92,66 @@ describe("ProviderNetworkHost", () => {
     expect(ordinary.getSubscriptionModels).toBeUndefined();
   });
 
+  it("sends a subscription image only through the fixed Main operation without following a redirect", async () => {
+    const authority = new ProviderNetworkAuthority("https://gg.example.test");
+    const networkSession = {
+      setProxy: vi.fn<() => Promise<void>>(async () => {}),
+      setUserAgent: vi.fn<(value: string) => void>(),
+    };
+    vi.mocked(session.fromPartition).mockReturnValue(networkSession as never);
+    const subscription = await ProviderNetworkHost.nativeProviderNetwork(
+      authority,
+      ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_GRANT_ID
+    );
+    const ordinary = await ProviderNetworkHost.nativeProviderNetwork(
+      authority,
+      ProviderNetworkPolicy.BUILTIN_PROVIDER_GRANT_ID
+    );
+    const headers = new Headers({
+      accept: "application/json",
+      "content-type": "application/json",
+      authorization: "Bearer fixture",
+      "chatgpt-account-id": "fixture-workspace",
+      originator: "grida",
+      "x-codex-image-turn-id": "12345678-1234-4321-8765-4a4a4a4a4a4a",
+    });
+    const url = ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_URL;
+    expect(ordinary.prepareSubscriptionImage).toBeUndefined();
+    expect(() => subscription.prepare(url, headers)).toThrow(
+      "ChatGPT subscription request is not allowed"
+    );
+    expect(() => subscription.prepareSubscriptionImage!(new Headers())).toThrow(
+      "ChatGPT subscription image request is not allowed"
+    );
+    expect(authority.grants().map(({ id }) => id)).not.toContain(
+      ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID
+    );
+    const outgoing = new EventEmitter();
+    Object.assign(outgoing, {
+      setHeader: vi.fn<(name: string, value: string) => void>(),
+      abort: vi.fn<() => void>(),
+      end: vi.fn<() => void>(() => {
+        outgoing.emit("redirect", 307, "POST", url, {});
+      }),
+    });
+    vi.mocked(net.request).mockReturnValue(outgoing as never);
+    const dispatch = subscription.prepareSubscriptionImage!(headers)!;
+    expect(net.request).not.toHaveBeenCalled();
+    const result = await dispatch(
+      Buffer.from("{}"),
+      new AbortController().signal
+    );
+    expect(result.status).toBe(307);
+    expect(net.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url,
+        method: "POST",
+        redirect: "manual",
+        credentials: "omit",
+      })
+    );
+  });
+
   it("issues the project model GET only from the dedicated Main grant", async () => {
     const authority = new ProviderNetworkAuthority("https://gg.example.test");
     vi.mocked(session.fromPartition).mockReturnValue({

@@ -1,7 +1,11 @@
 // GRIDA-SEC-004 / GRIDA-SEC-005 — fixed Settings action admission.
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 import { EventEmitter } from "node:events";
-import type { ChatGptSubscriptionChange } from "@grida/desktop-bridge";
+import type {
+  ChatGptSubscriptionChange,
+  DesktopChatImageGenerationPreference,
+  DesktopChatImageGenerationSettings,
+} from "@grida/desktop-bridge";
 import type { DesktopPersonalization } from "./desktop-personalization";
 import type { DesktopUpdates } from "./desktop-updates";
 import type { NativeAgentHooks } from "./native-agent-hooks";
@@ -892,6 +896,60 @@ it("accepts only an eligible chat image provider from the current Settings frame
     "chat_image_generation_settings_denied"
   );
   expect(selected).toBe("auto");
+});
+
+it("offers subscription images only on the enabled host and never in Automatic", async () => {
+  let selected: DesktopChatImageGenerationPreference = "auto";
+  const chatgptSubscription = vi.fn<
+    () => Promise<DesktopChatImageGenerationSettings["chatgptSubscription"]>
+  >(async () => undefined);
+  const f = setup(undefined, undefined, undefined, undefined, undefined, {
+    preferences: {
+      getImageGenerationProvider: () => selected,
+      setImageGenerationProvider: async (provider, check) => {
+        check?.();
+        selected = provider;
+      },
+    },
+    availableProviders: async () => ["openrouter"],
+    chatgptSubscription,
+  });
+  const get = IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET;
+  const set = IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET;
+  const subscription = "chatgpt-subscription";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
+
+  await expect(f.hook(set, subscription)).rejects.toThrow(
+    "chat_image_generation_provider_unavailable"
+  );
+  chatgptSubscription.mockResolvedValue({ ready: false });
+  await expect(f.hook(set, subscription)).rejects.toThrow(
+    "chat_image_generation_provider_unavailable"
+  );
+
+  chatgptSubscription.mockResolvedValue({ ready: true });
+  await expect(f.hook(get)).resolves.toEqual({
+    provider: "auto",
+    availableProviders: ["openrouter"],
+    chatgptSubscription: { ready: true },
+  });
+  await expect(f.hook(set, subscription)).resolves.toEqual({
+    provider: subscription,
+    availableProviders: ["openrouter"],
+    chatgptSubscription: { ready: true },
+  });
+
+  chatgptSubscription.mockResolvedValue({ ready: false });
+  await expect(f.hook(get)).resolves.toMatchObject({
+    provider: subscription,
+    chatgptSubscription: { ready: false },
+  });
+  chatgptSubscription.mockResolvedValue(undefined);
+  await expect(f.hook(get)).resolves.toEqual({
+    provider: null,
+    availableProviders: ["openrouter"],
+  });
+  expect(selected).toBe(subscription);
 });
 
 it("reports that the preference is unavailable when Main has no native chat owner", () => {

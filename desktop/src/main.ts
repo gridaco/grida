@@ -1047,6 +1047,8 @@ app.on("ready", async () => {
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
   let desktopPreferences: DesktopPreferences;
   let chatOutputs: NativeChatOutputs | null = null;
+  const reviewChatGptImages =
+    !app.isPackaged && process.env.GRIDA_DESKTOP_REVIEW_CHATGPT_IMAGES === "1";
   const prepareChatOutputs = async () => {
     try {
       const home = await fs.realpath(profile.userHome);
@@ -1069,6 +1071,9 @@ app.on("ready", async () => {
         catalogue: () => modelCatalogue.view(),
         network: nativeAgentByokSettings().network,
         outputs: chatOutputs,
+        ...(reviewChatGptImages && {
+          chatgptImages: () => nativeDesktopAgent?.chatgptImages,
+        }),
       });
     } catch {
       console.warn("[grida] Hosted FX chat media is unavailable");
@@ -1085,6 +1090,7 @@ app.on("ready", async () => {
     request: servicesSidecarClient.generateRetainedImage,
     chatOutputs,
     media: chatMedia,
+    reviewChatGptImages,
     reviewCommand: workspaceReview.confirm.bind(workspaceReview),
   });
   if (nativeProfile) {
@@ -1150,6 +1156,7 @@ app.on("ready", async () => {
               });
             },
           chatTitles: true,
+          chatGptImages: reviewChatGptImages,
           modelCatalogue,
           imageRouteSettings: imageRouteSettings(),
         };
@@ -1244,6 +1251,7 @@ app.on("ready", async () => {
             library: workbenchServices,
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
+            chatGptImages: reviewChatGptImages,
             modelCatalogue,
             imageRouteSettings: imageRouteSettings(),
           }
@@ -1509,6 +1517,8 @@ app.on("ready", async () => {
       preferences: desktopPreferences,
       availableProviders: () =>
         NativeImageRoutes.availableProviders(imageRouteSettings()),
+      chatgptSubscription: async () =>
+        NativeImageRoutes.chatgptSubscription(imageRouteSettings()),
     },
     recent_files: recentFiles,
     native_chat_disabled: !native,

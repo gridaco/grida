@@ -24,6 +24,12 @@ import {
 
 const PROVIDERS = ["openrouter", "vercel"] as const;
 const MAX_ROUTES = 256;
+type ImageRoute = {
+  sessionId: string;
+  funding: FxFunding;
+  image?: NativeImageGeneration;
+  media?: { video: boolean; image?: false };
+};
 
 export type ImageRouteSettings = Readonly<{
   provider: () => DesktopChatImageGenerationPreference;
@@ -33,6 +39,7 @@ export type ImageRouteSettings = Readonly<{
   request: (init: RequestInit) => Promise<Response>;
   chatOutputs?: NativeChatOutputs | null;
   media?: FxChatMedia;
+  reviewChatGptImages?: boolean;
   reviewCommand?: import("./native-workspace-review").NativeWorkspaceReview["confirm"];
 }>;
 
@@ -41,15 +48,7 @@ export class NativeImageRoutes {
   static readonly capability = "co.grida/media/image-route";
   static readonly method = `_${this.capability}`;
   private readonly store: ProviderCredentialStore;
-  private readonly routes = new Map<
-    string,
-    {
-      sessionId: string;
-      funding: FxFunding;
-      image?: NativeImageGeneration;
-      media?: { video: boolean; image?: false };
-    }
-  >();
+  private readonly routes = new Map<string, ImageRoute>();
   private readonly hostedCalls = new Map<number | string, AbortController>();
   private readonly resolving = new Map<number | string, symbol>();
   private closed = false;
@@ -79,6 +78,18 @@ export class NativeImageRoutes {
     return ready;
   }
 
+  static async chatgptSubscription(settings: ImageRouteSettings) {
+    if (
+      !settings.reviewChatGptImages ||
+      !settings.chatOutputs ||
+      !settings.media?.commandAvailable
+    )
+      return;
+    return {
+      ready: !!(await settings.media.subscriptionFunding().catch(() => null)),
+    };
+  }
+
   async resolve(
     value: unknown,
     hosted = false,
@@ -106,8 +117,41 @@ export class NativeImageRoutes {
       return null;
 
     const selected = this.settings.provider();
+    if (
+      commandHost &&
+      this.settings.reviewChatGptImages &&
+      (binding || selected === "chatgpt-subscription")
+    ) {
+      const funding = await this.settings.media?.subscriptionFunding();
+      if (funding) {
+        const id = createHash("sha256")
+          .update(
+            JSON.stringify([
+              "desktop-chatgpt-subscription-image-v1",
+              sessionId,
+              funding.fundingId,
+            ])
+          )
+          .digest("hex");
+        if (!binding || id === binding) {
+          if (
+            this.closed ||
+            (!binding && this.settings.provider() !== selected)
+          )
+            return null;
+          const media = { video: false };
+          return this.retain(id, { sessionId, funding, media })
+            ? { binding: id, references: false, media }
+            : null;
+        }
+      }
+    }
     const candidates =
-      binding || selected === "auto" ? PROVIDERS : selected ? [selected] : [];
+      binding || selected === "auto"
+        ? PROVIDERS
+        : selected === "openrouter" || selected === "vercel"
+          ? [selected]
+          : [];
     const snapshot = this.settings.catalogue();
     for (const provider of candidates) {
       const media =
@@ -184,22 +228,15 @@ export class NativeImageRoutes {
         commandOnly && media
           ? { video: media.video, image: false as const }
           : media;
-      if (!this.routes.has(id)) {
-        if (this.routes.size >= MAX_ROUTES) {
-          const unused = [...this.routes].find(
-            ([, route]) => !route.image || route.image.unused
-          );
-          if (!unused) return null;
-          this.routes.delete(unused[0]);
-          unused[1].image?.close();
-        }
-        this.routes.set(id, {
+      if (
+        !this.retain(id, {
           sessionId,
           funding: { provider, fundingId },
           image: commandOnly ? undefined : owner,
           media: admitted,
-        });
-      } else if (admitted) this.routes.get(id)!.media = admitted;
+        })
+      )
+        return null;
       return {
         binding: id,
         references: !commandOnly && owner?.supportsReference === true,
@@ -207,6 +244,24 @@ export class NativeImageRoutes {
       };
     }
     return null;
+  }
+
+  private retain(id: string, route: ImageRoute) {
+    const existing = this.routes.get(id);
+    if (existing) {
+      if (route.media) existing.media = route.media;
+      return true;
+    }
+    if (this.routes.size >= MAX_ROUTES) {
+      const unused = [...this.routes].find(
+        ([, route]) => !route.image || route.image.unused
+      );
+      if (!unused) return false;
+      this.routes.delete(unused[0]);
+      unused[1].image?.close();
+    }
+    this.routes.set(id, route);
+    return true;
   }
 
   get commandAvailable() {
@@ -335,6 +390,7 @@ export class NativeImageRoutes {
       }
       if (
         !captured?.media ||
+        captured.funding.provider === "chatgpt-subscription" ||
         captured.sessionId !== sessionId ||
         signal.aborted
       )

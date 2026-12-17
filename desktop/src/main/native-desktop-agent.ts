@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-006 / GRIDA-SEC-008 — native Desktop composition.
 // GRIDA-GG: desktop — exact Gateway model and organization for each worker.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -143,6 +144,8 @@ type LaunchOptions = Readonly<{
    * option keeps scripted test providers free of the extra request.
    */
   chatTitles?: boolean;
+  /** Local experiment enabled by Electron Main for review. */
+  chatGptImages?: boolean;
   onLifecycle?: (
     workspaceId: string,
     event: NativeChatLifecycle,
@@ -152,6 +155,10 @@ type LaunchOptions = Readonly<{
 }>;
 
 export class NativeDesktopAgent {
+  readonly chatgptImages?: Pick<
+    NativeChatGptHost,
+    "imageScope" | "generateImage"
+  >;
   readonly chatgptOAuth?: Pick<
     ChatGptOAuthCoordinator,
     "connect" | "cancel" | "status" | "signOut"
@@ -213,10 +220,77 @@ export class NativeDesktopAgent {
     private readonly modelCatalogue?: LaunchOptions["modelCatalogue"],
     private readonly bundledCommands?: LaunchOptions["bundledCommands"],
     private readonly library?: LaunchOptions["library"],
-    private readonly imageRouteSettings?: ImageRouteSettings
+    private readonly imageRouteSettings?: ImageRouteSettings,
+    chatGptImages = false
   ) {
     if (subscription) {
       const { oauth } = subscription;
+      if (chatGptImages) {
+        const host = subscription.host;
+        const captureAdmission = () => {
+          const subject = this.account.currentSubject();
+          const generation = this.accountGeneration;
+          const subscriptionState = this.subscriptionState;
+          const current = () =>
+            !this.closed &&
+            this.transitions === 0 &&
+            subscriptionState.phase === "settled" &&
+            this.subscriptionState === subscriptionState &&
+            this.accountGeneration === generation &&
+            this.account.currentSubject() === subject;
+          return {
+            current,
+            bind: (scope: string) =>
+              createHash("sha256")
+                .update(
+                  JSON.stringify([
+                    "grida-desktop-chatgpt-image-v1",
+                    scope,
+                    subject ?? null,
+                  ])
+                )
+                .digest("hex"),
+          };
+        };
+        this.chatgptImages = {
+          imageScope: async () => {
+            const { current, bind } = captureAdmission();
+            if (!current()) return null;
+            const scope = await host.imageScope();
+            return scope && current() ? bind(scope) : null;
+          },
+          generateImage: async (scope, prompt, signal, check) => {
+            const { current, bind } = captureAdmission();
+            if (signal.aborted || !current()) return { status: "unavailable" };
+            const connectionScope = await host.imageScope();
+            if (!connectionScope || bind(connectionScope) !== scope)
+              return { status: "unavailable" };
+            const result = await host.generateImage(
+              connectionScope,
+              prompt,
+              signal,
+              () => {
+                if (!current())
+                  throw new Error("native_chatgpt_connection_unavailable");
+                check?.();
+              }
+            );
+            if (result.status !== "complete") return result;
+            try {
+              const { nativeImage } = await import("electron");
+              const bytes = Buffer.from(
+                result.bytes.buffer,
+                result.bytes.byteOffset,
+                result.bytes.byteLength
+              );
+              if (!nativeImage.createFromBuffer(bytes).isEmpty()) return result;
+            } catch {
+              // A submitted generation cannot be repeated after decode failure.
+            }
+            return { status: "uncertain" };
+          },
+        };
+      }
       subscription.host.watchCredentialRejection(() => {
         if (!this.closed && this.subscriptionState.phase === "settled")
           this.setSubscriptionPhase("settled");
@@ -353,6 +427,7 @@ export class NativeDesktopAgent {
       | "openExternal"
       | "onLifecycle"
       | "chatTitles"
+      | "chatGptImages"
       | "modelCatalogue"
       | "bundledCommands"
       | "library"
@@ -414,7 +489,8 @@ export class NativeDesktopAgent {
             () => ({ webSearchAllowed: false })
           ),
         options.modelCatalogue,
-        rememberPreference
+        rememberPreference,
+        options.chatGptImages
       );
       const oauth = createChatGptOAuthCoordinator({
         ceremony: host,
@@ -442,7 +518,8 @@ export class NativeDesktopAgent {
       options?.modelCatalogue,
       options?.bundledCommands,
       options?.library,
-      options?.imageRouteSettings
+      options?.imageRouteSettings,
+      options?.chatGptImages
     );
   }
 

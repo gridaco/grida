@@ -96,6 +96,83 @@ beforeEach(() => {
 });
 
 it.skipIf(process.platform === "win32")(
+  "does not move a subscription image request to a different Grida account",
+  async () => {
+    const base = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-image-authority-")
+    );
+    const source = {
+      userDataPath: path.join(base, "agent"),
+      desktopUserDataPath: path.join(base, "browser"),
+      providerHome: path.join(base, "agent"),
+      configHome: path.join(base, "config"),
+      mediaRoot: path.join(base, "media"),
+    };
+    let subject = "fixture-grida-a";
+    const account = new DesktopAccountSession({
+      base_url: "https://editor.example.test",
+      fetch: async () => Response.json({ user: { id: subject } }),
+    });
+    const dispatch = vi.fn<
+      (body: Buffer, signal: AbortSignal) => Promise<Response>
+    >(async () => new Response(null, { status: 429 }));
+    let agent: import("./native-desktop-agent").NativeDesktopAgent | undefined;
+    try {
+      await fs.mkdir(source.desktopUserDataPath, { mode: 0o700 });
+      await new AuthStore(source.userDataPath).set("chatgpt", {
+        type: "oauth",
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        account_id: "fixture-chatgpt-account",
+        expires: Math.floor(Date.now() / 1000) + 3600,
+        metadata: { credential_id: "fixture-lineage" },
+      });
+      sidecar.selectNativeChat.mockReturnValue(source);
+      sidecar.nativeAgentSubscriptionSettings.mockResolvedValue({
+        userDataPath: source.userDataPath,
+        network: {
+          prepare: () => null,
+          prepareSubscriptionImage: () => dispatch,
+        },
+      });
+      const { NativeDesktopAgent } = await import("./native-desktop-agent");
+      agent = await NativeDesktopAgent.prepareFresh(account, base, {
+        provider: "chatgpt",
+        openExternal: async () => {},
+        chatGptImages: true,
+      });
+      const host = agent.chatgptImages!;
+      await account.status();
+      const first = (await host.imageScope())!;
+      expect(first).toMatch(/^[a-f0-9]{64}$/);
+
+      subject = "fixture-grida-b";
+      await account.status();
+      const second = (await host.imageScope())!;
+      expect(second).toMatch(/^[a-f0-9]{64}$/);
+      expect(second).not.toEqual(first);
+      const signal = new AbortController().signal;
+      expect(await host.generateImage(first, "One crane", signal)).toEqual({
+        status: "unavailable",
+      });
+      expect(
+        await host.generateImage(second, "One crane", signal, () => {
+          throw new Error("fixture review ended");
+        })
+      ).toEqual({ status: "unavailable" });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await host.generateImage(second, "One crane", signal)).toEqual({
+        status: "uncertain",
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      await agent?.close();
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  }
+);
+
+it.skipIf(process.platform === "win32")(
   "restores verified legacy model settings for fixed document and nested deck owners",
   async () => {
     const base = await fs.mkdtemp(

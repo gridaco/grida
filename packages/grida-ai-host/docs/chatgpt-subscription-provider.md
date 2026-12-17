@@ -345,6 +345,14 @@ routes both through its Main-owned provider network service. The subscription
 host refuses any other destination or request shape before credentials are
 attached.
 
+Desktop source builds can supply a separate transport capability for the
+Codex backend's fixed generation endpoint. It sends one text prompt with
+fixed image options under the current credential scope, and accepts one
+bounded inline PNG. A known pre-dispatch rejection and an unconfirmed
+post-dispatch outcome are distinct. Each generation dispatches once, including
+when the provider returns an authentication or rate-limit error.
+The release gate below applies to this operation.
+
 The native Responses adapter sends stateless requests (`store: false`) and
 places Grida's system instructions in the top-level `instructions` field
 required by the subscription wire.
@@ -357,8 +365,8 @@ tag covers the exact callback, renderer-safe status, host-owned credential
 lifecycle, and destination-bound provider transport. It does not turn the
 experimental OAuth/backend profile into a supported public OpenAI contract.
 
-- ChatGPT subscription capacity is text-model capacity. Image input support
-  on a text model does not authorize image or video generation.
+- Image input support on a text model grants only image input. The source
+  review obtains separate authority for image generation.
 - This package does not import or inspect Codex CLI/Desktop credential files.
 - A stable legal/support contract with OpenAI is an external release gate.
   Shipping the adapter and its public-client default does not claim that an

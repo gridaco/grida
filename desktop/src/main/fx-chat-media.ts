@@ -19,10 +19,12 @@ import {
   FxChatCommand,
   FxChatJournal,
   FxReconciliationBusy,
+  type FxByokFunding,
   type FxCommandPolicy,
   type FxCommandHooks,
   type FxCommandScope,
   type FxFunding,
+  type FxSubscriptionFunding,
 } from "./fx-chat-command";
 import { FxChatProvider } from "./fx-chat-provider";
 import { boundedFile } from "./native-agent-files";
@@ -31,6 +33,7 @@ import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageGenerationProvider } from "./native-image-generation";
 import { imageFundingSalt } from "./native-image-routes";
 import type { NativeProviderNetwork } from "./native-provider-egress";
+import type { NativeChatGptHost } from "./native-chatgpt-host";
 
 const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -49,7 +52,7 @@ const STILL_IMAGE_MAX_USD = 0.76;
 const GIF_IMAGE_MAX_USD = STILL_IMAGE_MAX_USD * 4;
 
 type SessionBinding = Readonly<{ sessionId: string; binding: string }>;
-type Funding = FxFunding;
+type Funding = FxByokFunding;
 type Operation = Readonly<{ capability: HostedCapability; requestId: string }>;
 type MediaType = "image/png" | "image/gif" | "video/mp4";
 type Journal = Funding &
@@ -94,7 +97,22 @@ type Options = Readonly<{
   catalogue: () => ModelCatalogueSnapshot;
   network: () => Promise<NativeProviderNetwork>;
   outputs: NativeChatOutputs;
+  chatgptImages?: () =>
+    | Pick<NativeChatGptHost, "imageScope" | "generateImage">
+    | undefined;
 }>;
+
+const SUBSCRIPTION_IMAGE: HostedRouteEntry = {
+  capability: "image.generate",
+  route: "gpt-image-2@chatgpt-subscription",
+  model_id: "gpt-image-2",
+  price: { usd: 0 },
+  features: ["png_output", "text_to_image", "opaque_background"],
+};
+const SUBSCRIPTION_REFUSED = {
+  outcome: "refused",
+  reason: "ChatGPT subscription image generation was not submitted.",
+} as const;
 
 export class FxChatMedia {
   static readonly capability = "co.grida/media/hosted-calls";
@@ -149,6 +167,11 @@ export class FxChatMedia {
 
   get commandAvailable() {
     return !this.closing;
+  }
+
+  async subscriptionFunding(): Promise<FxSubscriptionFunding | undefined> {
+    const fundingId = await this.options.chatgptImages?.()?.imageScope();
+    if (fundingId) return { provider: "chatgpt-subscription", fundingId };
   }
 
   close() {
@@ -302,7 +325,7 @@ export class FxChatMedia {
 
   async openCommand(
     scope: FxCommandScope,
-    funding: Funding | undefined,
+    funding: FxFunding | undefined,
     hooks: FxCommandHooks,
     signal: AbortSignal
   ) {
@@ -321,7 +344,10 @@ export class FxChatMedia {
         lease.finish();
         return;
       }
-      const key = funding && (await this.credential(funding));
+      const key =
+        funding && funding.provider !== "chatgpt-subscription"
+          ? await this.credential(funding)
+          : undefined;
       if (signal.aborted || lifetime.signal.aborted) {
         lease.finish();
         return;
@@ -334,18 +360,25 @@ export class FxChatMedia {
       // A shell may still work with rotated funding. Its FX connection must
       // remain attached so it cannot fall back to standalone credentials.
       const session =
-        funding && key
-          ? await this.commandSession(
+        funding?.provider === "chatgpt-subscription"
+          ? await this.subscriptionSession(
               command,
               funding,
-              key,
               hooks,
               AbortSignal.any([signal, lifetime.signal])
             )
-          : await this.client({ fundingId: command.authority }, [], {
-              authority: command.authority,
-              defaults: {},
-            }).listen({ authorize: async () => null });
+          : funding && key
+            ? await this.commandSession(
+                command,
+                funding,
+                key,
+                hooks,
+                AbortSignal.any([signal, lifetime.signal])
+              )
+            : await this.client({ fundingId: command.authority }, [], {
+                authority: command.authority,
+                defaults: {},
+              }).listen({ authorize: async () => null });
       try {
         const connection = await session.connect();
         signal.throwIfAborted();
@@ -425,10 +458,19 @@ export class FxChatMedia {
       const policy = command.policy();
       if (!policy) return [];
       const key =
-        mode === "collect" ? await this.credential(policy) : undefined;
-      const bindings = policy.routes.map(({ entry }) =>
-        this.binding(entry, policy.provider, key ? { key, signal } : undefined)
-      );
+        mode === "collect" && policy.provider !== "chatgpt-subscription"
+          ? await this.credential(policy)
+          : undefined;
+      const bindings =
+        policy.provider === "chatgpt-subscription"
+          ? policy.routes.map(({ entry }) => this.subscriptionBinding(entry))
+          : policy.routes.map(({ entry }) =>
+              this.binding(
+                entry,
+                policy.provider,
+                key ? { key, signal } : undefined
+              )
+            );
       const client = this.client(policy, bindings, {
         authority: command.authority,
         defaults: policy.defaults,
@@ -455,6 +497,126 @@ export class FxChatMedia {
     } finally {
       lease.finish();
     }
+  }
+
+  private async subscriptionSession(
+    command: FxChatCommand,
+    funding: FxSubscriptionFunding,
+    hooks: FxCommandHooks,
+    signal: AbortSignal
+  ) {
+    const defaults = { "image.generate": SUBSCRIPTION_IMAGE.route };
+    const binding = this.subscriptionBinding(SUBSCRIPTION_IMAGE, {
+      command,
+      funding,
+      hooks,
+      signal,
+    });
+    const client = this.client(funding, [binding], {
+      authority: command.authority,
+      defaults,
+    });
+    return await command.listen(
+      client,
+      {
+        ...funding,
+        routes: [{ entry: SUBSCRIPTION_IMAGE, maxUsd: 0 }],
+        defaults,
+      },
+      hooks,
+      signal,
+      "launch"
+    );
+  }
+
+  private subscriptionBinding(
+    route: HostedRouteEntry,
+    live?: {
+      command: FxChatCommand;
+      funding: FxSubscriptionFunding;
+      hooks: FxCommandHooks;
+      signal: AbortSignal;
+    }
+  ): HostedRouteBinding {
+    let attempted = false;
+    return {
+      route,
+      adapter: this.sdk.adapter<"image.generate", never>({
+        version: 1,
+        requests: ["image.generate"],
+        send: async (call) => {
+          const raw = call.request;
+          const prompt = raw.prompt;
+          if (
+            !live ||
+            attempted ||
+            call.attempt !== 1 ||
+            call.route.id !== route.route ||
+            call.files.size ||
+            typeof prompt !== "string" ||
+            !prompt.trim() ||
+            Buffer.byteLength(prompt) > 24 * 1024 ||
+            /\p{Cc}/u.test(prompt.replace(/[\r\n\t]/g, "")) ||
+            (raw.output_format != null && raw.output_format !== "png") ||
+            (raw.background != null &&
+              raw.background !== "auto" &&
+              raw.background !== "opaque") ||
+            (raw.size != null && raw.size !== "auto") ||
+            (raw.quality != null && raw.quality !== "auto") ||
+            (raw.n != null && raw.n !== 1) ||
+            (raw.provider_options && Object.keys(raw.provider_options).length)
+          )
+            return SUBSCRIPTION_REFUSED;
+          const { command, funding, hooks } = live;
+          const host = this.options.chatgptImages?.();
+          const signal = AbortSignal.any([call.signal, live.signal]);
+          if (signal.aborted || !host || !hooks.authorizeSubscriptionImage)
+            return SUBSCRIPTION_REFUSED;
+          attempted = true;
+          if ((await host.imageScope()) !== funding.fundingId || signal.aborted)
+            return SUBSCRIPTION_REFUSED;
+          command.notePrompt("image.generate", prompt, hooks);
+          const review = await hooks.authorizeSubscriptionImage(prompt, signal);
+          if (review.kind !== "approved") return SUBSCRIPTION_REFUSED;
+          try {
+            try {
+              review.check();
+            } catch {
+              return SUBSCRIPTION_REFUSED;
+            }
+            if (!command.claimSubscriptionDispatch())
+              return SUBSCRIPTION_REFUSED;
+            const result = await host
+              .generateImage(
+                funding.fundingId,
+                prompt,
+                AbortSignal.any([signal, review.signal]),
+                review.check
+              )
+              .catch(() => ({ status: "uncertain" as const }));
+            if (result.status === "unavailable") {
+              command.clearUnsentSubscriptionDispatch();
+              return SUBSCRIPTION_REFUSED;
+            }
+            // FX's request adapter has no uncertain answer. The dispatch
+            // journal preserves that distinction when reconciling this result.
+            if (result.status === "uncertain")
+              return {
+                outcome: "failed",
+                retryable: false,
+                reason:
+                  "ChatGPT did not confirm whether the image was generated.",
+              };
+            return {
+              outcome: "answered",
+              files: { image: { bytes: result.bytes, kind: "image/png" } },
+            };
+          } finally {
+            review.close();
+          }
+        },
+      }),
+    };
   }
 
   private async commandSession(

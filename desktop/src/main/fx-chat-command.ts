@@ -18,6 +18,7 @@ import { noAcl } from "./native-agent-files";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageGenerationProvider } from "./native-image-generation";
+import type { WorkspaceReviewReceipt } from "./native-workspace-review";
 
 export type FxCommandScope = Readonly<{
   sessionId: string;
@@ -26,10 +27,15 @@ export type FxCommandScope = Readonly<{
   imageBinding: string;
   toolCallId: string;
 }>;
-export type FxFunding = Readonly<{
+export type FxByokFunding = Readonly<{
   provider: ImageGenerationProvider;
   fundingId: string;
 }>;
+export type FxSubscriptionFunding = Readonly<{
+  provider: "chatgpt-subscription";
+  fundingId: string;
+}>;
+export type FxFunding = FxByokFunding | FxSubscriptionFunding;
 export type FxCommandOutput = Awaited<
   ReturnType<NativeChatOutputs["publishFile"]>
 > & { name: string };
@@ -44,6 +50,10 @@ export type FxCommandActivity = Readonly<{
 }>;
 export type FxCommandHooks = Readonly<{
   onActivity?: () => void;
+  authorizeSubscriptionImage?: (
+    prompt: string,
+    signal: AbortSignal
+  ) => Promise<WorkspaceReviewReceipt>;
   authorizeFiles?: (
     transfer: FxHostFileTransfer,
     route: { provider: ImageGenerationProvider; model: string }
@@ -170,6 +180,12 @@ export class FxChatJournal {
         CREATE TABLE IF NOT EXISTS media_calls (
           id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
           capability TEXT NOT NULL, prompt TEXT
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS subscription_images (
+          session TEXT NOT NULL, turn TEXT NOT NULL,
+          id TEXT NOT NULL UNIQUE REFERENCES operations(id) ON DELETE CASCADE,
+          dispatch_started INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(session,turn)
         ) STRICT;
       `);
       return new FxChatJournal(db, file);
@@ -310,11 +326,45 @@ export class FxChatCommand {
           id,
           entry.capability
         );
+      if (
+        policy.provider === "chatgpt-subscription" &&
+        !db
+          .prepare(
+            "INSERT OR IGNORE INTO subscription_images(session,turn,id) VALUES(?,?,?)"
+          )
+          .run(sessionId, turnId, id).changes
+      ) {
+        db.exec("ROLLBACK");
+        return false;
+      }
       db.exec("COMMIT");
+      return true;
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  claimSubscriptionDispatch() {
+    return !!this.journal.db
+      .prepare(`
+      UPDATE subscription_images SET dispatch_started=1
+      WHERE dispatch_started=0 AND id IN (
+        SELECT o.id FROM operations o JOIN commands c USING(authority)
+        WHERE o.authority=? AND c.owner=? AND o.status='accepted'
+      )`)
+      .run(this.authority, this.owner).changes;
+  }
+
+  clearUnsentSubscriptionDispatch() {
+    this.journal.db
+      .prepare(`
+      UPDATE subscription_images SET dispatch_started=0
+      WHERE id IN (
+        SELECT o.id FROM operations o JOIN commands c USING(authority)
+        WHERE o.authority=? AND c.owner=?
+      )`)
+      .run(this.authority, this.owner);
   }
 
   /** Adapter calls carry the validated prompt but no enclosing operation ID. */
@@ -337,7 +387,7 @@ export class FxChatCommand {
   private entry(id: string) {
     const row = this.journal.db
       .prepare(
-        "SELECT kind,plan,ceiling,delivered FROM operations WHERE authority=? AND id=?"
+        "SELECT kind,plan,ceiling,delivered,dispatch_started FROM operations LEFT JOIN subscription_images USING(id) WHERE authority=? AND id=?"
       )
       .get(this.authority, id);
     return (
@@ -346,6 +396,7 @@ export class FxChatCommand {
         planId: String(row.plan),
         maxUsd: Number(row.ceiling),
         delivered: row.delivered === 1,
+        subscriptionDispatched: row.dispatch_started === 1,
       }
     );
   }
@@ -375,6 +426,13 @@ export class FxChatCommand {
             entry.route === operation.route &&
             entry.capability === operation.capability
         );
+        const subscription = policy.provider === "chatgpt-subscription";
+        if (
+          subscription &&
+          (operation.kind !== "call" ||
+            route?.entry.capability !== "image.generate")
+        )
+          return null;
         let maximum =
           operation.kind === "workflow" ? commandLimit : route?.maxUsd;
         const high = operation.forecast.highUsd;
@@ -393,7 +451,7 @@ export class FxChatCommand {
           maximum === undefined ||
           !Number.isFinite(maximum) ||
           high > maximum ||
-          authorized >= 32
+          authorized >= (subscription ? 1 : 32)
         )
           return null;
         authorized++;
@@ -401,17 +459,20 @@ export class FxChatCommand {
           await this.outputs.existing(this.scope.sessionId)
         );
         signal.throwIfAborted();
-        this.authorize(
-          operation.id,
-          {
-            kind: operation.kind,
-            planId: operation.planId,
-            maxUsd: high,
-            capability:
-              operation.kind === "call" ? route?.entry.capability : undefined,
-          },
-          policy
-        );
+        if (
+          !this.authorize(
+            operation.id,
+            {
+              kind: operation.kind,
+              planId: operation.planId,
+              maxUsd: high,
+              capability:
+                operation.kind === "call" ? route?.entry.capability : undefined,
+            },
+            policy
+          )
+        )
+          return null;
         hooks.onActivity?.();
         return { maxUsd: high };
       },
@@ -422,6 +483,7 @@ export class FxChatCommand {
             entry.capability === transfer.capability
         )?.entry;
         return (
+          policy.provider !== "chatgpt-subscription" &&
           mode === "launch" &&
           !signal.aborted &&
           !!route?.model_id &&
@@ -573,6 +635,11 @@ export class FxChatCommand {
               return this.journal.operation(session, "status", id, signal);
             });
         status = result.status === "ok" ? "recoverable" : result.status;
+        if (
+          entry.subscriptionDispatched &&
+          (status === "failed" || status === "cancelled")
+        )
+          status = "uncertain";
         if (
           result.status === "ok" &&
           (mode === "collect" ||

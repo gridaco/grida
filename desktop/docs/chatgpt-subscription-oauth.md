@@ -248,3 +248,20 @@ manual flow against a ChatGPT Pro account:
 This is evidence that the current compatibility profile works; it does not
 remove the external OpenAI support, registration, terms, or static-model-list
 release gates.
+
+## Source review of subscription image generation
+
+Launch a Desktop source build with `GRIDA_DESKTOP_REVIEW_CHATGPT_IMAGES=1`.
+In **Settings → Media Providers → Chat image generation**, choose **ChatGPT
+Subscription** with an existing ChatGPT connection. In a workspace Act chat,
+ask for one image from text and confirm the prompt in Desktop's review dialog.
+Automatic continues to select from the BYOK providers. The experiment uses the
+ChatGPT plan regardless of the chat model.
+
+Main supplies the versioned adapter to the supervised FX command host.
+Its zero USD forecast covers FX's dollar authorization. A durable turn claim
+limits the subscription to one single-image call with no reference transfer.
+The current connection and workspace review are checked at dispatch. FX
+verifies and delivers the result through normal chat storage. An unconfirmed
+submission stays uncertain, and collecting its receipt can only recover an
+existing result. Packaged Desktop omits the experiment.

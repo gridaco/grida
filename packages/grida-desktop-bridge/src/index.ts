@@ -356,10 +356,11 @@ export function isDesktopImageGenerationProvider(
   return value === "openrouter" || value === "vercel";
 }
 
-/** Automatic, an explicit provider, or null for Off. */
+/** Automatic, an explicit provider or subscription, or null for Off. */
 export type DesktopChatImageGenerationPreference =
   | "auto"
   | DesktopImageGenerationProvider
+  | "chatgpt-subscription"
   | null;
 
 export function isDesktopChatImageGenerationPreference(
@@ -367,6 +368,7 @@ export function isDesktopChatImageGenerationPreference(
 ): value is DesktopChatImageGenerationPreference {
   return (
     value === "auto" ||
+    value === "chatgpt-subscription" ||
     value === null ||
     isDesktopImageGenerationProvider(value)
   );
@@ -376,6 +378,8 @@ export type DesktopChatImageGenerationSettings = Readonly<{
   provider: DesktopChatImageGenerationPreference;
   /** Eligible providers in Automatic selection order. */
   availableProviders: readonly DesktopImageGenerationProvider[];
+  /** Present only on Desktop launches offering the experimental route. */
+  chatgptSubscription?: Readonly<{ ready: boolean }>;
 }>;
 
 export type DesktopChatImageGeneration = {

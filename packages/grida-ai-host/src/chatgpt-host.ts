@@ -1,5 +1,6 @@
 // GRIDA-SEC-008 — host-only OAuth ceremony and subscription inference custody.
 import { AuthStore } from "@grida/daemon/server";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   ChatGptAuthStart,
@@ -9,6 +10,10 @@ import {
   ChatGptCredentialError,
   ChatGptCredentialManager,
 } from "./providers/chatgpt-credentials";
+import {
+  ChatGptImages,
+  type ChatGptImageResult,
+} from "./providers/chatgpt-images";
 import {
   ChatGptProvider,
   type ChatGptModelBinding,
@@ -28,8 +33,10 @@ export type {
   ChatGptPreference,
   ChatGptProviderConfig,
 } from "./providers/chatgpt";
+export type { ChatGptImageResult } from "./providers/chatgpt-images";
 
 const MAX_CEREMONY_BYTES = 32 * 1024;
+const IMAGE_TIMEOUT_MS = 120_000;
 
 type HostOptions = Readonly<{
   userDataPath: string;
@@ -43,6 +50,10 @@ type HostOptions = Readonly<{
     headers: Headers,
     signal: AbortSignal
   ) => Promise<Response | null>;
+  /** Dedicated fixed Images operation. The Responses transport never receives it. */
+  prepareImage?: (
+    headers: Headers
+  ) => ((body: Buffer, signal: AbortSignal) => Promise<Response>) | null;
   post: (
     target: string,
     headers: Headers,
@@ -56,6 +67,7 @@ export class ChatGptSubscriptionHost {
   private readonly credentials: ChatGptCredentialManager;
   private readonly runtime: ChatGptProviderRuntime;
   private readonly http: ProviderHttp;
+  private readonly prepareImage: HostOptions["prepareImage"];
   private readonly inFlight = new Set<Promise<unknown>>();
   private closed = false;
 
@@ -65,6 +77,7 @@ export class ChatGptSubscriptionHost {
     catalogClientVersion,
     post,
     getModels,
+    prepareImage,
     turnPreferences,
     onCredentialRejected,
     beforePreferenceRetirement,
@@ -84,6 +97,7 @@ export class ChatGptSubscriptionHost {
     ChatGptProvider.validate(config);
     const token = new URL(config.oauth.token_url).href;
     const responses = new URL(config.responses_url).href;
+    this.prepareImage = prepareImage;
     this.http = new ProviderHttp({
       request: async (target, init) => {
         if (
@@ -187,6 +201,84 @@ export class ChatGptSubscriptionHost {
     return this.ceremony([], () =>
       ChatGptProvider.inventory(this.runtime, this.http)
     );
+  }
+
+  /** An opt-in, account-bound offer. This read never discovers models or refreshes OAuth. */
+  async imageScope(): Promise<string | null> {
+    if (this.closed || !this.prepareImage) return null;
+    return this.track(
+      (async () => {
+        const connection = await this.credentials.captureConnection();
+        await connection.validate();
+        return this.closed
+          ? null
+          : ChatGptImages.scope(
+              connection.scope,
+              this.runtime.config.originator
+            );
+      })()
+    ).catch(() => null);
+  }
+
+  generateImage(
+    scope: string,
+    prompt: string,
+    signal: AbortSignal,
+    check?: () => void
+  ): Promise<ChatGptImageResult> {
+    if (this.closed || !this.prepareImage)
+      return Promise.resolve({ status: "unavailable" });
+    return this.track(this.requestImage(scope, prompt, signal, check));
+  }
+
+  private async requestImage(
+    scope: string,
+    prompt: string,
+    callerSignal: AbortSignal,
+    check: (() => void) | undefined
+  ): Promise<ChatGptImageResult> {
+    const body = ChatGptImages.request(prompt);
+    const signal = AbortSignal.any([
+      callerSignal,
+      AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+    ]);
+    const admitted = () => {
+      if (this.closed || signal.aborted) return false;
+      check?.();
+      return true;
+    };
+    let started = false;
+    try {
+      if (!body || !admitted()) return { status: "unavailable" };
+      const connection = await this.credentials.captureConnection();
+      const { originator } = this.runtime.config;
+      if (
+        ChatGptImages.scope(connection.scope, originator) !== scope ||
+        !admitted()
+      )
+        return { status: "unavailable" };
+      const credential = await connection.access();
+      await connection.validate();
+      if (!admitted()) return { status: "unavailable" };
+      const dispatch = this.prepareImage?.(
+        new Headers({
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: `Bearer ${credential.access_token}`,
+          "chatgpt-account-id": credential.account_id,
+          "x-codex-image-turn-id": randomUUID(),
+          originator,
+        })
+      );
+      if (!dispatch) return { status: "unavailable" };
+      // Even a non-success status can follow a charged or completed submission.
+      started = true;
+      const response = await dispatch(body, signal);
+      const bytes = await ChatGptImages.read(response, signal);
+      return bytes ? { status: "complete", bytes } : { status: "uncertain" };
+    } catch {
+      return { status: started ? "uncertain" : "unavailable" };
+    }
   }
 
   /** Read an opaque preference locally, without discovering offers or rotating credentials. */

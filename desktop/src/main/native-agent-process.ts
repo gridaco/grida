@@ -464,6 +464,12 @@ export class NativeAgentProcess {
       onActivity: () =>
         this.onFxActivity?.(scope.sessionId, scope.turnId, scope.toolCallId),
       ...(review && {
+        authorizeSubscriptionImage: (prompt, requestSignal) =>
+          review(AbortSignal.any([signal, requestSignal]), {
+            message: "Generate one image with your ChatGPT plan?",
+            detail: prompt,
+            accept: "Generate image",
+          }),
         authorizeSpend: async (operation) => {
           const maximum = operation.forecast.highUsd;
           if (

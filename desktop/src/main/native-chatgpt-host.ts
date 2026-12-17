@@ -3,6 +3,7 @@ import { bundledModelCatalogue, codexClientVersion } from "@grida/ai/catalogue";
 import type { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import {
   ChatGptSubscriptionHost,
+  type ChatGptImageResult,
   type ChatGptModelBinding,
 } from "@grida/ai-host/chatgpt-host";
 import {
@@ -28,7 +29,8 @@ export class NativeChatGptHost {
     private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">,
     beforePreferenceRetirement?: ConstructorParameters<
       typeof ChatGptSubscriptionHost
-    >[0]["beforePreferenceRetirement"]
+    >[0]["beforePreferenceRetirement"],
+    enableImages = false
   ) {
     const catalogClientVersion = () =>
       codexClientVersion(modelCatalogue?.view());
@@ -38,6 +40,7 @@ export class NativeChatGptHost {
       configuration: CHATGPT_SUBSCRIPTION_CONFIG,
       catalogClientVersion,
       beforePreferenceRetirement,
+      prepareImage: enableImages ? network.prepareSubscriptionImage : undefined,
       onCredentialRejected: () => this.onCredentialRejected?.(),
       getModels: async (target, headers, signal) => {
         const version = catalogClientVersion();
@@ -93,6 +96,19 @@ export class NativeChatGptHost {
 
   scope() {
     return this.owner.scope();
+  }
+
+  imageScope() {
+    return this.owner.imageScope();
+  }
+
+  generateImage(
+    scope: string,
+    prompt: string,
+    signal: AbortSignal,
+    check?: () => void
+  ): Promise<ChatGptImageResult> {
+    return this.owner.generateImage(scope, prompt, signal, check);
   }
 
   preference() {

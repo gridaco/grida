@@ -468,6 +468,9 @@ http://localhost:*`. The nonce is generated in the proxy, exposed
    Responses and authenticated subscription models destinations. It is a Main-only grant: Main dispatches it for its
    native subscription host, it is never published to the sidecar, and it is
    never eligible for the asset lane.
+   A separate Main-only grant authorizes the experimental subscription image
+   operation at its exact first-party endpoint. It has no generic request
+   channel and cannot authorize a download.
    Voice uses Main-only grants for the exact GPT-Transcribe file endpoint on
    each supported provider. Main decrypts the single saved Voice key and sends
    it only to its selected provider. The renderer submits bounded audio and
@@ -3287,7 +3290,8 @@ Codex app-server, or an ACP agent. The localhost OAuth callback completes
 only the exact attempt opened by Main and the credential owner. Credentials
 stay on the trusted side of the renderer bridge. Provider traffic uses fixed
 auth and inference destinations. Stored conversations keep their provider
-selection when ambient readiness changes.
+selection when ambient readiness changes. A source-build experiment uses
+the same credential owner for an explicitly approved subscription image.
 
 **Vulnerable scenario (prevented).** A webpage or local process races a forged
 request into the fixed callback port and consumes the legitimate user's
@@ -3398,6 +3402,15 @@ trusted merely because it is “local.”
    credentials. The in-process Desktop owner exposes the OAuth ceremony as
    direct start/complete/cancel/status/sign-out calls (no HTTP route or
    in-process router), bounds their string inputs, and injects the selected token and account headers at the provider edge.
+   The experimental single-image operation uses its own Main-only grant and
+   exact `/backend-api/codex/images/generations` POST. The credential owner
+   builds the fixed request from bounded prompt text, binds it to an opaque
+   image scope for the exact connection and captured Grida subject, and
+   revalidates Desktop admission and the connection before dispatch. The
+   request sends a fresh correlation identifier. The Responses transport
+   cannot use this grant. Images only admit one bounded inline PNG. Redirects, non-success
+   responses, and interrupted or unusable results after submission remain
+   uncertain. No generation replay occurs, including after `401` or `429`.
    For ordinary Desktop, Main intersects the current OAuth connection's visible
    selectors with compatible OpenAI Codex bindings in one verified public
    Models V2 release. The public catalog contributes model facts and candidate
@@ -3507,6 +3520,11 @@ platform credential store is a separate hardening step.
   bind one private launch to an exact OAuth connection and the fixed Responses
   route. [Process fixtures](desktop/src/main/native-provider-egress.test.ts)
   exercise the ceremony and scoped continuation with synthetic responses.
+- [Subscription Images projection](packages/grida-ai-host/src/providers/chatgpt-images.ts),
+  [Desktop subscription composition](desktop/src/main/native-desktop-agent.ts),
+  [network policy](desktop/src/provider-network-policy.ts), and
+  [network host](desktop/src/main/provider-network-host.ts) bind the experimental
+  Images operation to the same credential owner through a distinct fixed grant.
 - [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) verifies
   the public Models V2 assets before updating the cache. The
   [parser](packages/grida-ai/src/catalogue/public-models.mts) validates the

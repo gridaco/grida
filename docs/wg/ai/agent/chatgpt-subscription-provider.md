@@ -411,6 +411,14 @@ The provider MUST advertise media generation only when the ChatGPT
 subscription credential has a direct, documented, host-callable
 generation surface.
 
+The Desktop source review exercises a separate Codex backend operation for one
+text-to-image request. It requires an explicit image-provider selection and
+confirmation of the exact prompt in the workspace. A subscription connection
+can be signed in without having access to generation. General availability
+requires an OpenAI access and support decision, including how plan eligibility
+and usage limits can be communicated. The public Sign in with ChatGPT preview
+excludes image generation. [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+
 | Capability             | Allowed claim                                                                            |
 | ---------------------- | ---------------------------------------------------------------------------------------- |
 | Image input            | The selected model can read images in prompts.                                           |
