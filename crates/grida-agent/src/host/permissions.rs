@@ -473,6 +473,14 @@ impl Host {
                                 "approval_review_in_progress",
                             ));
                         }
+                        if wait.is_pending()
+                            && decision == ApprovalDecision::ApproveOnce
+                            && let Some(review) = review
+                        {
+                            // Recovery can suspend a deferred wait before its reviewer
+                            // is called. Preserve any blocking legacy outcome here too.
+                            super::approval_review::legacy_review_requires_handoff(review)?;
+                        }
                         let deferred_review = review
                             .filter(|review| {
                                 state.is_suspended()

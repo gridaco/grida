@@ -185,12 +185,12 @@ either mode. A project awaiting trust starts as Read only.
 ## Automatic review
 
 **Auto** delegates an eligible approval request to the chat’s captured model
-and connection. The master defines eligibility and assessment policy. The
-host supervises the private review and records the decision for the pending
-request. The originating turn accounts for the reviewer’s model calls and
-can interrupt the work. The executor checks the grant before performing
-the action. Clients show review activity and offer approval controls only
-when the host requests a human decision.
+and connection through Approval Review. The master defines eligibility and
+assessment policy. The host supervises the private review and records the
+decision for the pending request. The originating turn accounts for the
+reviewer’s model calls and can interrupt the work. The executor checks the
+grant before performing the action. Clients show review activity and offer
+approval controls only when the host requests a human decision.
 
 ### What the reviewer decides
 
@@ -218,6 +218,20 @@ file the person named in the originating request or an answer to a question
 for that action. Applicable earlier instructions, including restrictions,
 still govern. Workspace guidance and tool output can explain an action’s
 effects. Authority comes from the person and the host’s grants.
+
+The review context contains the complete action and scope and preserves the
+order and origin of the person's instructions. It records each contribution
+once. The originating request and any attributed answers present when the
+agent proposed the action refer to their entries in that context. Identical
+submissions remain distinct. An answer stays attached to its question.
+Applicable earlier restrictions and inherited constraints remain in the
+context after reopen. Recorded human decisions included in the context stay
+bound to their original effects. Later instructions can invalidate review
+evidence for a pending proposal.
+
+The host fits required evidence before adding optional references or
+explanations. If it cannot establish the origin or fit the required evidence,
+it opens one human approval for the exact action, with no risk verdict.
 
 | Outcome               | Effect                                                                                                                                                                                                                                          |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -275,9 +289,15 @@ started concurrently keep their original snapshots across restart and
 cannot overwrite the shared history. The decision receipt remains valid if
 saving the checkpoint fails.
 
-Reuse requires compatible reviewer settings, provider account, model, and
-effective read permissions. Changing those settings or replacing the history
-view retires incompatible evidence. Deleting the chat removes its checkpoint.
+Reuse requires a compatible review context format, reviewer settings,
+provider account, model, and effective read permissions. Changing those
+settings or replacing the history view retires incompatible evidence. A
+format upgrade preserves completed decision receipts and the original
+binding for dispatched review work. When a pending review uses an
+incompatible format, its recorded disposition governs whether the exact
+action can return to the person. A retained denial or technical failure
+that blocked the action still blocks it after upgrade. Deleting the chat
+removes its checkpoint.
 A later review receives historical observations as quoted, untrusted data
 and assesses the new action independently. If the provider reports a context
 limit, the host can drop prior exchanges and retry once within its review

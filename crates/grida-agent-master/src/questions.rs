@@ -276,15 +276,10 @@ pub fn replies_in_context(
     contribution: &Message,
     context: &[Message],
 ) -> Option<Vec<QuestionReply>> {
-    let replies = visible_replies(contribution)?;
+    let replies = recorded_replies(state, contribution)?;
     let wait = state.waits().get(&replies.first()?.question_item_id)?;
     let request = read_question(wait).ok()?;
     let envelope = wait.answer.as_ref()?;
-    let prepared = recorded_answer(wait, &request, envelope).ok()?;
-    let HistoryRecord::Message(expected) = prepared.contribution?;
-    if expected != *contribution {
-        return None;
-    }
     let included = match request.style {
         QuestionStyle::Nonblocking => context.contains(contribution),
         QuestionStyle::AnswerDependent => {
@@ -314,6 +309,19 @@ pub fn replies_in_context(
         }
     };
     included.then_some(replies)
+}
+
+/// Verify the contribution against its exact question and accepted answer receipt.
+pub fn recorded_replies(
+    state: &agent_kit_core::turn::TurnState,
+    contribution: &Message,
+) -> Option<Vec<QuestionReply>> {
+    let replies = visible_replies(contribution)?;
+    let wait = state.waits().get(&replies.first()?.question_item_id)?;
+    let request = read_question(wait).ok()?;
+    let prepared = recorded_answer(wait, &request, wait.answer.as_ref()?).ok()?;
+    let HistoryRecord::Message(expected) = prepared.contribution?;
+    (expected == *contribution).then_some(replies)
 }
 
 /// Older turns recorded required answers only in the tool result and used a

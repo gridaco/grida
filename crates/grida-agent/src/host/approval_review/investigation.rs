@@ -493,12 +493,20 @@ mod tests {
             reasoning: None,
         };
         let mut policy = read_message();
-        policy.id = MessageId::new("review-policy").unwrap();
+        policy.id = MessageId::new("approval-review/assessment-policy-v3").unwrap();
         policy.role = Role::System;
         policy.content = vec![Content::Text("Synthetic review policy.".into())];
+        policy.provenance.source = "approval-review".into();
+        policy.provenance.kind = ProvenanceKind::Transformed;
         policy.provenance.fingerprint =
             Some(Fingerprint::of(&"private session generation").unwrap());
+        let action = Message {
+            id: MessageId::new(format!("approval-review/2/3/{}", "a".repeat(64))).unwrap(),
+            role: Role::User,
+            ..policy.clone()
+        };
         next.messages.push(policy);
+        next.messages.push(action);
         let parent = make_request(next.clone());
         let replies = [read_message()];
         let call = inspection_call(&replies, READ).unwrap();
@@ -582,11 +590,86 @@ mod tests {
             operation_key(&changed).unwrap()
         );
         assert!(recorded_input(&record, &changed, &current_grants).is_err());
+        assert_eq!(
+            session::ensure_unoccupied_attempt(std::iter::once(&record), changed.request())
+                .unwrap_err()
+                .code
+                .as_str(),
+            "review_request_changed"
+        );
+        let mut corrected = next.clone();
+        corrected.messages[1].id =
+            MessageId::new(format!("approval-review/3/4/{}", "b".repeat(64))).unwrap();
+        session::ensure_unoccupied_attempt(std::iter::once(&record), &corrected).unwrap();
         assert_eq!(recover(&record).unwrap(), Some(next));
+        let mut old_request = original.request().clone();
+        old_request.messages[0].id =
+            MessageId::new("approval-review/assessment-policy-v2").unwrap();
+        let mut legacy = record.clone();
+        legacy.record.input = OperationInput::Inference(make_request(old_request));
+        check_legacy_handoff(legacy);
         record.record.id = OperationId::new("different-operation").unwrap();
         assert!(recover(&record).is_err());
         record.record.id = owned_id.clone();
         record.record.grants.authority.scope = ScopeId::new("another-scope").unwrap();
         assert!(recover(&record).is_err());
+    }
+
+    fn check_legacy_handoff(mut record: OperationState) {
+        use agent_kit_core::AttemptId;
+        use agent_kit_core::inference::{FailureKind, InferenceFailure, InferenceOutcome};
+        use agent_kit_core::turn::AttemptRecord;
+
+        assert!(legacy_review_requires_handoff(&record).unwrap());
+        record.attempts.push(AttemptRecord {
+            id: AttemptId::new("retained-attempt").unwrap(),
+            outcome: None,
+            prior_outcomes: Vec::new(),
+        });
+        assert!(legacy_review_requires_handoff(&record).is_err());
+        for (decision, failure, handoff) in [
+            ("allow", None, true),
+            ("deny", None, false),
+            ("", Some(FailureKind::Transient), false),
+            ("", Some(FailureKind::ContextLimit), true),
+        ] {
+            let mut verdict = read_message();
+            verdict.content = vec![Content::Text(
+                serde_json::json!({
+                    "outcome": decision,
+                    "risk_level": "low",
+                    "user_authorization": "high",
+                    "rationale": "Retained assessment."
+                })
+                .to_string(),
+            )];
+            record.attempts[0].outcome = Some(OperationOutcome::Inference(InferenceOutcome {
+                status: failure
+                    .as_ref()
+                    .map_or(InferenceStatus::Completed, |_| InferenceStatus::Failed),
+                messages: vec![verdict],
+                usage: Vec::new(),
+                failure: failure.map(|kind| InferenceFailure {
+                    kind,
+                    code: "synthetic".into(),
+                    retry_after_ms: None,
+                    dispatch: None,
+                    source: None,
+                    retry: None,
+                }),
+                receipt: None,
+                terminal_receipt: None,
+            }));
+            assert_eq!(
+                legacy_review_requires_handoff(&record)
+                    .map_err(|error| error.code.as_str().to_owned()),
+                if handoff {
+                    Ok(true)
+                } else {
+                    Err("retained_approval_review_blocked".into())
+                },
+                "{decision}"
+            );
+        }
     }
 }

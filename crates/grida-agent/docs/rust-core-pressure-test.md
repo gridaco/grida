@@ -978,8 +978,11 @@ restriction is still present. Unrecognized evidence still requires a person.
 Reject an input with a required hook, reopen and submit “Yes.” Auto still
 receives the earlier accepted restriction. Neither the rejected input nor
 an explanation from before the rejection can supply consent.
-Exhaust the reviewer's context and decline a delivery manually. Repeat
-the same action in a new operation. The person must retain the decision.
+Try a delivery whose required evidence exceeds the encoded byte budget and
+another whose earlier instruction cannot be represented. Each reaches one
+ordinary human approval for the exact delivery without a private provider
+request or verdict. Reopen and decline that same request. Repeat a declined
+action in a new operation. The person must retain the decision.
 Add and remove a remote owner pin on retry. Neither change can override
 the decline. A separate destination remains eligible for Auto.
 Stop during review and exhaust the reviewer’s technical retries separately.
@@ -1265,7 +1268,14 @@ Historical observations are quoted as untrusted text. They cannot inject a
 tool call or authorize the current action. After an input-limit error, one
 retry can drop whole prior exchanges while preserving the current action
 and observations.
+Across a review format change, check that a completed receipt remains
+readable for its exact action. If the older review has an unanswered wait,
+exercise a human handoff for an undispatched review, an allow awaiting
+commit or a provider context-limit outcome. A retained denial, other
+technical failure or incomplete dispatch keeps the action blocked. Check
+that the host sends no replacement request under the newer format.
 [Private checkpoint cases](../../agent-kit-store-sqlite/tests/store/checkpoint.rs),
+[legacy review disposition cases](../src/host/approval_review/investigation.rs),
 [provider and restart cases](../tests/process/approvals/reviewer.rs).
 
 The native host keeps an executor with immutable scope, independently validated
@@ -1338,7 +1348,21 @@ including an earlier instruction to stay offline, and verify that a selected
 reference link supplies context without granting access. An approved command
 can reach only the reviewed destination. Tests count execution attempts and
 check the evidence supplied to each reviewer.
+In fresh chats, request the same outside file using a short instruction and
+16 KiB of plain ASCII input. The private provider receives the full
+instruction once and the complete action before any human handoff. An allow
+reads the exact file once and a deny discloses none of its contents. Check
+the [built-host review cases](../tests/process/approvals/reviewer.rs).
 Answering a clarifying question preserves the user's earlier restrictions.
+Supply 16 KiB across optional and required answers. Verify each answer
+appears once with the exact question and its position in the conversation.
+Repeat identical requests across reopen and check that the review context
+distinguishes their origins and keeps the earlier restrictions. The
+[master evidence tests](../../grida-agent-master/src/approval_review.rs)
+exercise exactly 32,768 encoded UTF-8 bytes and one byte over with multibyte
+text, quotes and newlines. An optional reference and its omission notice
+may both exceed the remaining budget. Required evidence that fits still
+reaches review.
 After a denial, exercise a retry following a visible risk explanation and a
 short reply in chat. Check that the reviewer can distinguish the assistant's
 explanation from the user's answer. Cover consent to the same target, a refusal,

@@ -643,11 +643,18 @@ effect, captured authority and exact operation. It validates the retained answer
 file identity or prepared command, current controls and authority before dispatch.
 The [review evidence projection](crates/grida-agent/src/host/approval_review/evidence.rs)
 uses the preceding assistant message for context. It checks publication order
-and the conversation known at submission. A rejected input in a completed
-turn breaks reply pairing without contributing text. Unknown user records
-and unresolved checks cannot be skipped. Structured questions keep assistant
-text separate from the person's answer. A manual approval requires a decision
-bound to its pending request. [Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
+and the conversation known at submission. The proposing inference identifies
+the exact accepted human request and attributed answers. The
+[review context](crates/grida-agent-master/src/approval_review/context.rs)
+references those contributions in ordered conversation evidence and encodes
+each contribution once. It fits the complete action, scope and required
+evidence, including the retained set of human refusals, before optional
+context under the encoded byte limit. A rejected input in a completed turn
+breaks reply pairing without contributing text. Unknown user records and
+unresolved checks cannot be skipped. Structured questions associate an
+answer with its question and keep assistant text distinct from the person's
+answer. A manual approval requires a decision bound to its pending request.
+[Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
 requires an exact denial the client can display without masking or truncation.
 Settings writes stay with the person. A scoped assessment that denies, times out
 or exhausts its technical retries blocks the action. A separate, actionable
@@ -664,9 +671,17 @@ reviews in that chat receive retained observations as quoted, untrusted text.
 A checkpoint cannot inject a tool call or grant authority. Raw results stay
 out of public projections and foreground model context. Replacing the
 active history view or changing the reviewer’s effective settings retires the
-reusable context. The host checks the current action, controls and grants
-before resolving its wait. A scoped external read uses a verified descriptor
-and checks the file version before disclosing its bytes.
+reusable context. Checkpoint reuse also requires a compatible review context
+format. A pending older review keeps its original action binding. Before
+opening a private session in the current format, the host checks its
+disposition. An undispatched review, an allow without a committed approval
+or a provider context limit can hand off the exact action. A retained denial,
+other technical failure or incomplete dispatch blocks execution. The
+[approval owner](crates/grida-agent/src/host/permissions.rs) enforces that
+block when recovery leaves the wait suspended. Completed receipts keep
+their original binding. The host checks the current action, controls and
+grants before resolving its wait. A scoped external read uses a verified
+descriptor and checks the file version before disclosing its bytes.
 Ordinary Act commands in a managed profile receive a host-owned, authenticated
 CONNECT proxy. Launching the command grants no destination.
 The sandbox permits only the bound IPv4 loopback proxy endpoint on macOS
@@ -1073,7 +1088,8 @@ actions.
   and [upgrade tests](crates/agent-kit-store-sqlite/tests/catalog.rs),
   [bounded history](crates/grida-agent/src/host/chats/reader.rs),
   [observation](crates/grida-agent/src/host/chats/wait.rs) and
-  [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs).
+  [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs)
+  and [review context encoding](crates/grida-agent-master/src/approval_review/context.rs).
   [Projection tests](crates/grida-agent/src/host/chats/reader/tests.rs) and
   [native process cases](crates/grida-agent/tests/process/chats.rs) check
   [admission](crates/grida-agent/tests/process/chats/admission.rs),

@@ -29,6 +29,11 @@ fn current_review_message(wire: &Value) -> &Value {
         .unwrap()
 }
 
+pub(super) fn review_originating_exchange(evidence: &Value) -> &Value {
+    let index = evidence["originating_request"].as_u64().unwrap();
+    &evidence["conversation"][usize::try_from(index).unwrap()]
+}
+
 pub(super) struct Fixture {
     _base: TempDir,
     pub(super) state: PathBuf,

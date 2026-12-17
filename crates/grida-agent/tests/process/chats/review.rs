@@ -4,7 +4,7 @@ mod clarify;
 #[path = "review/steering.rs"]
 mod steering;
 use super::*;
-use crate::approvals::Fixture;
+use crate::approvals::{Fixture, review_originating_exchange};
 
 fn automatic() -> Fixture {
     with_auto(Fixture::new(false))
@@ -84,7 +84,7 @@ async fn automatic_creation_requires_no_human_interaction_and_is_owned_by_the_se
     let pending = pending_delivery(&mut client, &source, turn).await;
     assert_eq!(pending["approvals"][0]["reviewing"], true, "{pending}");
     let facts = review(&endpoint.request().await);
-    assert_eq!(facts["user_request"], prompt);
+    assert_eq!(review_originating_exchange(&facts)["user"], prompt);
     assert_eq!(facts["action"]["kind"], "chat_delivery");
     assert_eq!(facts["action"]["title"], "Colour pass");
     assert_eq!(facts["action"]["message"], "Use cobalt.");
@@ -194,7 +194,7 @@ async fn a_fresh_side_can_read_wait_and_send_only_the_requested_summary_to_its_v
         "{invalid}"
     );
     let facts = review(&endpoint.request().await);
-    assert_eq!(facts["user_request"], prompt);
+    assert_eq!(review_originating_exchange(&facts)["user"], prompt);
     assert_eq!(facts["action"]["immediate_parent"], true);
     assert_eq!(facts["action"]["thread_id"], main);
     assert_eq!(facts["action"]["title"], "Lighting");
@@ -245,7 +245,7 @@ async fn a_declined_automatic_send_leaves_the_recipient_alone() {
     endpoint.request().await;
     let facts = review(&endpoint.request().await);
     assert_eq!(facts["action"]["thread_id"], target);
-    assert_eq!(facts["user_request"], prompt);
+    assert_eq!(review_originating_exchange(&facts)["user"], prompt);
     let denied = results(&endpoint.request().await).last().unwrap();
     assert_eq!(denied["status"], "failed", "{denied}");
     settled(&mut client, &source).await;
@@ -305,7 +305,7 @@ async fn one_instruction_can_authorize_creation_and_a_separately_reviewed_busy_c
         .find_map(|r| r.get("structured").cloned())
         .unwrap();
     let correction = review(&endpoint.request().await);
-    assert_eq!(correction["user_request"], prompt);
+    assert_eq!(review_originating_exchange(&correction)["user"], prompt);
     assert_eq!(correction["action"]["thread_id"], created["threadId"]);
     assert_eq!(correction["action"]["message"], "Use cobalt.");
     let send = structured(&endpoint.request().await);
@@ -363,7 +363,7 @@ async fn a_rejected_input_does_not_disable_future_auto_review_or_supply_context(
     let assessment = endpoint.request().await;
     assert!(!assessment.to_string().contains("rejected-marker"));
     let facts = review(&assessment);
-    assert_eq!(facts["user_request"], "Yes");
+    assert_eq!(review_originating_exchange(&facts)["user"], "Yes");
     assert_eq!(
         facts["conversation"],
         json!([{"user":restriction},{"user":"Yes"}])
@@ -525,26 +525,66 @@ async fn a_human_decline_keeps_an_identical_delivery_retry_manual_in_the_same_tu
 }
 
 #[tokio::test]
+async fn over_budget_delivery_hands_off_once_and_decline_survives_restart() {
+    let prompt = format!(
+        "{} Create Review with the cobalt decision.",
+        "\"".repeat(16 * 1024)
+    );
+    assert!(prompt.len() < 32 * 1024);
+    assert!(json!(prompt).to_string().len() > 32 * 1024);
+    delivery_handoff_survives_restart(None, &prompt).await;
+}
+
+#[tokio::test]
 async fn incomplete_delivery_evidence_hands_off_once_and_decline_survives_restart() {
+    let resource = json!({
+        "type":"resource_link", "uri":"https://example.com/prior-scope", "name":"Earlier scope"
+    });
+    delivery_handoff_survives_restart(Some(resource), "Create Review with the cobalt decision.")
+        .await;
+}
+
+async fn delivery_handoff_survives_restart(prior: Option<Value>, prompt: &str) {
     let fixture = automatic();
-    let mut endpoint = Endpoint::start(vec![
+    let mut replies = Vec::new();
+    if prior.is_some() {
+        replies.push(Reply::Finished("Recorded."));
+    }
+    replies.extend([
         Reply::Tool(
             "create_thread",
             r#"{"title":"Review","message":"Use cobalt."}"#,
         ),
         Reply::Finished("Kept here."),
-    ])
-    .await;
+    ]);
+    let mut endpoint = Endpoint::start(replies).await;
     let mut client = launch(&fixture, &endpoint.url).await;
     let source = new_chat(&mut client, &fixture.primary).await;
-    let prompt = format!(
-        "{} Create Review with the cobalt decision.",
-        "Background. ".repeat(3000)
-    );
-    let submitted = submit(&mut client, &source, "long", &prompt).await;
+    if let Some(block) = prior {
+        let accepted = call(
+            &mut client,
+            SUBMIT,
+            json!({"sessionId":source,"inputId":"prior-scope","prompt":[block]}),
+        )
+        .await;
+        assert_eq!(accepted["disposition"], "claimed", "{accepted}");
+        assert!(
+            endpoint
+                .request()
+                .await
+                .to_string()
+                .contains("Earlier scope")
+        );
+        settled(&mut client, &source).await;
+    }
+    let submitted = submit(&mut client, &source, "delivery", prompt).await;
     endpoint.request().await;
     let wait = timeout(WAIT, async {
         loop {
+            assert!(
+                endpoint.requests.try_recv().is_err(),
+                "review reached the provider instead of handing off"
+            );
             let view = snapshot(&mut client, &source).await;
             if view["current"]["inputNeeded"] == true {
                 break pending_delivery(&mut client, &source, &submitted["turnId"]).await;
@@ -554,13 +594,35 @@ async fn incomplete_delivery_evidence_hands_off_once_and_decline_survives_restar
     })
     .await
     .unwrap();
-    assert_ne!(wait["approvals"][0]["reviewing"], true);
+    let [original] = wait["approvals"].as_array().unwrap().as_slice() else {
+        panic!("expected one actionable approval: {wait}");
+    };
+    assert_ne!(original["reviewing"], true);
+    assert_eq!(
+        original["request"]["effect"],
+        json!({
+            "kind":"chat_delivery", "tool":"create_thread", "cwd":fixture.primary,
+            "title":"Review", "message":"Use cobalt."
+        })
+    );
     client.close().await;
     let mut client = launch(&fixture, &endpoint.url).await;
     load(&mut client, &fixture.primary, &source).await;
-    let action = approve(&mut client, &source, &submitted["turnId"], "decline").await;
-    assert_eq!(action["message"], "Use cobalt.");
-    endpoint.request().await;
+    assert_eq!(
+        snapshot(&mut client, &source).await["current"]["inputNeeded"],
+        true
+    );
+    let reopened = pending_delivery(&mut client, &source, &submitted["turnId"]).await;
+    let [still_pending] = reopened["approvals"].as_array().unwrap().as_slice() else {
+        panic!("expected one retained approval: {reopened}");
+    };
+    assert_ne!(still_pending["reviewing"], true);
+    assert_eq!(still_pending["waitId"], original["waitId"]);
+    assert_eq!(still_pending["request"], original["request"]);
+    assert!(endpoint.requests.try_recv().is_err());
+    approve(&mut client, &source, &submitted["turnId"], "decline").await;
+    let denied = results(&endpoint.request().await).last().unwrap();
+    assert_eq!(denied["status"], "failed", "{denied}");
     settled(&mut client, &source).await;
     assert_eq!(
         query(&mut client, &fixture.primary, json!({"action":"list"})).await["threads"]
@@ -774,7 +836,7 @@ async fn recipient_review_uses_local_instructions_across_revision_fork_and_reope
     call(&mut client, SUBMIT, request).await;
     endpoint.request().await;
     assert!(
-        review(&endpoint.request().await)["user_request"]
+        review_originating_exchange(&review(&endpoint.request().await))["user"]
             .as_str()
             .unwrap()
             .contains(PRIVATE)
@@ -841,7 +903,11 @@ async fn recipient_review_uses_local_instructions_across_revision_fork_and_reope
         assert!(!foreground.contains(PRIVATE));
         let request = endpoint.request().await;
         let facts = review(&request);
-        assert_eq!(facts["user_request"], prompt, "{step}");
+        assert_eq!(
+            review_originating_exchange(&facts)["user"],
+            prompt,
+            "{step}"
+        );
         assert!(!request.to_string().contains(PRIVATE));
         assert!(!facts["conversation"].to_string().contains("Use staging."));
         if step != "live" {
