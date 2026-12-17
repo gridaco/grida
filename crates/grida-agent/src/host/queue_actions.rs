@@ -28,6 +28,55 @@ pub(super) fn direct_request<'a>(
     operation: &OperationId,
     accept_answers: bool,
 ) -> Option<&'a Message> {
+    direct_request_with(
+        state,
+        operation,
+        accept_answers,
+        |messages, input| messages.contains(input),
+        |_| false,
+    )
+}
+
+/// The model request can prepend a native description to each attached image.
+/// Verify the authored text in that exact message through its projection.
+pub(super) fn direct_image_request(state: &TurnState, operation: &OperationId) -> bool {
+    direct_request_with(
+        state,
+        operation,
+        true,
+        |messages, input| {
+            messages
+                .iter()
+                .any(|message| projected_image_request(input, message))
+        },
+        editor_observation::is_observation,
+    )
+    .is_some()
+}
+
+fn projected_image_request(input: &Message, projected: &Message) -> bool {
+    if input.id != projected.id
+        || input.provenance != projected.provenance
+        || projected.role != Role::User
+    {
+        return false;
+    }
+    let mut projected = projected.content.iter();
+    let mut text = input
+        .content
+        .iter()
+        .filter(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
+        .peekable();
+    text.peek().is_some() && text.all(|part| projected.any(|value| value == part))
+}
+
+fn direct_request_with<'a>(
+    state: &'a TurnState,
+    operation: &OperationId,
+    accept_answers: bool,
+    visible: impl Fn(&[Message], &Message) -> bool,
+    additional_context: impl Fn(&Message) -> bool,
+) -> Option<&'a Message> {
     let Some(OperationInput::Inference(source)) = state
         .operations()
         .get(operation)
@@ -44,10 +93,12 @@ pub(super) fn direct_request<'a>(
         .iter()
         .rev()
         .map(|HistoryRecord::Message(m)| m)
-        .filter(|m| m.role == Role::User && !message_context::is_supplemental(m));
+        .filter(|m| {
+            m.role == Role::User && !message_context::is_supplemental(m) && !additional_context(m)
+        });
     for input in inputs {
         if !is_answer_contribution(input) {
-            return (is_authored_input(input) && messages.contains(input)).then_some(input);
+            return (is_authored_input(input) && visible(messages, input)).then_some(input);
         }
         if !accept_answers
             || !replies_in_context(state, input, messages)
@@ -629,6 +680,27 @@ mod tests {
             );
             assert!(direct_request(&newer, &command, true).is_none());
         }
+    }
+
+    #[test]
+    fn projected_attachment_keeps_exact_authored_intent_and_origin() {
+        let original = steering_message(
+            &ChangeId::new("edit").unwrap(),
+            &[PromptPart::Text {
+                text: "Recolor the circle.".into(),
+            }],
+        )
+        .unwrap();
+        let mut projected = original.clone();
+        projected
+            .content
+            .insert(0, Content::Text("Native attached-image context".into()));
+        assert!(projected_image_request(&original, &projected));
+        projected.content.pop();
+        assert!(!projected_image_request(&original, &projected));
+        projected.content.extend(original.content.clone());
+        projected.provenance.kind = ProvenanceKind::Observed;
+        assert!(!projected_image_request(&original, &projected));
     }
 
     fn apply(state: &mut TurnState, name: &str, actions: Vec<JournalAction>) {

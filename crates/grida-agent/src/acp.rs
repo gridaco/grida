@@ -369,6 +369,11 @@ async fn serve_connection(
                             command_host && offered(crate::fx_command::AUTHORED_IMAGE_TURN);
                         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let authored_image_turn = false;
+                        let image_edit = authored_image_turn
+                            && (attachments || workspace_references || references)
+                            && offered(crate::host::image_generation::edit::CAPABILITY);
+                        let image_edit_recovery = hosted
+                            && offered(crate::host::image_generation::edit::RECOVERY_CAPABILITY);
                         generation.attach(crate::host::image_generation::DesktopConnection {
                             client: connection.clone(),
                             references,
@@ -378,7 +383,21 @@ async fn serve_connection(
                             hosted_calls: hosted,
                             command_host,
                             authored_image_turn,
+                            image_edit,
+                            image_edit_recovery,
                         });
+                        if image_edit {
+                            advertised.insert(
+                                crate::host::image_generation::edit::CAPABILITY.into(),
+                                1.into(),
+                            );
+                        }
+                        if image_edit_recovery {
+                            advertised.insert(
+                                crate::host::image_generation::edit::RECOVERY_CAPABILITY.into(),
+                                1.into(),
+                            );
+                        }
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if command_host {
                             advertised.insert(crate::fx_command::CAPABILITY.into(), 1.into());
@@ -508,6 +527,8 @@ async fn serve_connection(
                             crate::browser_tools::CAPABILITY,
                             extensions::gateway_billing::CAPABILITY,
                             extensions::gateway_billing::CHILD_CAPABILITY,
+                            crate::host::image_generation::edit::CAPABILITY,
+                            crate::host::image_generation::edit::RECOVERY_CAPABILITY,
                         ]
                         .into_iter()
                         .filter(|key| advertised.contains_key(*key)),

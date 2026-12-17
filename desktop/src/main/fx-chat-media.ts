@@ -7,7 +7,10 @@ import { catalog, VisualModels } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type {
+  AdapterCall,
+  FxHostDelivery,
   FxHostFileTransfer,
+  SendOutcome,
   HostedCapability,
   HostedCapabilityRequest,
   HostedCapabilityResult,
@@ -24,13 +27,17 @@ import {
   type FxCommandHooks,
   type FxCommandScope,
   type FxFunding,
+  type FxMediaCapability,
   type FxSubscriptionFunding,
 } from "./fx-chat-command";
 import { FxChatProvider } from "./fx-chat-provider";
 import { boundedFile } from "./native-agent-files";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeChatOutputs } from "./native-chat-outputs";
-import type { ImageGenerationProvider } from "./native-image-generation";
+import type {
+  ImageGenerationProvider,
+  NativeImageReply,
+} from "./native-image-generation";
 import { imageFundingSalt } from "./native-image-routes";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 import type { NativeChatGptHost } from "./native-chatgpt-host";
@@ -98,7 +105,8 @@ type Options = Readonly<{
   network: () => Promise<NativeProviderNetwork>;
   outputs: NativeChatOutputs;
   chatgptImages?: () =>
-    | Pick<NativeChatGptHost, "imageScope" | "generateImage">
+    | (Pick<NativeChatGptHost, "imageScope" | "generateImage"> &
+        Partial<Pick<NativeChatGptHost, "imageEditScope" | "editImage">>)
     | undefined;
 }>;
 
@@ -109,6 +117,40 @@ const SUBSCRIPTION_IMAGE: HostedRouteEntry = {
   price: { usd: 0 },
   features: ["png_output", "text_to_image", "opaque_background"],
 };
+export const SUBSCRIPTION_EDIT_ROUTE = "gpt-image-2@chatgpt-subscription";
+const SUBSCRIPTION_EDIT: HostedRouteEntry<"image.edit"> = {
+  capability: "image.edit",
+  route: SUBSCRIPTION_EDIT_ROUTE,
+  model_id: "gpt-image-2",
+  price: { usd: 0 },
+  features: ["image_input", "opaque_background", "png_output"],
+  max_input_pictures: 1,
+};
+const EDIT_REFUSED = {
+  outcome: "refused",
+  reason: "ChatGPT subscription image edit was not submitted.",
+} as const;
+const EDIT_WORKFLOW = JSON.stringify({
+  fx: "workflow/v1",
+  id: "chat-image-edit",
+  title: "Edit one image",
+  inputs: {
+    reference: { type: "file", kind: "image" },
+    prompt: { type: "string" },
+  },
+  steps: {
+    edit: {
+      uses: "fx/image.edit@1",
+      route: SUBSCRIPTION_EDIT_ROUTE,
+      with: {
+        image: "${{ inputs.reference }}",
+        prompt: "${{ inputs.prompt }}",
+        background: "opaque",
+      },
+    },
+  },
+  outputs: { edited: "${{ steps.edit.outputs.image }}" },
+});
 const SUBSCRIPTION_REFUSED = {
   outcome: "refused",
   reason: "ChatGPT subscription image generation was not submitted.",
@@ -154,6 +196,7 @@ export class FxChatMedia {
     const journal = path.join(directory, "chat-media");
     await fs.mkdir(journal, { recursive: true, mode: 0o700 });
     await requirePrivateDirectory(journal);
+    await removeAbandonedEditStages(journal);
     return new FxChatMedia(
       options,
       sdk,
@@ -172,6 +215,377 @@ export class FxChatMedia {
   async subscriptionFunding(): Promise<FxSubscriptionFunding | undefined> {
     const fundingId = await this.options.chatgptImages?.()?.imageScope();
     if (fundingId) return { provider: "chatgpt-subscription", fundingId };
+  }
+
+  async subscriptionEditFunding(): Promise<FxSubscriptionFunding | undefined> {
+    const host = this.options.chatgptImages?.();
+    const fundingId = host?.editImage && (await host.imageEditScope?.());
+    if (fundingId) return { provider: "chatgpt-subscription", fundingId };
+  }
+
+  reserveEditIntent(scope: FxCommandScope) {
+    if (!this.commandAvailable || this.deleting.has(scope.sessionId))
+      return false;
+    return new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    ).reserveEditIntent();
+  }
+
+  declineEditIntent(scope: FxCommandScope) {
+    if (!this.commandAvailable || this.deleting.has(scope.sessionId)) return;
+    new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    ).declineEditIntent();
+  }
+
+  async startEdit(
+    scope: FxCommandScope,
+    funding: FxSubscriptionFunding,
+    input: { prompt: string; reference: Buffer; digest: string },
+    hooks: FxCommandHooks,
+    signal: AbortSignal
+  ): Promise<NativeImageReply> {
+    const command = new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    );
+    const lease = this.begin(command);
+    if (!lease) return UNCERTAIN;
+    signal = AbortSignal.any([signal, lease.abort.signal]);
+    let stage: string | undefined;
+    try {
+      if (command.editOperation())
+        return await this.editResult(command, hooks, signal);
+      const check = async () => {
+        signal.throwIfAborted();
+        if (!(await hooks.checkAuthoredImageTurn?.()))
+          throw new Error("fx_image_edit_turn_unavailable");
+        signal.throwIfAborted();
+      };
+      const { prompt, reference, digest } = input;
+      const host = this.options.chatgptImages?.();
+      if (
+        !host?.editImage ||
+        (await host.imageEditScope?.()) !== funding.fundingId ||
+        createHash("sha256").update(reference).digest("hex") !== digest
+      )
+        return UNAVAILABLE;
+      await check();
+      await this.options.outputs.prepare(scope.sessionId);
+      stage = await fs.mkdtemp(
+        path.join(
+          this.journalDirectory,
+          `image-edit-${process.pid}-${sessionDigest(scope.sessionId)}-`
+        )
+      );
+      const source = path.join(stage, "reference.png");
+      const target = path.join(stage, "edit.yaml");
+      const options = { mode: 0o600, flag: "wx" } as const;
+      await Promise.all([
+        fs.writeFile(path.join(stage, "fx.yaml"), "fx: project/v1\n", options),
+        fs.writeFile(source, reference, options),
+        fs.writeFile(target, EDIT_WORKFLOW, options),
+      ]);
+      const client = this.client(
+        funding,
+        [
+          this.editBinding(async (call) => {
+            const file = call.files.get(digest);
+            if (
+              call.route.id !== SUBSCRIPTION_EDIT_ROUTE ||
+              call.attempt !== 1 ||
+              call.request.prompt !== prompt ||
+              call.files.size !== 1 ||
+              !file ||
+              file.kind !== "image/png" ||
+              file.size !== reference.length ||
+              call.request.image !== file
+            )
+              return EDIT_REFUSED;
+            const requestSignal = AbortSignal.any([signal, call.signal]);
+            try {
+              const bytes = await boundedFile(file.path, file.size, false);
+              if (!bytes.equals(reference)) return EDIT_REFUSED;
+              requestSignal.throwIfAborted();
+              await check();
+              requestSignal.throwIfAborted();
+              if (!command.claimEditDispatch(call.key, digest, bytes.length))
+                return EDIT_REFUSED;
+              const result = await host.editImage!(
+                funding.fundingId,
+                prompt,
+                bytes,
+                requestSignal,
+                check
+              ).catch(() => ({ status: "uncertain" as const }));
+              if (result.status === "unavailable") {
+                command.clearUnsentSubscriptionDispatch();
+                return EDIT_REFUSED;
+              }
+              if (result.status === "uncertain")
+                return {
+                  outcome: "failed",
+                  retryable: false,
+                  reason:
+                    "ChatGPT did not confirm whether the image was edited.",
+                };
+              return {
+                outcome: "answered",
+                files: { image: { bytes: result.bytes, kind: "image/png" } },
+              };
+            } catch {
+              return EDIT_REFUSED;
+            }
+          }),
+        ],
+        { authority: command.authority, defaults: {} }
+      );
+      const plan = await client.workflows.prepare(target, {
+        cwd: stage,
+        inputs: { reference: source, prompt },
+        maxUsd: 0,
+        signal,
+      });
+      const planId = plan.hostPlanId;
+      if (
+        !plan.ok ||
+        !planId ||
+        plan.forecast.highUsd !== 0 ||
+        plan.forecast.unpricedCalls !== 0
+      )
+        return UNAVAILABLE;
+      const policy: FxCommandPolicy = {
+        ...funding,
+        routes: [{ entry: SUBSCRIPTION_EDIT, maxUsd: 0, funding }],
+        defaults: {},
+      };
+      await client.workflows
+        .run(plan, {
+          live: true,
+          maxUsd: 0,
+          signal,
+          onAuthorize: (operation) =>
+            command.authorizeEdit(
+              operation,
+              planId,
+              policy,
+              { digest, size: reference.length, prompt },
+              hooks,
+              signal
+            ),
+          onAccepted: (receipt) => command.accept(receipt, hooks, signal),
+          authorizeFiles: async (transfer) => {
+            const file = transfer.files[0];
+            if (
+              transfer.capability !== "image.edit" ||
+              transfer.route !== SUBSCRIPTION_EDIT_ROUTE ||
+              transfer.files.length !== 1 ||
+              !file ||
+              file.kind !== "image/png" ||
+              file.digest !== digest ||
+              file.size !== reference.length
+            )
+              return false;
+            try {
+              await check();
+              return command.authorizeEditFile(
+                transfer.id,
+                transfer.callKey,
+                digest,
+                file.size
+              );
+            } catch {
+              return false;
+            }
+          },
+          onDelivery: (delivery) =>
+            this.publishEdit(command, delivery, hooks, signal),
+        })
+        .catch(() => undefined);
+      return await this.editResult(command, hooks, signal);
+    } catch {
+      command.settleUnpublishedEdit(hooks);
+      return command.editOperation()?.dispatched ? UNCERTAIN : UNAVAILABLE;
+    } finally {
+      try {
+        if (stage) await fs.rm(stage, { recursive: true, force: true });
+      } finally {
+        lease.finish();
+      }
+    }
+  }
+
+  private editBinding(
+    send?: (call: AdapterCall<"image.edit", undefined>) => Promise<SendOutcome>
+  ): HostedRouteBinding<"image.edit"> {
+    return {
+      route: SUBSCRIPTION_EDIT,
+      adapter: this.sdk.adapter<"image.edit", never>({
+        version: 1,
+        requests: ["image.edit"],
+        send: send ?? (() => EDIT_REFUSED),
+      }),
+    };
+  }
+
+  private publishEdit(
+    command: FxChatCommand,
+    delivery: FxHostDelivery,
+    hooks: FxCommandHooks,
+    signal: AbortSignal
+  ) {
+    const [file] = delivery.outputs;
+    if (
+      command.editOperation()?.id !== delivery.id ||
+      delivery.outputs.length !== 1 ||
+      file?.name !== "edited" ||
+      file.requestedPath !== undefined ||
+      file.reference.artifact.kind !== "image/png"
+    )
+      throw new Error("fx_image_edit_output_invalid");
+    return command.publish(delivery, hooks, signal);
+  }
+
+  async recoverEdit(
+    scope: FxCommandScope,
+    hooks: FxCommandHooks,
+    signal: AbortSignal,
+    mode: "status" | "collect" = "collect"
+  ) {
+    const command = new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    );
+    const legacy = command.nativeReference();
+    if (legacy) return await this.nativeReferenceResult(scope, legacy);
+    if (!command.editOperation()) {
+      const intent = command.editIntent();
+      if (intent)
+        return intent.declined === 1
+          ? { kind: "reference_declined" as const }
+          : UNAVAILABLE;
+      return;
+    }
+    const lease = this.begin(command);
+    if (!lease) return UNCERTAIN;
+    try {
+      return await this.editResult(
+        command,
+        hooks,
+        AbortSignal.any([signal, lease.abort.signal]),
+        mode
+      );
+    } finally {
+      lease.finish();
+    }
+  }
+
+  private async editResult(
+    command: FxChatCommand,
+    hooks: FxCommandHooks,
+    signal: AbortSignal,
+    mode: "status" | "collect" = "collect"
+  ): Promise<NativeImageReply> {
+    const entry = command.editOperation();
+    const policy = command.policy();
+    if (!entry || !policy) return UNAVAILABLE;
+    if (signal.aborted) {
+      command.settleUnpublishedEdit(hooks);
+      return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
+    }
+    signal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(mode === "collect" ? 310_000 : 10_000),
+    ]);
+    const client = this.client(policy, [this.editBinding()], {
+      authority: command.authority,
+      defaults: {},
+    });
+    let session: Awaited<ReturnType<typeof client.listen>> | undefined;
+    try {
+      session = await client.listen({
+        authorize: () => null,
+        deliver: (delivery) =>
+          this.publishEdit(command, delivery, hooks, signal),
+      });
+      const [result] = await command.recover(
+        session,
+        mode,
+        hooks,
+        signal,
+        () => false,
+        entry.id
+      );
+      if (result?.status === "ok" && result.outputs?.length === 1) {
+        const { name: _name, ...file } = result.outputs[0]!;
+        await this.options.outputs.read(command.scope.sessionId, file);
+        return { kind: "retained", ...file };
+      }
+    } catch {
+      // The app's dispatch journal still governs an interrupted receipt read.
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+    if (mode === "collect") command.settleUnpublishedEdit(hooks);
+    return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
+  }
+
+  async startNativeReference(
+    scope: FxCommandScope,
+    outputId: string,
+    generate: (signal: AbortSignal) => Promise<NativeImageReply>,
+    signal: AbortSignal
+  ): Promise<NativeImageReply> {
+    const command = new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    );
+    const prior = command.nativeReference();
+    if (prior) return await this.nativeReferenceResult(scope, prior);
+    const lease = this.begin(command);
+    if (!lease) return UNCERTAIN;
+    try {
+      signal = AbortSignal.any([signal, lease.abort.signal]);
+      if (
+        signal.aborted ||
+        command.policy() ||
+        !command.reserveNativeReference(outputId)
+      )
+        return UNAVAILABLE;
+      const reply = await generate(signal).catch(() => UNCERTAIN);
+      command.settleNativeReference(reply.kind);
+      return reply;
+    } finally {
+      lease.finish();
+    }
+  }
+
+  private async nativeReferenceResult(
+    scope: FxCommandScope,
+    record: { outputId: string; outcome: string }
+  ): Promise<NativeImageReply> {
+    const existing = await this.options.outputs
+      .existing(scope.sessionId)
+      .then((output) => this.options.outputs.find(output, record.outputId))
+      .catch(() => undefined);
+    if (existing) return { kind: "retained", ...existing };
+    switch (record.outcome) {
+      case "unavailable":
+        return UNAVAILABLE;
+      case "reference_declined":
+        return { kind: "reference_declined" };
+      case "generated_unretained":
+        return UNRETAINED;
+      default:
+        return UNCERTAIN;
+    }
   }
 
   close() {
@@ -220,6 +634,7 @@ export class FxChatMedia {
       );
       for (const lease of active) lease.abort.abort();
       await Promise.all(active.map((lease) => lease.done));
+      await removeAbandonedEditStages(this.journalDirectory, sessionId);
       this.commands.forget(sessionId);
     } finally {
       this.deleting.delete(sessionId);
@@ -428,6 +843,17 @@ export class FxChatMedia {
         scope.toolCallId,
         { authority: command.authority, id: operationId }
       );
+    const edit = command.editOperation();
+    if (edit) {
+      if (operationId !== undefined && operationId !== edit.id) return [];
+      await this.recoverEdit(scope, hooks, signal, mode);
+      return this.commands.activity(
+        scope.sessionId,
+        scope.turnId,
+        scope.toolCallId,
+        { authority: command.authority, id: edit.id }
+      );
+    }
     const lease = this.begin(command);
     if (!lease) throw new FxReconciliationBusy();
     signal = AbortSignal.any([
@@ -441,13 +867,14 @@ export class FxChatMedia {
       const keys = new Map<ImageGenerationProvider, string>();
       const bindings = await Promise.all(
         policy.routes.map(async ({ entry, funding = policy }) => {
+          if (entry.capability === "image.edit") return this.editBinding();
           if (funding.provider === "chatgpt-subscription")
-            return this.subscriptionBinding(entry);
+            return this.subscriptionBinding(entry as HostedRouteEntry);
           const key =
             mode === "collect" ? await this.credential(funding) : undefined;
           if (key) keys.set(funding.provider, key);
           return this.binding(
-            entry,
+            entry as HostedRouteEntry,
             funding.provider,
             key ? { key, signal } : undefined
           );
@@ -1120,7 +1547,7 @@ export class FxChatMedia {
 
   private client(
     funding: Pick<Funding, "fundingId">,
-    bindings?: readonly HostedRouteBinding[],
+    bindings?: readonly HostedRouteBinding<FxMediaCapability>[],
     command?: {
       authority: string;
       defaults: Readonly<Record<string, HostedRouteEntry["route"]>>;
@@ -1426,4 +1853,44 @@ export class FxChatMedia {
 
 function failure(reason: string) {
   return { kind: "failed" as const, reason };
+}
+
+function sessionDigest(sessionId: string) {
+  return createHash("sha256").update(sessionId).digest("hex");
+}
+
+async function removeAbandonedEditStages(
+  directory: string,
+  sessionId?: string
+) {
+  const entries = await fs.opendir(directory);
+  for await (const entry of entries) {
+    const match =
+      /^image-edit-([1-9][0-9]{0,9})-([0-9a-f]{64})-[A-Za-z0-9]{6}$/.exec(
+        entry.name
+      );
+    if (
+      !entry.isDirectory() ||
+      !match ||
+      (sessionId && match[2] !== sessionDigest(sessionId))
+    )
+      continue;
+    const pid = Number(match[1]);
+    if (pid > 0x7fffffff || pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+      continue;
+    } catch (error) {
+      // EPERM may be a live owner. Remove only a stage whose process is gone.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    const stage = path.join(directory, entry.name);
+    const stat = await fs.lstat(stage).catch(() => undefined);
+    if (
+      stat?.isDirectory() &&
+      stat.uid === process.getuid?.() &&
+      (stat.mode & 0o077) === 0
+    )
+      await fs.rm(stage, { recursive: true, force: true });
+  }
 }

@@ -350,6 +350,15 @@ fn accepted_reference(
     selected.ok_or_else(unavailable)
 }
 
+/// A completed picker receipt can carry the exact selected image across its
+/// own wait. Composer references are supplied independently of this receipt.
+pub(super) fn picker_authorizes_reference(state: &TurnState, id: &str) -> bool {
+    let (Ok(id), Ok(access)) = (uuid::Uuid::parse_str(id), questions::QuestionAccess::new()) else {
+        return false;
+    };
+    accepted_reference(state, id, &access, None).is_ok()
+}
+
 fn selected_waits(state: &TurnState) -> impl Iterator<Item = (&WaitRecord, &Envelope)> {
     state
         .waits()
@@ -1068,6 +1077,18 @@ mod tests {
         assert!(generation_reference(&mismatch, CATALOG, &access).is_err());
         record_selection(&mut selected, "second", "fixture-session", true);
         assert!(generation_reference(&selected, CATALOG, &access).is_err());
+    }
+
+    #[test]
+    fn picker_edit_authority_requires_the_exact_committed_selection_receipt() {
+        let (selected, _, _) = reference_exchange(true);
+        let (mismatched, _, _) = reference_exchange(false);
+        assert!(picker_authorizes_reference(&selected, CATALOG));
+        assert!(!picker_authorizes_reference(&mismatched, CATALOG));
+        assert!(!picker_authorizes_reference(
+            &selected,
+            &uuid::Uuid::new_v4().to_string()
+        ));
     }
 
     fn reference_exchange(matched_receipt: bool) -> (TurnState, [Message; 2], Vec<Reference>) {

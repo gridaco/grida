@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 
 const MAX_PROMPT_BYTES = 32 * 1024;
+const MAX_REFERENCE_BYTES = 256 * 1024;
 const MAX_PNG_BYTES = 16 * 1024 * 1024;
 const MAX_BASE64_BYTES = Math.ceil(MAX_PNG_BYTES / 3) * 4;
 const MAX_RESPONSE_BYTES = MAX_BASE64_BYTES + 64 * 1024;
@@ -25,12 +26,7 @@ export namespace ChatGptImages {
   }
 
   export function request(prompt: string): Buffer | null {
-    if (
-      typeof prompt !== "string" ||
-      !prompt.trim() ||
-      Buffer.byteLength(prompt) > MAX_PROMPT_BYTES
-    )
-      return null;
+    if (!validPrompt(prompt)) return null;
     return Buffer.from(
       JSON.stringify({
         model: "gpt-image-2",
@@ -39,6 +35,32 @@ export namespace ChatGptImages {
         quality: "auto",
         size: "auto",
         background: "opaque",
+      })
+    );
+  }
+
+  export function editRequest(
+    prompt: string,
+    reference: Uint8Array
+  ): Buffer | null {
+    if (
+      !validPrompt(prompt) ||
+      !(reference instanceof Uint8Array) ||
+      reference.byteLength > MAX_REFERENCE_BYTES
+    )
+      return null;
+    const bytes = Buffer.from(reference);
+    if (!validPng(bytes)) return null;
+    return Buffer.from(
+      JSON.stringify({
+        images: [
+          { image_url: "data:image/png;base64," + bytes.toString("base64") },
+        ],
+        prompt,
+        model: "gpt-image-2",
+        background: "opaque",
+        quality: "auto",
+        size: "auto",
       })
     );
   }
@@ -85,20 +107,9 @@ export namespace ChatGptImages {
       if (typeof encoded !== "string" || encoded.length > MAX_BASE64_BYTES)
         return null;
       const bytes = Buffer.from(encoded, "base64");
-      if (
-        bytes.length < 45 ||
-        bytes.length > MAX_PNG_BYTES ||
-        !bytes.subarray(0, PNG_HEADER.length).equals(PNG_HEADER) ||
-        !bytes.subarray(-PNG_END.length).equals(PNG_END) ||
-        bytes.toString("base64") !== encoded
-      )
-        return null;
-      const width = bytes.readUInt32BE(16);
-      const height = bytes.readUInt32BE(20);
-      return width > 0 &&
-        width <= MAX_PNG_DIMENSION &&
-        height > 0 &&
-        height <= MAX_PNG_DIMENSION
+      return bytes.length <= MAX_PNG_BYTES &&
+        validPng(bytes) &&
+        bytes.toString("base64") === encoded
         ? bytes
         : null;
     } finally {
@@ -107,4 +118,29 @@ export namespace ChatGptImages {
       reader.releaseLock();
     }
   }
+}
+
+function validPrompt(prompt: string) {
+  return (
+    typeof prompt === "string" &&
+    prompt.trim().length > 0 &&
+    Buffer.byteLength(prompt) <= MAX_PROMPT_BYTES
+  );
+}
+
+function validPng(bytes: Buffer) {
+  if (
+    bytes.length < 45 ||
+    !bytes.subarray(0, PNG_HEADER.length).equals(PNG_HEADER) ||
+    !bytes.subarray(-PNG_END.length).equals(PNG_END)
+  )
+    return false;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  return (
+    width > 0 &&
+    width <= MAX_PNG_DIMENSION &&
+    height > 0 &&
+    height <= MAX_PNG_DIMENSION
+  );
 }

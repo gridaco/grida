@@ -797,7 +797,21 @@ pub(super) fn handlers(
             on_receive_request!(),
         )
     };
+    let edit_host = host.clone();
+    let edit_sessions = sessions.clone();
+    use crate::host::image_generation::edit;
     routes
+        .on_supervised_request(
+            async move |request: edit::Check, responder, _| {
+                if let Err(error) =
+                    require(&edit_sessions, edit::CAPABILITY, Some(request.session_id()))
+                {
+                    return responder.respond_with_error(error);
+                }
+                responder.respond(edit_host.check_image_edit(request).await)
+            },
+            on_receive_request!(),
+        )
         .extend(lifecycle::handlers(
             host.clone(),
             sessions.clone(),

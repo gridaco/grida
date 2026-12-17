@@ -98,9 +98,16 @@ In a source build with the subscription image preview enabled, **Automatic**
 prefers a connected ChatGPT subscription when you ask for one opaque PNG from
 text in a Desktop workspace chat. You can choose **ChatGPT Subscription**
 explicitly under **Chat image generation**. The request uses your ChatGPT plan,
-independently of your chat model. For GIFs, transparency, references or video,
+independently of your chat model. For GIFs, transparency or video,
 Automatic can use a configured provider that supports the request. You can
 also name an available provider or model in the chat.
+
+To edit one image with ChatGPT Subscription in this preview, attach a PNG of
+at most 256 KiB to your Act message and describe the change. You can also use
+an original PNG selected from the Library or ask the agent to capture a PNG
+in your workspace. Approve the transfer for an attachment or workspace PNG
+after checking the source and provider. For Library, your selection authorizes
+that exact PNG. The edited result is one opaque PNG saved in the chat.
 
 The collapsible image row shows the provider and elapsed time while it runs.
 Desktop saves the verified image with the conversation. Expand the row to

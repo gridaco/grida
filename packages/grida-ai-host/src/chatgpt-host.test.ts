@@ -192,6 +192,88 @@ it("generates one image on the captured workspace without discovering chat model
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
+it("uses a distinct edit offer and posts exactly one inline PNG with the fixed edit inputs", async () => {
+  const post = vi.fn<Post>(async () =>
+    tokenExchange(authToken("fixture-person", "fixture-workspace"))
+  );
+  const dispatch = vi.fn<NonNullable<ReturnType<PrepareImage>>>(async () =>
+    Response.json({ data: [{ b64_json: PNG }] })
+  );
+  const prepareImageEdit = vi.fn<PrepareImage>(() => dispatch);
+  const owner = host(post, { prepareImageEdit });
+  expect(await owner.imageEditScope()).toBeNull();
+  await signIn(owner);
+  expect(await owner.imageScope()).toBeNull();
+  const scope = (await owner.imageEditScope())!;
+  const signal = new AbortController().signal;
+  expect(await owner.generateImage(scope, "One crane", signal)).toEqual({
+    status: "unavailable",
+  });
+  const prepare = vi.fn<PrepareImage>(() => null);
+  expect(
+    await host(post, { prepareImage: prepare }).imageEditScope()
+  ).toBeNull();
+  const reference = Buffer.from(PNG, "base64");
+  const editing = owner.editImage(
+    scope,
+    "Recolor the circle",
+    reference,
+    signal
+  );
+  reference.fill(0);
+  expect(await editing).toEqual({
+    status: "complete",
+    bytes: Buffer.from(PNG, "base64"),
+  });
+  expect(prepareImageEdit).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(dispatch.mock.calls[0]![0].toString())).toEqual({
+    images: [{ image_url: "data:image/png;base64," + PNG }],
+    prompt: "Recolor the circle",
+    model: "gpt-image-2",
+    background: "opaque",
+    quality: "auto",
+    size: "auto",
+  });
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("refuses invalid references and rechecks the connection after asynchronous edit approval", async () => {
+  let workspace = "fixture-workspace-a";
+  const post = vi.fn<Post>(async () =>
+    tokenExchange(authToken("fixture-person", workspace))
+  );
+  const prepareImageEdit = vi.fn<PrepareImage>(() => null);
+  const owner = host(post, { prepareImageEdit });
+  await signIn(owner);
+  const scope = (await owner.imageEditScope())!;
+  const signal = new AbortController().signal;
+  const reference = Buffer.from(PNG, "base64");
+  for (const invalid of [
+    reference.subarray(0, -1),
+    Buffer.alloc(256 * 1024 + 1),
+  ]) {
+    expect(
+      await owner.editImage(scope, "Recolor the circle", invalid, signal)
+    ).toEqual({ status: "unavailable" });
+  }
+  expect(
+    await owner.editImage(
+      scope,
+      "Recolor the circle",
+      reference,
+      signal,
+      async () => {
+        workspace = "fixture-workspace-b";
+        await signIn(owner);
+      }
+    )
+  ).toEqual({ status: "unavailable" });
+  expect(await owner.imageEditScope()).not.toBe(scope);
+  expect(prepareImageEdit).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
 it("refuses a generation if Desktop admission ended during credential refresh", async () => {
   const token = authToken("fixture-person", "fixture-workspace");
   let allow = true;

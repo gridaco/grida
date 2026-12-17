@@ -39,6 +39,8 @@ export namespace ProviderNetworkPolicy {
     "provider:chatgpt-subscription-image";
   export const CHATGPT_SUBSCRIPTION_IMAGE_URL =
     "https://chatgpt.com/backend-api/codex/images/generations";
+  export const CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL =
+    "https://chatgpt.com/backend-api/codex/images/edits";
   export const OPENAI_PROJECT_GRANT_ID = "provider:openai-project";
   export const GG_API_CHAT_GRANT_ID = "provider:standalone-gg-chat";
   export const GG_API_BASE = "https://gateway.grida.ai/v1";
@@ -313,7 +315,8 @@ export namespace ProviderNetworkPolicy {
     if (
       grant.id === CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID &&
       (method !== "POST" ||
-        url.href !== CHATGPT_SUBSCRIPTION_IMAGE_URL ||
+        (url.href !== CHATGPT_SUBSCRIPTION_IMAGE_URL &&
+          url.href !== CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL) ||
         headers.get("content-type") !== "application/json" ||
         headers.get("accept") !== "application/json" ||
         headers.get("originator") !== "grida" ||

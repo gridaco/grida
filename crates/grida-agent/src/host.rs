@@ -2571,14 +2571,21 @@ impl Host {
                 generation.command_host(claim.lease.binding())?
         {
             generation.use_command = true;
-            if prepared.skills.as_ref().is_some_and(|listing| {
-                listing
-                    .bundled()
-                    .any(|skill| skill == "desktop-fx/generate-media")
-            }) {
+            if let Some(requests) = requests
+                && prepared.skills.as_ref().is_some_and(|listing| {
+                    listing
+                        .bundled()
+                        .any(|skill| skill == "desktop-fx/generate-media")
+                })
+            {
                 prepared.config.instructions.push_str(&format!(
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
+            }
+            if generation.offers_edit() {
+                prepared.config.instructions.push_str(
+                    "\n\nFor an image edit, use the available reference image tool with the exact attached, Library-selected, or captured workspace PNG. Use the text-only FX command for new artwork without a reference.",
+                );
             }
             Some((permissions.clone(), owner, authored_image_turn))
         } else {

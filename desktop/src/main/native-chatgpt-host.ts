@@ -41,6 +41,9 @@ export class NativeChatGptHost {
       catalogClientVersion,
       beforePreferenceRetirement,
       prepareImage: enableImages ? network.prepareSubscriptionImage : undefined,
+      prepareImageEdit: enableImages
+        ? network.prepareSubscriptionImageEdit
+        : undefined,
       onCredentialRejected: () => this.onCredentialRejected?.(),
       getModels: async (target, headers, signal) => {
         const version = catalogClientVersion();
@@ -102,13 +105,36 @@ export class NativeChatGptHost {
     return this.owner.imageScope();
   }
 
+  imageEditScope() {
+    return this.owner.imageEditScope();
+  }
+
   generateImage(
     scope: string,
     prompt: string,
     signal: AbortSignal,
-    check?: () => void | Promise<void>
+    check?: () => void | Promise<void>,
+    current?: () => boolean
   ): Promise<ChatGptImageResult> {
-    return this.owner.generateImage(scope, prompt, signal, check);
+    return this.owner.generateImage(scope, prompt, signal, check, current);
+  }
+
+  editImage(
+    scope: string,
+    prompt: string,
+    reference: Uint8Array,
+    signal: AbortSignal,
+    check?: () => void | Promise<void>,
+    current?: () => boolean
+  ): Promise<ChatGptImageResult> {
+    return this.owner.editImage(
+      scope,
+      prompt,
+      reference,
+      signal,
+      check,
+      current
+    );
   }
 
   preference() {

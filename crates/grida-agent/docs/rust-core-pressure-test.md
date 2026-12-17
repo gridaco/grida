@@ -1676,6 +1676,13 @@ exercise the pinned FX binary with synthetic provider replies. The
 [subscription host cases](../../../packages/grida-ai-host/src/chatgpt-host.test.ts)
 exercise credential replacement, cancellation and transport outcomes.
 
+A reference edit keeps the one approved PNG, the selected provider, and the
+originating turn together. A declined transfer sends nothing. A synchronous
+edit with a lost response remains uncertain, and restarting Desktop can
+deliver a verified result under the original receipt. The pinned FX integration
+also checks that an accepted edit excludes another subscription image in its
+turn and that an abandoned private input stage is removed.
+
 A personal skill selected before choosing a destination keeps its identity when
 the destination has a same-named skill. Pre-chat catalog reads reflect additions,
 edits and removals under the two convention roots. They return metadata only.

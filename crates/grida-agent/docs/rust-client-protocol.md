@@ -2385,6 +2385,33 @@ interrupted, or resumed turn cannot mint a subscription dispatch. A new
 human steer must be present in the inference that proposed the command.
 Existing receipts remain available through the FX recovery protocol.
 
+The Desktop preview can negotiate `co.grida/media/edit-image` version 1.
+The selected media binding then advertises reference editing independently
+of text generation. A new edit-capable definition of `generate_image` or
+`generate_image_from_workspace_reference` uses the existing native attachment,
+Library selection, or workspace capture. It accepts an optional requested
+model or provider. Historical definitions keep their original recovery policy.
+
+The initial `_co.grida/media/edit-image` request carries the captured session,
+turn, invocation and tool-call IDs, the image binding, a private witness,
+the edit prompt, and a bounded reference. The reference records its source kind,
+opaque ID, SHA-256 and PNG bytes. A workspace reference also carries the original
+relative path for the transfer dialog. The witness distinguishes an exact PNG
+from a normalized Library raster. Main verifies the bytes and captures the route
+before transfer. Attachment and workspace transfer still require the person's
+approval. The native Library selection grants its exact reference transfer.
+
+For reference dispatch, Main asks `_co.grida/media/check-image-edit` with the
+original scope and witness metadata. The `referenceCurrent` result verifies the
+exact running operation, its scope, and the active turn. Subscription dispatch
+also requires `current`, which verifies the committed human-authored basis.
+The verified same-turn Library picker receipt can carry its exact selection
+across the picker's wait. The witness is valid while the initial request
+remains active. `_co.grida/media/recover-image-edit` accepts
+the original scope and reconciles its verified receipt. Supervisors negotiate
+receipt access separately as `co.grida/media/recover-image-edit` version 1 so a
+current worker can reopen an accepted result after the preview is switched off.
+
 The reviewed OpenRouter PNG profile can also negotiate
 `co.grida/media/image-reference` version 1 with both Library operations.
 An identified Act input with Library selection enabled can offer

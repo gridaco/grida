@@ -1049,6 +1049,28 @@ app.on("ready", async () => {
   let chatOutputs: NativeChatOutputs | null = null;
   const reviewChatGptImages =
     !app.isPackaged && process.env.GRIDA_DESKTOP_REVIEW_CHATGPT_IMAGES === "1";
+  const reviewImageReference =
+    (workspace: { id: string; root: string }): ImageReferenceReview =>
+    ({ signal, model, provider, source }) => {
+      const destination =
+        provider === "chatgpt-subscription"
+          ? "ChatGPT Subscription"
+          : provider === "openrouter"
+            ? "OpenRouter"
+            : "Vercel AI Gateway";
+      const input =
+        source.kind === "workspace"
+          ? `the captured PNG from ${path.join(workspace.root, source.path)}`
+          : "the PNG attached to this turn";
+      return workspaceReview.confirm(workspace.id, signal, {
+        message: `Send the reference PNG to ${destination}?`,
+        detail:
+          provider === "chatgpt-subscription"
+            ? `This edit sends ${input} to ChatGPT and uses your ChatGPT plan.`
+            : `${destination} will receive ${input} to generate an image with ${model}.`,
+        accept: "Send PNG",
+      });
+    };
   const prepareChatOutputs = async () => {
     try {
       const home = await fs.realpath(profile.userHome);
@@ -1140,21 +1162,7 @@ app.on("ready", async () => {
                       }),
                   })
               : undefined,
-          reviewImageReference:
-            (workspace: { id: string; root: string }): ImageReferenceReview =>
-            ({ signal, model, provider, source }) => {
-              const destination =
-                provider === "openrouter" ? "OpenRouter" : "Vercel AI Gateway";
-              const input =
-                source.kind === "workspace"
-                  ? `the captured PNG from ${path.join(workspace.root, source.path)}`
-                  : "the PNG attached to this turn";
-              return workspaceReview.confirm(workspace.id, signal, {
-                message: `Send the reference PNG to ${destination}?`,
-                detail: `${destination} will receive ${input} to generate an image with ${model}.`,
-                accept: "Send PNG",
-              });
-            },
+          reviewImageReference,
           chatTitles: true,
           chatGptImages: reviewChatGptImages,
           modelCatalogue,
@@ -1252,6 +1260,7 @@ app.on("ready", async () => {
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             chatGptImages: reviewChatGptImages,
+            ...(reviewChatGptImages && { reviewImageReference }),
             modelCatalogue,
             imageRouteSettings: imageRouteSettings(),
           }

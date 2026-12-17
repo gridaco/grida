@@ -38,6 +38,10 @@ export type { ChatGptImageResult } from "./providers/chatgpt-images";
 const MAX_CEREMONY_BYTES = 32 * 1024;
 const IMAGE_TIMEOUT_MS = 120_000;
 
+type PrepareImage = (
+  headers: Headers
+) => ((body: Buffer, signal: AbortSignal) => Promise<Response>) | null;
+
 type HostOptions = Readonly<{
   userDataPath: string;
   configuration: ChatGptProviderConfig;
@@ -51,9 +55,8 @@ type HostOptions = Readonly<{
     signal: AbortSignal
   ) => Promise<Response | null>;
   /** Dedicated fixed Images operation. The Responses transport never receives it. */
-  prepareImage?: (
-    headers: Headers
-  ) => ((body: Buffer, signal: AbortSignal) => Promise<Response>) | null;
+  prepareImage?: PrepareImage;
+  prepareImageEdit?: PrepareImage;
   post: (
     target: string,
     headers: Headers,
@@ -67,7 +70,8 @@ export class ChatGptSubscriptionHost {
   private readonly credentials: ChatGptCredentialManager;
   private readonly runtime: ChatGptProviderRuntime;
   private readonly http: ProviderHttp;
-  private readonly prepareImage: HostOptions["prepareImage"];
+  private readonly prepareImage?: PrepareImage;
+  private readonly prepareImageEdit?: PrepareImage;
   private readonly inFlight = new Set<Promise<unknown>>();
   private closed = false;
 
@@ -78,6 +82,7 @@ export class ChatGptSubscriptionHost {
     post,
     getModels,
     prepareImage,
+    prepareImageEdit,
     turnPreferences,
     onCredentialRejected,
     beforePreferenceRetirement,
@@ -98,6 +103,7 @@ export class ChatGptSubscriptionHost {
     const token = new URL(config.oauth.token_url).href;
     const responses = new URL(config.responses_url).href;
     this.prepareImage = prepareImage;
+    this.prepareImageEdit = prepareImageEdit;
     this.http = new ProviderHttp({
       request: async (target, init) => {
         if (
@@ -204,8 +210,16 @@ export class ChatGptSubscriptionHost {
   }
 
   /** An opt-in, account-bound offer. This read never discovers models or refreshes OAuth. */
-  async imageScope(): Promise<string | null> {
-    if (this.closed || !this.prepareImage) return null;
+  imageScope(): Promise<string | null> {
+    return this.readImageScope(this.prepareImage);
+  }
+
+  imageEditScope(): Promise<string | null> {
+    return this.readImageScope(this.prepareImageEdit);
+  }
+
+  private async readImageScope(prepare?: PrepareImage): Promise<string | null> {
+    if (this.closed || !prepare) return null;
     return this.track(
       (async () => {
         const connection = await this.credentials.captureConnection();
@@ -224,28 +238,69 @@ export class ChatGptSubscriptionHost {
     scope: string,
     prompt: string,
     signal: AbortSignal,
-    check?: () => void | Promise<void>
+    check?: () => void | Promise<void>,
+    current?: () => boolean
   ): Promise<ChatGptImageResult> {
-    if (this.closed || !this.prepareImage)
-      return Promise.resolve({ status: "unavailable" });
-    return this.track(this.requestImage(scope, prompt, signal, check));
+    return this.requestImage(
+      this.prepareImage,
+      scope,
+      ChatGptImages.request(prompt),
+      signal,
+      check,
+      current
+    );
   }
 
-  private async requestImage(
+  editImage(
     scope: string,
     prompt: string,
-    callerSignal: AbortSignal,
-    check: (() => void | Promise<void>) | undefined
+    reference: Uint8Array,
+    signal: AbortSignal,
+    check?: () => void | Promise<void>,
+    current?: () => boolean
   ): Promise<ChatGptImageResult> {
-    const body = ChatGptImages.request(prompt);
+    return this.requestImage(
+      this.prepareImageEdit,
+      scope,
+      ChatGptImages.editRequest(prompt, reference),
+      signal,
+      check,
+      current
+    );
+  }
+
+  private requestImage(
+    prepare: PrepareImage | undefined,
+    scope: string,
+    body: Buffer | null,
+    signal: AbortSignal,
+    check?: () => void | Promise<void>,
+    current?: () => boolean
+  ): Promise<ChatGptImageResult> {
+    if (this.closed || !prepare || !body || signal.aborted)
+      return Promise.resolve({ status: "unavailable" });
+    return this.track(
+      this.dispatchImage(prepare, scope, body, signal, check, current)
+    );
+  }
+
+  private async dispatchImage(
+    prepare: PrepareImage,
+    scope: string,
+    body: Buffer,
+    callerSignal: AbortSignal,
+    check: (() => void | Promise<void>) | undefined,
+    current: (() => boolean) | undefined
+  ): Promise<ChatGptImageResult> {
     const signal = AbortSignal.any([
       callerSignal,
       AbortSignal.timeout(IMAGE_TIMEOUT_MS),
     ]);
-    const active = () => !this.closed && !signal.aborted;
+    const active = () =>
+      !this.closed && !signal.aborted && (current?.() ?? true);
     let started = false;
     try {
-      if (!body || !active()) return { status: "unavailable" };
+      if (!active()) return { status: "unavailable" };
       const connection = await this.credentials.captureConnection();
       const { originator } = this.runtime.config;
       if (
@@ -254,10 +309,11 @@ export class ChatGptSubscriptionHost {
       )
         return { status: "unavailable" };
       const credential = await connection.access();
-      await connection.validate();
-      await check?.();
       if (!active()) return { status: "unavailable" };
-      const dispatch = this.prepareImage?.(
+      await check?.();
+      await connection.validate();
+      if (!active()) return { status: "unavailable" };
+      const dispatch = prepare(
         new Headers({
           "content-type": "application/json",
           accept: "application/json",

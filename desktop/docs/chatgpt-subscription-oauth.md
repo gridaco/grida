@@ -259,10 +259,16 @@ explicit **ChatGPT Subscription** choice. Automatic offers compatible BYOK
 routes for other capabilities. FX uses an explicitly selected eligible route
 for that command. Chat image funding is independent of the chat model.
 
-Main supplies the versioned adapter to the supervised FX command host.
-Its zero USD forecast covers FX's dollar authorization. A durable turn claim
-limits subscription funding to one single-image call with no reference transfer.
-The host checks the exact active authored turn and the captured connection at dispatch. FX
-verifies and delivers the result through normal chat storage. An unconfirmed
-submission stays uncertain, and collecting its receipt can only recover an
-existing result. Packaged Desktop omits the experiment.
+The preview also offers one edit of an exact PNG attached to the current
+message, selected from the Library, or captured in the workspace. Main checks
+the attachment or workspace decision against the exact file before transfer.
+Library selection authorizes the original PNG. Editing uses a separately
+advertised native capability and an application-prepared `fx/image.edit@1`
+workflow pinned to the subscription adapter.
+
+FX's zero USD forecast covers its dollar authorization. The private journal
+shares one turn claim across both subscription image operations. The host
+checks the exact authored turn, captured connection, and edit input at dispatch.
+FX verifies the output before publication to the chat. An unconfirmed
+submission stays uncertain. Recovery uses the original receipt and can deliver
+a verified output again. Packaged Desktop omits new subscription image work.

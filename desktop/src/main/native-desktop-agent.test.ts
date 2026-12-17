@@ -133,6 +133,7 @@ it.skipIf(process.platform === "win32")(
         network: {
           prepare: () => null,
           prepareSubscriptionImage: () => dispatch,
+          prepareSubscriptionImageEdit: () => dispatch,
         },
       });
       const { NativeDesktopAgent } = await import("./native-desktop-agent");
@@ -145,6 +146,7 @@ it.skipIf(process.platform === "win32")(
       await account.status();
       const first = (await host.imageScope())!;
       expect(first).toMatch(/^[a-f0-9]{64}$/);
+      expect(await host.imageEditScope()).toBe(first);
 
       subject = "fixture-grida-b";
       await account.status();
@@ -155,6 +157,14 @@ it.skipIf(process.platform === "win32")(
       expect(await host.generateImage(first, "One crane", signal)).toEqual({
         status: "unavailable",
       });
+      expect(
+        await host.editImage(
+          first,
+          "Recolor the circle",
+          Buffer.from(PNG, "base64"),
+          signal
+        )
+      ).toEqual({ status: "unavailable" });
       expect(
         await host.generateImage(second, "One crane", signal, () => {
           throw new Error("fixture review ended");

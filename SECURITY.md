@@ -319,6 +319,12 @@ Main resolves chat image funding through the [private image capability](desktop/
 The native worker receives a chat-scoped opaque binding. Main verifies the
 captured image key after reference approval and produces the sidecar witness.
 Restoring a call requires its original binding and operation identity.
+For a subscription edit, Main matches the native source receipt, exact PNG
+digest, and active invocation before transfer and again at dispatch. FX's
+private one-step edit waits for durable acceptance and the authorized file call
+key before it can use the shared one-image turn allowance. Recovery uses that
+accepted operation and verified output. It can run with subscription sending
+disabled or after sign-out.
 The [hosted media executor](desktop/src/main/fx-chat-media.ts) records the FX
 request before it starts. Recovery uses that chat, binding and invocation and
 only reattaches the original funding. [Main's adapters](desktop/src/main/fx-chat-provider.ts)
@@ -468,9 +474,9 @@ http://localhost:*`. The nonce is generated in the proxy, exposed
    Responses and authenticated subscription models destinations. It is a Main-only grant: Main dispatches it for its
    native subscription host, it is never published to the sidecar, and it is
    never eligible for the asset lane.
-   A separate Main-only grant authorizes the experimental subscription image
-   operation at its exact first-party endpoint. It has no generic request
-   channel and cannot authorize a download.
+   A separate Main-only grant authorizes experimental subscription image
+   generation and editing at two exact first-party endpoints. It has no
+   generic request channel and cannot authorize a download.
    Voice uses Main-only grants for the exact GPT-Transcribe file endpoint on
    each supported provider. Main decrypts the single saved Voice key and sends
    it only to its selected provider. The renderer submits bounded audio and
@@ -1092,6 +1098,8 @@ actions.
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),
   [turn grants and consent](crates/grida-agent/src/host/chats/tools.rs),
   [human steering identity](crates/grida-agent/src/host/queue_actions.rs),
+  [native image-edit witness](crates/grida-agent/src/host/image_generation/edit.rs),
+  [Main image-edit request decoder](desktop/src/main/native-image-edit-request.ts),
   [owner admission](crates/grida-agent/src/host/chats/delivery.rs),
   [store version checks](crates/agent-kit-store-sqlite/src/schema.rs)
   and [upgrade tests](crates/agent-kit-store-sqlite/tests/catalog.rs),
@@ -3403,15 +3411,17 @@ trusted merely because it is “local.”
    credentials. The in-process Desktop owner exposes the OAuth ceremony as
    direct start/complete/cancel/status/sign-out calls (no HTTP route or
    in-process router), bounds their string inputs, and injects the selected token and account headers at the provider edge.
-   The experimental single-image operation uses its own Main-only grant and
-   exact `/backend-api/codex/images/generations` POST. The credential owner
-   builds the fixed request from bounded prompt text, binds it to an opaque
-   image scope for the exact connection and captured Grida subject, and
-   revalidates Desktop admission and the connection before dispatch. The
-   request sends a fresh correlation identifier. The Responses transport
-   cannot use this grant. Images only admit one bounded inline PNG. Redirects, non-success
+   The experimental image path uses its own Main-only grant and exact
+   `/backend-api/codex/images/generations` and `/backend-api/codex/images/edits`
+   POSTs. The credential owner builds each fixed request from bounded prompt
+   text and, for edits, one verified and bounded inline PNG. It binds the
+   request to an opaque image scope for the exact connection and captured
+   Grida subject. Before dispatch, Desktop revalidates transfer admission and
+   the credential owner rechecks the connection. Each request sends a fresh
+   correlation identifier. The Responses transport cannot use this grant.
+   A successful result contains one bounded inline PNG. Redirects, non-success
    responses, and interrupted or unusable results after submission remain
-   uncertain. No generation replay occurs, including after `401` or `429`.
+   uncertain. No request replay occurs, including after `401` or `429`.
    For ordinary Desktop, Main intersects the current OAuth connection's visible
    selectors with compatible OpenAI Codex bindings in one verified public
    Models V2 release. The public catalog contributes model facts and candidate

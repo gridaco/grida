@@ -49,6 +49,8 @@ export type NativeProviderNetwork = {
   prepareSubscriptionImage?(
     headers: Headers
   ): ((body: Buffer, signal: AbortSignal) => Promise<Response>) | null;
+  /** Main-only fixed subscription Images edit POST with a verified PNG input. */
+  prepareSubscriptionImageEdit?: NativeProviderNetwork["prepareSubscriptionImage"];
   /** Main-only, fixed authenticated OpenAI project model list. */
   getOpenAiModels?(
     headers: Headers,

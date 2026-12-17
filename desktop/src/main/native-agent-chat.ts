@@ -3743,10 +3743,13 @@ export class NativeAgentChat {
     );
     const listeners = this.listeners.get(sessionId);
     if (!row || !listeners?.size) return;
+    const operationScope = fxActivityScope(row.update.activity);
+    if (!operationScope) return;
     const fxOperations = commandOperations(
       this.previewProjection(sessionId),
       turnId,
-      callId
+      callId,
+      operationScope
     );
     if (!fxOperations?.length) return;
     const update = {
@@ -3906,10 +3909,7 @@ export class NativeAgentChat {
             this.previewProjection(sessionId)
           ),
         });
-        if (
-          projected.activity.title === "exec_command" &&
-          projected.activity.kind === "execute"
-        ) {
+        if (fxActivityScope(projected.activity)) {
           const key = JSON.stringify([
             sessionId,
             projected.turnId,
@@ -4754,15 +4754,34 @@ function captureActivity(
   });
 }
 
-/** Join trusted operation receipts even if a shell backgrounds its FX invocation. */
+function fxActivityScope({
+  title,
+  kind,
+  source,
+}: Pick<NativeChatActivity, "title" | "kind" | "source">) {
+  if (source !== undefined) return;
+  if (title === "exec_command" && kind === "execute") return "command";
+  if (
+    kind === "generate" &&
+    (title === "generate_image" ||
+      title === "generate_image_from_workspace_reference")
+  )
+    return "image.edit";
+}
+
+/** Join trusted operation receipts by their owning turn and tool call. */
 function commandOperations(
   previews: PreviewProjection,
   turnId: string,
-  callId: string
+  callId: string,
+  scope?: ReturnType<typeof fxActivityScope>
 ) {
   const sessionId = previews.sessionId;
   return previews
     .fxActivity?.(sessionId, turnId, callId)
+    .filter(
+      (operation) => scope !== "image.edit" || operation.capability === scope
+    )
     .map(
       ({
         id,
@@ -4842,13 +4861,14 @@ function activity(
           toolImages.project(imageContext.sessionId, turnId, callId, value)
       : undefined
   );
+  const fxScope = fxActivityScope({
+    title,
+    kind: kind as NativeChatActivity["kind"],
+    source,
+  });
   const fxOperations =
-    title === "exec_command" &&
-    kind === "execute" &&
-    source === undefined &&
-    turnId &&
-    previews
-      ? commandOperations(previews, turnId, callId)
+    fxScope && turnId && previews
+      ? commandOperations(previews, turnId, callId, fxScope)
       : undefined;
   const generated =
     imageContext && turnId && kind === "generate" && source === undefined

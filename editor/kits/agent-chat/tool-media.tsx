@@ -302,11 +302,14 @@ type FxOperation = NonNullable<ToolCallEntry["fxOperations"]>[number];
 
 export function isFxGeneratedImage(operation: FxOperation): boolean {
   return (
-    operation.kind === "call" &&
-    (operation.capability === "image.generate" ||
-      (!operation.capability &&
-        !!operation.outputs?.length &&
-        operation.outputs.every((file) => file.mediaType.startsWith("image/"))))
+    operation.capability === "image.edit" ||
+    (operation.kind === "call" &&
+      (operation.capability === "image.generate" ||
+        (!operation.capability &&
+          !!operation.outputs?.length &&
+          operation.outputs.every((file) =>
+            file.mediaType.startsWith("image/")
+          ))))
   );
 }
 
@@ -314,6 +317,22 @@ export function fxGenerationTitle(
   operation: FxOperation,
   turnFinished: boolean
 ): string | undefined {
+  if (operation.capability === "image.edit") {
+    if (operation.outputs?.length || operation.status === "ok")
+      return "Edited image";
+    switch (operation.status) {
+      case "failed":
+        return "Failed to edit image";
+      case "uncertain":
+        return "Unconfirmed image edit";
+      case "cancelled":
+        return "Cancelled image edit";
+      default:
+        return fxGenerationPending(operation, turnFinished)
+          ? "Editing image"
+          : "Pending image edit";
+    }
+  }
   if (operation.kind !== "call") return;
   const media = isFxGeneratedImage(operation)
     ? "image"
@@ -353,7 +372,7 @@ export function fxGenerationPending(
   );
 }
 
-/** The verified operations belonging to an ordinary shell command. */
+/** Verified FX activity for a command or a Desktop image edit. */
 export function FxOperationContent({
   operation,
   commandId,
@@ -380,7 +399,7 @@ export function FxOperationContent({
   const title = fxGenerationTitle(operation, turnFinished);
   const generating = fxGenerationPending(operation, turnFinished);
   const collectible =
-    kind === "call" &&
+    (kind === "call" || operation.capability === "image.edit") &&
     operation.placement !== "unavailable" &&
     (status === "recoverable" ||
       (turnFinished && (status === "accepted" || status === "pending")));

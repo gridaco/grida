@@ -783,11 +783,11 @@ export type NativeChatActivity = Readonly<{
   outcome: NativeChatActivityOutcome;
   /** Ordered display metadata for recognized commands. Omitted on older hosts. */
   commandActions?: readonly NativeChatCommandAction[];
-  /** FX operations attributed by Desktop to this exact native command. */
+  /** FX operations attributed by Desktop to this exact native tool call. */
   fxOperations?: readonly Readonly<{
     id: string;
     kind: "call" | "workflow";
-    capability?: "image.generate" | "video.generate";
+    capability?: "image.generate" | "image.edit" | "video.generate";
     /** Funding provider captured for this operation, when the receipt records it. */
     provider?: "chatgpt-subscription" | "openrouter" | "vercel";
     /** Chat-owned files are ready. An explicit workspace copy still needs placement. */

@@ -12606,23 +12606,24 @@ export class NativeChatController {
     scope: Scope,
     update: NativeChatActivityUpdate
   ): void {
-    // An FX process may publish after its original shell row entered durable history.
+    // An FX operation may publish after its owning tool row entered durable history.
     if (update.activity.fxOperations?.length) {
       const message = scope.durable.find(
         (message) =>
           message.messageId === update.messageId &&
           message.turnId === update.turnId
       );
-      const command = message?.activity?.find(
+      const recordedTool = message?.activity?.find(
         (call) =>
           call.callId === update.activity.callId &&
-          call.title === "exec_command" &&
-          call.kind === "execute"
+          call.title === update.activity.title &&
+          call.kind === update.activity.kind &&
+          call.source === update.activity.source
       );
-      if (command && message) {
+      if (recordedTool && message) {
         if (
           !activityPayloadEqual(
-            command.fxOperations,
+            recordedTool.fxOperations,
             update.activity.fxOperations
           )
         ) {
@@ -12631,7 +12632,7 @@ export class NativeChatController {
               ? {
                   ...message,
                   activity: message.activity?.map((call) =>
-                    call === command
+                    call === recordedTool
                       ? { ...call, fxOperations: update.activity.fxOperations }
                       : call
                   ),

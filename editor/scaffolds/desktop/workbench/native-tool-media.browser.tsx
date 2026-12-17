@@ -546,6 +546,54 @@ it("opens an older FX image receipt that has no operation capability or prompt",
   expect(load).toHaveBeenCalledExactlyOnceWith("older-preview");
 });
 
+it("presents a private edit receipt as a collapsible image with its captured provider", async () => {
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const { container } = await setup(
+    {
+      callId: "edit-tool",
+      title: "generate_image",
+      kind: "other",
+      outcome: "succeeded",
+      fxOperations: [
+        {
+          id: "edit-operation",
+          kind: "workflow",
+          capability: "image.edit",
+          provider: "chatgpt-subscription",
+          status: "ok",
+          prompt: "Make only the circle magenta",
+          outputs: [
+            {
+              name: "edited",
+              path: "/chat/edited.png",
+              mediaType: "image/png",
+              previewId: "edit-preview",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load
+  );
+  const row = page.getByRole("button", {
+    name: "Edited image · ChatGPT Subscription",
+  });
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  expect((await imageIn(container)).alt).toBe("edited");
+  expect(container.textContent).not.toContain("Open workflow");
+  expect(container.textContent).not.toContain("/chat/edited.png");
+  expect(container.textContent).not.toContain("Make only the circle magenta");
+  await act(() => row.click());
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(page.getByRole("img", { name: "edited" }))
+    .not.toBeInTheDocument();
+});
+
 it.each(["recoverable", "accepted"] as const)(
   "collects the original %s job from a reopened, finished turn without resuming its chat",
   async (status) => {

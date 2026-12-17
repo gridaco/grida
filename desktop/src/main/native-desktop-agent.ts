@@ -157,7 +157,7 @@ type LaunchOptions = Readonly<{
 export class NativeDesktopAgent {
   readonly chatgptImages?: Pick<
     NativeChatGptHost,
-    "imageScope" | "generateImage"
+    "imageScope" | "generateImage" | "imageEditScope" | "editImage"
   >;
   readonly chatgptOAuth?: Pick<
     ChatGptOAuthCoordinator,
@@ -252,42 +252,84 @@ export class NativeDesktopAgent {
                 .digest("hex"),
           };
         };
+        const readScope = async (edit: boolean) => {
+          const { current, bind } = captureAdmission();
+          if (!current()) return null;
+          const scope = await (edit
+            ? host.imageEditScope()
+            : host.imageScope());
+          return scope && current() ? bind(scope) : null;
+        };
+        const decodes = async (bytes: Uint8Array) => {
+          try {
+            const { nativeImage } = await import("electron");
+            return !nativeImage
+              .createFromBuffer(
+                Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+              )
+              .isEmpty();
+          } catch {
+            return false;
+          }
+        };
+        const runImage = async (
+          scope: string,
+          prompt: string,
+          input: { kind: "generate" } | { kind: "edit"; reference: Uint8Array },
+          signal: AbortSignal,
+          check?: () => void | Promise<void>
+        ): ReturnType<NativeChatGptHost["generateImage"]> => {
+          const { current, bind } = captureAdmission();
+          if (signal.aborted || !current()) return { status: "unavailable" };
+          const connectionScope = await (input.kind === "edit"
+            ? host.imageEditScope()
+            : host.imageScope());
+          if (!connectionScope || bind(connectionScope) !== scope)
+            return { status: "unavailable" };
+          const result =
+            input.kind === "edit"
+              ? await host.editImage(
+                  connectionScope,
+                  prompt,
+                  input.reference,
+                  signal,
+                  async () => {
+                    // The credential owner has already bounded the snapshot and checked its PNG framing.
+                    if (!(await decodes(input.reference)))
+                      throw new Error("native_chatgpt_image_invalid_reference");
+                    await check?.();
+                  },
+                  current
+                )
+              : await host.generateImage(
+                  connectionScope,
+                  prompt,
+                  signal,
+                  check,
+                  current
+                );
+          return result.status === "complete" && !(await decodes(result.bytes))
+            ? { status: "uncertain" }
+            : result;
+        };
         this.chatgptImages = {
-          imageScope: async () => {
-            const { current, bind } = captureAdmission();
-            if (!current()) return null;
-            const scope = await host.imageScope();
-            return scope && current() ? bind(scope) : null;
-          },
-          generateImage: async (scope, prompt, signal, check) => {
-            const { current, bind } = captureAdmission();
-            if (signal.aborted || !current()) return { status: "unavailable" };
-            const connectionScope = await host.imageScope();
-            if (!connectionScope || bind(connectionScope) !== scope)
-              return { status: "unavailable" };
-            const result = await host.generateImage(
-              connectionScope,
+          imageScope: () => readScope(false),
+          imageEditScope: () => readScope(true),
+          generateImage: (scope, prompt, signal, check) =>
+            runImage(scope, prompt, { kind: "generate" }, signal, check),
+          editImage: (scope, prompt, reference, signal, check) => {
+            if (
+              !(reference instanceof Uint8Array) ||
+              reference.byteLength > 256 * 1024
+            )
+              return Promise.resolve({ status: "unavailable" });
+            return runImage(
+              scope,
               prompt,
+              { kind: "edit", reference: Buffer.from(reference) },
               signal,
-              async () => {
-                await check?.();
-                if (!current())
-                  throw new Error("native_chatgpt_connection_unavailable");
-              }
+              check
             );
-            if (result.status !== "complete") return result;
-            try {
-              const { nativeImage } = await import("electron");
-              const bytes = Buffer.from(
-                result.bytes.buffer,
-                result.bytes.byteOffset,
-                result.bytes.byteLength
-              );
-              if (!nativeImage.createFromBuffer(bytes).isEmpty()) return result;
-            } catch {
-              // A submitted generation cannot be repeated after decode failure.
-            }
-            return { status: "uncertain" };
           },
         };
       }

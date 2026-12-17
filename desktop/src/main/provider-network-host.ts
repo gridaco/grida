@@ -155,6 +155,30 @@ export class ProviderNetworkHost {
           signal,
         });
       };
+    const prepareImage =
+      (
+        url:
+          | typeof ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_URL
+          | typeof ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL
+      ) =>
+      (headers: Headers) => {
+        const approved = ProviderNetworkPolicy.authorize(
+          authority.nativeGrants(),
+          {
+            grant_id: ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID,
+            method: "POST",
+            url,
+            headers: [...headers],
+          }
+        );
+        return (body: Buffer, signal: AbortSignal) =>
+          requestThroughSession(networkSession, approved.url.href, {
+            method: approved.method,
+            headers: approved.headers,
+            body: Uint8Array.from(body).buffer,
+            signal,
+          });
+      };
     return {
       ...(grantId === ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_GRANT_ID && {
         getSubscriptionModels: (
@@ -162,25 +186,12 @@ export class ProviderNetworkHost {
           signal: AbortSignal,
           version: string
         ) => getModels(chatGptModelsUrl(version))(headers, signal),
-        prepareSubscriptionImage: (headers: Headers) => {
-          const approved = ProviderNetworkPolicy.authorize(
-            authority.nativeGrants(),
-            {
-              grant_id:
-                ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID,
-              method: "POST",
-              url: ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_URL,
-              headers: [...headers.entries()],
-            }
-          );
-          return (body: Buffer, signal: AbortSignal) =>
-            requestThroughSession(networkSession, approved.url.href, {
-              method: approved.method,
-              headers: approved.headers,
-              body: Uint8Array.from(body).buffer,
-              signal,
-            });
-        },
+        prepareSubscriptionImage: prepareImage(
+          ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_URL
+        ),
+        prepareSubscriptionImageEdit: prepareImage(
+          ProviderNetworkPolicy.CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL
+        ),
       }),
       ...(grantId === ProviderNetworkPolicy.OPENAI_PROJECT_GRANT_ID && {
         getOpenAiModels: getModels(ProviderNetworkPolicy.OPENAI_MODELS_URL),

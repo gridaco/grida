@@ -27,7 +27,7 @@ type LocalReference =
   | { kind: "workspace"; path: string };
 export type ImageReferenceReview = (input: {
   model: string;
-  provider: ImageGenerationProvider;
+  provider: ImageGenerationProvider | "chatgpt-subscription";
   signal: AbortSignal;
   source: LocalReference;
 }) => Promise<WorkspaceReviewReceipt>;
@@ -37,8 +37,10 @@ export type GenerationAuthority = {
   placement?: boolean;
   reviewAttachment?: ImageReferenceReview;
   reviewWorkspace?: ImageReferenceReview;
+  signal?: AbortSignal;
+  checkReference?: () => Promise<boolean>;
 };
-type Reply =
+export type NativeImageReply =
   | {
       kind: "retained";
       id: string;
@@ -143,6 +145,24 @@ export class NativeImageGeneration {
     );
   }
 
+  supportsReferenceModel(model?: string) {
+    return (
+      this.supportsReference &&
+      (model === undefined ||
+        model === this.provider ||
+        model === this.model ||
+        model === `${this.model}@${this.provider}` ||
+        model === `${this.mediaBinding}@${this.provider}`)
+    );
+  }
+
+  outputId(sessionId: string, callId: string) {
+    return createHash("sha256")
+      .update(JSON.stringify([this.binding, sessionId, callId]))
+      .digest("hex")
+      .slice(0, 32);
+  }
+
   close(): void {
     this.lifetime.abort();
   }
@@ -160,7 +180,7 @@ export class NativeImageGeneration {
     id: number | string,
     value: unknown,
     authority: GenerationAuthority = {}
-  ): Promise<Reply> {
+  ): Promise<NativeImageReply> {
     const params = record(value);
     if (!params) return { kind: "unavailable" };
     const {
@@ -236,6 +256,7 @@ export class NativeImageGeneration {
       this.lifetime.signal,
       abort.signal,
       AbortSignal.timeout(DEADLINE_MS),
+      ...(authority.signal ? [authority.signal] : []),
     ]);
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
@@ -243,10 +264,7 @@ export class NativeImageGeneration {
     let dispatched = false;
     try {
       requestSignal.throwIfAborted();
-      const operationId = createHash("sha256")
-        .update(JSON.stringify([this.binding, sessionId, callId]))
-        .digest("hex")
-        .slice(0, 32);
+      const operationId = this.outputId(sessionId, callId);
       const preparedOutput = chatOutputs
         ? await chatOutputs.prepare(sessionId)
         : undefined;
@@ -295,6 +313,8 @@ export class NativeImageGeneration {
         }),
         ...(placement && { receipt_sha256: true }),
       };
+      if (authority.checkReference && !(await authority.checkReference()))
+        return { kind: "unavailable" };
       approval?.check();
       signal.throwIfAborted();
       dispatched = true;
@@ -381,7 +401,7 @@ export class NativeImageGeneration {
   }
 }
 
-function isWorkspaceReferencePath(value: unknown): value is string {
+export function isWorkspaceReferencePath(value: unknown): value is string {
   return (
     typeof value === "string" &&
     Buffer.byteLength(value) <= 1024 &&
@@ -390,7 +410,7 @@ function isWorkspaceReferencePath(value: unknown): value is string {
   );
 }
 
-function isBoundedPng(value: unknown): value is string {
+export function isBoundedPng(value: unknown): value is string {
   if (
     typeof value !== "string" ||
     value.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4
@@ -484,7 +504,7 @@ async function readImageBytes(
 
 function retained(
   value: unknown
-): Extract<Reply, { kind: "retained" }> | undefined {
+): Extract<NativeImageReply, { kind: "retained" }> | undefined {
   const item = record(value);
   if (!item) return undefined;
   const { id, file_name, media_type, byte_size, created_at } = item;
