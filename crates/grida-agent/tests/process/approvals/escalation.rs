@@ -24,6 +24,217 @@ fn request(command: &str, reason: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires the current native helper and working Seatbelt or bubblewrap"]
+async fn ask_and_auto_handoff_present_the_same_command_and_scope() {
+    const COMMAND: &str = "printf 'approved fixture' >> receipt";
+    const REASON: &str = "Write the requested receipt into the project.";
+    const MODE: &str = "co.grida/session/permission-mode";
+    const WINDOW: &str = "co.grida/session/transcript-window";
+    let fixture = fixture();
+    let receipt = fixture.primary.join("receipt");
+    let mut direct_details = None;
+    for (mode, handoff, deny) in [
+        ("restricted", false, false),
+        ("approve_for_me", true, false),
+        ("approve_for_me", false, true),
+    ] {
+        let (release, held) = tokio::sync::oneshot::channel();
+        let mut replies = vec![call("exec_command", request(COMMAND, REASON))];
+        if deny {
+            replies.push(Reply::Release(
+                r#"{"outcome":"deny","risk_level":"high","rationale":"The user withheld permission to write the receipt."}"#,
+                held,
+            ));
+        }
+        replies.push(Reply::Finished("Finished."));
+        let mut endpoint = Endpoint::start(replies).await;
+        let mut owner = Stdio::start(&fixture, &endpoint.url);
+        let mut init = initialize();
+        init["clientCapabilities"]["_meta"][MODE] = json!(1);
+        init["clientCapabilities"]["_meta"][WINDOW] = json!(1);
+        let initialized = owner.request("initialize", init).await;
+        assert!(initialized.get("error").is_none(), "{initialized}");
+        let opened = owner
+            .request(
+                "session/new",
+                json!({"cwd":fixture.primary,"mcpServers":[]}),
+            )
+            .await;
+        let session = opened["result"]["sessionId"].as_str().unwrap();
+        let selected = owner
+            .request(
+                &format!("_{MODE}/update"),
+                json!({"cwd":fixture.primary,"sessionId":session,"expectedRevision":0,
+                    "requestId":"choose-mode","mode":mode}),
+            )
+            .await;
+        assert_eq!(selected["result"]["mode"], mode, "{selected}");
+        let prompt = if handoff {
+            // This authored input cannot fit inside existing reviewer evidence
+            // limits. Auto must hand off the captured request before inference.
+            format!("Write the requested receipt. {}", "x".repeat(33 * 1024))
+        } else if deny {
+            "Please do not write the receipt.".to_owned()
+        } else {
+            "Write the requested receipt.".to_owned()
+        };
+        let accepted = owner
+            .request(
+                "_co.grida/session/submit",
+                crate::lifecycle::prompt_request(session, "write-receipt", &prompt),
+            )
+            .await;
+        let turn = accepted["result"]["turnId"].as_str().unwrap();
+        endpoint.request().await;
+        if deny {
+            let review = endpoint.request().await;
+            let evidence: Value =
+                serde_json::from_str(current_review_message(&review)["content"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(evidence["action"]["justification"], REASON);
+        }
+        let list = json!({"sessionId":session,"turnId":turn});
+        let (snapshot, approvals) = timeout(WAIT, async {
+            loop {
+                let snapshot = owner
+                    .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+                    .await;
+                let approvals = owner
+                    .request("_co.grida/session/approvals", list.clone())
+                    .await;
+                let current = &snapshot["result"]["current"];
+                if current["inputNeeded"] == !deny
+                    && current["controlRevision"] == approvals["result"]["controlRevision"]
+                    && approvals["result"]["approvals"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == 1)
+                {
+                    break (snapshot, approvals);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let row = &approvals["result"]["approvals"][0];
+        assert_eq!(row.get("reviewing").is_some(), deny, "{row}");
+        assert_eq!(
+            row.get("reviewHandoff"),
+            handoff.then(|| json!(true)).as_ref(),
+            "{row}"
+        );
+        assert!(row.get("reviewFailure").is_none(), "{row}");
+        let effect = &row["request"]["effect"];
+        assert_eq!(effect["kind"], "escalated_command");
+        assert_eq!(effect["command"], COMMAND);
+        assert_eq!(effect["justification"], REASON);
+        assert_eq!(effect["cwd"], json!(fixture.primary));
+        assert_eq!(effect["access"], "read_write");
+        assert_eq!(effect["network"], "denied");
+        assert!(
+            effect["filesystem"]["write_roots"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(fixture.primary))
+        );
+        assert_eq!(
+            effect["filesystem"]["resolved_executable"],
+            effect["executable"]
+        );
+        if let Some(expected) = &direct_details {
+            assert_eq!(expected, effect);
+        } else {
+            direct_details = Some(effect.clone());
+        }
+        assert!(!receipt.exists());
+        assert!(endpoint.requests.try_recv().is_err());
+        let answer = json!({
+            "sessionId":session,"turnId":turn,"waitId":row["waitId"],
+            "requestId":"approve-receipt","decision":"approve_once",
+            "expectedSessionRevision":snapshot["result"]["sessionRevision"],
+            "expectedControlRevision":approvals["result"]["controlRevision"],
+        });
+        let receipt_response = if deny {
+            let blocked = owner
+                .request("_co.grida/session/answer-approval", answer.clone())
+                .await;
+            assert_eq!(
+                blocked["error"]["data"], "approval_review_in_progress",
+                "{blocked}"
+            );
+            release.send(()).unwrap();
+            None
+        } else {
+            let mut forged = answer.clone();
+            forged["justification"] = json!("Run a different command.");
+            assert!(
+                owner
+                    .request("_co.grida/session/answer-approval", forged)
+                    .await
+                    .get("error")
+                    .is_some()
+            );
+            let mut stale = answer.clone();
+            stale["expectedControlRevision"] =
+                json!(answer["expectedControlRevision"].as_u64().unwrap() + 1);
+            assert!(
+                owner
+                    .request("_co.grida/session/answer-approval", stale)
+                    .await
+                    .get("error")
+                    .is_some()
+            );
+            assert!(!receipt.exists());
+            // A client need only return the wait identity and fresh revisions.
+            // Its local copy of the justification never enters the grant.
+            let decision = owner
+                .request("_co.grida/session/answer-approval", answer.clone())
+                .await;
+            assert!(decision.get("error").is_none(), "{decision}");
+            Some(decision["result"].clone())
+        };
+        let result = last_tool(&endpoint.request().await);
+        settle(&mut owner, session).await;
+        if deny {
+            assert!(
+                result.to_string().contains("permission_declined"),
+                "{result}"
+            );
+            assert!(!receipt.exists());
+            let denied = owner
+                .request("_co.grida/session/answer-approval", answer)
+                .await;
+            assert!(denied.get("error").is_some(), "{denied}");
+            let pending = owner.request("_co.grida/session/approvals", list).await;
+            assert_eq!(pending["result"]["approvals"], json!([]), "{pending}");
+            let history = owner
+                .request(
+                    "session/load",
+                    json!({"cwd":fixture.primary,"sessionId":session,
+                "mcpServers":[],"_meta":{WINDOW:{"kind":"read","requestId":"check-denial"}}}),
+                )
+                .await;
+            let reviews = &history["result"]["_meta"][WINDOW]["turns"][0]["approvalReviews"];
+            assert_eq!(reviews[0]["decision"], "declined", "{history}");
+        } else {
+            assert_eq!(result["status"], "succeeded", "{result}");
+            let replayed = owner
+                .request("_co.grida/session/answer-approval", answer)
+                .await;
+            assert_eq!(
+                replayed.get("result"),
+                receipt_response.as_ref(),
+                "{replayed}"
+            );
+            assert_eq!(fs::read(&receipt).unwrap(), b"approved fixture");
+            fs::remove_file(&receipt).unwrap();
+        }
+        owner.close().await;
+        endpoint.done().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the current native helper and working Seatbelt or bubblewrap"]
 async fn ordinary_command_reviews_each_destination_once_without_user_approval() {
     let fixture = fixture();
     let mut profile: Value = serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
@@ -465,6 +676,7 @@ async fn managed_command_can_receive_manual_review_while_running() {
     );
     let manual = &pending["result"]["approvals"][0];
     assert_ne!(manual["reviewing"], true, "{pending}");
+    assert_eq!(manual["reviewHandoff"], true, "{pending}");
     assert_eq!(
         manual["request"]["effect"]["network"]["host"],
         "registry.example.test"

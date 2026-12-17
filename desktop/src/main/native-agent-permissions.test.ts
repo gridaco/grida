@@ -506,7 +506,12 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       tool: "read_file",
       relative_path: "outside/note.txt",
     };
-    const req = (directory: string, root: string, effect: object) =>
+    const req = (
+      directory: string,
+      root: string,
+      effect: object,
+      status = { reviewFailure: "timed_out" } as Record<string, unknown>
+    ) =>
       vi.fn<(method: string, params: unknown) => Promise<unknown>>(
         async (method) =>
           method.endsWith("/snapshot")
@@ -522,7 +527,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
                 approvals: [
                   {
                     waitId: "wait",
-                    reviewFailure: "timed_out",
+                    ...status,
                     request: {
                       session: "s",
                       turn: "t",
@@ -627,7 +632,9 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     await expect(list("project", "/project", escalated)).rejects.toThrow(
       "invalid"
     );
-    const responder = req("project", "/project", escalated);
+    const responder = req("project", "/project", escalated, {
+      reviewHandoff: true,
+    });
     const owner = new NativeAgentPermissions(responder, new Map(), {
       ...scope,
       commandEscalation: true,
@@ -635,6 +642,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     const [launch] = await owner.list("s", "t");
     expect(launch).toMatchObject({
       tool: "exec_command",
+      reviewHandoff: true,
       sandboxPermissions: "require_escalated",
       command: escalated.command,
       justification: escalated.justification,
@@ -658,6 +666,21 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     await expect(owner.answer(launch, "approve_once")).resolves.toMatchObject({
       sessionId: "s",
     });
+    expect(responder).toHaveBeenLastCalledWith(
+      NativeAgentPermissions.answerMethod,
+      {
+        requestId: expect.any(String),
+        sessionId: "s",
+        turnId: "t",
+        waitId: "wait",
+        expectedSessionRevision: 1,
+        expectedControlRevision: 1,
+        decision: "approve_once",
+      }
+    );
+    await expect(
+      owner.answer({ ...launch, reviewHandoff: undefined }, "approve_once")
+    ).rejects.toThrow("invalid");
     const { listen_port: _, ...offline } = escalated;
     const [offlineReview] = await new NativeAgentPermissions(
       req("project", "/project", { ...offline, network: "denied" }),
@@ -1346,6 +1369,7 @@ it
           expect(pending).toMatchObject({
             tool: "exec_command",
             command,
+            reviewHandoff: true,
             ...(escalated
               ? {
                   sandboxPermissions: "require_escalated",

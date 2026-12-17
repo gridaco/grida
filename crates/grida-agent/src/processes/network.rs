@@ -12,7 +12,8 @@ pub struct CommandNetworkDestination {
 }
 
 impl CommandNetworkDestination {
-    pub(super) fn validate(&self) -> Result<()> {
+    /// Check the canonical destination before displaying or using it.
+    pub fn validate(&self) -> Result<()> {
         // A canonical DNS name makes the grant, display and SOCKS request agree.
         if self.port == 0
             || self.host.len() > 253

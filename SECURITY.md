@@ -654,6 +654,12 @@ breaks reply pairing without contributing text. Unknown user records and
 unresolved checks cannot be skipped. Structured questions associate an
 answer with its question and keep assistant text distinct from the person's
 answer. A manual approval requires a decision bound to its pending request.
+The proposing agent's justification is untrusted display text. Desktop and
+the terminal show it before the typed action and effective scope, which must
+be inspectable before an affirmative decision. Both clients escape terminal
+controls and invisible direction controls for display. A human handoff
+displays its own status. The host binds the decision to the retained action,
+scope and current revisions independently of the text shown in the prompt.
 [Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
 requires an exact denial the client can display without masking or truncation.
 Settings writes stay with the person. A scoped assessment that denies, times out
@@ -1115,7 +1121,10 @@ actions.
 - The [CLI client](crates/grida-cli/src/runtime/chat.rs) checks
   [receipts](crates/grida-cli/src/runtime/chat/reply.rs) in
   [process tests](crates/grida-cli/tests/agent_chat.rs). The terminal owns
-  [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs),
+  [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs) and sends
+  explicit decisions through private stdio for the current attached wait.
+  Complete command scope or chat delivery details are required for the prompt.
+  The terminal also owns
   [chat switching](crates/grida-cli/src/bin/agent-tui/chats.rs),
   [transcript links](crates/grida-cli/src/bin/agent-tui/transcript_links.rs),
   [message layout](crates/grida-cli/src/bin/agent-tui/message_view.rs) and
@@ -1778,6 +1787,10 @@ actions.
   The workspace pane receives a bounded display target and an attachment-local
   review token. Its reply supplies only the token and a decision. Main retains
   the action and revision basis, and navigation invalidates its tokens.
+  The [approval prompt](editor/scaffolds/desktop/shared/agent-approval.tsx)
+  renders the reason and exact details as text and withholds approval when the
+  command scope is incomplete. The [browser cases](editor/scaffolds/desktop/workbench/native-permission-mode.browser.tsx)
+  cover inspection in a narrow pane.
 - Native chat question tokens are issued separately from approval tokens.
   Main retains the exact wait and session, control, and history revisions.
   An answer cannot grant access. An ordinary queued message cannot answer a

@@ -4164,6 +4164,7 @@ describe("native chat IPC", () => {
       controlRevision: review.controlRevision,
       root: review.root,
       directory: "project",
+      reviewHandoff: true as const,
       ...escalatedAction,
     };
     const list = vi
@@ -4209,6 +4210,7 @@ describe("native chat IPC", () => {
     expect(launch).toEqual({
       reviewId: expect.any(String),
       root: review.root,
+      reviewHandoff: true,
       ...escalatedAction,
     });
     expect(list).toHaveBeenCalledWith({ id: one.sessionId }, basis.snapshot);

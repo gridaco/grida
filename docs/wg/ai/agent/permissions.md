@@ -167,6 +167,27 @@ sensitive data requires authority for the data and destination. The chat
 retains its sandbox level for subsequent commands. Available scopes depend
 on the host and execution platform. [Feature catalog](../../../agent/features.md).
 
+### Human approval prompts
+
+In **Ask for approval** and when **Auto** needs a human decision, the client
+leads with a short explanation specific to the proposed action. It uses the
+proposing agent's existing justification when supplied. Otherwise it describes
+the requested operation and the access it needs. The client shows any Auto
+handoff status separately from the explanation. A completed policy denial
+appears in activity as a blocked action.
+
+Before deciding, the person can inspect the complete typed action and its
+effective scope in the same prompt. A command shows the exact command line,
+shell, working directory, filesystem permissions and network access. A chat
+delivery shows the exact message, destination and any requested settings.
+Details remain readable in a narrow pane or short terminal. A client that
+cannot present the action or material scope withholds **Allow once**.
+
+The justification is untrusted display text. The host checks a decision
+against the attached pending request, captured action, scope and current
+revisions. Direct requests and Auto handoffs carry the same action and scope.
+Display text grants no authority.
+
 ## Presets
 
 | Preset           | Sandbox level   | Approval mode | Reviewer           | Summary                                                                      |

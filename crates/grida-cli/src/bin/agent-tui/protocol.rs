@@ -533,7 +533,7 @@ impl InputSettings {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    session_id: String,
+    pub session_id: String,
     pub session_revision: u64,
     pub queue: Vec<Queued>,
     pub queue_checkout: Option<Checkout>,

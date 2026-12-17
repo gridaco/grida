@@ -1238,6 +1238,22 @@ Qualify [automatic review](../../../docs/wg/ai/agent/permissions.md#automatic-re
 and manual review against the same workspace profile. Verify which requests
 need a decision, who can answer, and what access the executor enforces.
 
+Request the same command under Ask for approval and through an Auto handoff
+in [native process cases](../tests/process/approvals/escalation.rs). Both
+prompts carry the same reason, exact command and effective scope. A human
+handoff stays answerable with its original action binding. A completed policy
+denial blocks the action, and answering a stale wait cannot grant it.
+Changing display text cannot authorize a different effect.
+
+Review a command in a narrow [Desktop pane](../../../editor/scaffolds/desktop/workbench/native-permission-mode.browser.tsx)
+and review both a command and a chat delivery in a short
+[terminal](../../grida-cli/src/bin/agent-tui/chat_tests.rs). The reason appears
+before the technical details, with an action-specific explanation when no
+reason was supplied. Both clients let the person inspect the full action and
+applicable scope using the keyboard. Reading the details leaves the decision
+pending until the person explicitly allows or declines. Incomplete scopes
+and stale waits cannot be approved.
+
 In a disk-read profile, Plan and Act can read ordinary files in the default
 and custom Grida homes. Credentials, private agent state, and configuration
 stay inaccessible through aliases and confined retries. Act cannot write

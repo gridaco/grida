@@ -556,6 +556,17 @@ it("shows the exact command and network scope when review times out and accepts 
   await expect
     .element(page.getByText("Automatic review timed out."))
     .toBeVisible();
+  const reason = page
+    .getByText(
+      "The agent is asking to let this command connect to a network destination."
+    )
+    .element();
+  const details = page
+    .getByRole("region", { name: "Command and permissions" })
+    .element();
+  expect(reason.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    details.getBoundingClientRect().top
+  );
   await expect
     .element(page.getByText('Destination "example.org" port 443'))
     .toBeVisible();
@@ -572,3 +583,122 @@ it("shows the exact command and network scope when review times out and accepts 
   await page.getByRole("button", { name: "Decline" }).click();
   expect(answer).toHaveBeenCalledExactlyOnceWith("decline");
 });
+
+it.each([false, true])(
+  "keeps the command reason above scrollable exact details at narrow widths (Auto handoff: %s)",
+  async (handoff) => {
+    await page.viewport(310, 410);
+    const element = document.createElement("div");
+    element.className = "w-full p-2";
+    document.body.append(element);
+    const root = createRoot(element);
+    resources.push({ root });
+    const answer = vi.fn<(decision: NativeChatApprovalDecision) => void>();
+    const command =
+      "printf '%s' 'some   space " + "preview-".repeat(140) + "complete'";
+    const cwd = "/project/" + "nested-folder/".repeat(10) + "preview";
+    const writable = `${cwd}/public`;
+    const runtime = "/opt/shared/" + "runtime-".repeat(15) + "bin";
+    const justification = "Start a preview for the requested design.";
+    await act(async () =>
+      root.render(
+        <AgentApprovalPrompt
+          approval={{
+            reviewId: "preview",
+            root: "/project",
+            tool: "exec_command",
+            command,
+            cwd,
+            executable: "/bin/sh",
+            sandboxPermissions: "require_escalated",
+            justification: `${justification} <span>Preview</span>\u202e\u200b`,
+            environmentNames: ["PATH"],
+            access: "read_write",
+            network: { kind: "listen", port: 43123 },
+            scope: {
+              diskRead: false,
+              resolvedExecutable: "/bin/sh",
+              resolvedCwd: cwd,
+              readRoots: [cwd],
+              writeRoots: [writable],
+              runtimeRoots: [runtime],
+              privateTempWrite: true,
+              environmentNames: ["PATH"],
+            },
+            ...(handoff && { reviewHandoff: true }),
+          }}
+          onDecision={answer}
+        />
+      )
+    );
+    const card = page.getByRole("group", { name: "Permission approval" });
+    const reason = card.getByText(
+      `${justification} <span>Preview</span>\\u202e\\u200b`,
+      { exact: true }
+    );
+    const details = card.getByRole("region", {
+      name: "Command and permissions",
+    });
+    const status = card.getByRole("status");
+    await expect.element(reason).toBeVisible();
+    if (handoff) {
+      await expect
+        .element(status)
+        .toHaveTextContent("Automatic review needs your decision.");
+      expect(details.element().contains(status.element())).toBe(false);
+      expect(
+        reason.element().getBoundingClientRect().bottom
+      ).toBeLessThanOrEqual(status.element().getBoundingClientRect().top);
+    } else {
+      await expect.element(status).not.toBeInTheDocument();
+    }
+    const viewport = details.element() as HTMLElement;
+    const bounds = () => viewport.getBoundingClientRect();
+    const reasonBounds = () => reason.element().getBoundingClientRect();
+    expect(viewport.contains(reason.element())).toBe(false);
+    expect(reasonBounds().bottom).toBeLessThanOrEqual(bounds().top);
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+    expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+    const commandLine = details
+      .getByText(`Command ${JSON.stringify(command)}`, { exact: true })
+      .element();
+    expect(commandLine.textContent).toBe(`Command ${JSON.stringify(command)}`);
+    expect(getComputedStyle(commandLine).whiteSpace).toBe("pre-wrap");
+    for (const text of [
+      'Shell "/bin/sh"',
+      `Working folder "${cwd}"`,
+      `Read folders "${cwd}"`,
+      `Writable folders "${writable}"`,
+      "Incoming TCP on port 43123. The command chooses the listen address. It can connect to loopback on that port for readiness checks.",
+      "Can write private temporary files.",
+    ]) {
+      await expect
+        .element(details.getByText(text, { exact: true }))
+        .toBeInTheDocument();
+    }
+    await details.getByText("Runtime paths and environment").click();
+    await act(async () => viewport.focus());
+    await expect.element(details).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+    const paths = details.getByText(`Runtime paths "${runtime}"`);
+    const environment = details.getByText('Environment variables "PATH"');
+    await expect.element(paths).toBeVisible();
+    await expect.element(environment).toBeVisible();
+    await expect
+      .poll(() => environment.element().getBoundingClientRect().bottom)
+      .toBeLessThanOrEqual(bounds().bottom);
+    expect(reasonBounds().bottom).toBeLessThanOrEqual(bounds().top);
+    expect(answer).not.toHaveBeenCalled();
+
+    const allow = card.getByRole("button", { name: "Allow once" });
+    expect(allow.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      bounds().bottom
+    );
+    expect(allow.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      410
+    );
+    await allow.click();
+    expect(answer).toHaveBeenCalledExactlyOnceWith("approve_once");
+  }
+);

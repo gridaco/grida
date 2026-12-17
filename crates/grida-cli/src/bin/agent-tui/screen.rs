@@ -98,8 +98,13 @@ pub(super) fn render_with_links(
     if let Some(approval) = &app.state.approval
         && app.pending.is_none()
         && !app.acting
+        && app
+            .state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| approval.matches(session, snapshot))
     {
-        return approval.render(frame, session);
+        return approval.render(frame);
     }
     let state = &app.state;
     let question = state.question.as_ref().filter(|_| state.question_focused);

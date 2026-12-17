@@ -16,8 +16,10 @@ pub struct PendingApproval {
     pub request: ApprovalRequest,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviewing: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_handoff: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review_failure: Option<grida_agent_master::approval_review::AskReason>,
+    pub review_failure: Option<ApprovalReviewFailure>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -769,6 +771,27 @@ fn visible_review_failure(
     }
 }
 
+fn shows_review_handoff(
+    state: &TurnState,
+    wait: &agent_kit_core::turn::WaitRecord,
+    request: &ApprovalRequest,
+    reviewing: bool,
+) -> Result<bool> {
+    if reviewing || !state.controls().admits_work() {
+        return Ok(false);
+    }
+    match wait.request.schema().as_str() {
+        crate::permissions::SCOPED_REVIEW => Ok(state.is_suspended()),
+        // A broker also opens a human wait in Ask mode. Only a connection
+        // that first opened an Auto review wait went through a handoff.
+        crate::permissions::NETWORK_HANDOFF => Ok(state
+            .waits()
+            .get(&crate::permissions::network_wait_id(request.scope, false)?)
+            .is_some_and(|prior| prior.withdrawn)),
+        _ => Ok(false),
+    }
+}
+
 pub(super) fn pending_approvals(state: &TurnState) -> Result<Approvals> {
     let approvals = state
         .waits()
@@ -790,6 +813,7 @@ pub(super) fn pending_approvals(state: &TurnState) -> Result<Approvals> {
             Ok(PendingApproval {
                 wait_id: wait.id.clone(),
                 reviewing,
+                review_handoff: shows_review_handoff(state, wait, &request, reviewing)?,
                 review_failure,
                 request,
             })

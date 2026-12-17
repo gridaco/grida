@@ -1301,6 +1301,7 @@ export type NativeApprovalReviewFailure =
 export type NativeChatApproval = Readonly<{
   reviewId: string;
   root: string;
+  reviewHandoff?: true;
   reviewFailure?: NativeApprovalReviewFailure;
 }> &
   NativeChatApprovalAction;

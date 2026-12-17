@@ -72,9 +72,6 @@ describe("AgentApprovalPrompt", () => {
           onDecision={() => {}}
         />
       );
-      expect(html).toContain(
-        "Allow this command to run with additional access?"
-      );
       expect(html).toContain("except protected locations");
       expect(html).toContain("keep running after this turn");
       expect(html).toContain("Start the requested local preview");
@@ -125,5 +122,25 @@ describe("AgentApprovalPrompt", () => {
     );
     expect(html).toContain("could not verify");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>Allow once/);
+  });
+
+  it("provides an action-specific explanation for a folder search", () => {
+    const html = renderToStaticMarkup(
+      <AgentApprovalPrompt
+        approval={{
+          reviewId: "read",
+          tool: "search_text",
+          root: "/reference",
+          relativePath: "notes",
+          query: "colour",
+        }}
+        onDecision={() => {}}
+      />
+    );
+    expect(html).toContain(
+      "The agent is asking for permission to search this folder."
+    );
+    expect(html).toContain('aria-label="File and permissions"');
+    expect(html).toContain("Search &quot;colour&quot;");
   });
 });

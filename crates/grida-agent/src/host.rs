@@ -64,6 +64,7 @@ pub(crate) use catalog::{CatalogListing, ListedSession};
 pub use catalog::{CatalogOrder, SessionCatalog, needs_user_input};
 pub use compaction::{CompactRequest, CompactionReport, CompactionStatus};
 pub use goals::{GoalAction, GoalControl, GoalInspection, GoalRequest, GoalView};
+pub use grida_agent_master::approval_review::AskReason as ApprovalReviewFailure;
 pub(crate) use history::RevisionTarget;
 pub use history::{ConversationDerivation, HistoryPage, HistoryQuery};
 pub(crate) use history::{

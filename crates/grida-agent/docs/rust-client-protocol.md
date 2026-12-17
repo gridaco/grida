@@ -1894,6 +1894,14 @@ that ID and its observed revisions. Snapshot and catalogue `inputNeeded`
 reflect the handoff. The independent configured single-read reviewer retains
 its manual fallback and optional `reviewFailure` field.
 
+A pending row can include `reviewHandoff: true` when scoped Auto review
+needs a human decision for the exact request. An omitted field supplies no
+handoff status. The client shows the status separately from a display reason
+and from any review failure or verdict. When the effect carries a
+`justification`, use it as untrusted text before the exact action and
+scope. Otherwise describe the operation using its typed effect. Resolving
+the wait uses its recorded binding and observed revisions.
+
 A command launch reports `managed_network: true` when its restricted process receives
 a destination broker. The `terminal` and `finite` flags describe actual input and
 lifetime, with an omitted `finite` meaning false. A destination approval effect

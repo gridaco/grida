@@ -208,15 +208,18 @@ deterministic fixture without model credentials.
   refreshed conversation before switching.
 - Ask the agent to check another chat, start a saved chat, send selected
   text or wait for an answer. The host uses the sending chat’s review
-  policy. If it asks for a decision, review the folder, chat, settings and
-  message. Scroll with **↑/↓** or **Page Up/Down**. **Ctrl+Y** allows once
-  and **Ctrl+N** declines. A side chat can send only to its own parent.
+  policy. A side chat can send only to its own parent.
   Received messages show their source above an indented Markdown body.
   A delivered correction can join a running turn.
   **Waiting for chats** follows saved chats for up to two minutes. The
   numbered targets follow request order even when a folder name is omitted.
   **Not observed** leaves a sibling’s status unknown. **Result uncertain**
   means the host could not establish the outcome of a finished turn.
+- When the host asks for a decision on a command or chat delivery, the
+  reason appears first. Scroll with **↑/↓** or **Page Up/Down** to inspect
+  the exact command and its permissions, or the message and destination.
+  **Ctrl+Y** allows once when the full scope is available. **Ctrl+N**
+  declines the request.
 - **Enter** and **Tab** both start a turn in an idle chat with an open, empty
   queue. While busy, **Enter** steers the current turn when eligible and queues
   otherwise. **Tab** queues a separate turn. **Shift+Enter** inserts a newline.

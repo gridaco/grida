@@ -47,12 +47,9 @@ impl State {
         let current = observed.snapshot.current.as_ref();
         let mut next = observed
             .approval
-            .filter(|a| current.is_some_and(|t| a.matches(t)));
-        if let (Some(old), Some(fresh)) = (&self.approval, &mut next)
-            && old.wait == fresh.wait
-            && old.turn == fresh.turn
-        {
-            fresh.scroll = old.scroll;
+            .filter(|a| a.matches(&observed.snapshot.session_id, &observed.snapshot));
+        if let (Some(old), Some(fresh)) = (&self.approval, &mut next) {
+            fresh.keep_scroll_from(old);
         }
         self.approval = next;
         let changed = previous.map(|turn| &turn.turn_id) != current.map(|turn| &turn.turn_id);
@@ -297,11 +294,10 @@ impl State {
     }
 
     pub fn committed(&mut self, action: &Mutation) {
-        if action.method == "answer-approval"
-            && self
-                .approval
-                .as_ref()
-                .is_some_and(|a| action.params["waitId"] == a.wait)
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.answered_by(action))
         {
             self.approval = None;
         }

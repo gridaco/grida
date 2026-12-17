@@ -58,6 +58,7 @@ type ApprovalBasis = Readonly<{
   directory: string;
   root: string;
   reviewing?: true;
+  reviewHandoff?: true;
   reviewFailure?: NativeApprovalReviewFailure;
 }>;
 
@@ -417,6 +418,12 @@ function readReview(
   const reviewing = row.reviewing;
   if (reviewing !== undefined && typeof reviewing !== "boolean")
     throw invalidApproval();
+  const handoff = row.reviewHandoff;
+  if (
+    (handoff !== undefined && typeof handoff !== "boolean") ||
+    (handoff && reviewing)
+  )
+    throw invalidApproval();
   const failure = row.reviewFailure;
   if (
     failure !== undefined &&
@@ -437,6 +444,7 @@ function readReview(
     directory,
     root,
     ...(reviewing && { reviewing }),
+    ...(handoff && { reviewHandoff: handoff }),
     ...(failure && { reviewFailure: failure }),
   };
   if (effect.kind === "chat_delivery") {

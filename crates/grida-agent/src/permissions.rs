@@ -1682,7 +1682,7 @@ pub(crate) fn is_live_network_wait(wait: &WaitRecord, request: &ApprovalRequest)
     .is_ok_and(|expected| expected == wait.id)
 }
 
-fn network_wait_id(scope: Fingerprint, human: bool) -> Result<WaitId> {
+pub(crate) fn network_wait_id(scope: Fingerprint, human: bool) -> Result<WaitId> {
     let phase = if human { "network/human" } else { "network" };
     WaitId::new(format!("approval/{phase}/{}", scope.to_hex()))
 }

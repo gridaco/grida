@@ -403,7 +403,10 @@ impl App {
                         self.awaiting_compaction_snapshot = false;
                         self.replay |= self.state.observe(*observed);
                     }
-                    Err(error) => self.status = explain(&error),
+                    Err(error) => {
+                        self.state.approval = None;
+                        self.status = explain(&error);
+                    }
                 }
             }
             Completed::TerminalSummary { turn_id, result } => {
@@ -452,8 +455,11 @@ impl App {
                         };
                     }
                     Err(error) if self.pending.is_some() && Mutation::confirms_refusal(&error) => {
-                        self.state
-                            .refused(self.pending.take().expect("checked pending"));
+                        let action = self.pending.take().expect("checked pending");
+                        if action.method == "answer-approval" {
+                            self.state.approval = None;
+                        }
+                        self.state.refused(action);
                         self.status = match explain(&error).as_str() {
                             "chat_selection_revision_changed" => {
                                 self.settings = InputSettings::Loading;
@@ -492,19 +498,12 @@ impl App {
     }
 
     fn key(&mut self, session: &str, area: Rect, key: KeyEvent) -> Option<Mutation> {
-        if let Some(approval) = &mut self.state.approval
+        if let (Some(approval), Some(snapshot)) = (&mut self.state.approval, &self.state.snapshot)
             && !self.acting
             && self.pending.is_none()
+            && approval.matches(session, snapshot)
         {
-            let snapshot = self.state.snapshot.as_ref()?;
-            if snapshot
-                .current
-                .as_ref()
-                .is_some_and(|turn| approval.matches(turn))
-            {
-                return approval.key(key, session, snapshot.session_revision);
-            }
-            return None;
+            return approval.key(key, area, snapshot.session_revision);
         }
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             || (key.kind == KeyEventKind::Repeat

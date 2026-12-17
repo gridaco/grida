@@ -4907,6 +4907,7 @@ export class NativeChatIpc {
       const basis = {
         reviewId,
         root: review.root,
+        ...(review.reviewHandoff && { reviewHandoff: review.reviewHandoff }),
         ...(review.reviewFailure && { reviewFailure: review.reviewFailure }),
       };
       if (
