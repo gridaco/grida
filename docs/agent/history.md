@@ -116,9 +116,9 @@ saved chat separately when you want to read or continue it.
 
 **Permanently delete** removes a chat's private data and its owned named
 subagents. Authored project files, saved exports, and independent forks stay
-available. A chat with running, paused, queued, or unresolved work or an
-unfinished goal is ineligible. Confirm the exact target before the host
-removes it.
+available. A chat with running, paused, queued, or unresolved work, an
+unfinished goal, or a running background command is ineligible. Confirm the
+exact target before the host removes it.
 
 ### Ask Grida to organize a saved chat
 

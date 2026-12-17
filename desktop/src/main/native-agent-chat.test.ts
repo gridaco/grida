@@ -2063,7 +2063,86 @@ it.runIf(Boolean(packaged))(
 );
 
 it.runIf(Boolean(packaged))(
-  "keeps archived work running, then pauses, resumes, and reads the stopped turn",
+  "stops an active chat on archive and restores it without restarting work",
+  async () => {
+    const test = fixture();
+    const provider = await heldProvider();
+    const launch: NativeAgentChatLaunch = {
+      resourcesPath: packaged!,
+      stateDirectory: test.stateDirectory,
+      cwd: test.cwd,
+      provider: "openai-compatible",
+      endpoint: provider.endpoint,
+      model: "fixture",
+    };
+    let client: NativeAgentChat | undefined;
+    try {
+      client = await NativeAgentChat.start(launch);
+      const session = await client.create();
+      const inputId = "archive-input";
+      const prompt = "Keep working until archived";
+      const accepted = await client.submit(session, inputId, prompt);
+      await vi.waitFor(
+        async () => {
+          expect(provider.prompts).toHaveLength(1);
+          expect((await client!.observe(session)).current).toMatchObject({
+            turnId: accepted.turnId,
+            disposition: "running",
+          });
+        },
+        { timeout: 5000 }
+      );
+      const entry = await client.catalogEntry(session);
+      const archived = await client.organize(session, {
+        revision: entry.revision,
+        title: entry.title,
+        archived: true,
+      });
+      expect(archived).toMatchObject({ sessionId: session.id, archived: true });
+      expect((await client.list()).sessionIds).not.toContain(session.id);
+      expect((await client.list(null, true)).sessionIds).toContain(session.id);
+      const stopped = await client.observe(session);
+      expect(stopped).toMatchObject({
+        current: null,
+        latest: { turnId: accepted.turnId, status: "cancelled" },
+      });
+      const receipt = await client.inputReceipt(session, inputId);
+      expect(receipt).toMatchObject({
+        turnId: accepted.turnId,
+        disposition: "completed",
+      });
+
+      await expect(
+        client.organize(session, {
+          revision: archived.revision,
+          title: archived.title,
+          archived: false,
+        })
+      ).resolves.toMatchObject({ sessionId: session.id, archived: false });
+      expect((await client.list()).sessionIds).toContain(session.id);
+      expect(await client.observe(session)).toMatchObject({
+        current: null,
+        latest: stopped.latest,
+      });
+      expect(await client.inputReceipt(session, inputId)).toEqual(receipt);
+      expect(await client.transcript(session)).toContainEqual(
+        expect.objectContaining({ role: "user", text: prompt })
+      );
+      expect(provider.prompts).toHaveLength(1);
+    } finally {
+      try {
+        await client?.close();
+      } finally {
+        await provider.close();
+        test.close();
+      }
+    }
+  },
+  20_000
+);
+
+it.runIf(Boolean(packaged))(
+  "pauses, resumes, and reads a stopped turn after reopening the chat",
   async () => {
     const test = fixture();
     const provider = await heldProvider();
@@ -2156,14 +2235,6 @@ it.runIf(Boolean(packaged))(
         "native_chat_turn_summary_unavailable"
       );
       expect((await client.list()).runningSessionIds).toEqual([session.id]);
-      const entry = await client.catalogEntry(session);
-      await client.organize(session, {
-        revision: entry.revision,
-        title: "Still running",
-        archived: true,
-      });
-      expect((await client.observe(session)).current).toEqual(running.current);
-      expect((await client.list()).runningSessionIds).toEqual([]);
       const pause = await client.pause(session, running, "pause-fixture");
       expect(await client.pause(session, running, "pause-fixture")).toEqual(
         pause
