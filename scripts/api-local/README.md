@@ -91,10 +91,11 @@ workload token, and HTTP configuration fail credit display closed while account
 identity and organization listing continue to work.
 
 Cached-credit cases distinguish an absent account, an unprovisioned account,
-an unobserved cache, and observed zero or negative balances. Explicit Platform
-projections retain the existing credit floor and customer-gate results without
-reimplementing their policy in Grida. An old cache timestamp does not add a
-new freshness gate. Cases also cover exact organization selection, current
+an unobserved cache, and observed zero or negative balances. Current shared-credit
+cases preserve Platform's eligibility and observed balance, including restricted
+positive balances and eligible balances that display as zero cents. Both formats
+return the same native DTO. An old cache timestamp does not add a new freshness
+gate. Cases also cover exact organization selection, current
 canonical display names, two-user isolation, removed visibility, unknown
 organizations, body/query/method policy, malformed canonical rows, duplicate rows
 and inconsistent counts. Denied or malformed canonical membership never contacts

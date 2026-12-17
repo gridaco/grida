@@ -963,6 +963,7 @@ async function organizationAssertions(port, issuer, safe, alpha, beta) {
   issuer.databaseMode = "ok";
 }
 
+// GRIDA-EE: billing — passive credit projection.
 async function creditsAssertions(port, issuer, safe, alpha, beta) {
   const endpoint = "/api/v1/account/credits";
   const auth = (token) => ({ authorization: `Bearer ${token}` });
@@ -984,7 +985,7 @@ async function creditsAssertions(port, issuer, safe, alpha, beta) {
     cache_updated_at: row.cache_updated_at,
     billing_gate: row.billing_gate,
   });
-  const read = async (token, row, label) => {
+  const read = async (token, row, label, summary = expected(row)) => {
     const body = safe(
       await request(port, url(row.organization_id), {
         headers: {
@@ -1000,7 +1001,7 @@ async function creditsAssertions(port, issuer, safe, alpha, beta) {
       label
     );
     check(
-      isDeepStrictEqual(body, expected(row)),
+      isDeepStrictEqual(body, summary),
       `${label}: native credit DTO or Platform projection mismatch`
     );
   };
@@ -1124,6 +1125,70 @@ async function creditsAssertions(port, issuer, safe, alpha, beta) {
     const row = { ...alphaRow, ...fixture.projection };
     issuer.credits[0] = [row];
     await read(alpha, row, fixture.label);
+  }
+  const current = {
+    ...alphaRow,
+    state: "current",
+    source: "shared_credit",
+    cache_updated_at: "2026-02-03T04:05:06.123456789Z",
+    shared_credit: {
+      held_mills: "0",
+      fee_revision: "top_up_fee_v1",
+      auto_reload: { enabled: false, consent_version: "shared-ai-top-up-v1" },
+    },
+  };
+  const sharedCases = [
+    {
+      label: "current shared credit below the legacy floor remains allowed",
+      balanceCents: 24,
+      availableMills: "240.5",
+      restricted: false,
+      gate: { allowed: true, reason: null },
+      publicGate: { allowed: true, reason: null },
+    },
+    {
+      label: "restricted shared credit retains a positive display balance",
+      balanceCents: 500,
+      availableMills: "5000.125",
+      restricted: true,
+      gate: { allowed: false, reason: "shared_credit_restricted" },
+      publicGate: { allowed: false, reason: "no_balance" },
+    },
+    {
+      label: "exact zero shared credit is an observed denied balance",
+      balanceCents: 0,
+      availableMills: "0",
+      restricted: false,
+      gate: { allowed: false, reason: "shared_credit_restricted" },
+      publicGate: { allowed: false, reason: "no_balance" },
+    },
+    {
+      label: "shared credit can display zero cents and still be allowed",
+      balanceCents: 0,
+      availableMills: "0.1",
+      restricted: false,
+      gate: { allowed: true, reason: null },
+      publicGate: { allowed: true, reason: null },
+    },
+  ];
+  for (const fixture of sharedCases) {
+    const row = {
+      ...current,
+      balance_cents: fixture.balanceCents,
+      billing_gate: fixture.gate,
+      shared_credit: {
+        ...current.shared_credit,
+        eligible_mills: fixture.availableMills,
+        available_mills: fixture.availableMills,
+        restricted: fixture.restricted,
+      },
+    };
+    issuer.credits[0] = [row];
+    await read(alpha, row, fixture.label, {
+      ...expected(row),
+      state: "cached",
+      billing_gate: fixture.publicGate,
+    });
   }
   issuer.credits[0] = alphaRows;
 
@@ -1314,7 +1379,7 @@ async function creditsAssertions(port, issuer, safe, alpha, beta) {
     );
   }
   issuer.creditsMode = "ok";
-  for (const projection of [
+  const invalidLegacyFields = [
     { balance_cents: 1.5 },
     { balance_cents: Number.MAX_SAFE_INTEGER + 1 },
     { balance_cents: null },
@@ -1330,8 +1395,26 @@ async function creditsAssertions(port, issuer, safe, alpha, beta) {
     { billing_gate: { allowed: true, reason: "below_floor" } },
     { billing_gate: { allowed: false, reason: null } },
     { billing_gate: { allowed: false, reason: "unknown" } },
+  ];
+  const available = {
+    ...current.shared_credit,
+    eligible_mills: "250",
+    available_mills: "250",
+    restricted: false,
+  };
+  const validShared = { ...current, shared_credit: available };
+  const invalidSharedFields = [
+    { shared_credit: null },
+    { shared_credit: { ...available, available_mills: "0250" } },
+    { shared_credit: { ...available, restricted: true } },
+    { source: "cache" },
+    { balance_cents: null },
+  ];
+  for (const row of [
+    ...invalidLegacyFields.map((fields) => ({ ...alphaRow, ...fields })),
+    ...invalidSharedFields.map((fields) => ({ ...validShared, ...fields })),
   ]) {
-    issuer.credits[0] = [{ ...alphaRow, ...projection }];
+    issuer.credits[0] = [row];
     const body = safe(
       await request(port, url(1), { headers: auth(alpha) }),
       503,

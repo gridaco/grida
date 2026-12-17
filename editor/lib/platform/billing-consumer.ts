@@ -68,6 +68,18 @@ export function consoleBillingUrl(
 export type CachedCredits = Omit<credits.Summary, "organization"> & {
   organization_id: string;
 };
+type SharedCredits = {
+  organization_id: string;
+  account_present: true;
+  state: "current";
+  source: "shared_credit";
+  currency: "USD";
+  balance_cents: number;
+  cache_updated_at: string;
+  billing_gate:
+    | { allowed: true; reason: null }
+    | { allowed: false; reason: "shared_credit_restricted" };
+};
 export type BillingSummary = {
   organization_id: string;
   plan: "free" | "pro" | "team" | "custom";
@@ -96,12 +108,18 @@ export function platformBilling(
 const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 function timestamp(v: unknown): v is string {
-  return (
-    typeof v === "string" &&
-    v.length <= 64 &&
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(v) &&
-    Number.isFinite(Date.parse(v))
-  );
+  if (
+    typeof v !== "string" ||
+    v.length > 64 ||
+    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
+      v
+    ) ||
+    !Number.isFinite(Date.parse(v))
+  )
+    return false;
+  // Date.parse accepts normalized dates such as February 30.
+  const day = v.slice(0, 10);
+  return new Date(`${day}T00:00:00Z`).getUTCDate() === Number(day.slice(8));
 }
 export function cachedCredits(
   value: unknown,
@@ -113,18 +131,20 @@ export function cachedCredits(
     typeof value.account_present !== "boolean" ||
     value.source !== "cache" ||
     value.currency !== "USD" ||
-    !["not_provisioned", "uncached", "cached"].includes(String(value.state)) ||
+    (value.state !== "not_provisioned" &&
+      value.state !== "uncached" &&
+      value.state !== "cached") ||
     !record(value.billing_gate)
   )
     throw new BillingConsumerError();
   const gate = value.billing_gate;
   if (
     typeof gate.allowed !== "boolean" ||
-    (gate.allowed
-      ? gate.reason !== null
-      : !["not_provisioned", "below_floor", "no_balance"].includes(
-          String(gate.reason)
-        ))
+    (value.state === "not_provisioned"
+      ? gate.allowed || gate.reason !== "not_provisioned"
+      : gate.allowed
+        ? gate.reason !== null
+        : gate.reason !== "below_floor" && gate.reason !== "no_balance")
   )
     throw new BillingConsumerError();
   if (value.state === "cached") {
@@ -137,15 +157,13 @@ export function cachedCredits(
   } else if (
     value.balance_cents !== null ||
     value.cache_updated_at !== null ||
-    (value.state === "uncached" && !value.account_present) ||
-    (value.state === "not_provisioned" &&
-      (gate.allowed || gate.reason !== "not_provisioned"))
+    (value.state === "uncached" && !value.account_present)
   )
     throw new BillingConsumerError();
   return {
     organization_id: String(organizationId),
     account_present: value.account_present,
-    state: value.state as CachedCredits["state"],
+    state: value.state,
     source: "cache",
     currency: "USD",
     balance_cents: value.balance_cents as number | null,
@@ -154,6 +172,61 @@ export function cachedCredits(
       allowed: gate.allowed,
       reason: gate.reason as CachedCredits["billing_gate"]["reason"],
     },
+  };
+}
+
+function sharedCredits(
+  value: Record<string, unknown>,
+  organizationId: number
+): SharedCredits {
+  const { shared_credit, billing_gate, balance_cents, cache_updated_at } =
+    value;
+  if (
+    value.organization_id !== String(organizationId) ||
+    value.account_present !== true ||
+    value.state !== "current" ||
+    value.currency !== "USD" ||
+    typeof balance_cents !== "number" ||
+    !Number.isSafeInteger(balance_cents) ||
+    !timestamp(cache_updated_at) ||
+    !record(shared_credit) ||
+    !record(billing_gate)
+  )
+    throw new BillingConsumerError();
+
+  const { restricted, available_mills } = shared_credit;
+  const mills =
+    typeof available_mills === "string"
+      ? /^(0|[1-9]\d{0,19})(?:\.\d{0,29}[1-9])?$/.exec(available_mills)
+      : null;
+  if (
+    !mills ||
+    typeof restricted !== "boolean" ||
+    // The display projection truncates mills to whole cents.
+    BigInt(mills[1]!) / BigInt(10) !== BigInt(balance_cents)
+  )
+    throw new BillingConsumerError();
+
+  // Exact zero differs from a positive amount that truncates to zero cents.
+  const gate: SharedCredits["billing_gate"] =
+    !restricted && available_mills !== "0"
+      ? { allowed: true, reason: null }
+      : { allowed: false, reason: "shared_credit_restricted" };
+  if (
+    billing_gate.allowed !== gate.allowed ||
+    billing_gate.reason !== gate.reason
+  )
+    throw new BillingConsumerError();
+
+  return {
+    organization_id: String(organizationId),
+    account_present: true,
+    state: "current",
+    source: "shared_credit",
+    currency: "USD",
+    balance_cents,
+    cache_updated_at,
+    billing_gate: gate,
   };
 }
 
@@ -272,11 +345,11 @@ export class BillingConsumer {
     organizationId: number,
     bearer: string,
     family: "browser" | "native" = "browser"
-  ): Promise<CachedCredits> {
-    return cachedCredits(
-      await this.request(organizationId, bearer, family, "credits"),
-      organizationId
-    );
+  ): Promise<CachedCredits | SharedCredits> {
+    const value = await this.request(organizationId, bearer, family, "credits");
+    return record(value) && value.source === "shared_credit"
+      ? sharedCredits(value, organizationId)
+      : cachedCredits(value, organizationId);
   }
   async summary(
     organizationId: number,

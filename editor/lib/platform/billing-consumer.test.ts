@@ -24,6 +24,15 @@ const projection = {
   cache_updated_at: "2026-10-06T00:00:00Z",
   billing_gate: { allowed: true, reason: null },
 };
+const shared = {
+  ...projection,
+  state: "current",
+  source: "shared_credit",
+  balance_cents: 24,
+  cache_updated_at: "2026-10-06T00:00:00.123456789Z",
+  shared_credit: { available_mills: "249.99", restricted: false },
+};
+const sharedDenial = { allowed: false, reason: "shared_credit_restricted" };
 afterEach(() => vi.unstubAllEnvs());
 describe("lazy consumer configuration and typed destinations", () => {
   it("requires explicit origins and scoped workload credentials on use", () => {
@@ -273,9 +282,62 @@ describe("passive DTO semantics", () => {
     { organization_id: "07" },
     { account_present: false },
     { billing_gate: { allowed: true, reason: "below_floor" } },
+    { billing_gate: { allowed: false, reason: ["no_balance"] } },
+    { billing_gate: { allowed: false, reason: "not_provisioned" } },
+    { state: ["uncached"], balance_cents: null, cache_updated_at: null },
   ])("rejects malformed projection %j", (change) =>
     expect(() => cachedCredits({ ...projection, ...change }, 7)).toThrow(
       BillingConsumerError
     )
   );
+});
+
+describe("current shared-credit projections", () => {
+  it.each([
+    ["249.99", 24, false, shared.billing_gate],
+    ["249.99", 24, true, sharedDenial],
+    ["0", 0, false, sharedDenial],
+    ["0.000000000000000000000000000001", 0, false, shared.billing_gate],
+  ] as const)(
+    "preserves %s mills as %s cents with restricted=%s",
+    async (available_mills, balance_cents, restricted, billing_gate) => {
+      const { shared_credit: _shared_credit, ...display } = shared;
+      const transport = async () =>
+        Response.json({
+          ...shared,
+          balance_cents,
+          billing_gate,
+          shared_credit: { available_mills, restricted },
+        });
+      expect(await platformBilling(env, transport).credits(7, bearer)).toEqual({
+        ...display,
+        balance_cents,
+        billing_gate,
+      });
+    }
+  );
+
+  it.each([
+    { organization_id: "8" },
+    { account_present: false },
+    { state: "cached" },
+    { source: "cache" },
+    { currency: "EUR" },
+    { balance_cents: 0 },
+    { balance_cents: null },
+    { cache_updated_at: null },
+    { cache_updated_at: "2026-02-30T00:00:00Z" },
+    { billing_gate: sharedDenial },
+    { billing_gate: { allowed: true, reason: "shared_credit_restricted" } },
+    { shared_credit: null },
+    { shared_credit: { available_mills: "249.99", restricted: true } },
+    { shared_credit: { available_mills: "249.99", restricted: "false" } },
+    { shared_credit: { available_mills: "249e0", restricted: false } },
+    { shared_credit: { available_mills: "-249.99", restricted: false } },
+  ])("rejects inconsistent shared-credit fields %j", async (change) => {
+    const transport = async () => Response.json({ ...shared, ...change });
+    await expect(
+      platformBilling(env, transport).credits(7, bearer, "native")
+    ).rejects.toThrow(BillingConsumerError);
+  });
 });
