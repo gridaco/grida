@@ -55,6 +55,7 @@ import {
 import type {
   DesktopBridge,
   ChatGptConnectResult,
+  ChatGptSubscriptionChange,
   DesktopMediaReadResult,
   DesktopMediaSaveCopyResult,
   DesktopHostAppId,
@@ -547,6 +548,42 @@ export namespace onboarding {
  * normal cancellation outcome returned by connect.
  */
 export namespace chatgpt {
+  let legacyChange: ChatGptSubscriptionChange = {
+    phase: "settled",
+    revision: 0,
+  };
+  let legacyOperation: object | undefined;
+  const legacyObservers = new Set<(state: ChatGptSubscriptionChange) => void>();
+
+  function emitLegacy(phase: ChatGptSubscriptionChange["phase"]) {
+    legacyChange = { phase, revision: legacyChange.revision + 1 };
+    for (const listener of legacyObservers) listener(legacyChange);
+  }
+
+  async function mutate<T>(
+    bridge: NonNullable<DesktopBridge["chatgpt"]>,
+    start: ChatGptSubscriptionChange["phase"] | undefined,
+    action: () => Promise<T>,
+    didDrain?: (value: T) => boolean
+  ): Promise<T> {
+    if (bridge.onChange) return await action();
+    // Binaries without the event only report changes initiated in this renderer.
+    const operation = {};
+    legacyOperation = operation;
+    if (start) emitLegacy(start);
+    try {
+      const result = await action();
+      if (legacyOperation === operation && didDrain?.(result))
+        emitLegacy("checking");
+      return result;
+    } finally {
+      if (legacyOperation === operation) {
+        legacyOperation = undefined;
+        emitLegacy("settled");
+      }
+    }
+  }
+
   export function isSupported(): boolean {
     return getDesktopBridge()?.chatgpt != null;
   }
@@ -554,13 +591,18 @@ export namespace chatgpt {
   export async function connect(): Promise<ChatGptConnectResult> {
     const bridge = bridgeOrThrow().chatgpt;
     if (!bridge) throw new DesktopBridgeMissingError();
-    return await bridge.connect();
+    return await mutate(
+      bridge,
+      "signingIn",
+      () => bridge.connect(),
+      (result) => !("outcome" in result)
+    );
   }
 
   export async function cancel(): Promise<void> {
     const bridge = bridgeOrThrow().chatgpt;
     if (!bridge) throw new DesktopBridgeMissingError();
-    await bridge.cancel();
+    await mutate(bridge, undefined, () => bridge.cancel());
   }
 
   export async function status(): Promise<ChatGptSubscriptionStatus> {
@@ -572,7 +614,38 @@ export namespace chatgpt {
   export async function signOut(): Promise<ChatGptSubscriptionStatus> {
     const bridge = bridgeOrThrow().chatgpt;
     if (!bridge) throw new DesktopBridgeMissingError();
-    return await bridge.sign_out();
+    return await mutate(bridge, "checking", () => bridge.sign_out());
+  }
+
+  export function observeConnection(
+    bridge: DesktopBridge["chatgpt"],
+    listener: (state: ChatGptSubscriptionChange, initial: boolean) => void
+  ): () => void {
+    if (!bridge) return () => {};
+    if (!bridge.onChange) {
+      const receive = (state: ChatGptSubscriptionChange) =>
+        listener(state, false);
+      legacyObservers.add(receive);
+      listener(legacyChange, true);
+      return () => legacyObservers.delete(receive);
+    }
+    let active = true;
+    let revision = -1;
+    const receive = (state: ChatGptSubscriptionChange, initial: boolean) => {
+      if (!active || state.revision <= revision) return;
+      revision = state.revision;
+      listener(state, initial);
+    };
+    const stop = bridge.onChange((state) => receive(state, false));
+    if (bridge.connectionState)
+      void bridge.connectionState().then(
+        (state) => receive(state, true),
+        () => {}
+      );
+    return () => {
+      active = false;
+      stop();
+    };
   }
 }
 

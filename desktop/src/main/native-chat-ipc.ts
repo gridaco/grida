@@ -936,13 +936,43 @@ export class NativeChatIpc {
   ): Promise<void> {
     const profiles = this.profilesOwner;
     const selected = this.profile(sender, frame, workspaceId);
+    let retiredSubscription = false;
     if (selected && profiles) {
-      await profiles.select(
-        workspaceId,
-        { kind: "saved", id: selected.id },
-        check
-      );
-      return;
+      try {
+        await profiles.select(
+          workspaceId,
+          { kind: "saved", id: selected.id },
+          check
+        );
+        return;
+      } catch (error) {
+        check();
+        if (
+          !(error instanceof Error) ||
+          ![
+            "native_chat_profile_changed",
+            "native_chat_profile_unavailable",
+            "chatgpt_not_signed_in",
+            "chatgpt_reauthentication_required",
+          ].includes("code" in error ? String(error.code) : error.message)
+        )
+          throw error;
+        const catalogue = await profiles
+          .list(workspaceId)
+          .catch(() => undefined);
+        check();
+        retiredSubscription = !!catalogue?.saved.some(
+          (choice) =>
+            choice.id === selected.id &&
+            !choice.available &&
+            !!choice.subscriptionIssue &&
+            choice.subscriptionIssue !== "unavailable"
+        );
+        if (!retiredSubscription) throw error;
+        // The frame's retired worker can no longer attach the transcript.
+        // Saved selections and accepted work keep their original binding.
+        selected.release();
+      }
     }
     let profileFailure: Error | undefined;
     const tryProfile = async (choice: NativeChatProfileSelection) => {
@@ -975,6 +1005,7 @@ export class NativeChatIpc {
       check();
       if (
         !(error instanceof DesktopGatewayGrantUnavailable) ||
+        retiredSubscription ||
         !profiles?.fallback
       )
         throw profileFailure ?? error;

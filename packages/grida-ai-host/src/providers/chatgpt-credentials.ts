@@ -114,6 +114,7 @@ type JwtClaims = {
 type CredentialManagerOptions = {
   now?: () => number;
   random_bytes?: (size: number) => Buffer;
+  onCredentialRejected?: () => void;
 };
 
 /**
@@ -129,6 +130,7 @@ export class ChatGptCredentialManager {
   private readonly randomBytes: (size: number) => Buffer;
   private readonly refreshSkewMs: number;
   private readonly attemptTtlMs: number;
+  private readonly onCredentialRejected?: () => void;
   private pending: PendingAttempt | null = null;
   private readonly completing = new Map<string, CompletingAttempt>();
   private readonly selections = new WeakMap<
@@ -141,6 +143,7 @@ export class ChatGptCredentialManager {
   } | null = null;
   private generation = 0;
   private signingOut = 0;
+  private reauthenticationRequired = false;
 
   constructor(
     private readonly auth: AuthStore,
@@ -153,6 +156,7 @@ export class ChatGptCredentialManager {
     this.randomBytes = options.random_bytes ?? crypto.randomBytes;
     this.refreshSkewMs = config.refresh_skew_ms ?? DEFAULT_REFRESH_SKEW_MS;
     this.attemptTtlMs = config.attempt_ttl_ms ?? DEFAULT_ATTEMPT_TTL_MS;
+    this.onCredentialRejected = options.onCredentialRejected;
   }
 
   async start(redirectUri: string): Promise<ChatGptAuthStart> {
@@ -258,6 +262,7 @@ export class ChatGptCredentialManager {
         await this.auth.removeIfUnchanged(CHATGPT_PROVIDER_ID, entry);
         throw new ChatGptCredentialError("chatgpt_oauth_attempt_invalid");
       }
+      this.reauthenticationRequired = false;
       return statusFrom(entry, false);
     } finally {
       if (this.completing.get(attempt.attempt_id) === completion) {
@@ -300,6 +305,7 @@ export class ChatGptCredentialManager {
     this.signingOut += 1;
     try {
       await this.auth.remove(CHATGPT_PROVIDER_ID);
+      this.reauthenticationRequired = false;
     } finally {
       this.signingOut -= 1;
     }
@@ -314,6 +320,9 @@ export class ChatGptCredentialManager {
         signed_in: false,
         ready: false,
         signing_in: this.isSigningIn(),
+        ...(this.reauthenticationRequired && {
+          reauthentication_required: true,
+        }),
       };
     }
     return statusFrom(entry, this.isSigningIn());
@@ -411,7 +420,7 @@ export class ChatGptCredentialManager {
   ): Promise<boolean> {
     const expected = this.selections.get(rejected);
     return expected
-      ? this.auth.removeIfUnchanged(CHATGPT_PROVIDER_ID, expected)
+      ? this.removeRejectedCredential(expected, this.generation)
       : false;
   }
 
@@ -515,7 +524,7 @@ export class ChatGptCredentialManager {
           : "chatgpt_token_refresh_failed";
       await discardBody(response);
       if (code === "chatgpt_reauthentication_required") {
-        await this.auth.removeIfUnchanged(CHATGPT_PROVIDER_ID, entry);
+        await this.removeRejectedCredential(entry, generation);
       }
       throw new ChatGptCredentialError(code);
     }
@@ -558,6 +567,21 @@ export class ChatGptCredentialManager {
       throw new ChatGptCredentialError("chatgpt_not_signed_in");
     }
     return this.capture(next);
+  }
+
+  private async removeRejectedCredential(
+    entry: OAuthEntry,
+    generation: number
+  ) {
+    const removed = await this.auth.removeIfUnchanged(
+      CHATGPT_PROVIDER_ID,
+      entry
+    );
+    if (removed && generation === this.generation) {
+      this.reauthenticationRequired = true;
+      this.onCredentialRejected?.();
+    }
+    return removed;
   }
 
   private requestToken(

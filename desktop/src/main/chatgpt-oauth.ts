@@ -315,6 +315,9 @@ function parseStatus(value: unknown): ChatGptSubscriptionStatus {
     signed_in: value.signed_in,
     ready: value.ready,
     signing_in: value.signing_in,
+    ...(value.reauthentication_required === true && {
+      reauthentication_required: true,
+    }),
     ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
     ...(account ? { account } : {}),
   };

@@ -34,6 +34,7 @@ type HostOptions = Readonly<{
   configuration: ChatGptProviderConfig;
   catalogClientVersion?: () => string;
   turnPreferences?: ChatGptProviderRuntime["turnPreferences"];
+  onCredentialRejected?: () => void;
   getModels?: (
     target: string,
     headers: Headers,
@@ -62,6 +63,7 @@ export class ChatGptSubscriptionHost {
     post,
     getModels,
     turnPreferences,
+    onCredentialRejected,
   }: HostOptions) {
     if (
       !path.isAbsolute(userDataPath) ||
@@ -121,7 +123,8 @@ export class ChatGptSubscriptionHost {
     this.credentials = new ChatGptCredentialManager(
       new AuthStore(userDataPath),
       this.http,
-      config.oauth
+      config.oauth,
+      { onCredentialRejected }
     );
     this.runtime = {
       config,

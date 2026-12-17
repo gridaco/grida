@@ -39,6 +39,7 @@ import {
   NativeEditorSelection,
   NativeEditorSurfaces,
   NativeEditorSvgText,
+  type ChatGptSubscriptionChange,
   type DesktopComposerPredictionSettings,
   type DesktopPersonalizationSettings,
   type DesktopUpdateStatus,
@@ -1991,6 +1992,18 @@ const bridge: DesktopBridge = {
     },
     status: () => ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_STATUS),
     sign_out: () => ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_SIGN_OUT),
+    connectionState: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_CONNECTION_STATE),
+    onChange: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        state: ChatGptSubscriptionChange
+      ) => listener(state);
+      ipcRenderer.on(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, receive);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, receive);
+      };
+    },
   },
 
   images: {

@@ -3,7 +3,7 @@
  *
  * Renderer-side, secret-free state for the native ChatGPT provider.
  *
- * OAuth and token custody live in Electron main + the services sidecar. This
+ * OAuth and token custody live in Electron Main. This
  * module only caches the status DTO exposed by the narrow Desktop bridge so
  * onboarding, settings, and new-chat provider selection share one truth.
  */
@@ -51,19 +51,23 @@ export function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export async function refresh(): Promise<ChatGptSubscriptionState> {
+export async function refresh({
+  connectionChanged = false,
+}: { connectionChanged?: boolean } = {}): Promise<ChatGptSubscriptionState> {
   if (!isSupported()) return setCached(UNSUPPORTED);
-  if (mutationInFlight) {
+  if (mutationInFlight && !connectionChanged) {
     try {
       return await mutationInFlight;
     } catch {
       return peek();
     }
   }
-  const epoch = operationEpoch;
+  const epoch = connectionChanged ? ++operationEpoch : operationEpoch;
   if (readInFlight?.epoch === epoch) return await readInFlight.promise;
   const promise = readStatus().then((state) =>
-    operationEpoch === epoch && !mutationInFlight ? setCached(state) : state
+    operationEpoch === epoch && (connectionChanged || !mutationInFlight)
+      ? setCached(state)
+      : state
   );
   readInFlight = { epoch, promise };
   try {

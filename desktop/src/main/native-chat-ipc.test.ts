@@ -4500,6 +4500,94 @@ describe("native chat IPC", () => {
     });
   });
 
+  it("reattaches a chat after its Welcome subscription worker retires and waits for an explicit replacement", async () => {
+    const { first, chat } = setup();
+    const original = "a".repeat(64);
+    const replacement = "b".repeat(64);
+    const modelId = "openai/gpt-6.2-sol";
+    let active: string | null | undefined;
+    let worker = chat;
+    let offers = [original];
+    const ensure = vi.fn<() => Promise<void>>(async () => {
+      active = null;
+      worker = { ...chat };
+    });
+    const select = vi.fn<NativeChatProfileOwner["select"]>(
+      async (_, choice, check) => {
+        check();
+        if (choice.kind === "default")
+          throw new Error("unexpected fixture selection");
+        if (!offers.includes(choice.id))
+          throw new Error("native_chat_profile_changed");
+        active = choice.id;
+        worker = { ...chat };
+      }
+    );
+    const profile = (id: string) => ({
+      id,
+      model: "GPT-6.2 Sol",
+      connection: "ChatGPT Subscription",
+      subscriptionModelId: modelId,
+    });
+    const ipc = new NativeChatIpc(
+      ORIGIN,
+      (_, workspaceId, id) =>
+        active !== undefined && (id ?? null) === active
+          ? { workspaceId, chat: worker, profileId: active }
+          : null,
+      { admits: () => true, ensure },
+      undefined,
+      undefined,
+      {
+        select,
+        list: async () => ({
+          choices: offers.map(profile),
+          saved: [
+            {
+              ...profile(original),
+              available: offers.includes(original),
+              ...(offers.includes(replacement) && {
+                subscriptionIssue: "unverifiedAccount",
+                currentSubscriptionProfileId: replacement,
+              }),
+            },
+          ],
+        }),
+      }
+    );
+    await expect(
+      ipc.startWorkspaceChat(first.event, { kind: "new", id: original })
+    ).resolves.toEqual({
+      readiness: "native-ready",
+      selectedProfileId: original,
+    });
+    const oldAttachment = await ipc.load(first.event, "existing");
+
+    // The browser returned a new connection and Main drained the old worker.
+    active = undefined;
+    offers = [replacement];
+    await expect(ipc.status(first.event, true)).resolves.toBe("native-ready");
+    expect(ensure).toHaveBeenCalledOnce();
+    expect((await ipc.profiles(first.event))?.saved[0]).toMatchObject({
+      id: original,
+      available: false,
+      subscriptionIssue: "unverifiedAccount",
+    });
+    expect(select.mock.calls.map(([, choice]) => choice)).toEqual([
+      { kind: "new", id: original },
+      { kind: "saved", id: original },
+    ]);
+    const attached = await ipc.load(first.event, "existing");
+    expect(attached.sessionId).toBe(oldAttachment.sessionId);
+    expect(attached.attachmentId).not.toBe(oldAttachment.attachmentId);
+
+    await ipc.selectProfile(first.event, { kind: "new", id: replacement });
+    expect((await ipc.profiles(first.event))?.active).toBe(replacement);
+    expect((await ipc.load(first.event, "existing")).sessionId).toBe(
+      oldAttachment.sessionId
+    );
+  });
+
   it("reports an unavailable default only when no saved provider key can start", async () => {
     const { first } = setup();
     const account = new DesktopAccountSession({

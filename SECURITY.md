@@ -3305,9 +3305,11 @@ trusted merely because it is “local.”
    cancellation and a generation invalidation make sign-out win over
    in-flight exchange/refresh work.
 4. **Narrow renderer capability.** Guarded IPC and the optional
-   `window.grida.chatgpt` namespace expose only connect, cancel, status, and
-   sign-out. Electron main reconstructs the returned status DTO field by field;
-   authorization URLs, codes, PKCE material, access tokens, refresh tokens,
+   `window.grida.chatgpt` namespace expose connect, cancel, status, sign-out,
+   and connection change reads and notifications. Connection changes carry
+   only a coarse phase and revision to admitted Desktop windows. Electron
+   main reconstructs the returned status DTO field by field.
+   Authorization URLs, codes, PKCE material, access tokens, refresh tokens,
    and raw token claims have no renderer type or route. Renderer status reads
    are epoch-ordered so an old read cannot visually restore a signed-out or
    previous account.
@@ -3446,7 +3448,7 @@ platform credential store is a separate hardening step.
   `desktop/src/main/{oauth-loopback-callback,chatgpt-oauth}.ts`,
   `desktop/src/main/oauth-loopback-page.html`,
   `desktop/src/{provider-network-policy,services-sidecar,preload}.ts`,
-  `desktop/src/bridge/contract.ts`, `desktop/src/main/ipc-handlers.ts`, and
+  `desktop/src/bridge/contract.ts`, `desktop/src/main/{ipc-admission,ipc-handlers}.ts`, and
   `desktop/src/main.ts` — fixed configuration, callback/orchestration,
   escaped callback HTML, exact network grants, sidecar construction, guarded
   bridge, and shutdown.

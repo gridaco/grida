@@ -105,6 +105,8 @@ import { bindChatListDismissal } from "./chat-list-dismissal";
 import { bindChatListOpening } from "./chat-list-opening";
 import layout from "./native-chat-layout.module.css";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
+import { ChatGptRecoveryNotice } from "../shared/chatgpt-recovery-notice";
+import { ChatGptSubscriptionRecovery } from "@/lib/agent-chat/chatgpt-subscription-recovery";
 
 function ChatListButton({ className, ...props }: ComponentProps<"button">) {
   return (
@@ -1197,6 +1199,7 @@ export function NativeModelPicker({
   ultraOffered = true,
   defaultUnavailable,
   goal = false,
+  subscription,
 }: {
   profiles: NativeChatProfileCatalog | null;
   busy: boolean;
@@ -1231,6 +1234,13 @@ export function NativeModelPicker({
   defaultUnavailable?: boolean;
   /** The next send starts a goal, whose turns keep the model's reasoning. */
   goal?: boolean;
+  subscription?: {
+    notice?: ChatGptSubscriptionRecovery.Notice;
+    progress?: ChatGptSubscriptionRecovery.Progress;
+    reconnected?: boolean;
+    onReconnect?: () => void;
+    onCancel?: () => void;
+  };
 }) {
   const desktop = useDesktopBridge();
   const [open, setOpen] = useState(false);
@@ -1308,6 +1318,7 @@ export function NativeModelPicker({
   // (see test/desktop-agent-chat-model-refresh.md)
   const showModels = !!onSelect && (!onEffort || view === "models");
   const showEffort = !showModels && !!onEffort;
+  const subscriptionNotice = subscription?.notice;
   const editingEffort = open && showEffort;
   const speedAvailable = !!speed?.capabilities?.speeds.length;
   const activeSpeed =
@@ -1320,21 +1331,29 @@ export function NativeModelPicker({
     );
   const speedDescription = activeSpeed && `${activeSpeed.label} response speed`;
   const speedStatus = speed?.capabilities?.status;
-  const speedError =
-    speedStatus === "reauthenticationRequired"
+  const speedError = subscriptionNotice
+    ? null
+    : speedStatus === "reauthenticationRequired"
       ? "Sign in to ChatGPT again to check faster speeds."
       : speedStatus === "unavailable"
         ? "Couldn’t check available speeds."
         : null;
   const resetSpeed =
     !!speed?.capabilities && speed.value !== "standard" && !speedAvailable;
+  const discoveryIssue =
+    !subscriptionNotice && !subscription?.progress
+      ? profiles?.subscriptionIssue
+      : undefined;
   const modelListError =
-    refreshError ??
-    (profiles?.subscriptionIssue === "unavailable"
-      ? "Couldn’t load ChatGPT models."
-      : profiles?.subscriptionIssue === "reauthenticationRequired"
-        ? "Sign in to ChatGPT again to load its models."
-        : undefined);
+    subscriptionNotice?.kind === "unavailable"
+      ? undefined
+      : (refreshError ??
+        (discoveryIssue === "unavailable"
+          ? "Couldn’t load ChatGPT models."
+          : discoveryIssue === "reauthenticationRequired" &&
+              !subscription?.onReconnect
+            ? "Sign in to ChatGPT again to load its models."
+            : undefined));
   const gatewayApiKeyError =
     profiles?.gatewayApiKeyIssue === "unavailable"
       ? "Couldn’t load models for the Grida Gateway API-key connection."
@@ -1663,7 +1682,11 @@ export function NativeModelPicker({
                         <CommandItem
                           key={p.id}
                           value={`${p.connection} ${p.model} ${p.id}`}
-                          disabled={!p.available}
+                          disabled={
+                            !p.available ||
+                            (!!subscription?.progress &&
+                              ChatGptSubscriptionRecovery.isSubscription(p))
+                          }
                           onSelect={() =>
                             choose({
                               kind: p.saved ? "saved" : "new",
@@ -1675,11 +1698,12 @@ export function NativeModelPicker({
                           <span className="min-w-0 flex-1 truncate">
                             {p.model}
                           </span>
-                          {!p.available && (
-                            <span className="text-[10px] text-muted-foreground">
-                              Unavailable
-                            </span>
-                          )}
+                          {!p.available &&
+                            (p.id !== selected?.id || !subscriptionNotice) && (
+                              <span className="text-[10px] text-muted-foreground">
+                                Unavailable
+                              </span>
+                            )}
                           {profiles?.active === p.id && (
                             <CheckIcon className="size-3.5" />
                           )}
@@ -1716,6 +1740,20 @@ export function NativeModelPicker({
                     )}
                 </CommandList>
               </Command>
+            )}
+            {subscriptionNotice && (
+              <div className="border-t px-3 py-2">
+                <ChatGptRecoveryNotice
+                  notice={subscriptionNotice}
+                  disabled={busy}
+                  onReconnect={subscription?.onReconnect}
+                  onCancel={subscription?.onCancel}
+                  onRetry={onRefresh}
+                  onUseCurrent={
+                    onSelect && ((id) => choose({ kind: "new", id }))
+                  }
+                />
+              </div>
             )}
             {showEffort && speed && (speedError || resetSpeed) && (
               <div className="flex flex-wrap items-center gap-1.5 border-t px-3 py-2">

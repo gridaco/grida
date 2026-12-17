@@ -1346,6 +1346,7 @@ function NativeChatPane({
 
   if (unavailableNotice && !state.messages.length) return unavailableNotice;
 
+  const profileAlert = controller.profileAlert;
   const chatContent = (
     <>
       <div
@@ -1355,14 +1356,14 @@ function NativeChatPane({
       >
         <div className="min-w-0 shrink-0">{header(state, openFind)}</div>
         {unavailableNotice}
-        {(state.profileError ||
+        {(profileAlert ||
           state.catalogEntryError ||
           state.permissionModeError) && (
           <p
             role="alert"
             className={`py-1 text-xs text-destructive ${layout.contentInset}`}
           >
-            {state.profileError ??
+            {profileAlert ??
               state.catalogEntryError ??
               state.permissionModeError}
           </p>

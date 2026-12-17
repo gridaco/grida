@@ -57,6 +57,8 @@ describe("ipc_admission", () => {
       IPC_CHANNELS.CHATGPT_CANCEL,
       IPC_CHANNELS.CHATGPT_STATUS,
       IPC_CHANNELS.CHATGPT_SIGN_OUT,
+      IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+      IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
     ]);
   });
 
@@ -111,6 +113,8 @@ describe("ipc_admission", () => {
           channel !== IPC_CHANNELS.ACCOUNT_START_SIGN_IN &&
           channel !== IPC_CHANNELS.ACCOUNT_PROFILE &&
           channel !== IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY &&
+          channel !== IPC_CHANNELS.CHATGPT_CONNECTION_STATE &&
+          channel !== IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED &&
           channel !== IPC_CHANNELS.LIBRARY_PAGE &&
           channel !== IPC_CHANNELS.LIBRARY_ATTACHMENT &&
           channel !== IPC_CHANNELS.LIBRARY_PREVIEW &&

@@ -366,6 +366,8 @@ export type NativeChatProfileChoice = Readonly<{
   id: string;
   connection: string;
   model: string;
+  /** Canonical model on an offered ChatGPT subscription connection. */
+  subscriptionModelId?: string;
   /** This exact binding accepts the product's normalized PNG input; no grant. */
   imageInput?: true;
   /** The model accepts a reasoning level, so every effort stop applies. */
@@ -378,6 +380,12 @@ export type NativeChatProfileChoice = Readonly<{
   contextWindow?: number;
 }>;
 
+export type NativeChatSubscriptionIssue =
+  | "disconnected"
+  | "unavailable"
+  | "reauthenticationRequired"
+  | "noCompatibleModels";
+
 export type NativeChatProfileCatalog = Readonly<{
   /** Live named connection. The default connection and a cold workspace both have no named owner. */
   active: string | null;
@@ -387,8 +395,8 @@ export type NativeChatProfileCatalog = Readonly<{
   modelChanges?: true;
   /** The live host can resolve each accepted input's saved connection independently. */
   inputRoutes?: true;
-  /** A signed-in subscription could not supply its model list. Other connections remain usable. */
-  subscriptionIssue?: "unavailable" | "reauthenticationRequired";
+  /** Current subscription or model discovery status. */
+  subscriptionIssue?: NativeChatSubscriptionIssue;
   /** Status of model discovery for a saved OpenAI project key. */
   openAiIssue?:
     | "loading"
@@ -405,7 +413,15 @@ export type NativeChatProfileCatalog = Readonly<{
   /** New Goals on the default connection can enforce a USD spending limit. */
   defaultGoalSpending?: true;
   choices: readonly NativeChatProfileChoice[];
-  saved: readonly (NativeChatProfileChoice & { available: boolean })[];
+  saved: readonly (NativeChatProfileChoice & {
+    available: boolean;
+    subscriptionIssue?:
+      | NativeChatSubscriptionIssue
+      | "unverifiedAccount"
+      | "modelNotOffered";
+    /** Explicit replacement on the current sign-in lineage for this exact model. */
+    currentSubscriptionProfileId?: string;
+  })[];
 }>;
 
 export type NativeChatProfileSelection =

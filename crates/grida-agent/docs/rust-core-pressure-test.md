@@ -203,6 +203,17 @@ verify the captured destination, key and wire selector for queued work when the
 person switches funding, then verify refusal after removal or replacement of
 the project key across restart. These cases use synthetic provider responses.
 
+For ChatGPT Subscription, R21 and R24 also cover recovery while the model
+picker stays open. A rejected renewal keeps its sign-in reason. After a
+browser sign-in in another window, the visible offers and saved selection
+update together. The original verified choice can recover automatically.
+A new sign-in lineage requires an explicit choice for future messages.
+Discovery failures offer a retry and late results cannot undo sign-out.
+Drafts, history and accepted work retain their existing state. The
+[Main fixtures](../../../desktop/src/main/native-subscription-profiles.test.ts)
+and [Chromium composer cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
+exercise those transitions with synthetic accounts.
+
 R1, R2 and R17 share the same recovery requirement. After losing observation,
 return to the same session and keep its queue held when required. After an
 accepted turn fails or becomes uncertain, let the person send a new turn in

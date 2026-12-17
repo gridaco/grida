@@ -67,9 +67,11 @@ Each choice records the subscription provider and exact model. Main resolves
 the selection through the existing OAuth host, captures that model under the
 current opaque account and sign-in lineage, and supplies only the captured
 scope, canonical model and exact selector to the native agent. Saved subscription selections are bound
-to that lineage. Reconnecting requires a new explicit selection; another
-account cannot inherit the previous selection or reopen its chat authority.
-Token rotation within the same connection preserves the lineage.
+to that lineage. Token rotation within the same connection preserves the
+lineage. A new browser sign-in creates a new lineage and requires an explicit
+selection. If the current account offers the saved model, **Use current
+account** selects that model for future messages. Accepted work retains its
+captured authority.
 
 GPT-5.5 and GPT-5.4 are withdrawn subscription choices. Their saved receipts
 remain readable and are presented as unavailable. Selection and dispatch
@@ -133,21 +135,23 @@ endpoint and platform TLS trust path, not a second JWT-verification layer.
 
 `window.grida.chatgpt` is optional on the protocol-1 bridge and exposes only:
 
-- `connect()`;
-- `cancel()`;
-- `status()`;
-- `sign_out()`.
+- `connect()`
+- `cancel()`
+- `status()`
+- `sign_out()`
+- optional `connectionState()` and `onChange(listener)`
 
-Every result is `ChatGptSubscriptionStatus`: booleans, optional expiry, and
-bounded account display fields. Main explicitly reconstructs that DTO rather
-than forwarding the owner's result object, so a future accidental token field
-cannot cross the bridge. Owner failures reach the renderer only as a safe
-error code.
+The status DTO contains booleans, optional expiry, and bounded account display
+fields. Main reconstructs it field by field. Owner failures reach the renderer
+as safe error codes. Connection notices carry only the phase and revision.
+Main publishes settlement after updating workspace admission. Open composers
+then refresh the available models and resolve the saved selection against
+the current connection.
 
 There is no renderer route for OAuth start/complete and no bridge method that
 accepts an authorization URL, code, state, verifier, token, or redirect URI.
-All four IPC handlers use the existing exact editor-origin plus `/desktop/*`
-sender guard.
+IPC invokes and broadcasts use the existing Desktop origin, route, and window
+role admission checks.
 
 ## Cancellation and sign-out
 
@@ -161,6 +165,11 @@ attempt generation. Cancelling after the valid callback was claimed but before
 the token response is stored must leave the account signed out. Sign-out
 invalidates pending exchange/refresh generations before removing the durable
 record, so a late network completion cannot resurrect it.
+
+When the credential owner removes a rejected credential, it retains the
+reason for subsequent reads in the running Main process. The revision changes
+only after that removal wins its compare-and-remove guard. Explicit sign-out
+and successful sign-in clear the retained rejection.
 
 Application shutdown closes the callback and cancels its exact attempt. The
 subscription owner also drains its workspace processes and accepted

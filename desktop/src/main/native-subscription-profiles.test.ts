@@ -2,6 +2,7 @@
 import { AuthStore } from "@grida/daemon/server";
 import { bundledModelCatalogue, TIER_MODEL_IDS } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+import type { ChatGptSubscriptionChange } from "@grida/desktop-bridge";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { randomUUID } from "node:crypto";
@@ -10,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  CHATGPT_CALLBACK_URIS,
   CHATGPT_RESPONSES_URL,
   CHATGPT_TOKEN_URL,
   CHATGPT_SUBSCRIPTION_CONFIG,
@@ -20,6 +22,7 @@ import type { NativeProviderNetwork } from "./native-provider-egress";
 import { NativeChatProfiles } from "./native-chat-profiles";
 import { NativeOpenAiModels } from "./native-openai-models";
 import { NativeProviderSelection } from "./native-provider-selection";
+import type { OAuthLoopbackCallback } from "./oauth-loopback-callback";
 
 const sidecar = vi.hoisted(() => ({
   nativeAgentOpenAiOffer:
@@ -317,6 +320,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         expect(choice).toMatchObject({
           id: expect.stringMatching(/^[a-f0-9]{64}$/),
           connection: "ChatGPT Subscription",
+          subscriptionModelId: expect.stringMatching(/^openai\//),
           imageInput: true,
           reasoning: true,
           ultra: true,
@@ -330,6 +334,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             "id",
             "connection",
             "model",
+            "subscriptionModelId",
             "imageInput",
             "reasoning",
             "ultra",
@@ -472,7 +477,7 @@ it("distinguishes an empty subscription offer, a discovery outage and an expired
     f.getModels.mockResolvedValueOnce(Response.json({ models: [] }));
     const empty = await f.agent.welcomeProfiles();
     expect(empty.choices).toEqual([]);
-    expect(empty).not.toHaveProperty("subscriptionIssue");
+    expect(empty.subscriptionIssue).toBe("noCompatibleModels");
 
     // An upstream failure must not silently retry with the bundled version.
     f.publish({
@@ -492,6 +497,7 @@ it("distinguishes an empty subscription offer, a discovery outage and an expired
     expect(f.getModels).toHaveBeenCalledTimes(2);
     expect(f.getModels.mock.lastCall![2]).toBe("7.0.0");
     expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.browser).not.toHaveBeenCalled();
 
     await f.seed({ lineage: "revoked", expires: 1 });
     f.prepare.mockImplementationOnce((target) =>
@@ -499,15 +505,206 @@ it("distinguishes an empty subscription offer, a discovery outage and an expired
         ? async () => Response.json({ error: "invalid_grant" }, { status: 400 })
         : null
     );
-    expect(await f.agent.welcomeProfiles()).toMatchObject({
-      choices: [],
-      subscriptionIssue: "reauthenticationRequired",
+    const oauth = f.agent.chatgptOAuth!;
+    const changes = vi.fn<(state: ChatGptSubscriptionChange) => void>();
+    oauth.onChange(changes);
+    for (const read of [
+      () => f.agent.welcomeProfiles(),
+      () => f.agent.profiles(f.workspace.id),
+    ]) {
+      expect(await read()).toMatchObject({
+        choices: [],
+        subscriptionIssue: "reauthenticationRequired",
+      });
+    }
+    expect(changes).toHaveBeenCalledExactlyOnceWith({
+      phase: "settled",
+      revision: 1,
     });
+    expect(await oauth.status()).toMatchObject({
+      signed_in: false,
+      reauthentication_required: true,
+    });
+    expect(f.prepare).toHaveBeenCalledTimes(1);
     expect(f.dispatch).not.toHaveBeenCalled();
   } finally {
     await f.close();
   }
 });
+
+it("publishes the new subscription only after draining delayed discovery from the previous lineage", async () => {
+  const f = await subscriptionDesktop();
+  const oldDiscovery = Promise.withResolvers<Response>();
+  try {
+    const original = (await f.agent.welcomeProfiles()).choices[0]!;
+    const started = Promise.withResolvers<void>();
+    const facts = bundledModelCatalogue();
+    f.publish({
+      ...facts,
+      version: "2.20990101.0",
+      codexClientVersion: "7.0.0",
+    });
+    f.getModels.mockImplementationOnce(() => {
+      started.resolve();
+      return oldDiscovery.promise;
+    });
+    const stale = f.agent.welcomeProfiles();
+    await started.promise;
+
+    const oauth = f.agent.chatgptOAuth!;
+    const { opened, complete } = await fixtureOAuthCallback(f.browser);
+    const changes = vi.fn<(state: ChatGptSubscriptionChange) => void>();
+    oauth.onChange(changes);
+    f.prepare.mockImplementationOnce((target) =>
+      target === CHATGPT_TOKEN_URL
+        ? async () =>
+            Response.json({
+              access_token: "fixture-new-access",
+              refresh_token: "fixture-new-refresh",
+              account_id: "fixture-new-account",
+              expires_in: 3600,
+            })
+        : null
+    );
+    const connecting = oauth.connect();
+    expect(oauth.connect()).toBe(connecting);
+    await opened;
+    expect(oauth.connectionState()).toEqual({
+      phase: "signingIn",
+      revision: 1,
+    });
+    expect(await oauth.status()).toMatchObject({
+      ready: false,
+      signing_in: true,
+    });
+    await complete();
+    await vi.waitFor(() =>
+      expect(oauth.connectionState()).toEqual({
+        phase: "checking",
+        revision: 2,
+      })
+    );
+    expect((await f.agent.welcomeProfiles()).choices).toEqual([]);
+    expect(changes).toHaveBeenCalledTimes(2);
+    const status =
+      vi.fn<(value: Awaited<ReturnType<typeof oauth.status>>) => void>();
+    const waitingForStatus = oauth.status().then(status);
+    expect(status).not.toHaveBeenCalled();
+
+    oldDiscovery.resolve(
+      Response.json({ models: [{ slug: "gpt-6.2-sol", visibility: "list" }] })
+    );
+    expect((await stale).choices).toEqual([]);
+    await expect(connecting).resolves.toMatchObject({
+      ready: true,
+      account: { id: "fixture-new-account" },
+    });
+    await waitingForStatus;
+    expect(status).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        ready: true,
+        account: { id: "fixture-new-account" },
+      })
+    );
+    expect(changes.mock.calls.map(([change]) => change)).toEqual([
+      { phase: "signingIn", revision: 1 },
+      { phase: "checking", revision: 2 },
+      { phase: "settled", revision: 3 },
+    ]);
+    const current = (await f.agent.welcomeProfiles()).choices.find(
+      ({ subscriptionModelId }) =>
+        subscriptionModelId === original.subscriptionModelId
+    );
+    expect(current?.id).toBeDefined();
+    expect(current?.id).not.toBe(original.id);
+    await expect(
+      f.agent.selectionChoice(f.workspace.id, original.id)
+    ).rejects.toThrow("native_chat_selection_unavailable");
+    await expect(
+      f.agent.selectionChoice(f.workspace.id, current!.id)
+    ).resolves.toEqual({
+      connectionId: current!.id,
+      model: original.subscriptionModelId,
+    });
+    expect(f.dispatch).not.toHaveBeenCalled();
+  } finally {
+    oldDiscovery.resolve(new Response(null, { status: 503 }));
+    await f.close();
+  }
+});
+
+it("cancels a browser attempt and drops an offer delayed past sign-out", async () => {
+  const f = await subscriptionDesktop();
+  const delayed = Promise.withResolvers<Response>();
+  try {
+    const oauth = f.agent.chatgptOAuth!;
+    const { opened } = await fixtureOAuthCallback(f.browser);
+    const connecting = oauth.connect();
+    await opened;
+    await oauth.cancel();
+    await expect(connecting).resolves.toEqual({ outcome: "cancelled" });
+    expect(oauth.connectionState()).toEqual({ phase: "settled", revision: 2 });
+    expect(f.prepare).not.toHaveBeenCalled();
+
+    const started = Promise.withResolvers<void>();
+    f.getModels.mockImplementationOnce(() => {
+      started.resolve();
+      return delayed.promise;
+    });
+    const read = f.agent.welcomeProfiles();
+    await started.promise;
+    const signingOut = oauth.signOut();
+    expect(oauth.connectionState()).toEqual({ phase: "checking", revision: 3 });
+    expect(await f.agent.welcomeProfiles()).toMatchObject({ choices: [] });
+    delayed.resolve(
+      Response.json({ models: [{ slug: "gpt-6.2-sol", visibility: "list" }] })
+    );
+    expect((await read).choices).toEqual([]);
+    await expect(signingOut).resolves.toMatchObject({ signed_in: false });
+    expect(oauth.connectionState()).toEqual({ phase: "settled", revision: 4 });
+    expect(await f.agent.welcomeProfiles()).toMatchObject({
+      choices: [],
+      subscriptionIssue: "disconnected",
+    });
+    expect(f.dispatch).not.toHaveBeenCalled();
+  } finally {
+    delayed.resolve(new Response(null, { status: 503 }));
+    await f.close();
+  }
+});
+
+async function fixtureOAuthCallback(
+  browser: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>
+) {
+  const { OAuthLoopbackCallback: Callback } =
+    await import("./oauth-loopback-callback");
+  const result = Promise.withResolvers<OAuthLoopbackCallback.Result>();
+  const activation = Promise.withResolvers<OAuthLoopbackCallback.Activation>();
+  const opened = Promise.withResolvers<void>();
+  const redirectUri = CHATGPT_CALLBACK_URIS[0];
+  vi.spyOn(Callback.prototype, "start").mockResolvedValue({
+    port: Number(new URL(redirectUri).port),
+    redirect_uri: redirectUri,
+    loopback_hosts: ["127.0.0.1"],
+    activate: activation.resolve,
+    cancel: () => result.reject(new Error("fixture callback cancelled")),
+    result: result.promise,
+  });
+  browser.mockImplementation(async () => opened.resolve());
+  return {
+    opened: opened.promise,
+    async complete() {
+      const active = await activation.promise;
+      const reply = {
+        code: "fixture-code",
+        state: active.state,
+        redirect_uri: redirectUri,
+      };
+      await active.complete({ ...reply, signal: new AbortController().signal });
+      result.resolve(reply);
+    },
+  };
+}
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
   "runs a newly published subscription selector and preserves its queued binding across a catalogue update",
@@ -706,6 +903,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         expect(profiles.saved.find(({ id }) => id === entry.id)).toMatchObject({
           model: entry.model,
           available: false,
+          subscriptionIssue: "modelNotOffered",
         });
         expect(profiles.choices.some(({ id }) => id === entry.id)).toBe(false);
         for (const kind of ["saved", "new"] as const)
@@ -1438,6 +1636,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       ]) {
         await fixture.seed(connection);
         const profiles = await fixture.agent.profiles(fixture.workspace.id);
+        const currentOffer = profiles.choices.find(
+          ({ subscriptionModelId }) =>
+            subscriptionModelId === original.subscriptionModelId
+        );
+        expect(currentOffer?.id).toBeDefined();
         expect(profiles.choices.map(({ id }) => id)).not.toContain(original.id);
         expect(profiles.saved).toContainEqual(
           expect.objectContaining({
@@ -1445,6 +1648,8 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             connection: original.connection,
             model: original.model,
             available: false,
+            subscriptionIssue: "unverifiedAccount",
+            currentSubscriptionProfileId: currentOffer!.id,
           })
         );
         await expect(
@@ -1494,6 +1699,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect((await fixture.agent.welcomeProfiles()).choices).toEqual([]);
       const signedOut = await fixture.agent.profiles(fixture.workspace.id);
       expect(signedOut.choices).toEqual([]);
+      expect(signedOut.subscriptionIssue).toBe("disconnected");
       expect(signedOut).not.toHaveProperty("recommendedProfileId");
       expect(signedOut.saved.every(({ available }) => !available)).toBe(true);
       await expect(

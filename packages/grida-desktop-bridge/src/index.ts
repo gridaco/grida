@@ -235,6 +235,12 @@ export type ChatGptConnectResult =
       outcome: "cancelled";
     }>;
 
+/** Main-owned invalidation for the local subscription connection. */
+export type ChatGptSubscriptionChange = Readonly<{
+  revision: number;
+  phase: "signingIn" | "checking" | "settled";
+}>;
+
 /**
  * A single coalesced external change under a watched workspace root.
  * `kind` is intentionally coarse — the renderer reacts by
@@ -760,6 +766,10 @@ export type DesktopBridge = {
     cancel: () => Promise<void>;
     status: () => Promise<ChatGptSubscriptionStatus>;
     sign_out: () => Promise<ChatGptSubscriptionStatus>;
+    connectionState?: () => Promise<ChatGptSubscriptionChange>;
+    onChange?: (
+      listener: (change: ChatGptSubscriptionChange) => void
+    ) => () => void;
   };
   /**
    * BYOK image generation. Desktop-only: the request resolves the

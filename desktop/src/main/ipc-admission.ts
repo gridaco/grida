@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 / GRIDA-SEC-005 — native role-scoped IPC capability policy.
+// GRIDA-SEC-004 / GRIDA-SEC-005 / GRIDA-SEC-008 — native role-scoped IPC capability policy.
 import {
   IPC_CHANNELS,
   isDesktopHomePath,
@@ -22,6 +22,8 @@ const ONBOARDING_CHANNELS = new Set<IpcChannel>([
   IPC_CHANNELS.CHATGPT_CANCEL,
   IPC_CHANNELS.CHATGPT_STATUS,
   IPC_CHANNELS.CHATGPT_SIGN_OUT,
+  IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+  IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
   // Purpose-scoped main-owned workspace setup.
   IPC_CHANNELS.ONBOARDING_WORKSPACE_DEFAULT,
   IPC_CHANNELS.ONBOARDING_WORKSPACE_CHOOSE,
@@ -85,6 +87,16 @@ export namespace ipc_admission {
     switch (role) {
       case "main":
         if (channel === IPC_CHANNELS.ACCOUNT_START_SIGN_IN) return false;
+        if (
+          channel === IPC_CHANNELS.CHATGPT_CONNECTION_STATE ||
+          channel === IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED
+        )
+          return (
+            isDesktopHomePath(pathname) ||
+            pathname === "/desktop/settings" ||
+            pathname === "/desktop/workspace" ||
+            pathname === "/desktop/file"
+          );
         if (channel === IPC_CHANNELS.ACCOUNT_OPEN)
           return (
             pathname === "/desktop/welcome" || pathname === "/desktop/settings"

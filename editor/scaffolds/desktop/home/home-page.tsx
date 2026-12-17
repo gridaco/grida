@@ -569,24 +569,34 @@ function WelcomeSurface({
     profilesLoaded,
     profileId,
     error: profileReadError,
+    subscriptionProgress,
+    subscriptionRecovery,
+    subscriptionReconnected,
   } = useSyncExternalStore(
     modelSelection.subscribe,
     modelSelection.read,
     modelSelection.read
   );
   const awaitingProfiles = !!welcomeProfiles && !profilesLoaded;
+  const checkTurnCapabilities = !awaitingProfiles && !subscriptionRecovery;
+  const chatgptBridge = bridge?.chatgpt;
+  useEffect(
+    () =>
+      modelSelection.observeChatGptConnection(chatgptBridge, welcomeProfiles),
+    [modelSelection, chatgptBridge, welcomeProfiles]
+  );
   useLayoutEffect(
     () =>
       composer.connectTurnCapabilities(
         destination?.id,
         profileId,
-        !awaitingProfiles ? welcomeTurnCapabilities : undefined
+        checkTurnCapabilities ? welcomeTurnCapabilities : undefined
       ),
     [
       composer,
       destination?.id,
       profileId,
-      awaitingProfiles,
+      checkTurnCapabilities,
       welcomeTurnCapabilities,
     ]
   );
@@ -1064,7 +1074,7 @@ function WelcomeSurface({
                     onSubmitError={reportSubmitError}
                     awaitSubmission
                     submitting={staged.busy}
-                    canSubmit={!busy}
+                    canSubmit={!busy && !subscriptionRecovery}
                     isStreaming={false}
                     onStop={NOOP}
                     allowEmptySubmit
@@ -1164,6 +1174,11 @@ function WelcomeSurface({
                         : []
                     }
                     model={{
+                      subscription: {
+                        notice: subscriptionRecovery,
+                        progress: subscriptionProgress,
+                        reconnected: subscriptionReconnected,
+                      },
                       loading: awaitingProfiles,
                       initialError: awaitingProfiles ? profileReadError : null,
                       profiles: {

@@ -39,6 +39,7 @@ import {
 import {
   isDesktopChatImageGenerationPreference,
   isDesktopVoiceReady,
+  type ChatGptSubscriptionChange,
   type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
@@ -71,10 +72,8 @@ import {
   unsubscribeWorkspaceChanges,
 } from "./workspace-watcher-host";
 import { trashWorkspaceEntry } from "./workspace-files";
-import {
-  unavailableChatGptOAuth,
-  type ChatGptOAuthCoordinator,
-} from "./chatgpt-oauth";
+import { unavailableChatGptOAuth } from "./chatgpt-oauth";
+import type { NativeDesktopAgent } from "./native-desktop-agent";
 import {
   isPersonalizationChange,
   type DesktopPersonalization,
@@ -210,10 +209,7 @@ type RegisterIpcHandlersOptions = {
     event: IpcMainInvokeEvent,
     viewId: number
   ) => void;
-  native_chatgpt_oauth?: Pick<
-    ChatGptOAuthCoordinator,
-    "connect" | "cancel" | "status" | "signOut"
-  >;
+  native_chatgpt_oauth?: NativeDesktopAgent["chatgptOAuth"];
   on_onboarding_complete?: (input: {
     window: BrowserWindow;
     workspace_id?: string;
@@ -1827,6 +1823,19 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   });
   guarded(IPC_CHANNELS.CHATGPT_STATUS, () => chatgptOAuth.status());
   guarded(IPC_CHANNELS.CHATGPT_SIGN_OUT, () => chatgptOAuth.signOut());
+  guarded(
+    IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+    (_event, ...args: unknown[]): ChatGptSubscriptionChange => {
+      if (args.length)
+        throw new Error("Invalid ChatGPT connection state request.");
+      const { phase, revision } =
+        options.native_chatgpt_oauth?.connectionState() ?? {
+          phase: "settled",
+          revision: 0,
+        };
+      return { phase, revision };
+    }
+  );
 
   // Connect/Save is the explicit consent action. Background reads/metadata
   // consume the matching Main receipt and never mint network authority.
@@ -1952,6 +1961,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   });
   options.updates?.onChange((status) =>
     broadcastState(IPC_CHANNELS.UPDATES_CHANGED, status)
+  );
+  options.native_chatgpt_oauth?.onChange(({ phase, revision }) =>
+    broadcastState(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, { phase, revision })
   );
   personalization?.onChange((state) =>
     broadcastState(IPC_CHANNELS.COMPOSER_PREDICTIONS_CHANGED, state)

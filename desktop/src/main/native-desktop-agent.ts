@@ -24,8 +24,10 @@ import {
   type WorkspaceDirectoryIdentity,
 } from "@grida/daemon/server";
 import type {
+  ChatGptSubscriptionChange,
   NativeChatProfileCatalog,
   NativeChatProfileSelection,
+  NativeChatSubscriptionIssue,
 } from "@grida/desktop-bridge";
 import { CHATGPT_SUBSCRIPTION_CONFIG } from "../chatgpt-configuration";
 import type { DesktopAccountSession } from "./account-session";
@@ -88,6 +90,11 @@ type Subscription = Readonly<{
   oauth: ChatGptOAuthCoordinator;
 }>;
 type SubscriptionSignOut = ReturnType<ChatGptOAuthCoordinator["signOut"]>;
+type SubscriptionProfiles = Readonly<{
+  choices: NativeChatProfiles.Saved[];
+  subscriptionIssue?: NativeChatSubscriptionIssue;
+  scope?: string;
+}>;
 type SelectedWorkspace = Pick<Workspace, "id" | "root"> & {
   identity?: WorkspaceDirectoryIdentity;
   requireDirectoryCurrent?: () => void;
@@ -138,13 +145,23 @@ export class NativeDesktopAgent {
   readonly chatgptOAuth?: Pick<
     ChatGptOAuthCoordinator,
     "connect" | "cancel" | "status" | "signOut"
-  >;
+  > & {
+    connectionState(): ChatGptSubscriptionChange;
+    onChange(listener: (state: ChatGptSubscriptionChange) => void): () => void;
+  };
   private owners: NativeWorkspaceAgents | undefined;
   private accountDrain: Promise<void> | undefined;
   private subscriptionConnect:
     | ReturnType<ChatGptOAuthCoordinator["connect"]>
     | undefined;
   private subscriptionSignOut: SubscriptionSignOut | undefined;
+  private subscriptionState: ChatGptSubscriptionChange = {
+    phase: "settled",
+    revision: 0,
+  };
+  private readonly subscriptionListeners = new Set<
+    (state: ChatGptSubscriptionChange) => void
+  >();
   private accountGeneration = 0;
   private transitions = 0;
   private closed = false;
@@ -190,6 +207,10 @@ export class NativeDesktopAgent {
   ) {
     if (subscription) {
       const { oauth } = subscription;
+      subscription.host.watchCredentialRejection(() => {
+        if (!this.closed && this.subscriptionState.phase === "settled")
+          this.setSubscriptionPhase("settled");
+      });
       this.chatgptOAuth = Object.freeze({
         connect: () => {
           if (
@@ -200,35 +221,104 @@ export class NativeDesktopAgent {
             return Promise.reject(
               new Error("native_chatgpt_connection_unavailable")
             );
+          if (this.subscriptionConnect) return this.subscriptionConnect;
           const generation = this.accountGeneration;
-          return (this.subscriptionConnect ??= oauth
-            .connect()
+          const requireCurrent = (expected: number) => {
+            if (
+              this.closed ||
+              this.subscriptionSignOut ||
+              expected !== this.accountGeneration
+            )
+              throw new Error("native_chatgpt_connection_unavailable");
+          };
+          const connecting = Promise.resolve()
+            .then(() => {
+              requireCurrent(generation);
+              return oauth.connect();
+            })
             .then(async (result) => {
               if ("outcome" in result) return result;
-              if (this.closed || generation !== this.accountGeneration)
-                throw new Error("native_chatgpt_connection_unavailable");
-              await this.transition(async () => {});
-              return result;
+              requireCurrent(generation);
+              this.setSubscriptionPhase("checking");
+              const drain = this.transition(async () => {});
+              const connectedGeneration = this.accountGeneration;
+              await drain;
+              requireCurrent(connectedGeneration);
+              const status = await oauth.status();
+              requireCurrent(connectedGeneration);
+              return status;
             })
             .finally(() => {
               this.subscriptionConnect = undefined;
-            }));
+              if (
+                !this.closed &&
+                !this.subscriptionSignOut &&
+                this.subscriptionState.phase !== "settled"
+              )
+                this.setSubscriptionPhase("settled");
+            });
+          this.subscriptionConnect = connecting;
+          this.setSubscriptionPhase("signingIn");
+          return connecting;
         },
         cancel: () => oauth.cancel(),
-        status: () => oauth.status(),
+        status: () => this.readSubscriptionStatus(oauth),
         signOut: () => {
           if (this.closed)
             return Promise.reject(
               new Error("native_chatgpt_connection_unavailable")
             );
-          return (this.subscriptionSignOut ??= this.transition(() =>
-            oauth.signOut()
-          ).finally(() => {
-            this.subscriptionSignOut = undefined;
-          }));
+          if (this.subscriptionSignOut) return this.subscriptionSignOut;
+          const signingOut = Promise.resolve()
+            .then(() => this.transition(() => oauth.signOut()))
+            .finally(() => {
+              this.subscriptionSignOut = undefined;
+              if (!this.closed) this.setSubscriptionPhase("settled");
+            });
+          this.subscriptionSignOut = signingOut;
+          this.setSubscriptionPhase("checking");
+          return signingOut;
+        },
+        connectionState: () => this.subscriptionState,
+        onChange: (listener: (state: ChatGptSubscriptionChange) => void) => {
+          this.subscriptionListeners.add(listener);
+          return () => this.subscriptionListeners.delete(listener);
         },
       });
     }
+  }
+
+  private setSubscriptionPhase(phase: ChatGptSubscriptionChange["phase"]) {
+    this.subscriptionState = {
+      phase,
+      revision: this.subscriptionState.revision + 1,
+    };
+    for (const listener of this.subscriptionListeners)
+      listener(this.subscriptionState);
+  }
+
+  private async readSubscriptionStatus(
+    oauth: ChatGptOAuthCoordinator
+  ): ReturnType<ChatGptOAuthCoordinator["status"]> {
+    if (this.closed) throw new Error("native_chatgpt_connection_unavailable");
+    const observed = this.subscriptionState;
+    if (observed.phase === "signingIn")
+      return {
+        configured: true,
+        signed_in: false,
+        ready: false,
+        signing_in: true,
+      };
+    if (observed.phase === "checking") {
+      await (this.subscriptionSignOut ?? this.subscriptionConnect)?.catch(
+        () => {}
+      );
+      return this.readSubscriptionStatus(oauth);
+    }
+    const status = await oauth.status();
+    return observed === this.subscriptionState
+      ? status
+      : this.readSubscriptionStatus(oauth);
   }
 
   static async prepareFresh(
@@ -844,7 +934,7 @@ export class NativeDesktopAgent {
           workspace.root
         );
         const [
-          { choices, subscriptionIssue, openAiIssue, gatewayApiKeyIssue },
+          { choices, subscription, openAiIssue, gatewayApiKeyIssue },
           saved,
         ] = await Promise.all([
           this.availableProfiles(workspace.id),
@@ -857,6 +947,30 @@ export class NativeDesktopAgent {
             // the current choice or the exact retained connection.
             const current = choices.find(({ id }) => id === profile.id);
             if (current) return { ...publicProfile(current), available: true };
+            if (profile.providerId === CHATGPT_PROVIDER_ID) {
+              const replacement = subscription.choices.find(
+                ({ modelId }) => modelId === profile.modelId
+              );
+              const { scope } = subscription;
+              let issue: NativeChatProfileCatalog["saved"][number]["subscriptionIssue"] =
+                subscription.subscriptionIssue;
+              if (!issue && scope)
+                issue =
+                  NativeChatProfiles.subscriptionBinding(
+                    scope,
+                    profile.modelId
+                  ) === profile.id
+                    ? "modelNotOffered"
+                    : "unverifiedAccount";
+              return {
+                ...publicProfile(profile),
+                available: false,
+                ...(issue && { subscriptionIssue: issue }),
+                ...(replacement && {
+                  currentSubscriptionProfileId: replacement.id,
+                }),
+              };
+            }
             const legacy = await this.legacyConfiguredLaunch(
               profile,
               requireCurrent
@@ -878,6 +992,7 @@ export class NativeDesktopAgent {
         const defaultWindow = NativeChatProfiles.contextWindow(
           DEFAULT_GATEWAY_MODEL
         );
+        const { subscriptionIssue } = subscription;
         return {
           modelChanges: true as const,
           ...(this.provider === "gateway" && {
@@ -1431,7 +1546,17 @@ export class NativeDesktopAgent {
             )
           : { choices: [], issue: undefined },
       ]);
-    return { subscription, builtIn, configured, openAiIssue, gatewayApiKey };
+    const currentSubscription: SubscriptionProfiles =
+      subscription.revision === this.subscriptionState.revision
+        ? subscription
+        : { choices: [] };
+    return {
+      subscription: currentSubscription,
+      builtIn,
+      configured,
+      openAiIssue,
+      gatewayApiKey,
+    };
   }
 
   private async builtInProfiles(
@@ -1476,36 +1601,57 @@ export class NativeDesktopAgent {
     return { builtIn, openAiIssue };
   }
 
-  private async subscriptionProfiles(): Promise<{
-    choices: NativeChatProfiles.Saved[];
-    subscriptionIssue?: "unavailable" | "reauthenticationRequired";
-  }> {
-    if (!this.subscription || this.closed || this.transitions > 0)
-      return { choices: [] };
+  private async subscriptionProfiles(): Promise<
+    SubscriptionProfiles & { revision: number }
+  > {
+    const revision = this.subscriptionState.revision;
+    const none = { choices: [], revision };
+    if (
+      !this.subscription ||
+      this.closed ||
+      this.transitions > 0 ||
+      this.subscriptionState.phase !== "settled"
+    )
+      return none;
     const generation = this.accountGeneration;
+    const isCurrent = () =>
+      !this.closed &&
+      generation === this.accountGeneration &&
+      this.subscriptionState.phase === "settled";
     const host = this.subscription.host;
     const status = await host.status().catch(() => undefined);
-    if (!status) return { choices: [], subscriptionIssue: "unavailable" };
-    if (
-      !status.signed_in ||
-      generation !== this.accountGeneration ||
-      this.closed
-    )
-      return { choices: [] };
-    const offer = await host.inventory();
-    if (this.closed || generation !== this.accountGeneration)
-      return { choices: [] };
+    if (!isCurrent()) return none;
+    if (revision !== this.subscriptionState.revision)
+      return this.subscriptionProfiles();
+    if (!status) return { ...none, subscriptionIssue: "unavailable" };
+    if (!status.signed_in)
+      return {
+        ...none,
+        subscriptionIssue: status.reauthentication_required
+          ? "reauthenticationRequired"
+          : "disconnected",
+      };
+    const offer = await host
+      .inventory()
+      .catch(() => ({ status: "unavailable" }) as const);
+    if (!isCurrent()) return none;
+    if (revision !== this.subscriptionState.revision)
+      return this.subscriptionProfiles();
     if (offer.status !== "available")
-      return { choices: [], subscriptionIssue: offer.status };
+      return { ...none, subscriptionIssue: offer.status };
+    const choices = NativeChatProfiles.subscriptionChoices(
+      offer.scope,
+      // The catalogue may have refreshed while resolving the account offer.
+      ChatModels.list(this.modelFacts(), {
+        provider: "chatgpt",
+        selectors: offer.selectors,
+      })
+    );
     return {
-      choices: NativeChatProfiles.subscriptionChoices(
-        offer.scope,
-        // The catalogue may have refreshed while resolving the account offer.
-        ChatModels.list(this.modelFacts(), {
-          provider: "chatgpt",
-          selectors: offer.selectors,
-        })
-      ),
+      choices,
+      revision,
+      scope: offer.scope,
+      ...(choices.length === 0 && { subscriptionIssue: "noCompatibleModels" }),
     };
   }
 
@@ -1622,7 +1768,7 @@ export class NativeDesktopAgent {
         : [],
     ]);
     return {
-      subscriptionIssue: subscription.subscriptionIssue,
+      subscription,
       openAiIssue,
       gatewayApiKeyIssue: gatewayApiKey.issue,
       choices: [
@@ -2134,6 +2280,7 @@ function publicProfile({
     id,
     connection,
     model,
+    ...(providerId === CHATGPT_PROVIDER_ID && { subscriptionModelId: modelId }),
     ...(providerId === GG_PROVIDER_ID && { goalSpending: true as const }),
     ...((imageInput ||
       (providerId === GG_PROVIDER_ID &&

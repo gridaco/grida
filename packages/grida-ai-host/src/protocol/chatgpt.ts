@@ -162,6 +162,8 @@ export type ChatGptSubscriptionStatus = {
   signed_in: boolean;
   ready: boolean;
   signing_in: boolean;
+  /** The active host removed this connection after a verified rejection. */
+  reauthentication_required?: true;
   /** Access-token expiry as epoch milliseconds. */
   expires_at?: number;
   account?: ChatGptSubscriptionAccount;

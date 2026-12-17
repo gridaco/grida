@@ -16,6 +16,7 @@ import type { NativeProviderNetwork } from "./native-provider-egress";
 
 export class NativeChatGptHost {
   private readonly owner: ChatGptSubscriptionHost;
+  private onCredentialRejected?: () => void;
   private lastDiscoveryReport?: string;
 
   constructor(
@@ -33,6 +34,7 @@ export class NativeChatGptHost {
       turnPreferences,
       configuration: CHATGPT_SUBSCRIPTION_CONFIG,
       catalogClientVersion,
+      onCredentialRejected: () => this.onCredentialRejected?.(),
       getModels: async (target, headers, signal) => {
         const version = catalogClientVersion();
         if (signal.aborted || target !== chatGptModelsUrl(version)) return null;
@@ -51,6 +53,10 @@ export class NativeChatGptHost {
         return dispatch ? await dispatch(body, signal) : null;
       },
     });
+  }
+
+  watchCredentialRejection(listener: () => void) {
+    this.onCredentialRejected = listener;
   }
 
   start(redirectUri: string) {

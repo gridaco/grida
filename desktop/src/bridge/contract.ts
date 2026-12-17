@@ -328,6 +328,8 @@ export const IPC_CHANNELS = {
   CHATGPT_CANCEL: "grida:chatgpt:cancel",
   CHATGPT_STATUS: "grida:chatgpt:status",
   CHATGPT_SIGN_OUT: "grida:chatgpt:sign-out",
+  CHATGPT_CONNECTION_STATE: "grida:chatgpt:connection-state",
+  CHATGPT_CONNECTION_CHANGED: "grida:chatgpt:connection-changed",
   WORKSPACE_COMMAND: "grida:workspace:command",
   WORKSPACE_LIST: "grida:workspace:list",
   WORKSPACE_CURRENT: "grida:workspace:current",
