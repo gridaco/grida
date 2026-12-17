@@ -143,6 +143,7 @@ agent supplied no reason, the prompt describes the requested action. When
 
 In Desktop, focus **Command and permissions** and use the arrow keys to read
 the full command, shell, working directory, filesystem and network access.
+If the shell was requested through an alias, the details show both paths.
 For a chat delivery, use **Message and destination** to read the full message,
 exact destination and any requested settings. Choose **Allow once** for this
 action or **Decline** to refuse it.

@@ -1908,7 +1908,9 @@ lifetime, with an omitted `finite` meaning false. A destination approval effect
 carries `network: {host, port}`, as well as
 `filesystem` with the captured `disk_read`, `read_roots`, `write_roots`,
 `runtime_roots`, `private_temp_write`, `resolved_executable` and
-`resolved_cwd`. The effect's `environment_names` lists names only. A client
+`resolved_cwd`. An ordinary command can carry a shell alias in `executable`
+and its captured target in `resolved_executable`. Clients can show both
+paths. The effect's `environment_names` lists names only. A client
 that cannot present the scope can decline the request. A host offering
 per-command escalation can issue a separate `escalated_command` effect. It
 carries the exact `command`, `justification`, `cwd`, `executable`,

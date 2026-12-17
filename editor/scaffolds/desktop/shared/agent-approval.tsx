@@ -138,10 +138,14 @@ export function AgentApprovalPrompt({
           ) : approval.tool === "exec_command" ? (
             <>
               <div>Command {reviewText(approval.command)}</div>
-              <div>
-                Shell{" "}
-                {reviewText(scope?.resolvedExecutable ?? approval.executable)}
-              </div>
+              <div>Shell {reviewText(approval.executable)}</div>
+              {confined &&
+                scope &&
+                scope.resolvedExecutable !== approval.executable && (
+                  <div>
+                    Resolved shell {reviewText(scope.resolvedExecutable)}
+                  </div>
+                )}
               <div>
                 Working folder {reviewText(scope?.resolvedCwd ?? approval.cwd)}
               </div>

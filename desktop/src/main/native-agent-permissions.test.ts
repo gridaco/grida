@@ -585,6 +585,65 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
         },
       },
     ]);
+    const alias = {
+      ...command,
+      filesystem: {
+        ...command.filesystem,
+        resolved_executable: "/usr/bin/dash",
+      },
+    };
+    const aliasResponder = req("project", "/project", alias, {});
+    const aliasOwner = new NativeAgentPermissions(
+      aliasResponder,
+      new Map(),
+      scope
+    );
+    const [linkedShell] = await aliasOwner.list("s", "t");
+    expect(linkedShell).toMatchObject({
+      command: command.command,
+      executable: "/bin/sh",
+      cwd: "/project",
+      network: command.network,
+      scope: {
+        resolvedExecutable: "/usr/bin/dash",
+        resolvedCwd: "/project",
+        readRoots: ["/project"],
+        writeRoots: [],
+      },
+    });
+    aliasResponder.mockImplementationOnce(async (_method, params) => ({
+      sessionId: "s",
+      turnId: "t",
+      requestId: (params as { requestId: string }).requestId,
+      sessionRevision: 2,
+      journalPosition: 1,
+    }));
+    await expect(
+      aliasOwner.answer(linkedShell, "approve_once")
+    ).resolves.toMatchObject({
+      sessionId: "s",
+    });
+    for (const filesystem of [
+      undefined,
+      { ...alias.filesystem, resolved_cwd: "/other" },
+    ]) {
+      const incomplete = new NativeAgentPermissions(
+        req("project", "/project", { ...alias, filesystem }),
+        new Map(),
+        scope
+      );
+      const [unverified] = await incomplete.list("s", "t");
+      expect(unverified).not.toHaveProperty("scope");
+      await expect(
+        incomplete.answer(unverified, "approve_once")
+      ).rejects.toThrow("invalid");
+    }
+    await expect(
+      list("project", "/project", {
+        ...alias,
+        filesystem: { ...alias.filesystem, resolved_executable: "dash" },
+      })
+    ).rejects.toThrow("invalid");
     const [unknownNetworkScope] = await list("project", "/project", {
       ...command,
       network: { ...command.network, additionalScope: true },
@@ -720,6 +779,13 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       {
         ...escalated,
         filesystem: { ...escalated.filesystem, resolved_cwd: "/other" },
+      },
+      {
+        ...escalated,
+        filesystem: {
+          ...escalated.filesystem,
+          resolved_executable: "/usr/bin/dash",
+        },
       },
     ]) {
       const host = new NativeAgentPermissions(

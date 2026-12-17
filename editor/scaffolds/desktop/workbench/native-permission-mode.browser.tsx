@@ -519,7 +519,7 @@ it("keeps Full access disabled on older hosts", async () => {
     .toBeVisible();
 });
 
-it("shows the exact command and network scope when review times out and accepts a manual decline", async () => {
+it("shows the exact command, shell alias and network scope after a review timeout and accepts a manual decline", async () => {
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
@@ -539,7 +539,7 @@ it("shows the exact command and network scope when review times out and accepts 
           network: { host: "example.org", port: 443 },
           scope: {
             diskRead: true,
-            resolvedExecutable: "/bin/sh",
+            resolvedExecutable: "/usr/bin/dash",
             resolvedCwd: "/project",
             readRoots: ["/project"],
             writeRoots: [],
@@ -572,6 +572,12 @@ it("shows the exact command and network scope when review times out and accepts 
     .toBeVisible();
   await expect
     .element(page.getByText('Command "curl https://example.org"'))
+    .toBeVisible();
+  await expect
+    .element(page.getByText('Shell "/bin/sh"', { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText('Resolved shell "/usr/bin/dash"', { exact: true }))
     .toBeVisible();
   await expect
     .element(
@@ -676,6 +682,9 @@ it.each([false, true])(
         .element(details.getByText(text, { exact: true }))
         .toBeInTheDocument();
     }
+    await expect
+      .element(details.getByText("Resolved shell"))
+      .not.toBeInTheDocument();
     await details.getByText("Runtime paths and environment").click();
     await act(async () => viewport.focus());
     await expect.element(details).toHaveFocus();

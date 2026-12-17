@@ -577,9 +577,10 @@ function readReview(
       Object.keys(network).every((key) => key === "host" || key === "port");
     const declared =
       knownEffect && knownDestination ? commandScope(effect) : undefined;
+    // Ordinary launches retain the requested shell separately from the
+    // executable the sandbox resolved and captured.
     const scope =
       declared?.resolvedCwd === effect.cwd &&
-      declared.resolvedExecutable === effect.executable &&
       (effect.access !== "read" || declared.writeRoots.length === 0)
         ? declared
         : undefined;
