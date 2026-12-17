@@ -334,6 +334,41 @@ describe("published native Platform credit projection", () => {
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
   });
+  it.each([
+    ["740", 74, false, true],
+    ["740", 74, true, false],
+    ["0", 0, false, false],
+  ] as const)(
+    "projects %s mills as %s cents with restricted=%s and allowed=%s",
+    async (available_mills, balance_cents, restricted, allowed) => {
+      const cache_updated_at = "2026-10-06T00:00:00.123456789Z";
+      creditRow = {
+        account_present: true,
+        state: "current",
+        source: "shared_credit",
+        currency: "USD",
+        balance_cents,
+        cache_updated_at,
+        billing_gate: {
+          allowed,
+          reason: allowed ? null : "shared_credit_restricted",
+        },
+        shared_credit: { available_mills, restricted },
+      };
+      const response = await handlers.GET(request(await token()));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        organization: orgs[0],
+        account_present: true,
+        state: "cached",
+        source: "cache",
+        currency: "USD",
+        balance_cents,
+        cache_updated_at,
+        billing_gate: { allowed, reason: allowed ? null : "no_balance" },
+      });
+    }
+  );
   it("fails closed after membership revocation with no financial fallback", async () => {
     const credential = await token();
     expect((await handlers.GET(request(credential))).status).toBe(200);

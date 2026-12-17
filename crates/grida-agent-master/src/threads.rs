@@ -11,6 +11,12 @@ pub const READ: &str = "read_thread";
 pub const CREATE: &str = "create_thread";
 pub const SEND: &str = "send_message_to_thread";
 pub const WAIT: &str = "wait_threads";
+pub const RENAME: &str = "set_thread_title";
+pub const ARCHIVE: &str = "archive_thread";
+pub const RESTORE: &str = "unarchive_thread";
+pub const FORK: &str = "fork_thread";
+pub const DELETE: &str = "delete_thread";
+pub const LIFECYCLE_TOOLS: [&str; 5] = [RENAME, ARCHIVE, RESTORE, FORK, DELETE];
 
 /// Ultra selects the extended execution harness. It is neither a provider
 /// reasoning level nor a request for a faster service tier.
@@ -56,7 +62,8 @@ pub fn apply<'a>(
         .collect::<BTreeSet<_>>();
     let create = !side_chat && offered.contains(CREATE);
     let send = offered.contains(SEND);
-    if !create && !send && ![LIST, READ, WAIT].iter().any(|id| offered.contains(id)) {
+    let lifecycle = !side_chat && LIFECYCLE_TOOLS.iter().any(|id| offered.contains(id));
+    if !create && !send && !lifecycle && ![LIST, READ, WAIT].iter().any(|id| offered.contains(id)) {
         return;
     }
     if !instructions.is_empty() {
@@ -78,6 +85,25 @@ pub fn apply<'a>(
             " Use {READ} to check original evidence before quoting it."
         )
         .unwrap();
+    }
+    if lifecycle {
+        instructions.push_str(
+            " Organize saved chats only on a direct user request for that action and target. \
+             Resolve names with list_threads in the admitted directory, including archives when \
+             relevant. Check for multiple matches, and ask the person before acting if there is \
+             any ambiguity. Use the matching threadId, ownerId, and catalogRevision. For this \
+             chat alone, omit threadId when renaming or forking. An archive conditioned on \
+             idleness must use ifIdle=true. Leave the chat alone if that check fails. Report \
+             partial outcomes. Use exact returned links for retained chats. Never send a prompt \
+             as part of an organizer action, and never repeat an unconfirmed operation as a new call.",
+        );
+    }
+    if offered.contains(DELETE) {
+        instructions.push_str(
+            " Permanent deletion is for another eligible saved chat identified by its stable ID. \
+             The host will request the exact confirmation. Prior text cannot replace it. A \
+             decline ends the request. Report the outcome here without opening another chat.",
+        );
     }
     if matches!(
         surface,

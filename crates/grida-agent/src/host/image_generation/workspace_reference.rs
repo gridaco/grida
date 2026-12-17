@@ -44,6 +44,7 @@ impl Scope {
     }
 
     async fn read(&self, id: OperationId) -> Result<ImageReference> {
+        let reference = id.as_str().to_owned();
         let turn = self.turn.clone();
         let grant = self.grant.clone();
         let (path, media) = self
@@ -60,7 +61,13 @@ impl Scope {
             })
             .await?;
         let png = read_png(self.storage.clone(), media).await?;
-        Ok(ImageReference::Workspace { png, path })
+        Ok(ImageReference {
+            kind: edit::SourceKind::Workspace,
+            id: reference,
+            png,
+            path: Some(path),
+            original_png: true,
+        })
     }
 }
 
@@ -122,11 +129,12 @@ fn source(
 struct Arguments {
     prompt: String,
     background: Option<Background>,
+    model: Option<String>,
     workspace_reference_id: OperationId,
 }
 
 impl Arguments {
-    fn parse(value: &Value) -> Result<Self> {
+    fn parse(value: &Value, edit: bool) -> Result<Self> {
         let invalid = || {
             problem(
                 ErrorKind::InvalidInput,
@@ -134,7 +142,10 @@ impl Arguments {
             )
         };
         let arguments: Self = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-        if !valid_prompt(&arguments.prompt) {
+        if !valid_prompt(&arguments.prompt)
+            || (value.get("model").is_some()
+                && (!edit || !arguments.model.as_deref().is_some_and(hosted::valid_model)))
+        {
             return Err(invalid());
         }
         Ok(arguments)
@@ -152,6 +163,18 @@ pub(super) fn tool(
 ) -> Result<(CapabilityDefinition, Arc<dyn CapabilityExecutor>)> {
     let placement = dispatch.placement_turn.is_some();
     let chat_output = dispatch.output_directory.is_some();
+    let edit = dispatch.edit_enabled();
+    let mut properties = json!({
+        "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES},
+        "background": {"enum": ["auto", "opaque", "transparent"]},
+        "workspace_reference_id": {"type": "string", "minLength": 1, "maxLength": 256}
+    });
+    if edit {
+        properties["model"] = json!({
+            "type": "string", "minLength": 1, "maxLength": 256,
+            "description": "A requested edit provider or exact model route. Omit to use the captured Desktop preference."
+        });
+    }
     let mut description = String::from(
         "Generate one image using a workspace PNG captured earlier in this turn with capture_image_reference. Use its reference_id as workspace_reference_id. Desktop asks before sending the captured PNG to the image provider. If the user declines, ask before another attempt or generating without it.",
     );
@@ -170,21 +193,25 @@ pub(super) fn tool(
                 CHAT_OUTPUT_VERSION_OFFSET
             } else {
                 0
+            } + if edit {
+                edit::WORKSPACE_VERSION_OFFSET
+            } else {
+                0
             },
             description,
             input: InputFormat::Json(json!({
                 "type": "object",
-                "properties": {
-                    "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES},
-                    "background": {"enum": ["auto", "opaque", "transparent"]},
-                    "workspace_reference_id": {"type": "string", "minLength": 1, "maxLength": 256}
-                },
+                "properties": properties,
                 "required": ["prompt", "workspace_reference_id"],
                 "additionalProperties": false
             })),
             max_input_bytes: MAX_PROMPT_BYTES * 6 + 1024,
             max_output_bytes: generation_result_limit(chat_output, placement),
-            recovery: RecoveryKind::Unavailable,
+            recovery: if edit {
+                RecoveryKind::Reconcile
+            } else {
+                RecoveryKind::Unavailable
+            },
         },
         output_schema: generation_output_schema(true, chat_output, placement),
         effect: CapabilityEffect::Mutation,
@@ -194,12 +221,30 @@ pub(super) fn tool(
 
 impl CapabilityExecutor for Generate {
     fn validate(&self, arguments: &Value) -> Result<()> {
-        Arguments::parse(arguments).map(|_| ())
+        Arguments::parse(arguments, self.dispatch.edit_enabled()).map(|_| ())
+    }
+
+    fn recovery_kind(&self) -> RecoveryKind {
+        if self.dispatch.edit_enabled() {
+            RecoveryKind::Reconcile
+        } else {
+            RecoveryKind::Unavailable
+        }
+    }
+
+    fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
+        Box::pin(async move {
+            let outcome = self.dispatch.recover_edit(&call).await;
+            CapabilityReply {
+                binding: call.binding,
+                outcome,
+            }
+        })
     }
 
     fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
         Box::pin(async move {
-            let outcome = match Arguments::parse(&call.arguments) {
+            let outcome = match Arguments::parse(&call.arguments, self.dispatch.edit_enabled()) {
                 Ok(arguments) => {
                     let resolved = tokio::select! {
                         biased;
@@ -214,7 +259,10 @@ impl CapabilityExecutor for Generate {
                                     arguments.prompt,
                                     arguments.background,
                                     Some(reference),
-                                    ImageOverrides::default(),
+                                    ImageOverrides {
+                                        model: arguments.model,
+                                        format: None,
+                                    },
                                 )
                                 .await
                         }
@@ -313,9 +361,15 @@ mod tests {
     #[test]
     fn generation_accepts_only_a_capture_id_and_serializes_the_review_path() {
         let valid = json!({"prompt":"Create a variant", "workspace_reference_id":"capture"});
-        assert!(Arguments::parse(&valid).is_ok());
-        assert!(Arguments::parse(&json!({"prompt":"Create a variant", "path":"ref.png"})).is_err());
-        assert!(Arguments::parse(&json!({"prompt":"Create a variant", "workspace_reference_id":"capture", "attached_image":true})).is_err());
+        assert!(Arguments::parse(&valid, false).is_ok());
+        assert!(
+            Arguments::parse(
+                &json!({"prompt":"Create a variant", "path":"ref.png"}),
+                false
+            )
+            .is_err()
+        );
+        assert!(Arguments::parse(&json!({"prompt":"Create a variant", "workspace_reference_id":"capture", "attached_image":true}), false).is_err());
         let request = Request {
             route_id: None,
             image_binding: None,

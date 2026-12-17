@@ -293,7 +293,7 @@ async fn a_process_outlives_its_turn_and_stops_on_request() {
 
 #[tokio::test]
 #[ignore = "requires a reviewed native helper and OS confinement"]
-async fn deleting_a_chat_and_closing_the_host_stop_its_processes() {
+async fn deletion_requires_stopping_chat_processes_and_host_shutdown_stops_them() {
     let fixture = fixture();
     let deleted = fixture.primary.join("deleted");
     let open = fixture.primary.join("open");
@@ -324,12 +324,39 @@ async fn deleting_a_chat_and_closing_the_host_stop_its_processes() {
     endpoint.request().await;
     assert!(tool_text(&endpoint.request().await).contains("Process running with session ID 1"));
     assert!(beating(&deleted.join("beat")).await);
-    // A running process does not keep the chat from being deleted.
+    // Background work keeps the chat ineligible for deletion after its turn ends.
+    let request = super::deletion::deletion(&mut client, &retired, &fixture.primary).await;
+    let refused = updates
+        .call(&mut client, "_co.grida/session/delete", request)
+        .await;
+    assert_eq!(
+        refused["error"]["data"], "session_deletion_requires_idle",
+        "{refused}"
+    );
+    assert!(beating(&deleted.join("beat")).await);
+    // Stop all waits for supervision to finish before taking a fresh deletion basis.
+    let stopped = updates
+        .call(
+            &mut client,
+            "_co.grida/session/stop-processes",
+            json!({"sessionId":retired}),
+        )
+        .await;
+    assert_eq!(
+        stopped["result"],
+        json!({"sessionId":retired,"stopped":[1]}),
+        "{stopped}"
+    );
+    assert!(!beating(&deleted.join("beat")).await);
     let request = super::deletion::deletion(&mut client, &retired, &fixture.primary).await;
     let removed = updates
         .call(&mut client, "_co.grida/session/delete", request)
         .await;
-    assert!(removed.get("error").is_none(), "{removed}");
+    assert_eq!(
+        removed["result"],
+        json!({"sessionId":retired,"requestId":"confirmed-delete"}),
+        "{removed}"
+    );
     assert!(!beating(&deleted.join("beat")).await);
 
     let kept = session(&mut updates, &mut client, &fixture.primary).await;

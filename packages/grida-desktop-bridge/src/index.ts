@@ -235,6 +235,12 @@ export type ChatGptConnectResult =
       outcome: "cancelled";
     }>;
 
+/** Main-owned invalidation for the local subscription connection. */
+export type ChatGptSubscriptionChange = Readonly<{
+  revision: number;
+  phase: "signingIn" | "checking" | "settled";
+}>;
+
 /**
  * A single coalesced external change under a watched workspace root.
  * `kind` is intentionally coarse — the renderer reacts by
@@ -350,10 +356,11 @@ export function isDesktopImageGenerationProvider(
   return value === "openrouter" || value === "vercel";
 }
 
-/** Automatic, an explicit provider, or null for Off. */
+/** Automatic, an explicit provider or subscription, or null for Off. */
 export type DesktopChatImageGenerationPreference =
   | "auto"
   | DesktopImageGenerationProvider
+  | "chatgpt-subscription"
   | null;
 
 export function isDesktopChatImageGenerationPreference(
@@ -361,6 +368,7 @@ export function isDesktopChatImageGenerationPreference(
 ): value is DesktopChatImageGenerationPreference {
   return (
     value === "auto" ||
+    value === "chatgpt-subscription" ||
     value === null ||
     isDesktopImageGenerationProvider(value)
   );
@@ -370,6 +378,8 @@ export type DesktopChatImageGenerationSettings = Readonly<{
   provider: DesktopChatImageGenerationPreference;
   /** Eligible providers in Automatic selection order. */
   availableProviders: readonly DesktopImageGenerationProvider[];
+  /** Present only on Desktop launches offering the experimental route. */
+  chatgptSubscription?: Readonly<{ ready: boolean }>;
 }>;
 
 export type DesktopChatImageGeneration = {
@@ -444,7 +454,11 @@ export type DesktopBridge = {
   /** Fixed Settings archive operations, absent on older protocol-1 hosts. */
   archives?: {
     list: (cursor?: string | null) => Promise<DesktopArchivedChatPage>;
-    unarchive: (id: string, revision: number) => Promise<void>;
+    unarchive: (
+      id: string,
+      revision: number
+    ) => Promise<import("./native-chat").NativeChatLifecycleOutcome | void>;
+    deleteSavedChat?: (id: string, revision: number) => Promise<boolean>;
     /** Opens the chat restored from this Settings window using the same row id. */
     openRestored?: (id: string) => Promise<void>;
   };
@@ -760,6 +774,10 @@ export type DesktopBridge = {
     cancel: () => Promise<void>;
     status: () => Promise<ChatGptSubscriptionStatus>;
     sign_out: () => Promise<ChatGptSubscriptionStatus>;
+    connectionState?: () => Promise<ChatGptSubscriptionChange>;
+    onChange?: (
+      listener: (change: ChatGptSubscriptionChange) => void
+    ) => () => void;
   };
   /**
    * BYOK image generation. Desktop-only: the request resolves the

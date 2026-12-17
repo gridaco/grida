@@ -192,8 +192,11 @@ export async function proveInstalled({ binary, launcher, workdir }) {
   };
   const command = launcher ? process.execPath : binary;
   const prefix = launcher ? [launcher] : [];
+  const identityRoute = "/api/v1/auth/me";
+  const logoutRoute = "/auth/v1/logout?scope=local";
   let failure;
   const counts = new Map();
+  let rejectLogout = false;
   let generationMode = "ok";
   let releaseResponse;
   let pendingResponse;
@@ -279,11 +282,23 @@ export async function proveInstalled({ binary, launcher, workdir }) {
         });
         return;
       }
-      if (req.url === "/auth/v1/logout?scope=local") {
+      if (req.url === logoutRoute) {
+        assert.equal(req.socket.localPort, 55431);
+        assert.equal(req.method, "POST");
         assert.equal(req.headers.authorization, `Bearer ${account}`);
         assert.equal(req.headers.apikey, "sb_publishable_fixture");
-        res.writeHead(204);
-        res.end();
+        assert.equal(req.headers.cookie, undefined);
+        assert.equal(bytes.length, 0);
+        if (rejectLogout) {
+          respond(
+            res,
+            { error_code: "no_authorization", msg: "private-issuer-message" },
+            403
+          );
+        } else {
+          res.writeHead(204);
+          res.end();
+        }
         return;
       }
       if (req.url === "/api/v1/ai/chat/completions") {
@@ -380,7 +395,7 @@ export async function proveInstalled({ binary, launcher, workdir }) {
         throw new Error("Unexpected media route");
       }
       assert.equal(req.headers.authorization, `Bearer ${account}`);
-      if (req.url === "/api/v1/auth/me") {
+      if (req.url === identityRoute) {
         respond(res, identity);
         return;
       }
@@ -451,6 +466,48 @@ export async function proveInstalled({ binary, launcher, workdir }) {
     for (const secret of [account, refresh, grant, issuedGrant])
       assert(!r.stdout.includes(secret));
     return argv.includes("--json") ? JSON.parse(r.stdout) : r.stdout;
+  }
+  async function loginWithFileStorage() {
+    const login = start(["auth", "login", "--no-browser", "--storage", "file"]);
+    const authorize = await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("No authorization URL")),
+        10000
+      );
+      const inspect = () => {
+        const url = login
+          .stderr()
+          .match(
+            /http:\/\/127\.0\.0\.1:55431\/auth\/v1\/oauth\/authorize[^\s]+/
+          )?.[0];
+        if (url) {
+          clearTimeout(timer);
+          resolve(new URL(url));
+        }
+      };
+      login.child.stderr.on("data", inspect);
+      login.result.then(
+        () => {
+          clearTimeout(timer);
+          reject(new Error("Login exited before callback"));
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+      inspect();
+    });
+    assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+    const callback = new URL(authorize.searchParams.get("redirect_uri"));
+    callback.searchParams.set("code", "synthetic-code");
+    callback.searchParams.set("state", authorize.searchParams.get("state"));
+    const callbackResult = await fetch(callback, { redirect: "error" });
+    assert.equal(callbackResult.status, 200);
+    const signed = await login.result;
+    assert.equal(signed.code, 0, signed.stderr);
+    assert(!signed.stdout.includes(account));
+    assert.equal(signed.stdout, `Signed in as ${identity.email}.\n`);
   }
   async function checkGgProviderState(source) {
     const status = await run(["ai", "providers", "list", "--json"]);
@@ -1034,46 +1091,7 @@ export async function proveInstalled({ binary, launcher, workdir }) {
       (await run(["auth", "status", "--json"], { exit: 1 })).state,
       "signed-out"
     );
-    const login = start(["auth", "login", "--no-browser", "--storage", "file"]);
-    const authorize = await new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("No authorization URL")),
-        10000
-      );
-      const inspect = () => {
-        const url = login
-          .stderr()
-          .match(
-            /http:\/\/127\.0\.0\.1:55431\/auth\/v1\/oauth\/authorize[^\s]+/
-          )?.[0];
-        if (url) {
-          clearTimeout(timer);
-          resolve(new URL(url));
-        }
-      };
-      login.child.stderr.on("data", inspect);
-      login.result.then(
-        () => {
-          clearTimeout(timer);
-          reject(new Error("Login exited before callback"));
-        },
-        (error) => {
-          clearTimeout(timer);
-          reject(error);
-        }
-      );
-      inspect();
-    });
-    assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
-    const callback = new URL(authorize.searchParams.get("redirect_uri"));
-    callback.searchParams.set("code", "synthetic-code");
-    callback.searchParams.set("state", authorize.searchParams.get("state"));
-    const callbackResult = await fetch(callback, { redirect: "error" });
-    assert.equal(callbackResult.status, 200);
-    const signed = await login.result;
-    assert.equal(signed.code, 0, signed.stderr);
-    assert(!signed.stdout.includes(account));
-    assert.equal(signed.stdout, `Signed in as ${identity.email}.\n`);
+    await loginWithFileStorage();
     checks.push("installed_oauth_pkce_callback");
     const beforeStatus = Object.fromEntries(counts);
     const status = await run(["auth", "status", "--json"]);
@@ -1276,6 +1294,25 @@ export async function proveInstalled({ binary, launcher, workdir }) {
       "Cleared this CLI session locally.\nRemote revocation: not-needed.\nOther Grida sessions and provider API keys are unchanged.\n"
     );
     checks.push("installed_logout_local_scope");
+    await loginWithFileStorage();
+    rejectLogout = true;
+    const expectedLogoutRequests = new Map(counts);
+    for (const route of [identityRoute, logoutRoute])
+      expectedLogoutRequests.set(route, (counts.get(route) ?? 0) + 1);
+    assert.deepEqual(await run(["auth", "logout", "--json"], { exit: 1 }), {
+      state: "signed-out",
+      revocation: "unconfirmed",
+      revocation_failure: { stage: "issuer", http_status: 403 },
+    });
+    assert.deepEqual(await run(["auth", "status", "--json"], { exit: 1 }), {
+      state: "signed-out",
+    });
+    assert.deepEqual(await run(["auth", "logout", "--json"]), {
+      state: "signed-out",
+      revocation: "not-needed",
+    });
+    assert.deepEqual(counts, expectedLogoutRequests);
+    checks.push("installed_logout_issuer_rejection");
     if (failure) throw failure;
     return {
       passed: true,

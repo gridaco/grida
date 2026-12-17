@@ -164,6 +164,11 @@ export function NativeChatComposerPane({
       ? !queueEdit
       : state.imageInput && (!queueEdit || canStageQueuedAttachment));
   const desktop = useDesktopBridge();
+  const chatgptBridge = desktop?.chatgpt;
+  useEffect(
+    () => controller.observeChatGptConnection(chatgptBridge),
+    [controller, chatgptBridge]
+  );
   const preferences = predictionPreferences ?? desktop?.composerPredictions;
   const prediction = controller.composerPrediction;
   useEffect(() => prediction.connect(preferences), [prediction, preferences]);
@@ -662,6 +667,14 @@ export function NativeChatComposerPane({
         }}
         modelLeading={<ContextMeter usage={contextUsage} />}
         model={{
+          ...(!controller.fixedSession && {
+            subscription: {
+              notice: controller.subscriptionRecovery,
+              progress: state.subscriptionProgress,
+              reconnected:
+                state.subscriptionReconnected && !state.connectionRecovery,
+            },
+          }),
           profiles: state.profiles,
           loading: awaitingProfiles || selectionRead === "loading",
           initialError: modelReadError,
@@ -669,6 +682,7 @@ export function NativeChatComposerPane({
           busy:
             !!queueEdit ||
             state.profileBusy ||
+            state.connectionRecovery === "reconnecting" ||
             state.acting ||
             state.permissionModeBusy,
           onSelect:

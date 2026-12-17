@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — the private client sends only an exact, confirmed retirement.
 import { NativeAgentFingerprint } from "./native-agent-fingerprint";
+import { NativeChatRoutes } from "./native-chat-routes";
 
 export type NativeSavedChatDeletion = Readonly<{
   sessionId: string;
@@ -11,6 +12,16 @@ export type NativeSavedChatDeletion = Readonly<{
 }>;
 
 type Target = Pick<NativeSavedChatDeletion, "sessionId" | "cwd">;
+
+export type NativeArchivedChatDeletion = Readonly<{
+  cwd: string;
+  ownerId: string;
+  threadId: string;
+  requestId: string;
+  expectedSessionRevision: number;
+  expectedCatalogRevision: number;
+  expectedOwnedChildren: string;
+}>;
 
 export type NativeSavedChatDeletionPreview = Readonly<{
   ownedChildren: number;
@@ -42,7 +53,7 @@ export class NativeAgentDeletion {
   constructor(
     private readonly request: (
       method: string,
-      params: Target
+      params: unknown
     ) => Promise<unknown>
   ) {}
 
@@ -80,13 +91,35 @@ export class NativeAgentDeletion {
 
   async retire(deletion: NativeSavedChatDeletion): Promise<void> {
     const request = Object.freeze({ ...deletion });
+    await this.reconcile(() => this.verifyReceipt(request));
+  }
+
+  async retireArchived(deletion: NativeArchivedChatDeletion): Promise<void> {
+    const request = Object.freeze({ action: "delete", ...deletion });
+    await this.reconcile(async () => {
+      const value = await this.request(NativeChatRoutes.lifecycle, request);
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        Object.keys(value).length !== 4 ||
+        !("cwd" in value && value.cwd === request.cwd) ||
+        !("ownerId" in value && value.ownerId === request.ownerId) ||
+        !("threadId" in value && value.threadId === request.threadId) ||
+        !("requestId" in value && value.requestId === request.requestId)
+      )
+        throw new Error(UNVERIFIED);
+    });
+  }
+
+  private async reconcile(verify: () => Promise<void>): Promise<void> {
     try {
-      await this.verifyReceipt(request);
+      await verify();
     } catch (error) {
       if (!(error instanceof Error) || !RETRYABLE_RECEIPT.has(error.message))
         throw error;
       try {
-        await this.verifyReceipt(request);
+        await verify();
       } catch (cause) {
         // A refusal of the replay cannot settle an earlier unobserved request.
         throw new Error(UNVERIFIED, { cause });

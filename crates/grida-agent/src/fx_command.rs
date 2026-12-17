@@ -16,6 +16,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UnixListener;
@@ -24,6 +25,7 @@ use uuid::Uuid;
 mod recovery;
 
 pub(crate) const CAPABILITY: &str = "co.grida/fx/command-host";
+pub(crate) const AUTHORED_IMAGE_TURN: &str = "co.grida/fx/authored-image-turn";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
@@ -32,6 +34,7 @@ pub(crate) struct CommandHost {
     image_binding: BindingId,
     session_id: SessionId,
     turn_id: TurnId,
+    authored_image_turn: Option<Arc<crate::host::image_generation::AuthoredImageTurn>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcNotification)]
@@ -53,6 +56,28 @@ struct Open {
     image_binding: BindingId,
     socket_path: PathBuf,
     token: Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    authored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    image_call: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    image_workflow: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonRpcRequest)]
+#[request(method = "_co.grida/fx/check-authored-image-turn", response = AuthoredImageTurnReply)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CheckAuthoredImageTurn {
+    pub(crate) session_id: SessionId,
+    pub(crate) turn_id: TurnId,
+    pub(crate) call_id: OperationId,
+    pub(crate) tool_call_id: ToolCallId,
+    pub(crate) image_binding: BindingId,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonRpcResponse)]
+pub(crate) struct AuthoredImageTurnReply {
+    pub(crate) current: bool,
 }
 
 impl std::fmt::Debug for Open {
@@ -99,13 +124,27 @@ impl CommandHost {
             image_binding,
             session_id,
             turn_id,
+            authored_image_turn: None,
         }
+    }
+
+    pub(crate) fn bind_authored_image_turn(
+        &mut self,
+        operations: &agent_kit_runtime::TurnOperations,
+    ) -> Arc<crate::host::image_generation::AuthoredImageTurn> {
+        let turn = Arc::new(crate::host::image_generation::AuthoredImageTurn {
+            image_binding: self.image_binding.clone(),
+            operations: operations.downgrade(),
+        });
+        self.authored_image_turn = Some(turn.clone());
+        turn
     }
 
     pub(crate) async fn open(
         &self,
         operation: &OperationId,
         tool_call: &ToolCallId,
+        command: &str,
         stop: &CancellationToken,
     ) -> Result<(UnixStream, Lease)> {
         let unavailable = || Error::new(ErrorKind::Unavailable, "fx_command_host_unavailable");
@@ -129,12 +168,20 @@ impl CommandHost {
             id: id.clone(),
         };
         let token = Uuid::new_v4();
+        let authored = self
+            .authored_image_turn
+            .as_ref()
+            .is_some_and(|turn| turn.admits(operation, tool_call));
+        let route_hint = authored.then(|| image_route_hint(command)).flatten();
         let open = Open {
             id,
             image_binding: self.image_binding.clone(),
             tool_call_id: tool_call.clone(),
             socket_path: path,
             token,
+            authored,
+            image_call: route_hint == Some(ImageRouteHint::Call),
+            image_workflow: route_hint == Some(ImageRouteHint::Workflow),
         };
         let handshake = async {
             // The helper sends once into the listener backlog. The supervisor's
@@ -154,6 +201,27 @@ impl CommandHost {
             () = stop.cancelled() => Err(Error::new(ErrorKind::Unavailable, "command_cancelled")),
             reply = tokio::time::timeout(TIMEOUT, handshake) => reply.map_err(|_| unavailable())?,
         }
+    }
+}
+
+/// Only a routing hint for FX's default model. The command still requires
+/// normal authorization after FX has planned an exact call.
+#[derive(Debug, PartialEq, Eq)]
+enum ImageRouteHint {
+    Call,
+    Workflow,
+}
+
+fn image_route_hint(command: &str) -> Option<ImageRouteHint> {
+    let mut words = command.split([' ', '\t']).filter(|word| !word.is_empty());
+    if words.next() != Some("grida-fx") {
+        return None;
+    }
+    match words.next() {
+        Some("nodes") => Some(ImageRouteHint::Call),
+        Some("call") if words.next() == Some("image.generate") => Some(ImageRouteHint::Call),
+        Some("plan" | "run") => Some(ImageRouteHint::Workflow),
+        _ => None,
     }
 }
 
@@ -258,6 +326,54 @@ async fn send_socket(handoff: &Handoff, broker: impl AsFd) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn routes_direct_image_calls_and_discovery_without_marking_workflows() {
+        for command in [
+            "grida-fx call image.generate --prompt 'blue square'",
+            "  grida-fx\tcall image.generate --route gpt-image-2@chatgpt-subscription",
+            "grida-fx nodes image.generate",
+        ] {
+            assert_eq!(
+                image_route_hint(command),
+                Some(ImageRouteHint::Call),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            image_route_hint("grida-fx run poster"),
+            Some(ImageRouteHint::Workflow)
+        );
+        for command in [
+            "grida-fx call video.generate",
+            "grida-fx call image.generate-other",
+            "echo 'grida-fx call image.generate'",
+        ] {
+            assert_eq!(image_route_hint(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn unauthored_open_keeps_the_legacy_command_wire() {
+        let wire = serde_json::to_value(Open {
+            id: CommandId {
+                session_id: SessionId::new("chat").unwrap(),
+                turn_id: TurnId::new("turn").unwrap(),
+                call_id: OperationId::new("operation").unwrap(),
+            },
+            tool_call_id: ToolCallId::new("command").unwrap(),
+            image_binding: BindingId::new("binding").unwrap(),
+            socket_path: PathBuf::from("/tmp/fx/socket"),
+            token: Uuid::new_v4(),
+            authored: false,
+            image_call: false,
+            image_workflow: false,
+        })
+        .unwrap();
+        assert!(wire.get("authored").is_none());
+        assert!(wire.get("imageCall").is_none());
+        assert!(wire.get("imageWorkflow").is_none());
+    }
 
     #[test]
     fn captured_command_cannot_fall_back_when_desktop_refuses_attachment() {

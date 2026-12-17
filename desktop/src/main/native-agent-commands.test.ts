@@ -90,6 +90,47 @@ describe("native chat commands", () => {
     ]);
   });
 
+  it("reuses the exact completed-history fork request after a lost reply", async () => {
+    const address = {
+      cwd: "/fixture/project",
+      ownerId: "owner",
+      threadId: "source",
+    };
+    const request =
+      vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+    request
+      .mockRejectedValueOnce(new Error("native_agent_request_timeout"))
+      .mockResolvedValueOnce({
+        ...address,
+        requestId: "exact",
+        forkedThreadId: "forked",
+      });
+    const target = vi.fn<
+      (sessionId: string) => Promise<
+        typeof address & {
+          catalogRevision: number;
+        }
+      >
+    >(async () => ({ ...address, catalogRevision: 4 }));
+    const commands = new NativeAgentCommands(request, target);
+    const session = { id: "source" };
+    await expect(
+      commands.run(session, "fork", "exact", () => {})
+    ).rejects.toThrow("native_chat_command_unverified");
+    await expect(
+      commands.run(session, "fork", "exact", () => {})
+    ).resolves.toEqual({
+      command: "fork",
+      sessionId: "forked",
+    });
+    expect(target).toHaveBeenCalledExactlyOnceWith("source");
+    expect(request.mock.calls[0]).toEqual([
+      "_co.grida/chat/lifecycle",
+      { ...address, action: "fork", catalogRevision: 4, requestId: "exact" },
+    ]);
+    expect(request.mock.calls[1]?.[1]).toBe(request.mock.calls[0]?.[1]);
+  });
+
   it("rechecks attachment before dispatch and retains an exact compaction status", async () => {
     const request =
       vi.fn<(method: string, params: unknown) => Promise<unknown>>();

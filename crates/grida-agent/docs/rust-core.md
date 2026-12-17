@@ -743,8 +743,39 @@ must pass the authorization adapter's current validity checks.
 
 The master selects a reviewer and its bounded allowance. A model-based review
 uses ordinary Inference and Tools with explicitly supplied authority. The host
-owns its evidence policy, escalation, retry, and failure handling. These routes
-need no `Human`/`Model` enum or dedicated reviewer interface in the shared core.
+collects authenticated evidence and owns escalation, retry, and failure
+handling. These routes use the existing shared core interfaces.
+
+For [Approval Review](https://grida.co/docs/wg/ai/agent/permissions#automatic-review),
+the [master context](../../grida-agent-master/src/approval_review/context.rs)
+encodes required evidence before optional context. The current action’s
+evidence document is limited to 32,768 bytes of final escaped UTF-8 JSON,
+including its framing and any omission notices. The
+[host evidence collector](../src/host/approval_review/evidence.rs)
+matches contributions using committed message identities within the captured
+turn. References for the originating request and answers point into the
+ordered conversation. A rendered historical answer needs an exact receipt
+and a committed position to enter the attributed conversation. Native
+preparation identifies incomplete evidence and budget exhaustion as distinct
+reasons to hand the exact approval to the person before provider dispatch.
+The existing bounded set of recorded human refusals is required evidence.
+Prior approvals and bundled skill evidence remain optional.
+
+The scoped review policy version identifies its evidence format and reviewer
+instructions together. Version 3 uses indexed contributions. Version 2
+verdicts remain readable under their original policy. A recorded operation
+carries the inputs and grants used at dispatch. The host validates those
+inputs, the exact wait and the current authority before applying a retained
+verdict. If an unanswered wait has an incompatible review, the host checks
+its recorded disposition before preparing current evidence or opening a
+private session. An undispatched review, an allow without a committed
+approval or a provider context-limit outcome can hand off the exact action.
+A retained denial, other technical failure or incomplete dispatch blocks
+the action. The human approval entry point enforces the same block if
+recovery suspends the wait before review. Completed receipts stay readable
+and keep their action binding. Version 3 uses private checkpoint envelope
+version 2. Older reusable exchanges can retire through the same
+compatibility rules independently of the decision receipts.
 
 Grida's Ultra reviewer reuses the parent's captured execution provider and
 transport, including its model, principal and destination scope. Every

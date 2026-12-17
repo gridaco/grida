@@ -6,7 +6,7 @@ format: md
 
 # Desktop video development
 
-The `gridaco/nothing` repository contains N4, the native video editing engine. Grida Desktop uses the pinned `@nothing-sdk/n4-editor` SDK and the platform runtime supplied by `@nothing-sdk/n4`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
+The `gridaco/nothing` repository contains N4, the native video editing engine. Grida Desktop uses the pinned `@nothing-sdk/n4-editor` SDK and the platform runtime supplied by `libnothing`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
 
 Install Desktop dependencies with `pnpm --dir desktop install` and set up local Grida sign-in. Run `just desktop` and open **Videos** on Desktop Home. Use `just desktop hot` to reload the renderer on save. [Grida contributor setup](https://github.com/gridaco/grida/blob/main/CONTRIBUTING.md#authenticated-local-development)
 

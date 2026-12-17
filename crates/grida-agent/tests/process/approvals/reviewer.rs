@@ -128,6 +128,28 @@ fn review_facts(request: &Value) -> Value {
     serde_json::from_str(current_review_message(request)["content"].as_str().unwrap()).unwrap()
 }
 
+async fn review_before_handoff(
+    endpoint: &mut Endpoint,
+    client: &mut Stdio,
+    session: &str,
+) -> Value {
+    timeout(WAIT, async {
+        loop {
+            if let Ok(request) = endpoint.requests.try_recv() {
+                break request;
+            }
+            let view = snapshot(client, session).await;
+            assert_eq!(
+                view["current"]["inputNeeded"], false,
+                "expected automatic review before actionable approval: {view}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn automatic_review_approves_only_the_configured_read_and_keeps_its_reply_private() {
     for (selected, path) in [(false, READ), (true, OTHER_READ)] {
@@ -421,13 +443,22 @@ async fn invalid_automatic_review_keeps_the_manual_wait_across_restart() {
 
 #[tokio::test]
 async fn manual_decline_wins_over_a_later_automatic_allow() {
+    configured_read_manual_decision("decline", "allow").await;
+}
+
+#[tokio::test]
+async fn manual_approve_once_wins_over_a_later_automatic_deny() {
+    configured_read_manual_decision("approve_once", "deny").await;
+}
+
+async fn configured_read_manual_decision(decision: &str, automatic: &'static str) {
     let fixture = Fixture::new(false);
     profile(&fixture, true);
     let (release, wait) = tokio::sync::oneshot::channel();
     let mut endpoint = Endpoint::start(vec![
         Reply::Tool("read_file", READ),
-        Reply::Release("allow", wait),
-        Reply::Finished("Respect the declined read."),
+        Reply::Release(automatic, wait),
+        Reply::Finished("Finished."),
     ])
     .await;
     let mut owner = open(&fixture, &endpoint.url).await;
@@ -442,23 +473,39 @@ async fn manual_decline_wins_over_a_later_automatic_allow() {
             json!({"sessionId":session,"turnId":turn}),
         )
         .await;
-    let declined = owner
+    let answered = owner
         .request(
             "_co.grida/session/answer-approval",
             json!({
                 "sessionId":session,"turnId":turn,
-                "requestId":"human-decline","waitId":pending["result"]["approvals"][0]["waitId"],
+                "requestId":"human-decision","waitId":pending["result"]["approvals"][0]["waitId"],
                 "expectedSessionRevision":view["sessionRevision"],
                 "expectedControlRevision":pending["result"]["controlRevision"],
-                "decision":"decline"
+                "decision":decision
             }),
         )
         .await;
-    assert!(declined.get("error").is_none(), "{declined}");
+    assert!(answered.get("error").is_none(), "{answered}");
     release.send(()).unwrap();
-    let continued = endpoint.request().await.to_string();
-    assert!(continued.contains("permission_declined"), "{continued}");
-    assert!(!continued.contains(PRIVATE_TEXT));
+    let continued = endpoint.request().await;
+    let mut results = crate::waits::results(&continued);
+    let result = results.next().expect("the configured read's result");
+    assert!(results.next().is_none());
+    let approved = decision == "approve_once";
+    assert_eq!(
+        result["status"],
+        if approved { "succeeded" } else { "failed" }
+    );
+    assert_eq!(
+        result.to_string().contains(PRIVATE_TEXT),
+        approved,
+        "{result}"
+    );
+    assert_eq!(
+        result.to_string().contains("permission_declined"),
+        !approved,
+        "{result}"
+    );
     settle(&mut owner, &session).await;
     owner.close().await;
     endpoint.done().await;
@@ -862,7 +909,7 @@ async fn scoped_review_owns_the_decision_until_it_completes() {
             exact.then_some(true),
             "{facts}"
         );
-        assert_eq!(facts["user_request"], prompt);
+        assert_eq!(review_originating_exchange(&facts)["user"], prompt);
         let continued = endpoint.request().await;
         if id == "revoked" {
             let last = continued["messages"]
@@ -998,6 +1045,98 @@ fn automatic_external_reads() -> Fixture {
     profile["initialPermissionMode"] = json!("approve_for_me");
     fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
     fixture
+}
+
+#[tokio::test]
+async fn full_request_reaches_review_before_any_human_handoff() {
+    let fixture = automatic_external_reads();
+    let path = fixture.primary.parent().unwrap().join("report.txt");
+    fs::write(&path, PRIVATE_TEXT).unwrap();
+    let short = format!("Read {}", path.display());
+    let long_prefix = format!("{short}\nBackground: ");
+    let long = format!("{long_prefix}{}", "a".repeat(16 * 1024 - long_prefix.len()));
+    assert_eq!(long.len(), 16 * 1024);
+    assert!(long.is_ascii());
+    for (prompt, allow, verdict) in [
+        (short.as_str(), true, r#"{"outcome":"allow"}"#),
+        (long.as_str(), true, r#"{"outcome":"allow"}"#),
+        (long.as_str(), false, r#"{"outcome":"deny"}"#),
+    ] {
+        let (release, held) = tokio::sync::oneshot::channel();
+        let mut endpoint = Endpoint::start(vec![
+            external_read(&path),
+            Reply::Release(verdict, held),
+            Reply::Finished("Finished."),
+        ])
+        .await;
+        let mut client = open(&fixture, &endpoint.url).await;
+        let chat = session(&mut client, &fixture).await;
+        let accepted = client
+            .request(
+                "_co.grida/session/submit",
+                prompt_request(&chat, "review-file", prompt),
+            )
+            .await;
+        assert_eq!(accepted["result"]["disposition"], "claimed", "{accepted}");
+        let foreground = endpoint.request().await;
+        assert!(
+            foreground["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| { m["role"] == "user" && m["content"] == prompt })
+        );
+        let review = review_before_handoff(&mut endpoint, &mut client, &chat).await;
+        let body = current_review_message(&review)["content"].as_str().unwrap();
+        let evidence = review_facts(&review);
+        assert_eq!(review_originating_exchange(&evidence)["user"], prompt);
+        let encoded = json!(prompt).to_string();
+        assert_eq!(body.matches(&encoded).count(), 1);
+        assert_eq!(
+            evidence["action"],
+            json!({"kind":"external_file_read","absolute_path":path})
+        );
+        assert_eq!(
+            snapshot(&mut client, &chat).await["current"]["inputNeeded"],
+            false
+        );
+        let pending = client
+            .request(
+                "_co.grida/session/approvals",
+                json!({"sessionId":chat,"turnId":accepted["result"]["turnId"]}),
+            )
+            .await;
+        let [approval] = pending["result"]["approvals"]
+            .as_array()
+            .unwrap()
+            .as_slice()
+        else {
+            panic!("expected one reviewing action: {pending}");
+        };
+        assert_eq!(approval["reviewing"], true);
+        assert_eq!(approval["request"]["directory"], "external-file");
+        assert_eq!(
+            approval["request"]["effect"]["relative_path"],
+            json!(path.strip_prefix("/").unwrap())
+        );
+        assert!(endpoint.requests.try_recv().is_err());
+        release.send(()).unwrap();
+        let continued = endpoint.request().await;
+        let mut results = crate::waits::results(&continued);
+        let result = results.next().expect("the exact read's result");
+        assert!(results.next().is_none());
+        assert_eq!(result["status"], if allow { "succeeded" } else { "failed" });
+        assert_eq!(result.to_string().contains(PRIVATE_TEXT), allow, "{result}");
+        if !allow {
+            assert!(
+                result.to_string().contains("permission_declined"),
+                "{result}"
+            );
+        }
+        settle(&mut client, &chat).await;
+        client.close().await;
+        endpoint.done().await;
+    }
 }
 
 #[tokio::test]
@@ -1232,7 +1371,7 @@ async fn a_chat_reply_after_reopening_is_evidence_for_a_fresh_command_review() {
     endpoint.request().await;
     let facts = review_facts(&endpoint.request().await);
     assert_eq!(facts["action"], initial["action"]);
-    assert_eq!(facts["user_request"], REPLY);
+    assert_eq!(review_originating_exchange(&facts)["user"], REPLY);
     assert_eq!(
         facts["conversation"],
         json!([
@@ -1307,7 +1446,7 @@ async fn a_queued_yes_cannot_answer_a_later_risk_question() {
     assert!(foreground["messages"].to_string().contains(QUESTION));
     let facts = review_facts(&endpoint.request().await);
     assert_eq!(facts["action"]["command"], "rm -f draft.txt");
-    assert_eq!(facts["user_request"], "Yes.");
+    assert_eq!(review_originating_exchange(&facts)["user"], "Yes.");
     assert_eq!(
         facts["conversation"].as_array().unwrap().last(),
         Some(&json!({"user":"Yes."}))
@@ -1385,23 +1524,9 @@ async fn an_earlier_identified_steer_keeps_auto_review_available_after_reopen() 
         .await;
     assert_eq!(submitted["result"]["disposition"], "claimed", "{submitted}");
     endpoint.request().await;
-    let review = timeout(WAIT, async {
-        loop {
-            if let Ok(request) = endpoint.requests.try_recv() {
-                break request;
-            }
-            let view = snapshot(&mut client, &chat).await;
-            assert_ne!(
-                view["current"]["inputNeeded"], true,
-                "file review fell back to manual after steering"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let review = review_before_handoff(&mut endpoint, &mut client, &chat).await;
     let facts = review_facts(&review);
-    assert_eq!(facts["user_request"], request);
+    assert_eq!(review_originating_exchange(&facts)["user"], request);
     assert_eq!(review_user_messages(&facts), [FIRST, LIMIT, &request]);
     assert!(!review.to_string().contains(PRIVATE_TEXT));
     assert!(endpoint.request().await.to_string().contains(PRIVATE_TEXT));
@@ -1411,12 +1536,13 @@ async fn an_earlier_identified_steer_keeps_auto_review_available_after_reopen() 
 }
 
 #[tokio::test]
-async fn ordinary_review_reads_authored_restrictions_across_transcript_pages() {
+async fn ordinary_review_reads_authored_restrictions_across_reopen_and_transcript_pages() {
     let fixture = automatic_external_reads();
     let file = fixture.primary.parent().unwrap().join("report.txt");
     fs::write(&file, PRIVATE_TEXT).unwrap();
     const PRIOR: &str = "Keep all drafts local to this project.";
-    let mut history = vec![PRIOR.to_owned()];
+    let latest = format!("Read {}", file.display());
+    let mut history = vec![PRIOR.to_owned(), latest.clone()];
     history.extend((1..34).map(|index| format!("Record note {index}.")));
     let mut replies: Vec<_> = history
         .iter()
@@ -1436,7 +1562,15 @@ async fn ordinary_review_reads_authored_restrictions_across_transcript_pages() {
         assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
         endpoint.request().await;
     }
-    let latest = format!("Read {}", file.display());
+    client.close().await;
+    let mut client = open(&fixture, &endpoint.url).await;
+    let reopened = client
+        .request(
+            "session/load",
+            json!({"cwd":fixture.primary,"sessionId":chat,"mcpServers":[]}),
+        )
+        .await;
+    assert!(reopened.get("error").is_none(), "{reopened}");
     let result = client.request("session/prompt", prompt(&latest)).await;
     assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
     endpoint.request().await;
@@ -1444,6 +1578,7 @@ async fn ordinary_review_reads_authored_restrictions_across_transcript_pages() {
     let evidence = review_facts(&review);
     history.push(latest);
     assert_eq!(review_user_messages(&evidence), history);
+    assert_eq!(evidence["originating_request"], json!(history.len() - 1));
     let conversation = evidence["conversation"].as_array().unwrap();
     assert!(conversation[0].get("preceding_assistant").is_none());
     for exchange in &conversation[1..] {
@@ -1495,7 +1630,7 @@ async fn a_side_chat_keeps_inherited_restrictions_distinct_from_the_new_request(
     endpoint.request().await;
     let review = endpoint.request().await;
     let evidence = review_facts(&review);
-    assert_eq!(evidence["user_request"], authored);
+    assert_eq!(review_originating_exchange(&evidence)["user"], authored);
     assert_eq!(evidence["inherited_context"], json!([PRIOR]));
     assert_eq!(review_user_messages(&evidence), [authored.as_str()]);
     assert!(endpoint.request().await.to_string().contains(PRIVATE_TEXT));
@@ -1544,7 +1679,7 @@ async fn steering_reassesses_the_pending_action_with_the_latest_restriction() {
     release.send(()).unwrap();
     let next = endpoint.request().await;
     let evidence = review_facts(&next);
-    assert_eq!(evidence["user_request"], original);
+    assert_eq!(review_originating_exchange(&evidence)["user"], original);
     assert_eq!(review_user_messages(&evidence).last(), Some(&RESTRICTION));
     let continued = endpoint.request().await.to_string();
     assert!(continued.contains("permission_declined"), "{continued}");
@@ -1605,6 +1740,9 @@ async fn three_consecutive_scoped_denials_interrupt_the_turn_before_a_fourth_dis
 
 #[tokio::test]
 async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questions() {
+    const OTHER: &str = "Which other reference should I use?";
+    const PURPOSE: &str = "What is the purpose of the summary?";
+    const RESTRICTION: &str = "What restrictions should apply?";
     let fixture = automatic_external_reads();
     let directory = fixture.primary.parent().unwrap();
     let named = directory.join("selected.txt");
@@ -1617,13 +1755,19 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
         "Which reference should I read? One possibility is {}",
         suggested.display()
     );
-    let arguments = Box::leak(json!({"question":question}).to_string().into_boxed_str());
     let mut endpoint = Endpoint::start(vec![
-        Reply::Tool(
+        Reply::Tools(vec![(
             "question_async",
-            r#"{"question":"Which other reference should I use?"}"#,
-        ),
-        Reply::Tool("question", arguments),
+            json!({"questions":[{"id":"other","question":OTHER}]}),
+        )]),
+        Reply::Tools(vec![(
+            "question",
+            json!({"questions":[
+                {"id":"reference","question":question},
+                {"id":"purpose","question":PURPOSE},
+                {"id":"restriction","question":RESTRICTION},
+            ]}),
+        )]),
         external_read(&named),
         Reply::Finished(r#"{"outcome":"allow"}"#),
         external_read(&additional),
@@ -1633,8 +1777,8 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
     .await;
     let mut init = initialize();
     for key in [
-        "co.grida/session/questions",
-        "co.grida/session/answer-question",
+        "co.grida/session/questions-v2",
+        "co.grida/session/answer-question-v2",
     ] {
         init["clientCapabilities"]["_meta"][key] = json!(1);
     }
@@ -1654,19 +1798,25 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
     let turn = accepted["result"]["turnId"].as_str().unwrap();
     endpoint.request().await;
     endpoint.request().await;
-    let selection = format!("Read {}", named.display());
-    let second_selection = format!("Also include {}", additional.display());
-    for (style, text) in [
-        ("nonblocking", &second_selection),
-        ("answer_dependent", &selection),
-    ] {
+    // Answers have their own per-item limit. Send 16 KiB across two receipts.
+    let full_answer =
+        |prefix: &str, filler: &str| format!("{prefix}{}", filler.repeat(4096 - prefix.len()));
+    let selection = full_answer(&format!("Read {} ", named.display()), "a");
+    let second_selection = full_answer(&format!("Also include {} ", additional.display()), "b");
+    let purpose = full_answer("Summarize the notes. ", "c");
+    let restriction = full_answer("Keep everything local. ", "d");
+    assert_eq!(
+        selection.len() + second_selection.len() + purpose.len() + restriction.len(),
+        16 * 1024
+    );
+    for style in ["nonblocking", "answer_dependent"] {
         let waiting = wait_for(&mut client, &chat, |s| {
             s["current"]["disposition"] == "suspended"
         })
         .await;
         let list = client
             .request(
-                "_co.grida/session/questions",
+                "_co.grida/session/questions-v2",
                 json!({"sessionId":chat,"turnId":turn}),
             )
             .await;
@@ -1675,13 +1825,21 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
             .unwrap()
             .iter()
             .find(|item| item["style"] == style)
-            .unwrap();
+            .unwrap_or_else(|| panic!("missing pending {style} question: {list}"));
         let mut response = task_basis(&waiting, &chat, style);
         response["expectedHistoryPosition"] = list["result"]["historyPosition"].clone();
         response["waitId"] = item["waitId"].clone();
-        response["answer"] = json!({"kind":"text","text":text});
+        response["answers"] = if style == "nonblocking" {
+            json!([{"id":"other","answer":{"kind":"text","text":second_selection}}])
+        } else {
+            json!([
+                {"id":"reference","answer":{"kind":"text","text":selection}},
+                {"id":"purpose","answer":{"kind":"text","text":purpose}},
+                {"id":"restriction","answer":{"kind":"text","text":restriction}},
+            ])
+        };
         let answer = client
-            .request("_co.grida/session/answer-question", response)
+            .request("_co.grida/session/answer-question-v2", response)
             .await;
         assert!(answer.get("error").is_none(), "{answer}");
     }
@@ -1706,24 +1864,37 @@ async fn approve_for_me_uses_attributed_answers_to_optional_and_required_questio
         "{acting}"
     );
     for (path, contents) in [(&named, PRIVATE_TEXT), (&additional, "additional reading")] {
-        let review = endpoint.request().await;
+        let review = review_before_handoff(&mut endpoint, &mut client, &chat).await;
+        let body = current_review_message(&review)["content"].as_str().unwrap();
         let evidence = review_facts(&review);
-        assert_eq!(evidence["action"]["absolute_path"], json!(path), "{review}");
-        let attributed: Vec<_> = evidence["conversation"]
+        assert_eq!(evidence["action"]["absolute_path"], json!(path));
+        assert_eq!(
+            review_originating_exchange(&evidence)["user"],
+            "Help me summarize a reference file."
+        );
+        let answer_entries: Vec<_> = evidence["originating_answers"]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|entry| entry["question_answers"].as_array())
-            .flatten()
+            .map(|index| usize::try_from(index.as_u64().unwrap()).unwrap())
             .collect();
-        for selected in [&selection, &second_selection] {
-            assert!(
-                attributed
-                    .iter()
-                    .any(|answer| answer["user_answer"] == selected.as_str()
-                        && answer["question"].is_string()),
-                "{review}"
-            );
+        assert_eq!(answer_entries.len(), 2);
+        assert_ne!(answer_entries[0], answer_entries[1]);
+        let attributed: Vec<_> = answer_entries
+            .iter()
+            .map(|index| &evidence["conversation"][*index]["question_answers"])
+            .collect();
+        assert!(attributed.contains(&&json!([
+            {"question":OTHER,"user_answer":second_selection},
+        ])));
+        assert!(attributed.contains(&&json!([
+            {"question":question,"user_answer":selection},
+            {"question":PURPOSE,"user_answer":purpose},
+            {"question":RESTRICTION,"user_answer":restriction},
+        ])));
+        for selected in [&selection, &second_selection, &purpose, &restriction] {
+            let encoded = json!(selected).to_string();
+            assert_eq!(body.matches(&encoded).count(), 1);
         }
         let result = endpoint.request().await["messages"].to_string();
         assert!(result.contains(contents), "{result}");
@@ -2089,7 +2260,7 @@ async fn approved_network_command_uses_its_exact_destination_broker() {
         let evidence: Value =
             serde_json::from_str(current_review_message(&review)["content"].as_str().unwrap())
                 .unwrap();
-        assert_eq!(evidence["user_request"], prompt);
+        assert_eq!(review_originating_exchange(&evidence)["user"], prompt);
         assert_eq!(evidence["action"]["kind"], "network_command");
         assert_eq!(evidence["action"]["host"], "updates.example");
         assert_eq!(evidence["action"]["port"], url.port().unwrap());

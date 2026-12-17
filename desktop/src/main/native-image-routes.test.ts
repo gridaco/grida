@@ -195,16 +195,31 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       const routes = new NativeImageRoutes(settings);
       try {
         const captured = (await routes.resolve({ sessionId: call.sessionId }))!;
-        for (let index = 0; index < 256; index++) {
-          expect(
-            await routes.resolve({ sessionId: `idle-${index}` })
-          ).not.toBeNull();
+        // Fill the route cache without repeatedly locking the same fixture file.
+        const read = vi
+          .spyOn(ProviderCredentialStore.prototype, "read")
+          .mockImplementation(async (provider) =>
+            provider === "openrouter" ? originalKey : null
+          );
+        try {
+          for (let index = 0; index < 256; index++) {
+            expect(
+              await routes.resolve({ sessionId: `idle-${index}` })
+            ).not.toBeNull();
+          }
+        } finally {
+          read.mockRestore();
         }
+        const resolve = vi.spyOn(routes, "resolve");
         expect(
           await routes.generate(captured.binding, 1, call, {})
         ).toMatchObject({
           kind: "retained",
           id: receipt.id,
+        });
+        expect(resolve).toHaveBeenCalledExactlyOnceWith({
+          sessionId: call.sessionId,
+          binding: captured.binding,
         });
         expect(await routes.generate(captured.binding, 2, call, {})).toEqual({
           kind: "uncertain",
@@ -214,7 +229,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         routes.close();
         await fs.rm(root, { recursive: true, force: true });
       }
-    }, 15_000);
+    });
 
     it("rechecks the captured key after attachment approval", async () => {
       const { root, store, settings, request, select } = await setup();

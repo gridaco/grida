@@ -4,12 +4,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type {
   DesktopNativeChat,
+  NativeChatActivity,
   NativeChatMessage,
   NativeSubagentLifecycleEvent,
 } from "@grida/desktop-bridge";
+import { ChatMessageView } from "@/kits/agent-chat";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
+import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { NativeTurnActivity } from "./native-turn-activity";
+import { NativeChatOperation } from "./native-chat-operation";
 import { NativeActivityFixtures } from "./native-agent-activity.fixtures";
 import "@/app/ui.css";
 
@@ -559,6 +563,210 @@ it("keeps distinct chat operations through live settlement and replay and only o
   expect(operations()).toHaveLength(5);
   await expect.element(settled).toBeVisible();
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("links the verified saved outcome without opening a chat or moving the composer", async () => {
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  const open = vi.fn<NonNullable<DesktopNativeChat["openChatReference"]>>(
+    async () => true
+  );
+  const references = new NativeChatReferences({
+    resolveChatReference: async ({ session }) => ({
+      workspaceId: "film",
+      sessionId: session,
+      title: "Lighting study",
+    }),
+    openChatReference: open,
+  });
+  await act(async () => {
+    root!.render(
+      <>
+        <textarea aria-label="Draft" defaultValue="Keep this draft" />
+        <NativeChatOperation
+          references={references}
+          call={{
+            callId: "archive",
+            title: "archive_thread",
+            kind: "other",
+            outcome: "succeeded",
+            input: { threadId: "different-request-id" },
+            output: {
+              text: "",
+              truncated: false,
+              structured: {
+                status: "partial",
+                targetStatus: "archived",
+                cwd: "/film",
+                ownerId: "local",
+                threadId: "lighting",
+                title: "Lighting study",
+                failures: [
+                  { threadId: "private-child", error: "session_missing" },
+                ],
+              },
+            },
+          }}
+        />
+      </>
+    );
+  });
+  const draft = page.getByRole("textbox", { name: "Draft" });
+  await act(async () => (draft.element() as HTMLTextAreaElement).focus());
+  expect(document.activeElement).toBe(draft.element());
+  expect(open).not.toHaveBeenCalled();
+  const result = page.getByRole("button", {
+    name: /Archived chat with exceptions/,
+  });
+  await act(async () => result.click());
+  await expect.element(page.getByText("private-child")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "private-child" }))
+    .not.toBeInTheDocument();
+  expect(open).not.toHaveBeenCalled();
+  await act(async () =>
+    page.getByRole("button", { name: "Lighting study" }).click()
+  );
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    session: "lighting",
+    workspace: "/film",
+    owner: "local",
+  });
+  await expect.element(draft).toHaveValue("Keep this draft");
+});
+
+it("opens an inline thread reference only from an unambiguous tool result", async () => {
+  const target = "739492d6-3584-8efb-8ac9-fc00d0caee61";
+  const ambiguous = "f0610329-1605-4582-8137-2255f702ce34";
+  const unknown = "24bab91c-ee82-41e6-abea-1e6635ccc8f9";
+  const href = (id: string) => `grida://threads/${id}`;
+  const restore = (
+    threadId: string,
+    ownerId: string,
+    title: string
+  ): NativeChatActivity => ({
+    callId: `${threadId}-${ownerId}`,
+    title: "unarchive_thread",
+    kind: "other",
+    outcome: "succeeded",
+    output: {
+      text: "",
+      truncated: false,
+      structured: {
+        status: "restored",
+        cwd: "/film",
+        ownerId,
+        threadId,
+        title,
+        url: href(threadId),
+      },
+    },
+  });
+  const block = turn_activity.group(
+    [
+      {
+        messageId: "restores",
+        turnId: "restore-turn",
+        role: "assistant",
+        text: "",
+        activity: [
+          restore(target, "local", "Cobalt Sky"),
+          restore(ambiguous, "first-owner", "First lighting study"),
+          restore(ambiguous, "second-owner", "Second lighting study"),
+        ],
+      },
+      {
+        messageId: "restore-answer",
+        turnId: "restore-turn",
+        role: "assistant",
+        phase: "answer",
+        text: [
+          `Restored [Cobalt Sky](${href(target)}).`,
+          `[Ambiguous chat](${href(ambiguous)}) and [Unknown chat](${href(unknown)}).`,
+          ["```text", href(target), "```"].join("\n"),
+        ].join("\n\n"),
+      },
+    ],
+    [{ turnId: "restore-turn", status: "succeeded", startedAtMs: 0 }],
+    null
+  )[0];
+  if (block.kind !== "turn") throw new Error("fixture_turn_missing");
+
+  const open = vi.fn<NonNullable<DesktopNativeChat["openChatReference"]>>(
+    async () => true
+  );
+  const resolve = vi.fn<NonNullable<DesktopNativeChat["resolveChatReference"]>>(
+    async ({ session }) => ({
+      workspaceId: "film",
+      sessionId: session,
+      title: session === target ? "Cobalt Sky" : "Lighting study",
+    })
+  );
+  const references = new NativeChatReferences({
+    resolveChatReference: resolve,
+    openChatReference: open,
+  });
+  const container = document.createElement("main");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <NativeTurnActivity
+        block={block}
+        references={references}
+        renderMessage={(message) => (
+          <ChatMessageView
+            key={message.messageId}
+            message={{
+              id: message.messageId,
+              role: message.role,
+              parts: native_message_parts.of(message),
+            }}
+          />
+        )}
+      />
+    );
+  });
+
+  const reply = page.elementLocator(
+    container.querySelector('[data-transcript-text="restore-answer"]')!
+  );
+  const link = reply.getByRole("button", { name: "Cobalt Sky" });
+  await expect.element(link).toBeVisible();
+  const button = link.element();
+  const icon = button.querySelector("svg[aria-hidden]")!;
+  const textRange = document.createRange();
+  textRange.selectNodeContents(button.querySelector("bdi")!);
+  const labelBounds = textRange.getBoundingClientRect();
+  textRange.selectNodeContents(button.previousSibling!);
+  const sentenceBounds = textRange.getBoundingClientRect();
+  expect(Math.abs(labelBounds.bottom - sentenceBounds.bottom)).toBeLessThan(1);
+  const iconBounds = icon.getBoundingClientRect();
+  expect(
+    Math.abs(
+      iconBounds.top +
+        iconBounds.height / 2 -
+        (sentenceBounds.top + sentenceBounds.height / 2)
+    )
+  ).toBeLessThan(3);
+  await expect.element(reply.getByText("Ambiguous chat")).toBeVisible();
+  await expect.element(reply.getByText("Unknown chat")).toBeVisible();
+  await expect
+    .element(reply.getByText(href(target), { exact: true }))
+    .toBeVisible();
+  expect(reply.element().querySelectorAll("a")).toHaveLength(0);
+  expect(reply.element()).not.toHaveTextContent("[blocked]");
+  expect(resolve).not.toHaveBeenCalledWith(
+    expect.objectContaining({ session: unknown })
+  );
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => link.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    session: target,
+    workspace: "/film",
+    owner: "local",
+  });
 });
 
 it("keeps one agent wait row through live settlement and replay while hiding clock sleeps", async () => {

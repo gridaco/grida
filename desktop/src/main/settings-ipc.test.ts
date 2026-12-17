@@ -1,6 +1,11 @@
 // GRIDA-SEC-004 / GRIDA-SEC-005 — fixed Settings action admission.
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 import { EventEmitter } from "node:events";
+import type {
+  ChatGptSubscriptionChange,
+  DesktopChatImageGenerationPreference,
+  DesktopChatImageGenerationSettings,
+} from "@grida/desktop-bridge";
 import type { DesktopPersonalization } from "./desktop-personalization";
 import type { DesktopUpdates } from "./desktop-updates";
 import type { NativeAgentHooks } from "./native-agent-hooks";
@@ -255,7 +260,10 @@ function setup(
   projects?: NonNullable<Parameters<typeof registerIpcHandlers>[0]["projects"]>,
   chatImageGeneration?: Parameters<
     typeof registerIpcHandlers
-  >[0]["chat_image_generation"]
+  >[0]["chat_image_generation"],
+  chatgptOAuth?: Parameters<
+    typeof registerIpcHandlers
+  >[0]["native_chatgpt_oauth"]
 ) {
   let role: DesktopIpcRole | null = "main";
   const open = vi.fn<(section?: DesktopSettingsSection) => void>();
@@ -278,6 +286,7 @@ function setup(
     global_hooks: hooks,
     personalization: preferences,
     chat_image_generation: chatImageGeneration,
+    native_chatgpt_oauth: chatgptOAuth,
     voice,
     video_projects: videoProjects,
     projects,
@@ -688,6 +697,72 @@ it("restricts prediction writes to the live Settings frame and broadcasts only t
   ]);
 });
 
+it("sends ChatGPT phase changes only to admitted Desktop frames and forwards only the phase and revision", () => {
+  type OAuth = NonNullable<
+    Parameters<typeof registerIpcHandlers>[0]["native_chatgpt_oauth"]
+  >;
+  let notify!: (state: ChatGptSubscriptionChange) => void;
+  const state = { phase: "checking", revision: 4 } as const;
+  const untrustedExtra = { ...state, ignored: true };
+  const f = setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      connect: vi.fn<OAuth["connect"]>(),
+      cancel: vi.fn<OAuth["cancel"]>(),
+      status: vi.fn<OAuth["status"]>(),
+      signOut: vi.fn<OAuth["signOut"]>(),
+      onChange: (listener) => {
+        notify = listener;
+        return () => {};
+      },
+      connectionState: () => untrustedExtra,
+    }
+  );
+  expect(f.hook(IPC_CHANNELS.CHATGPT_CONNECTION_STATE)).toEqual(state);
+  expect(() => f.hook(IPC_CHANNELS.CHATGPT_CONNECTION_STATE, {})).toThrow(
+    "Invalid ChatGPT connection state request."
+  );
+  f.event.senderFrame = null;
+  expect(() => f.hook(IPC_CHANNELS.CHATGPT_CONNECTION_STATE)).toThrow("denied");
+
+  const windows = [
+    "grida-app://desktop/desktop/welcome",
+    "grida-app://desktop/desktop/workspace",
+    "grida-app://desktop/desktop/file",
+    "grida-app://desktop/desktop/settings",
+    "grida-app://desktop/desktop/tools",
+    "grida-app://desktop/desktop/auth/sign-in",
+    "https://other.invalid/desktop/settings",
+  ].map((url) => ({
+    isDestroyed: () => false,
+    webContents: {
+      isDestroyed: () => false,
+      mainFrame: { url },
+      send: vi.fn<
+        (channel: string, state: ChatGptSubscriptionChange) => void
+      >(),
+    },
+  }));
+  fixture.windows = windows;
+  notify(untrustedExtra);
+  for (const window of windows.slice(0, 4))
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
+      state
+    );
+  for (const window of windows.slice(4))
+    expect(window.webContents.send).not.toHaveBeenCalled();
+  f.role(null);
+  notify(untrustedExtra);
+  for (const window of windows.slice(0, 4))
+    expect(window.webContents.send).toHaveBeenCalledOnce();
+});
+
 it("allows Personalization edits only from the live Settings frame", async () => {
   const state = {
     revision: 0,
@@ -821,6 +896,60 @@ it("accepts only an eligible chat image provider from the current Settings frame
     "chat_image_generation_settings_denied"
   );
   expect(selected).toBe("auto");
+});
+
+it("offers subscription images only on the enabled host and never in Automatic", async () => {
+  let selected: DesktopChatImageGenerationPreference = "auto";
+  const chatgptSubscription = vi.fn<
+    () => Promise<DesktopChatImageGenerationSettings["chatgptSubscription"]>
+  >(async () => undefined);
+  const f = setup(undefined, undefined, undefined, undefined, undefined, {
+    preferences: {
+      getImageGenerationProvider: () => selected,
+      setImageGenerationProvider: async (provider, check) => {
+        check?.();
+        selected = provider;
+      },
+    },
+    availableProviders: async () => ["openrouter"],
+    chatgptSubscription,
+  });
+  const get = IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET;
+  const set = IPC_CHANNELS.CHAT_IMAGE_GENERATION_SET;
+  const subscription = "chatgpt-subscription";
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
+
+  await expect(f.hook(set, subscription)).rejects.toThrow(
+    "chat_image_generation_provider_unavailable"
+  );
+  chatgptSubscription.mockResolvedValue({ ready: false });
+  await expect(f.hook(set, subscription)).rejects.toThrow(
+    "chat_image_generation_provider_unavailable"
+  );
+
+  chatgptSubscription.mockResolvedValue({ ready: true });
+  await expect(f.hook(get)).resolves.toEqual({
+    provider: "auto",
+    availableProviders: ["openrouter"],
+    chatgptSubscription: { ready: true },
+  });
+  await expect(f.hook(set, subscription)).resolves.toEqual({
+    provider: subscription,
+    availableProviders: ["openrouter"],
+    chatgptSubscription: { ready: true },
+  });
+
+  chatgptSubscription.mockResolvedValue({ ready: false });
+  await expect(f.hook(get)).resolves.toMatchObject({
+    provider: subscription,
+    chatgptSubscription: { ready: false },
+  });
+  chatgptSubscription.mockResolvedValue(undefined);
+  await expect(f.hook(get)).resolves.toEqual({
+    provider: null,
+    availableProviders: ["openrouter"],
+  });
+  expect(selected).toBe(subscription);
 });
 
 it("reports that the preference is unavailable when Main has no native chat owner", () => {

@@ -472,6 +472,7 @@ impl Host {
     /// recovery or a stop instead of silently dispatching again.
     pub async fn recover_goal_work(&self, session: SessionId) -> Result<()> {
         self.owned_control(move |host| async move {
+            host.require_chat_admission(&session).await?;
             let view = host.store.inspect(session.clone()).await?;
             let goal = Goal::decode(
                 view.driver_state

@@ -5,6 +5,8 @@ Render-only chat transcript renderer for Grida's agent surfaces. Given a single
 bubble or assistant response — including text (Markdown via Streamdown) and
 tool calls. The native Desktop chat maps its messages and tool activity onto
 these parts through `native_message_parts` and `native_tool_parts`.
+The Desktop transcript can supply a `responseFooter` for turn results such as
+a local web preview or a card for a saved chat the turn created.
 
 ```tsx
 import { ChatMessageView } from "@/kits/agent-chat";

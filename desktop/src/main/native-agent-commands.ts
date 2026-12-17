@@ -6,6 +6,7 @@ import type {
 } from "@grida/desktop-bridge";
 import type { NativeChatSession } from "./native-agent-chat";
 import { NativeAgentHistory } from "./native-agent-history";
+import { NativeChatRoutes } from "./native-chat-routes";
 
 const { anchor: historyAnchor, basis, identity, object } = NativeAgentHistory;
 
@@ -43,12 +44,22 @@ const UNVERIFIED = new Set([
   "native_chat_command_unverified",
 ]);
 
-type ForkRequest = {
+type AttachedForkRequest = {
   sessionId: string;
   requestId: string;
   expectedHistory: NativeAgentHistory.Basis;
   anchor: NativeAgentHistory.Anchor;
 };
+
+type CompletedForkTarget = Readonly<{
+  cwd: string;
+  ownerId: string;
+  threadId: string;
+  catalogRevision: number;
+}>;
+type ForkRequest =
+  | AttachedForkRequest
+  | (CompletedForkTarget & Readonly<{ action: "fork"; requestId: string }>);
 
 export class NativeAgentCommands {
   static readonly compactionStartCapability = COMPACT_START;
@@ -68,7 +79,10 @@ export class NativeAgentCommands {
     private readonly request: (
       method: string,
       params: unknown
-    ) => Promise<unknown>
+    ) => Promise<unknown>,
+    private readonly completedForkTarget?: (
+      sessionId: string
+    ) => Promise<CompletedForkTarget | null>
   ) {}
 
   static available(supports: (key: string) => boolean): NativeChatCommand[] {
@@ -88,10 +102,25 @@ export class NativeAgentCommands {
       if (command === "fork") {
         const request = await this.forkRequest(session, requestId);
         check();
-        const result = object(await this.dispatch(FORK, request));
-        if (!identity(result?.sessionId) || result.sessionId === session.id)
+        const detached = "action" in request;
+        const result = object(
+          await this.dispatch(
+            detached ? NativeChatRoutes.lifecycleCapability : FORK,
+            request
+          )
+        );
+        if (
+          detached &&
+          (result?.cwd !== request.cwd ||
+            result.ownerId !== request.ownerId ||
+            result.threadId !== request.threadId ||
+            result.requestId !== request.requestId)
+        )
           throw new Error("native_chat_command_unverified");
-        return { command, sessionId: result.sessionId };
+        const id = detached ? result?.forkedThreadId : result?.sessionId;
+        if (!identity(id) || id === session.id)
+          throw new Error("native_chat_command_unverified");
+        return { command, sessionId: id };
       }
       check();
       const result = object(
@@ -151,6 +180,23 @@ export class NativeAgentCommands {
     let retained = this.forks.get(session);
     const previous = retained?.get(requestId);
     if (previous) return previous;
+    const target = await this.completedForkTarget?.(session.id);
+    const request: ForkRequest = target
+      ? Object.freeze({ ...target, action: "fork", requestId })
+      : await this.attachedForkRequest(session, requestId);
+    if (!retained) this.forks.set(session, (retained = new Map()));
+    if (retained.size >= MAX_RETAINED_FORKS) {
+      const oldest = retained.keys().next().value;
+      if (oldest) retained.delete(oldest);
+    }
+    retained.set(requestId, request);
+    return request;
+  }
+
+  private async attachedForkRequest(
+    session: NativeChatSession,
+    requestId: string
+  ): Promise<AttachedForkRequest> {
     const page = object(
       await this.request(`_${HISTORY}`, { sessionId: session.id })
     );
@@ -170,19 +216,12 @@ export class NativeAgentCommands {
     if (latest === null) throw new Error("history_anchor_missing");
     const anchor = historyAnchor(latest);
     if (!anchor) throw new Error("native_chat_history_invalid");
-    const request = {
+    return {
       sessionId: session.id,
       requestId,
       expectedHistory,
       anchor,
     };
-    if (!retained) this.forks.set(session, (retained = new Map()));
-    if (retained.size >= MAX_RETAINED_FORKS) {
-      const oldest = retained.keys().next().value;
-      if (oldest) retained.delete(oldest);
-    }
-    retained.set(requestId, request);
-    return request;
   }
 
   private async dispatch(method: string, params: unknown): Promise<unknown> {

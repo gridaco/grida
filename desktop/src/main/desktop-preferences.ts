@@ -4,6 +4,7 @@ import path from "node:path";
 import { atomicWrite } from "@grida/daemon/server";
 import {
   isDesktopChatImageGenerationPreference,
+  isDesktopImageGenerationProvider,
   isDesktopVoiceProvider,
   type DesktopChatImageGenerationPreference,
   type DesktopVoiceProvider,
@@ -20,6 +21,7 @@ type PersistedDesktopPreferences = Record<string, unknown> & {
   };
   voice?: unknown;
   imageGenerationProvider?: unknown;
+  chatgptSubscriptionImages?: boolean;
 };
 
 const SCHEMA_VERSION = 1;
@@ -116,7 +118,10 @@ export class DesktopPreferences {
 
   getImageGenerationProvider(): DesktopChatImageGenerationPreference {
     const provider = this.#value.imageGenerationProvider;
-    return isDesktopChatImageGenerationPreference(provider) ? provider : "auto";
+    if (provider === null && this.#value.chatgptSubscriptionImages === true)
+      return "chatgpt-subscription";
+    if (provider === "chatgpt-subscription" || provider === null) return null;
+    return isDesktopImageGenerationProvider(provider) ? provider : "auto";
   }
 
   setImageGenerationProvider(
@@ -127,9 +132,13 @@ export class DesktopPreferences {
       check?.();
       if (!isDesktopChatImageGenerationPreference(provider))
         throw new Error("chat_image_generation_provider_invalid");
+      const subscription = provider === "chatgpt-subscription";
       return {
         ...this.#value,
-        imageGenerationProvider: provider === "auto" ? undefined : provider,
+        // Older Desktop builds read this field alone. Keep their image route off.
+        imageGenerationProvider:
+          provider === "auto" ? undefined : subscription ? null : provider,
+        chatgptSubscriptionImages: subscription || undefined,
       };
     });
   }

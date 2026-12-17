@@ -85,6 +85,12 @@ Logout removes this CLI's credentials and requests revocation of this CLI sessio
 only. Other sessions, including browser and Desktop sessions, and provider API
 keys are left intact.
 
-Local removal still happens offline; unconfirmed revocation is reported with
-exit code `1`. When online, logout renews expired credentials if needed to revoke
-that session, without saving them again. Already signed out locally is a successful no-op.
+Local removal still happens offline. When online, logout can renew expired
+credentials for the same session in memory. An already signed-out profile
+exits successfully.
+
+The hosted issuer currently rejects session-local logout for CLI OAuth
+sessions with HTTP 403. Whenever revocation cannot be confirmed, the CLI
+reports `unconfirmed` and exits with code `1`. Use `grida auth logout --json`
+to see `revocation_failure`, which gives the failure stage and the HTTP status
+when the issuer returned one.

@@ -214,6 +214,8 @@ impl Host {
             return self.subagent_work(child, previous, stored).await;
         }
 
+        self.require_chat_admission(&parent).await?;
+        self.require_chat_admission(&child).await?;
         self.check_execution(&view).await?;
         profile.require_authority(&self.execution()?.authority.inference.authority)?;
         let allocation = profile.allocation(&view.driver_state)?;
@@ -342,6 +344,8 @@ impl Host {
             }
             return Ok(message_receipt(child, previous.input, retained));
         }
+        self.require_chat_admission(&parent).await?;
+        self.require_chat_admission(&child).await?;
         self.check_execution(&view).await?;
         profile.require_authority(&self.execution()?.authority.inference.authority)?;
         if view

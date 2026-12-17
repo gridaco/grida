@@ -28,9 +28,16 @@ import type { NativeAgentLaunch } from "./native-agent-process";
 import { NativeProviderSelection } from "./native-provider-selection";
 
 const FILENAME = "chat-profiles.json";
+const SUBSCRIPTION_PREFERENCES = "chat-subscription-preferences.json";
+const SUBSCRIPTION_RECEIPTS = "chat-subscription-receipts.json";
 const PROFILE_ID = /^[a-f0-9]{64}$/;
+const MAX_PREFERENCES = 32;
+const MAX_LINEAGES = 256;
+const PREFERENCE_BYTES = 576 * 1024;
 const MAX_SAVED = 24;
 const MAX_BYTES = 24 * 1024;
+const MAX_SUBSCRIPTION_RECEIPTS = 256;
+const SUBSCRIPTION_RECEIPT_BYTES = MAX_SUBSCRIPTION_RECEIPTS * 1024;
 const MAX_CHOICES = 256;
 const MAX_ENDPOINTS = 16;
 const GATEWAY_OUTPUT_LIMIT = 4_096;
@@ -49,6 +56,10 @@ type Resolve = (
 export namespace NativeChatProfiles {
   export type Saved = NativeChatProfileChoice &
     Readonly<{ providerId: string; modelId: string }>;
+  type SubscriptionPreference = {
+    identity: string;
+    lineages: string[];
+  };
   type GatewayModel = GGModelsView["models"][number];
 
   export function validId(id: unknown): id is string {
@@ -120,11 +131,112 @@ export namespace NativeChatProfiles {
       .digest("hex");
   }
 
-  /** OAuth rotation keeps a choice; a new sign-in lineage requires a new one. */
+  /** Exact execution connection. A deliberate sign-in creates a new lineage. */
   export function subscriptionBinding(scope: string, modelId: string): string {
     return createHash("sha256")
       .update(JSON.stringify(["desktop-chatgpt-model-chat-v1", scope, modelId]))
       .digest("hex");
+  }
+
+  /** An owner-only account preference can prove the basis of an exact ID. */
+  export function matchesSubscriptionPreference(
+    preferences: readonly SubscriptionPreference[],
+    identity: string,
+    profileId: string,
+    model: string
+  ): boolean {
+    return (
+      preferences
+        .find((preference) => preference.identity === identity)
+        ?.lineages.some(
+          (scope) => subscriptionBinding(scope, model) === profileId
+        ) ?? false
+    );
+  }
+
+  export function knownSubscriptionPreference(
+    preferences: readonly SubscriptionPreference[],
+    profileId: string,
+    model: string
+  ): boolean {
+    return preferences.some(({ lineages }) =>
+      lineages.some((scope) => subscriptionBinding(scope, model) === profileId)
+    );
+  }
+
+  export async function readSubscriptionPreferences(
+    directory: string
+  ): Promise<SubscriptionPreference[]> {
+    const data = await readPrivate(
+      directory,
+      SUBSCRIPTION_PREFERENCES,
+      PREFERENCE_BYTES
+    );
+    if (data === undefined) return [];
+    if (
+      !data ||
+      typeof data !== "object" ||
+      Object.keys(data).length !== 2 ||
+      !("version" in data) ||
+      data.version !== 1 ||
+      !("preferences" in data) ||
+      !Array.isArray(data.preferences) ||
+      data.preferences.length > MAX_PREFERENCES
+    )
+      throw invalid();
+    const identities = new Set<string>();
+    const scopes = new Set<string>();
+    for (const entry of data.preferences) {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        Object.keys(entry).length !== 2 ||
+        !validId(entry.identity) ||
+        identities.has(entry.identity) ||
+        !Array.isArray(entry.lineages) ||
+        !entry.lineages.length ||
+        entry.lineages.length > MAX_LINEAGES
+      )
+        throw invalid();
+      identities.add(entry.identity);
+      for (const scope of entry.lineages) {
+        if (!validId(scope) || scopes.has(scope)) throw invalid();
+        scopes.add(scope);
+      }
+    }
+    return data.preferences;
+  }
+
+  /** Only write this association while custody can still prove the exact lineage. */
+  export async function rememberSubscriptionPreference(
+    directory: string,
+    { scope, identity }: Readonly<{ scope: string; identity: string }>,
+    requireCurrent: () => void
+  ) {
+    if (!validId(scope) || !validId(identity)) throw invalid();
+    const before = await privateDirectory(directory);
+    if (!before) throw invalid();
+    const entries = await readSubscriptionPreferences(directory);
+    const existing = entries.find(({ lineages }) => lineages.includes(scope));
+    if (existing) {
+      if (existing.identity !== identity) throw invalid();
+      return;
+    }
+    const current = entries.find((entry) => entry.identity === identity);
+    const preferences = [
+      ...entries.filter((entry) => entry !== current),
+      {
+        identity,
+        lineages: [...(current?.lineages ?? []), scope].slice(-MAX_LINEAGES),
+      },
+    ].slice(-MAX_PREFERENCES);
+    await writePrivate(
+      directory,
+      SUBSCRIPTION_PREFERENCES,
+      before,
+      Buffer.from(JSON.stringify({ version: 1, preferences })),
+      requireCurrent
+    );
   }
 
   export function subscriptionChoices(
@@ -300,94 +412,177 @@ export namespace NativeChatProfiles {
   }
 
   export async function read(directory: string): Promise<Saved[]> {
-    if (!(await privateDirectory(directory))) return [];
-    const handle = await fs
-      .open(
-        path.join(directory, FILENAME),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-      )
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-    if (!handle) return [];
-    try {
-      const stat = await handle.stat();
-      if (
-        !stat.isFile() ||
-        stat.uid !== process.geteuid?.() ||
-        stat.nlink !== 1 ||
-        (stat.mode & 0o7777) !== 0o600 ||
-        stat.size > MAX_BYTES
-      )
-        throw invalid();
-      const buffer = Buffer.alloc(MAX_BYTES + 1);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== stat.size) throw invalid();
-      const entries: unknown = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          buffer.subarray(0, bytesRead)
-        )
-      );
-      if (
-        !Array.isArray(entries) ||
-        entries.length > MAX_SAVED ||
-        !entries.every(saved) ||
-        new Set(entries.map(({ id }) => id)).size !== entries.length
-      )
-        throw invalid();
-      return entries;
-    } catch {
+    const [legacy, renewed] = await Promise.all([
+      readSaved(directory),
+      readSubscriptionReceipts(directory),
+    ]);
+    const entries = [...legacy, ...renewed];
+    if (new Set(entries.map(({ id }) => id)).size !== entries.length)
       throw invalid();
-    } finally {
-      await handle.close();
-    }
+    return entries;
   }
 
   /** Main serializes writes. No selected profile can change an existing receipt. */
   export async function remember(
     directory: string,
     profile: Saved,
-    requireCurrent: () => void
+    requireCurrent: () => void,
+    verifiedSubscription = false
   ) {
     const before = await privateDirectory(directory);
     if (!before) throw invalid();
-    const entries = await read(directory);
-    if (entries.some(({ id }) => id === profile.id)) return;
-    if (entries.length >= MAX_SAVED)
-      throw new Error("native_chat_profile_limit");
+    const [entries, renewed] = await Promise.all([
+      readSaved(directory),
+      readSubscriptionReceipts(directory),
+    ]);
+    if (
+      entries.some(({ id }) => id === profile.id) ||
+      renewed.some(({ id }) => id === profile.id)
+    )
+      return;
     // The receipt keeps only its identity; display facts are derived again.
     const { id, providerId, modelId, connection, model } = profile;
     const receipt = { id, providerId, modelId, connection, model };
     if (!saved(receipt)) throw invalid();
+    if (entries.length === MAX_SAVED) {
+      // Verified renewals leave the legacy exact receipts intact. Captured work
+      // and inactive chats can still name any of those exact connection IDs.
+      if (
+        !verifiedSubscription ||
+        providerId !== CHATGPT_PROVIDER_ID ||
+        renewed.length === MAX_SUBSCRIPTION_RECEIPTS
+      )
+        throw new Error("native_chat_profile_limit");
+      const encoded = Buffer.from(
+        JSON.stringify({ version: 1, receipts: [...renewed, receipt] })
+      );
+      if (encoded.length > SUBSCRIPTION_RECEIPT_BYTES) throw invalid();
+      await writePrivate(
+        directory,
+        SUBSCRIPTION_RECEIPTS,
+        before,
+        encoded,
+        requireCurrent
+      );
+      return;
+    }
     const encoded = Buffer.from(JSON.stringify([...entries, receipt]));
     if (encoded.length > MAX_BYTES) throw invalid();
-    const target = path.join(directory, FILENAME);
-    const stage = path.join(directory, `.chat-profiles-${randomUUID()}.tmp`);
+    await writePrivate(directory, FILENAME, before, encoded, requireCurrent);
+  }
+}
+
+async function readSaved(
+  directory: string
+): Promise<NativeChatProfiles.Saved[]> {
+  const entries = await readPrivate(directory, FILENAME, MAX_BYTES);
+  if (entries === undefined) return [];
+  if (
+    !Array.isArray(entries) ||
+    entries.length > MAX_SAVED ||
+    !entries.every(saved) ||
+    new Set(entries.map(({ id }) => id)).size !== entries.length
+  )
+    throw invalid();
+  return entries;
+}
+
+async function readSubscriptionReceipts(
+  directory: string
+): Promise<NativeChatProfiles.Saved[]> {
+  const data = await readPrivate(
+    directory,
+    SUBSCRIPTION_RECEIPTS,
+    SUBSCRIPTION_RECEIPT_BYTES
+  );
+  if (data === undefined) return [];
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Object.keys(data).length !== 2 ||
+    !("version" in data) ||
+    data.version !== 1 ||
+    !("receipts" in data) ||
+    !Array.isArray(data.receipts) ||
+    data.receipts.length > MAX_SUBSCRIPTION_RECEIPTS ||
+    !data.receipts.every(
+      (receipt) => saved(receipt) && receipt.providerId === CHATGPT_PROVIDER_ID
+    ) ||
+    new Set(data.receipts.map(({ id }) => id)).size !== data.receipts.length
+  )
+    throw invalid();
+  return data.receipts;
+}
+
+async function readPrivate(directory: string, name: string, maxBytes: number) {
+  if (!(await privateDirectory(directory))) return undefined;
+  const handle = await fs
+    .open(
+      path.join(directory, name),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    )
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  if (!handle) return undefined;
+  try {
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      stat.uid !== process.geteuid?.() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o7777) !== 0o600 ||
+      stat.size > maxBytes
+    )
+      throw invalid();
+    const buffer = Buffer.alloc(stat.size + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead !== stat.size) throw invalid();
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, bytesRead)
+      )
+    ) as unknown;
+  } catch {
+    throw invalid();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function writePrivate(
+  directory: string,
+  name: string,
+  before: NonNullable<Awaited<ReturnType<typeof privateDirectory>>>,
+  encoded: Buffer,
+  requireCurrent: () => void
+) {
+  const target = path.join(directory, name);
+  const stage = path.join(directory, `.${name}-${randomUUID()}.tmp`);
+  try {
+    const handle = await fs.open(stage, "wx", 0o600);
     try {
-      const handle = await fs.open(stage, "wx", 0o600);
-      try {
-        await handle.writeFile(encoded);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      const current = await privateDirectory(directory);
-      if (current?.dev !== before.dev || current.ino !== before.ino)
-        throw invalid();
-      requireCurrent();
-      await fs.rename(stage, target);
-      const parent = await fs.open(
-        directory,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-      );
-      try {
-        await parent.sync();
-      } finally {
-        await parent.close();
-      }
+      await handle.writeFile(encoded);
+      await handle.sync();
     } finally {
-      await fs.unlink(stage).catch(() => {});
+      await handle.close();
     }
+    const current = await privateDirectory(directory);
+    if (current?.dev !== before.dev || current.ino !== before.ino)
+      throw invalid();
+    requireCurrent();
+    await fs.rename(stage, target);
+    const parent = await fs.open(
+      directory,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+    );
+    try {
+      await parent.sync();
+    } finally {
+      await parent.close();
+    }
+  } finally {
+    await fs.unlink(stage).catch(() => {});
   }
 }
 

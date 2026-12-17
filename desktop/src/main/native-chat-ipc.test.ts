@@ -213,6 +213,9 @@ it("reports desired-binding image eligibility without borrowing another active m
   const select = vi.fn<NativeChatProfileOwner["select"]>(async () => {});
   const selections = {
     read: async () => state,
+    prepareInput: async (
+      ...args: Parameters<NativeChatSelections["prepareInput"]>
+    ) => preparedTestSelection(state, args[2], args[3]),
     readDefaults: () => null,
   } as unknown as NonNullable<ConstructorParameters<typeof NativeChatIpc>[11]>;
   const { ipc, first, chat } = setup(
@@ -894,11 +897,7 @@ function windowAt(url = WORKSPACE_URL) {
 }
 
 function setup(
-  confirmDeletion?: (
-    sender: WebContents,
-    title: string | null,
-    ownedChildren?: number
-  ) => Promise<boolean>,
+  confirmDeletion?: ConstructorParameters<typeof NativeChatIpc>[3],
   selectArtifactDestination?: (sender: WebContents) => Promise<string | null>,
   hookReview?: ConstructorParameters<typeof NativeChatIpc>[10],
   profiles?: ConstructorParameters<typeof NativeChatIpc>[5],
@@ -4116,6 +4115,129 @@ describe("native chat IPC", () => {
     expect(await show()).toHaveLength(16);
   });
 
+  it("requires a native confirmation for the exact other chat before approving deletion", async () => {
+    const dialog = Promise.withResolvers<boolean>();
+    const confirm = vi.fn<
+      NonNullable<ConstructorParameters<typeof NativeChatIpc>[3]>
+    >(() => dialog.promise);
+    const { ipc, first, second, chat } = setup(confirm);
+    const caller = await ipc.create(first.event);
+    const foreign = await ipc.load(second.event, caller.sessionId);
+    const basis = await ipc.observe(first.event, caller.attachmentId);
+    const review = {
+      sessionId: caller.sessionId,
+      turnId: "turn",
+      waitId: "wait",
+      sessionRevision: basis.snapshot.sessionRevision,
+      controlRevision: basis.snapshot.current!.controlRevision,
+      directory: "chats/" + "b".repeat(64),
+      root: "/source",
+      tool: "saved_chat_lifecycle",
+      cwd: "/destination",
+      threadId: "duplicate-chat",
+      title: "Lighting",
+      action: { kind: "delete", ownedChildren: 2 },
+      targetBasis: {
+        ownerId: "target-owner",
+        catalogRevision: 3,
+        sessionRevision: 7,
+        ownedChildrenBasis: "0".repeat(64),
+      },
+    } as const;
+    const list = vi.spyOn(chat, "approvals").mockResolvedValue([review]);
+    const answer = vi.spyOn(chat, "answerApproval");
+    const show = () =>
+      ipc.approvals(
+        first.event,
+        caller.attachmentId,
+        basis.observationId,
+        true,
+        true,
+        true,
+        true,
+        true
+      );
+    const [displayed] = await show();
+    expect(displayed).toMatchObject({
+      threadId: "duplicate-chat",
+      title: "Lighting",
+      action: { kind: "delete", ownedChildren: 2 },
+    });
+    expect(displayed).not.toHaveProperty("targetBasis");
+    await expect(
+      ipc.answerApproval(
+        second.event,
+        foreign.attachmentId,
+        displayed.reviewId,
+        "approve_once"
+      )
+    ).rejects.toThrow("native_chat_approval_unavailable");
+    const pending = ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      displayed.reviewId,
+      "approve_once"
+    );
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      first.sender,
+      "Lighting",
+      2,
+      { sessionId: "duplicate-chat", cwd: "/destination" }
+    );
+    expect(answer).not.toHaveBeenCalled();
+    list.mockResolvedValueOnce([{ ...review }]);
+    expect((await show())[0].reviewId).toBe(displayed.reviewId);
+    dialog.resolve(true);
+    await pending;
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: caller.sessionId },
+      review,
+      "approve_once"
+    );
+    answer.mockClear();
+
+    list.mockResolvedValue([
+      {
+        ...review,
+        targetBasis: { ...review.targetBasis, catalogRevision: 4 },
+      },
+    ]);
+    const [updated] = await show();
+    expect(updated.reviewId).not.toBe(displayed.reviewId);
+    const replacement = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(replacement.promise);
+    const stale = ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      updated.reviewId,
+      "approve_once"
+    );
+    list.mockResolvedValue([
+      {
+        ...review,
+        targetBasis: { ...review.targetBasis, catalogRevision: 5 },
+      },
+    ]);
+    const [latest] = await show();
+    replacement.resolve(true);
+    await expect(stale).rejects.toThrow("native_chat_approval_unavailable");
+    expect(answer).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(false);
+    await ipc.answerApproval(
+      first.event,
+      caller.attachmentId,
+      latest.reviewId,
+      "approve_once"
+    );
+    expect(answer).toHaveBeenCalledExactlyOnceWith(
+      { id: caller.sessionId },
+      expect.objectContaining({
+        targetBasis: expect.objectContaining({ catalogRevision: 5 }),
+      }),
+      "decline"
+    );
+  });
+
   it("issues stable exact approval tokens only to their observing attachment", async () => {
     const { ipc, first, second, chat } = setup();
     const one = await ipc.create(first.event);
@@ -4161,6 +4283,7 @@ describe("native chat IPC", () => {
       controlRevision: review.controlRevision,
       root: review.root,
       directory: "project",
+      reviewHandoff: true as const,
       ...escalatedAction,
     };
     const list = vi
@@ -4206,6 +4329,7 @@ describe("native chat IPC", () => {
     expect(launch).toEqual({
       reviewId: expect.any(String),
       root: review.root,
+      reviewHandoff: true,
       ...escalatedAction,
     });
     expect(list).toHaveBeenCalledWith({ id: one.sessionId }, basis.snapshot);
@@ -4498,6 +4622,94 @@ describe("native chat IPC", () => {
     await expect(ipc.profiles(first.event)).resolves.toMatchObject({
       active: id,
     });
+  });
+
+  it("reattaches a chat after its Welcome subscription worker retires and waits for an explicit replacement", async () => {
+    const { first, chat } = setup();
+    const original = "a".repeat(64);
+    const replacement = "b".repeat(64);
+    const modelId = "openai/gpt-6.2-sol";
+    let active: string | null | undefined;
+    let worker = chat;
+    let offers = [original];
+    const ensure = vi.fn<() => Promise<void>>(async () => {
+      active = null;
+      worker = { ...chat };
+    });
+    const select = vi.fn<NativeChatProfileOwner["select"]>(
+      async (_, choice, check) => {
+        check();
+        if (choice.kind === "default")
+          throw new Error("unexpected fixture selection");
+        if (!offers.includes(choice.id))
+          throw new Error("native_chat_profile_changed");
+        active = choice.id;
+        worker = { ...chat };
+      }
+    );
+    const profile = (id: string) => ({
+      id,
+      model: "GPT-6.2 Sol",
+      connection: "ChatGPT Subscription",
+      subscriptionModelId: modelId,
+    });
+    const ipc = new NativeChatIpc(
+      ORIGIN,
+      (_, workspaceId, id) =>
+        active !== undefined && (id ?? null) === active
+          ? { workspaceId, chat: worker, profileId: active }
+          : null,
+      { admits: () => true, ensure },
+      undefined,
+      undefined,
+      {
+        select,
+        list: async () => ({
+          choices: offers.map(profile),
+          saved: [
+            {
+              ...profile(original),
+              available: offers.includes(original),
+              ...(offers.includes(replacement) && {
+                subscriptionIssue: "unverifiedAccount",
+                currentSubscriptionProfileId: replacement,
+              }),
+            },
+          ],
+        }),
+      }
+    );
+    await expect(
+      ipc.startWorkspaceChat(first.event, { kind: "new", id: original })
+    ).resolves.toEqual({
+      readiness: "native-ready",
+      selectedProfileId: original,
+    });
+    const oldAttachment = await ipc.load(first.event, "existing");
+
+    // The browser returned a new connection and Main drained the old worker.
+    active = undefined;
+    offers = [replacement];
+    await expect(ipc.status(first.event, true)).resolves.toBe("native-ready");
+    expect(ensure).toHaveBeenCalledOnce();
+    expect((await ipc.profiles(first.event))?.saved[0]).toMatchObject({
+      id: original,
+      available: false,
+      subscriptionIssue: "unverifiedAccount",
+    });
+    expect(select.mock.calls.map(([, choice]) => choice)).toEqual([
+      { kind: "new", id: original },
+      { kind: "saved", id: original },
+    ]);
+    const attached = await ipc.load(first.event, "existing");
+    expect(attached.sessionId).toBe(oldAttachment.sessionId);
+    expect(attached.attachmentId).not.toBe(oldAttachment.attachmentId);
+
+    await ipc.selectProfile(first.event, { kind: "new", id: replacement });
+    expect((await ipc.profiles(first.event))?.active).toBe(replacement);
+    expect((await ipc.load(first.event, "existing")).sessionId).toBe(
+      oldAttachment.sessionId
+    );
   });
 
   it("reports an unavailable default only when no saved provider key can start", async () => {
@@ -5050,6 +5262,54 @@ describe("Welcome connection choices", () => {
     expect(list).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
     expect(ensure).not.toHaveBeenCalled();
+  });
+
+  it("shows a verified prior Home choice through the admitted frame without changing it", async () => {
+    const oldProfileId = "a".repeat(64);
+    const modelId = "fixture-model";
+    const current = {
+      ...CHOICE,
+      connection: "ChatGPT Subscription",
+      subscriptionModelId: modelId,
+    };
+    const saved = {
+      ...current,
+      id: oldProfileId,
+      available: true,
+      renewedSubscriptionProfileId: current.id,
+    };
+    const welcomeSaved = vi.fn<
+      NonNullable<NativeChatProfileOwner["welcomeSaved"]>
+    >(async () => saved);
+    const select = vi.fn<NativeChatProfileOwner["select"]>();
+    const ipc = new NativeChatIpc(
+      ORIGIN,
+      () => null,
+      undefined,
+      undefined,
+      undefined,
+      {
+        list: vi.fn<NativeChatProfileOwner["list"]>(),
+        select,
+        welcome: async () => ({ choices: [current] }),
+        welcomeSaved,
+      }
+    );
+    const { event } = windowAt(WELCOME_URL);
+    const prior = { profileId: oldProfileId, modelId };
+    await expect(ipc.welcomeProfiles(event, prior)).resolves.toEqual({
+      active: null,
+      choices: [current],
+      saved: [saved],
+    });
+    await expect(
+      ipc.welcomeProfiles(event, { ...prior, accountId: "private" })
+    ).rejects.toThrow("native_chat_profiles_invalid");
+    expect(welcomeSaved).toHaveBeenCalledExactlyOnceWith({
+      connectionId: oldProfileId,
+      model: modelId,
+    });
+    expect(select).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -5909,6 +6169,14 @@ describe("saved selection IPC", () => {
   ) {
     return {
       read,
+      prepareInput: vi.fn<NativeChatSelections["prepareInput"]>(
+        async (workspaceId, sessionId, revision, check) =>
+          preparedTestSelection(
+            await read(workspaceId, sessionId),
+            revision,
+            check
+          )
+      ),
       update: vi.fn<NativeChatSelections["update"]>(async () => state()),
       readDefaults: () => null,
       prepareCreation: vi.fn<NativeChatSelections["prepareCreation"]>(),
@@ -6594,6 +6862,27 @@ describe("saved selection IPC", () => {
     }
   );
 });
+
+function preparedTestSelection(
+  state: NativeChatSelections.View,
+  revision: number | undefined,
+  check: () => void
+) {
+  check();
+  if (state.revision !== revision || !state.selection)
+    throw new Error("native_chat_selection_revision_changed");
+  if (!state.available) throw new Error("native_chat_selection_unavailable");
+  return {
+    revision,
+    selection: {
+      connectionId: state.selection.profileId,
+      model: state.selection.modelId,
+      effort: state.selection.effort,
+      speed: state.selection.speed,
+    },
+    check,
+  };
+}
 
 it("uses the verified fixed route's image capability for a default-profile subscription", async () => {
   const selections = {

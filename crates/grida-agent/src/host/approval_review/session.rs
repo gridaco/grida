@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 const SCHEMA: &str = "grida.agent.private-review-history";
 const SOURCE: &str = "approval-review/history";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,7 +174,9 @@ impl ReviewSession {
             &reviewer.project_instructions,
         ))?;
         let action = approval_review::action_message(request).ok_or_else(unavailable)?;
-        let basis = Fingerprint::of(&(&candidate.approval, &action.provenance, &action.content))?;
+        let evidence =
+            approval_review::scoped_evidence_identity(request).ok_or_else(unavailable)?;
+        let basis = Fingerprint::of(&(&candidate.approval, evidence))?;
         let context = reviewer
             .host
             .store
@@ -198,11 +200,15 @@ impl ReviewSession {
             candidate.approval.action,
             candidate.approval.scope,
         )? && let OperationInput::Inference(input) = &retained.record.input
-            && input.request().messages[0].provenance.fingerprint == Some(context.id())
+            && approval_review::scoped_evidence_identity(input.request()) == Some(evidence)
             && let Some(previous) = approval_review::action_message(input.request())
-            && previous.provenance == action.provenance
-            && previous.content == action.content
         {
+            if input.request().messages[0].provenance.fingerprint != Some(context.id())
+                || previous.provenance != action.provenance
+                || previous.content != action.content
+            {
+                return Err(problem(ErrorKind::Conflict, "review_checkpoint_changed"));
+            }
             request.messages[1].id.clone_from(&previous.id);
         }
         request.messages[0].provenance.fingerprint = Some(context.id());
@@ -289,6 +295,39 @@ impl ReviewSession {
     }
 }
 
+/// A recreated dispatch can change fingerprints when provider preparation or
+/// authority changes. That cannot open another operation for the same review
+/// attempt and investigation step.
+pub(super) fn ensure_unoccupied_attempt<'a>(
+    mut records: impl Iterator<Item = &'a OperationState>,
+    request: &InferenceRequest,
+) -> Result<()> {
+    let slot = attempt_slot(request).ok_or_else(unavailable)?;
+    if records.any(|record| {
+        matches!(&record.record.input, OperationInput::Inference(input)
+            if attempt_slot(input.request()) == Some(slot))
+    }) {
+        return Err(problem(ErrorKind::Conflict, "review_request_changed"));
+    }
+    Ok(())
+}
+
+fn attempt_slot(request: &InferenceRequest) -> Option<(&MessageId, &MessageId, usize)> {
+    approval_review::scoped_evidence_identity(request)?;
+    let policy = request.messages.first()?;
+    let action = approval_review::action_message(request)?;
+    let steps = request
+        .messages
+        .iter()
+        .filter(|message| {
+            message.role == Role::Tool
+                && message.provenance.kind == ProvenanceKind::Observed
+                && message.provenance.source == "approval-review"
+        })
+        .count();
+    Some((&policy.id, &action.id, steps))
+}
+
 fn history_message(
     operation: &OperationId,
     index: usize,
@@ -330,7 +369,7 @@ mod tests {
             Conversation::restore(
                 &Envelope::new(
                     SchemaId::new(SCHEMA).unwrap(),
-                    1,
+                    VERSION,
                     serde_json::to_vec(&serde_json::json!({"exchanges":[record]})).unwrap(),
                 )
                 .unwrap(),

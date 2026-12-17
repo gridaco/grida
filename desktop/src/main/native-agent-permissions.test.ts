@@ -480,6 +480,82 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     ]);
   });
 
+  it("retains exact lifecycle authorization facts for a host-issued deletion review", async () => {
+    const effect = {
+      kind: "saved_chat_lifecycle",
+      tool: "delete_thread",
+      cwd: "/target-project",
+      thread_id: "other-chat",
+      owner_id: "owner",
+      title: "Archived lighting",
+      catalog_revision: 3,
+      action: {
+        kind: "delete",
+        session_revision: 7,
+        owned_children: 2,
+        owned_children_basis: "a".repeat(64),
+      },
+    };
+    const request =
+      vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+    const permissions = new NativeAgentPermissions(
+      request,
+      new Map(),
+      undefined,
+      () => "/project"
+    );
+    const list = (details = effect) => {
+      request
+        .mockResolvedValueOnce({
+          sessionId: "caller",
+          sessionRevision: 5,
+          current: { turnId: "turn", controlRevision: 1 },
+        })
+        .mockResolvedValueOnce({
+          sessionId: "caller",
+          turnId: "turn",
+          controlRevision: 1,
+          approvals: [
+            {
+              waitId: "approval/delete",
+              request: {
+                session: "caller",
+                turn: "turn",
+                directory: "chats/" + "b".repeat(64),
+                root: "/project",
+                effect: details,
+              },
+            },
+          ],
+        });
+      return permissions.list("caller", "turn");
+    };
+    await expect(list()).resolves.toMatchObject([
+      {
+        tool: "saved_chat_lifecycle",
+        cwd: effect.cwd,
+        title: effect.title,
+        threadId: effect.thread_id,
+        action: { kind: "delete", ownedChildren: 2 },
+        targetBasis: {
+          ownerId: "owner",
+          catalogRevision: 3,
+          sessionRevision: 7,
+          ownedChildrenBasis: "a".repeat(64),
+        },
+      },
+    ]);
+    await expect(list({ ...effect, thread_id: "caller" })).rejects.toThrow(
+      "native_agent_approval_invalid"
+    );
+    await expect(
+      list({
+        ...effect,
+        action: { ...effect.action, owned_children_basis: "invalid" },
+      })
+    ).rejects.toThrow("native_agent_approval_invalid");
+  });
+
   it("binds external reads and network commands to a workspace launch and the issuing workspace", async () => {
     const command = {
       kind: "command",
@@ -506,7 +582,12 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       tool: "read_file",
       relative_path: "outside/note.txt",
     };
-    const req = (directory: string, root: string, effect: object) =>
+    const req = (
+      directory: string,
+      root: string,
+      effect: object,
+      status = { reviewFailure: "timed_out" } as Record<string, unknown>
+    ) =>
       vi.fn<(method: string, params: unknown) => Promise<unknown>>(
         async (method) =>
           method.endsWith("/snapshot")
@@ -522,7 +603,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
                 approvals: [
                   {
                     waitId: "wait",
-                    reviewFailure: "timed_out",
+                    ...status,
                     request: {
                       session: "s",
                       turn: "t",
@@ -580,6 +661,65 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
         },
       },
     ]);
+    const alias = {
+      ...command,
+      filesystem: {
+        ...command.filesystem,
+        resolved_executable: "/usr/bin/dash",
+      },
+    };
+    const aliasResponder = req("project", "/project", alias, {});
+    const aliasOwner = new NativeAgentPermissions(
+      aliasResponder,
+      new Map(),
+      scope
+    );
+    const [linkedShell] = await aliasOwner.list("s", "t");
+    expect(linkedShell).toMatchObject({
+      command: command.command,
+      executable: "/bin/sh",
+      cwd: "/project",
+      network: command.network,
+      scope: {
+        resolvedExecutable: "/usr/bin/dash",
+        resolvedCwd: "/project",
+        readRoots: ["/project"],
+        writeRoots: [],
+      },
+    });
+    aliasResponder.mockImplementationOnce(async (_method, params) => ({
+      sessionId: "s",
+      turnId: "t",
+      requestId: (params as { requestId: string }).requestId,
+      sessionRevision: 2,
+      journalPosition: 1,
+    }));
+    await expect(
+      aliasOwner.answer(linkedShell, "approve_once")
+    ).resolves.toMatchObject({
+      sessionId: "s",
+    });
+    for (const filesystem of [
+      undefined,
+      { ...alias.filesystem, resolved_cwd: "/other" },
+    ]) {
+      const incomplete = new NativeAgentPermissions(
+        req("project", "/project", { ...alias, filesystem }),
+        new Map(),
+        scope
+      );
+      const [unverified] = await incomplete.list("s", "t");
+      expect(unverified).not.toHaveProperty("scope");
+      await expect(
+        incomplete.answer(unverified, "approve_once")
+      ).rejects.toThrow("invalid");
+    }
+    await expect(
+      list("project", "/project", {
+        ...alias,
+        filesystem: { ...alias.filesystem, resolved_executable: "dash" },
+      })
+    ).rejects.toThrow("invalid");
     const [unknownNetworkScope] = await list("project", "/project", {
       ...command,
       network: { ...command.network, additionalScope: true },
@@ -627,7 +767,9 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     await expect(list("project", "/project", escalated)).rejects.toThrow(
       "invalid"
     );
-    const responder = req("project", "/project", escalated);
+    const responder = req("project", "/project", escalated, {
+      reviewHandoff: true,
+    });
     const owner = new NativeAgentPermissions(responder, new Map(), {
       ...scope,
       commandEscalation: true,
@@ -635,6 +777,7 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     const [launch] = await owner.list("s", "t");
     expect(launch).toMatchObject({
       tool: "exec_command",
+      reviewHandoff: true,
       sandboxPermissions: "require_escalated",
       command: escalated.command,
       justification: escalated.justification,
@@ -658,6 +801,21 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     await expect(owner.answer(launch, "approve_once")).resolves.toMatchObject({
       sessionId: "s",
     });
+    expect(responder).toHaveBeenLastCalledWith(
+      NativeAgentPermissions.answerMethod,
+      {
+        requestId: expect.any(String),
+        sessionId: "s",
+        turnId: "t",
+        waitId: "wait",
+        expectedSessionRevision: 1,
+        expectedControlRevision: 1,
+        decision: "approve_once",
+      }
+    );
+    await expect(
+      owner.answer({ ...launch, reviewHandoff: undefined }, "approve_once")
+    ).rejects.toThrow("invalid");
     const { listen_port: _, ...offline } = escalated;
     const [offlineReview] = await new NativeAgentPermissions(
       req("project", "/project", { ...offline, network: "denied" }),
@@ -697,6 +855,13 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       {
         ...escalated,
         filesystem: { ...escalated.filesystem, resolved_cwd: "/other" },
+      },
+      {
+        ...escalated,
+        filesystem: {
+          ...escalated.filesystem,
+          resolved_executable: "/usr/bin/dash",
+        },
       },
     ]) {
       const host = new NativeAgentPermissions(
@@ -1346,6 +1511,7 @@ it
           expect(pending).toMatchObject({
             tool: "exec_command",
             command,
+            reviewHandoff: true,
             ...(escalated
               ? {
                   sandboxPermissions: "require_escalated",

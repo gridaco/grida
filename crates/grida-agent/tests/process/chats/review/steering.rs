@@ -147,7 +147,10 @@ async fn reviewed_follow_up(queued: bool) {
     let source = new_chat(&mut client, &fixture.primary).await;
     let started = submit(&mut client, &source, "start", FIRST).await;
     endpoint.request().await;
-    assert_eq!(review(&endpoint.request().await)["user_request"], FIRST);
+    assert_eq!(
+        review_originating_exchange(&review(&endpoint.request().await))["user"],
+        FIRST
+    );
     let initial = [endpoint.request().await, endpoint.request().await];
     let lighting = initial.iter().flat_map(results).last().unwrap()["structured"].clone();
     assert_eq!(lighting["status"], "accepted");
@@ -157,7 +160,7 @@ async fn reviewed_follow_up(queued: bool) {
     assert_eq!(structured(&resumed)["status"], "input");
     assert_eq!(resumed["messages"].to_string().matches(second).count(), 1);
     let facts = checked_review(&mut endpoint, &mut client, &source).await;
-    assert_eq!(facts["user_request"], second);
+    assert_eq!(review_originating_exchange(&facts)["user"], second);
     assert_eq!(facts["action"]["title"], "Colour pass");
     assert_eq!(facts["action"]["message"], "Use cobalt.");
     assert_eq!(facts["conversation"][0]["user"], FIRST);
@@ -206,7 +209,7 @@ async fn reviewed_follow_up(queued: bool) {
     submit(&mut client, &source, "later", FOLLOW_UP).await;
     endpoint.request().await;
     let facts = checked_review(&mut endpoint, &mut client, &source).await;
-    assert_eq!(facts["user_request"], FOLLOW_UP);
+    assert_eq!(review_originating_exchange(&facts)["user"], FOLLOW_UP);
     assert_eq!(facts["conversation"][1]["user"], second);
     assert_eq!(facts["action"]["message"], "Switch to gold.");
     let denied = results(&endpoint.request().await).last().unwrap();

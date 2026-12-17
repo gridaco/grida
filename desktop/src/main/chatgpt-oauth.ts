@@ -315,6 +315,9 @@ function parseStatus(value: unknown): ChatGptSubscriptionStatus {
     signed_in: value.signed_in,
     ready: value.ready,
     signing_in: value.signing_in,
+    ...(value.reauthentication_required === true && {
+      reauthentication_required: true,
+    }),
     ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
     ...(account ? { account } : {}),
   };
@@ -324,14 +327,12 @@ function parseAccount(value: unknown): ChatGptSubscriptionAccount {
   if (!isRecord(value)) {
     throw new Error("ChatGPT provider returned an invalid status");
   }
-  const id = optionalBoundedString(value.id);
   const email = optionalBoundedString(value.email);
   const plan = optionalBoundedString(value.plan);
-  if (id === null || email === null || plan === null) {
+  if (email === null || plan === null) {
     throw new Error("ChatGPT provider returned an invalid status");
   }
   return {
-    ...(id ? { id } : {}),
     ...(email ? { email } : {}),
     ...(plan ? { plan } : {}),
   };

@@ -34,6 +34,8 @@ import {
   type NativeChatEditorSurfaces,
 } from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
+import { BrowserOpen } from "@/lib/desktop/browser-open-context";
+import type { Browser } from "@/lib/desktop/browser";
 import layout from "./native-chat-layout.module.css";
 import "@/app/ui.css";
 
@@ -83,6 +85,7 @@ async function setup(
     personalization,
     subagentPlacement,
     chatCatalog,
+    openWeb,
   }: {
     waitForHistory?: boolean;
     sideChat?: boolean;
@@ -99,6 +102,7 @@ async function setup(
       typeof NativeAgentPane
     >["subagentPlacement"];
     chatCatalog?: DesktopBridge["chatCatalog"];
+    openWeb?: Browser.OpenHandler;
   } = {}
 ) {
   (
@@ -230,7 +234,7 @@ async function setup(
   ) =>
     act(async () =>
       root.render(
-        <>
+        <BrowserOpen.Provider value={openWeb ?? null}>
           {side ? (
             <PanelTabContent
               active={presented}
@@ -272,7 +276,7 @@ async function setup(
             />
           )}
           <Toaster />
-        </>
+        </BrowserOpen.Provider>
       )
     );
   await render(first, true, initialPersistenceScope);
@@ -796,6 +800,142 @@ it("copies the saved chat ID and workspace path and forks through the existing c
   } finally {
     clipboard.mockRestore();
   }
+});
+
+it("forks the completed history of a running chat and preserves the source draft", async () => {
+  const fork = crypto.randomUUID();
+  const runCommand = vi
+    .fn<NonNullable<DesktopNativeChat["runCommand"]>>()
+    .mockResolvedValue({ command: "fork", sessionId: fork });
+  const f = await setup({
+    commands: async () => ["fork"],
+    runCommand,
+    catalogEntry: async (id) => ({
+      sessionId: id,
+      revision: 0,
+      title: "Running source",
+      archived: false,
+      activeForkAvailable: true,
+    }),
+    observe: async (id) => ({
+      observationId: "open-turn",
+      snapshot: {
+        sessionId: id,
+        sessionRevision: 1,
+        queuedInputs: 0,
+        admissionPaused: false,
+        current: {
+          turnId: "running-turn",
+          epoch: 1,
+          controlRevision: 1,
+          historyPosition: 1,
+          journalPosition: 1,
+          paused: false,
+          cancelled: false,
+          disposition: "running",
+          status: null,
+        },
+        latest: null,
+      },
+    }),
+  });
+  await act(async () => userEvent.fill(f.composer, "Draft for the source"));
+  await click("Chat options");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Fork chat" }).click()
+  );
+  await expect
+    .element(page.getByRole("button", { name: "Open fork" }))
+    .toBeVisible();
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith(
+    f.first,
+    "fork",
+    expect.any(String)
+  );
+  expect(f.composer.textContent).toBe("Draft for the source");
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.bridge.submit).not.toHaveBeenCalled();
+});
+
+it("refreshes another chat after it changes while keeping this chat and its draft focused", async () => {
+  let invalidate!: () => void;
+  const f = await setup({
+    observeCatalog: async (changed) => {
+      invalidate = changed;
+      return () => {};
+    },
+  });
+  await act(async () => userEvent.fill(f.composer, "Keep this draft focused"));
+  await act(async () => {
+    f.entries.set(f.second, {
+      ...f.entries.get(f.second)!,
+      revision: 1,
+      title: "New title from another window",
+    });
+    invalidate();
+  });
+  await expectComposerFocus(f.composer, "Keep this draft focused");
+  await click("Open chat list");
+  await expect
+    .element(page.getByText("New title from another window"))
+    .toBeVisible();
+  await act(async () => {
+    f.entries.delete(f.second);
+    invalidate();
+  });
+  await expect
+    .element(page.getByText("New title from another window"))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.composer.textContent).toBe("Keep this draft focused");
+  expect(f.bridge.create).not.toHaveBeenCalled();
+  expect(f.bridge.submit).not.toHaveBeenCalled();
+});
+
+it("renames a closed chat from its list row without selecting it", async () => {
+  let entries: Map<string, NativeChatCatalogEntry>;
+  const renameSavedChat = vi.fn<
+    NonNullable<DesktopNativeChat["renameSavedChat"]>
+  >(async (id, change) => {
+    const entry = entries.get(id)!;
+    if (!change) return entry;
+    expect(change.revision).toBe(entry.revision);
+    const renamed = { ...entry, title: change.title, revision: 1 };
+    entries.set(id, renamed);
+    return renamed;
+  });
+  const f = await setup({ renameSavedChat });
+  entries = f.entries;
+  await act(async () =>
+    userEvent.fill(f.composer, "Keep my current conversation draft")
+  );
+  await click("Open chat list");
+  await userEvent.hover(page.getByRole("option", { name: "Second chat" }));
+  await click("Options for Second chat");
+  await act(async () =>
+    page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+  );
+  const dialog = page.getByRole("dialog", { name: "Rename saved chat" });
+  await expect.element(dialog).toBeVisible();
+  await act(async () =>
+    userEvent.fill(
+      dialog.getByRole("textbox", { name: "Chat title" }),
+      "Studio"
+    )
+  );
+  await act(async () =>
+    dialog.getByRole("button", { name: "Rename", exact: true }).click()
+  );
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(renameSavedChat).toHaveBeenNthCalledWith(1, f.second, undefined);
+  expect(renameSavedChat).toHaveBeenNthCalledWith(2, f.second, {
+    revision: 0,
+    title: "Studio",
+  });
+  await expect.element(page.getByText("First saved request")).toBeVisible();
+  expect(f.composer.textContent).toBe("Keep my current conversation draft");
+  await click("Open chat list");
+  await expect.element(page.getByText("Studio")).toBeVisible();
 });
 
 it("shows the workspace unread dot while the picker is closed", async () => {
@@ -1532,6 +1672,166 @@ it("keeps the message and both decisions in reach when a destination has a long 
     content.element().clientWidth
   );
   expect(answer).not.toHaveBeenCalled();
+});
+
+it("shows created chats under the saved final answer and refreshes status after the turn", async () => {
+  const reference = {
+    workspace: "/fixture",
+    owner: "local",
+    session: "lighting",
+  };
+  const workspace: Workspace = {
+    id: "0123456789abcdef",
+    name: "Film",
+    root: reference.workspace,
+    opened_at: 0,
+    pinned: false,
+  };
+  let status: "running" | "needsApproval" = "running";
+  let deleted = false;
+  let originatingChat: string | undefined;
+  let invalidate: (() => void) | undefined;
+  const observe = vi.fn<
+    NonNullable<NonNullable<DesktopBridge["chatCatalog"]>["observe"]>
+  >(async (_scope, changed) => {
+    invalidate = changed;
+    return () => {};
+  });
+  const openChatReference = vi.fn<
+    NonNullable<DesktopNativeChat["openChatReference"]>
+  >(async () => true);
+  const { container, bridge, first, second, render } = await setup(
+    {
+      openChatReference,
+      resolveChatReference: async ({ session }) =>
+        deleted
+          ? null
+          : {
+              workspaceId: workspace.id,
+              sessionId: session,
+              title: "Lighting study",
+              status,
+            },
+      transcriptPage: async (session) =>
+        originatingChat && session !== originatingChat
+          ? {
+              view: 0,
+              older: null,
+              messages: [
+                {
+                  messageId: "other-request",
+                  role: "user",
+                  text: "Other saved chat",
+                },
+              ],
+              turns: [],
+            }
+          : {
+              view: 0,
+              older: null,
+              turns: [
+                {
+                  turnId: "created-turn",
+                  status: "succeeded",
+                  startedAtMs: 1000,
+                },
+              ],
+              messages: [
+                {
+                  messageId: "request",
+                  turnId: "created-turn",
+                  role: "user",
+                  text: "First saved request",
+                },
+                {
+                  messageId: "activity",
+                  turnId: "created-turn",
+                  role: "assistant",
+                  text: "",
+                  phase: "progress",
+                  activity: [
+                    {
+                      callId: "child",
+                      title: "create_thread",
+                      kind: "other",
+                      outcome: "succeeded",
+                      input: { title: "Requested title" },
+                      output: {
+                        text: "",
+                        truncated: false,
+                        structured: {
+                          created: true,
+                          status: "accepted",
+                          cwd: reference.workspace,
+                          ownerId: reference.owner,
+                          threadId: reference.session,
+                        },
+                      },
+                    },
+                  ],
+                },
+                {
+                  messageId: "progress",
+                  turnId: "created-turn",
+                  role: "assistant",
+                  phase: "progress",
+                  text: "I started the work.",
+                },
+                {
+                  messageId: "final",
+                  turnId: "created-turn",
+                  role: "assistant",
+                  phase: "answer",
+                  text: "Please review http://localhost:4321/",
+                },
+              ],
+            },
+    },
+    {
+      workspace,
+      chatCatalog: {
+        list: async () => ({ entries: [], nextCursor: null }),
+        observe,
+      },
+      openWeb: () => true,
+    }
+  );
+  originatingChat = first;
+  const card = page.getByRole("button", { name: "Lighting study Working" });
+  await expect.element(card).toBeEnabled();
+  const final = container.querySelector('[data-transcript-text="final"]')!;
+  expect(final.nextElementSibling?.contains(card.element())).toBe(true);
+  expect(
+    final.nextElementSibling?.querySelector('[aria-label="Web preview"]')
+  ).not.toBeNull();
+  expect(openChatReference).not.toHaveBeenCalled();
+
+  status = "needsApproval";
+  await act(async () => invalidate!());
+  const waiting = page.getByRole("button", {
+    name: "Lighting study Needs approval",
+  });
+  await expect.element(waiting).toBeEnabled();
+  await act(async () => {
+    (waiting.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  expect(openChatReference).toHaveBeenCalledExactlyOnceWith(reference);
+
+  await render(second);
+  await expect.element(page.getByText("Other saved chat")).toBeVisible();
+  await expect.element(waiting).not.toBeInTheDocument();
+  await render(first);
+  await expect.element(waiting).toBeEnabled();
+
+  deleted = true;
+  await act(async () => invalidate!());
+  await expect
+    .element(
+      page.getByRole("button", { name: /Requested title Chat unavailable/ })
+    )
+    .toBeDisabled();
+  expect(bridge.submit).not.toHaveBeenCalled();
 });
 
 it("keeps an automatically reviewed send on one activity row without asking for a decision", async () => {

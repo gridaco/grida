@@ -39,6 +39,7 @@ import {
   NativeEditorSelection,
   NativeEditorSurfaces,
   NativeEditorSvgText,
+  type ChatGptSubscriptionChange,
   type DesktopComposerPredictionSettings,
   type DesktopPersonalizationSettings,
   type DesktopUpdateStatus,
@@ -869,8 +870,11 @@ const bridge: DesktopBridge = {
       ),
     ...(!selectedDocumentChatRoute() && {
       profiles: () => nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_PROFILES),
-      welcomeProfiles: () =>
-        nativeChatInvoke(IPC_CHANNELS.WELCOME_CHAT_PROFILES),
+      welcomeProfiles: (priorChoice) =>
+        nativeChatInvoke(
+          IPC_CHANNELS.WELCOME_CHAT_PROFILES,
+          ...(priorChoice ? [priorChoice] : [])
+        ),
       welcomeTurnCapabilities: (workspaceId, profileId) =>
         nativeChatInvoke(
           IPC_CHANNELS.WELCOME_CHAT_TURN_CAPABILITIES,
@@ -919,6 +923,12 @@ const bridge: DesktopBridge = {
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_LIST_ARCHIVED, cursor),
     catalogEntry: (attachmentId) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_CATALOG_ENTRY, attachmentId),
+    renameSavedChat: (sessionId, change) =>
+      nativeChatInvoke(
+        IPC_CHANNELS.NATIVE_CHAT_RENAME_SAVED,
+        sessionId,
+        change
+      ),
     organize: (attachmentId, change) =>
       nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_ORGANIZE, attachmentId, change),
     undoArchive: (receipt) =>
@@ -1508,7 +1518,8 @@ const bridge: DesktopBridge = {
       acceptsCommandRetries,
       acceptsManagedOutbound,
       acceptsCommandSessions,
-      acceptsChatDelivery
+      acceptsChatDelivery,
+      acceptsChatLifecycle
     ) =>
       nativeChatInvoke(
         IPC_CHANNELS.NATIVE_CHAT_APPROVALS,
@@ -1517,7 +1528,8 @@ const bridge: DesktopBridge = {
         acceptsCommandRetries,
         acceptsManagedOutbound,
         acceptsCommandSessions,
-        acceptsChatDelivery
+        acceptsChatDelivery,
+        acceptsChatLifecycle
       ),
     reconsiderDenial: (attachmentId, turnId, reviewId) =>
       nativeChatInvoke(
@@ -1626,6 +1638,8 @@ const bridge: DesktopBridge = {
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_LIST, cursor ?? null),
     unarchive: (id, revision) =>
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_UNARCHIVE, id, revision),
+    deleteSavedChat: (id, revision) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_DELETE, id, revision),
     openRestored: (id) =>
       ipcRenderer.invoke(IPC_CHANNELS.ARCHIVES_OPEN_RESTORED, id),
   },
@@ -1991,6 +2005,18 @@ const bridge: DesktopBridge = {
     },
     status: () => ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_STATUS),
     sign_out: () => ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_SIGN_OUT),
+    connectionState: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHATGPT_CONNECTION_STATE),
+    onChange: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        state: ChatGptSubscriptionChange
+      ) => listener(state);
+      ipcRenderer.on(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, receive);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, receive);
+      };
+    },
   },
 
   images: {

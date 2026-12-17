@@ -190,6 +190,15 @@ deterministic fixture without model credentials.
   per extra directory before `--`, then press **Tab** in the picker to
   change directories. These chats share the harness store. To address
   an existing Desktop profile, use the [saved chat commands](#saved-chats).
+- On compatible hosts, highlight a saved chat and press **O** for chat actions.
+  **R** changes its title, **A** archives it and stops owned work, **U** restores
+  it from the archived list, and **F** forks completed history. The outcome
+  offers **V** to open a retained chat and **U** to undo an eligible archive.
+  You can open archived history and restore the chat before sending.
+  **D** reviews permanent deletion in either list. Check the chat ID,
+  directory and owned chat count, then press **Ctrl+Y** to delete or **Esc**
+  to cancel. Workspace files and independent forks stay. The current draft
+  stays available when you organize another chat.
 - Click an underlined chat in the transcript, or press **F1** and choose
   from **Linked chats** with **↑/↓** and **Enter**. The terminal checks
   the directory, owner and chat again before switching. If the chat is
@@ -208,15 +217,19 @@ deterministic fixture without model credentials.
   refreshed conversation before switching.
 - Ask the agent to check another chat, start a saved chat, send selected
   text or wait for an answer. The host uses the sending chat’s review
-  policy. If it asks for a decision, review the folder, chat, settings and
-  message. Scroll with **↑/↓** or **Page Up/Down**. **Ctrl+Y** allows once
-  and **Ctrl+N** declines. A side chat can send only to its own parent.
+  policy. A side chat can send only to its own parent.
   Received messages show their source above an indented Markdown body.
   A delivered correction can join a running turn.
   **Waiting for chats** follows saved chats for up to two minutes. The
   numbered targets follow request order even when a folder name is omitted.
   **Not observed** leaves a sibling’s status unknown. **Result uncertain**
   means the host could not establish the outcome of a finished turn.
+- When the host asks for a decision on a command, chat delivery or chat action, the
+  reason appears first. Scroll with **↑/↓** or **Page Up/Down** to inspect
+  the exact command and its permissions, or the message and destination.
+  **Ctrl+Y** allows once when the full scope is available. For permanent chat
+  deletion, it confirms the reviewed chat and its owned descendants.
+  **Ctrl+N** declines the request.
 - **Enter** and **Tab** both start a turn in an idle chat with an open, empty
   queue. While busy, **Enter** steers the current turn when eligible and queues
   otherwise. **Tab** queues a separate turn. **Shift+Enter** inserts a newline.

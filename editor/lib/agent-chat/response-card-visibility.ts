@@ -5,8 +5,8 @@ type Watch = {
 
 const watches = new WeakMap<Document, Watch>();
 
-/** One viewport observer per document. Visibility signals interest in a preview. */
-export function observeWebPreview(
+/** Share a viewport observer and free a card's resources while it is offscreen. */
+export function observeResponseCard(
   target: Element,
   request: () => () => void
 ): () => void {

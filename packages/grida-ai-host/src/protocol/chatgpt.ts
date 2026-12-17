@@ -144,7 +144,6 @@ export type ChatGptTurnCapabilities = Readonly<{
 }>;
 
 export type ChatGptSubscriptionAccount = {
-  id?: string;
   email?: string;
   plan?: string;
 };
@@ -154,14 +153,16 @@ export type ChatGptSubscriptionAccount = {
  *
  * `signed_in` means a refreshable OAuth record exists. `ready` additionally
  * means it contains the account identity required by subscription inference.
- * No access token, refresh token, authorization code, or PKCE material can
- * appear in this shape.
+ * Provider account and principal identifiers, access and refresh tokens,
+ * authorization codes, and PKCE material stay in credential custody.
  */
 export type ChatGptSubscriptionStatus = {
   configured: boolean;
   signed_in: boolean;
   ready: boolean;
   signing_in: boolean;
+  /** The active host removed this connection after a verified rejection. */
+  reauthentication_required?: true;
   /** Access-token expiry as epoch milliseconds. */
   expires_at?: number;
   account?: ChatGptSubscriptionAccount;

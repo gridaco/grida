@@ -85,8 +85,14 @@ import type { ChatMessage, ToolCallEntry } from "@/lib/agent-chat/types";
 import { toolDisplay, type ToolDisplayDescription } from "./tool-display";
 import {
   formatElapsed,
+  fxGenerationPending,
+  fxGenerationProvider,
   fxGenerationTitle,
   FxOperationContent,
+  GeneratedImageToolContent,
+  ImageGenerationElapsed,
+  isFxGeneratedImage,
+  isGenerateImageEntry,
   isGenerationEntry,
   isMediaPending,
   isMediaToolEntry,
@@ -540,12 +546,25 @@ export function ChatMessageView({
 function AssistantMessageText({ text }: { text: string }) {
   const resolve = useContext(reply_images.Workspace);
   const sources = useContext(reply_images.WebSources);
+  const threadReference = useContext(workspace_links.ThreadReference);
   const options = resolve || sources ? reply_images.markdown : markdown;
   return (
     <MessageResponse
       {...markdown}
-      rehypePlugins={options.rehypePlugins}
-      components={{ ...options.components, table: TranscriptTable }}
+      rehypePlugins={
+        threadReference
+          ? [
+              ...options.rehypePlugins.slice(0, 1),
+              workspace_links.markThreadLinks,
+              ...options.rehypePlugins.slice(1),
+            ]
+          : options.rehypePlugins
+      }
+      components={{
+        ...options.components,
+        table: TranscriptTable,
+        ...(threadReference && { a: workspace_links.AssistantLink }),
+      }}
       lineNumbers={false}
     >
       {text}
@@ -1183,6 +1202,49 @@ function ToolCallView({
     entry.fxOperations?.length === 1 ? entry.fxOperations[0] : undefined;
   const generationTitle =
     singleOperation && fxGenerationTitle(singleOperation, turnFinished);
+  const imageOperation = singleOperation && isFxGeneratedImage(singleOperation);
+  const operations = entry.fxOperations?.map((operation) => {
+    const content = (
+      <FxOperationContent
+        key={operation.id}
+        operation={operation}
+        commandId={entry.toolCallId}
+        turnFinished={turnFinished}
+        showTitle={!generationTitle}
+        openFxResult={openFxResult}
+        collectFxResult={collectFxResult}
+        loadGeneratedMedia={loadGeneratedMedia}
+      />
+    );
+    return isFxGeneratedImage(operation) ? (
+      <ImageToolRow
+        key={operation.id}
+        title={fxGenerationTitle(operation, turnFinished) ?? "Image generation"}
+        provider={fxGenerationProvider(operation)}
+        pending={fxGenerationPending(operation, turnFinished)}
+        status={imageOperation && status}
+      >
+        {content}
+      </ImageToolRow>
+    ) : (
+      content
+    );
+  });
+  if (imageOperation) return <>{operations}</>;
+  if (isGenerateImageEntry(entry)) {
+    return (
+      <ImageToolRow
+        title={description.title}
+        pending={isMediaPending(entry)}
+        status={status}
+      >
+        <GeneratedImageToolContent
+          entry={entry}
+          loadGeneratedMedia={loadGeneratedMedia}
+        />
+      </ImageToolRow>
+    );
+  }
   const title =
     generationTitle ??
     (description.detail
@@ -1249,19 +1311,40 @@ function ToolCallView({
           </TaskContent>
         )}
       </Task>
-      {entry.fxOperations?.map((operation) => (
-        <FxOperationContent
-          key={operation.id}
-          operation={operation}
-          commandId={entry.toolCallId}
-          turnFinished={turnFinished}
-          showTitle={!generationTitle}
-          openFxResult={openFxResult}
-          collectFxResult={collectFxResult}
-          loadGeneratedMedia={loadGeneratedMedia}
-        />
-      ))}
+      {operations}
     </>
+  );
+}
+
+function ImageToolRow({
+  title,
+  provider,
+  pending,
+  status,
+  children,
+}: {
+  title: string;
+  provider?: string;
+  pending: boolean;
+  status?: ReactNode;
+  children: ReactNode;
+}) {
+  const label = provider ? `${title} · ${provider}` : title;
+  return (
+    <Task defaultOpen className="w-full">
+      <TaskTrigger title={label}>
+        {triggerRow(ImageIcon, label, {
+          shimmer: pending,
+          status: (
+            <>
+              {pending && <ImageGenerationElapsed />}
+              {status}
+            </>
+          ),
+        })}
+      </TaskTrigger>
+      <TaskContent>{children}</TaskContent>
+    </Task>
   );
 }
 
@@ -1437,8 +1520,8 @@ function iconForAction(action: ToolDisplayDescription["action"]): LucideIcon {
     case "pick_references":
       return ImagesIcon;
     case "view_image":
-      return ImageIcon;
     case "generate_image":
+      return ImageIcon;
     case "generate_video":
       return SparklesIcon;
     case "plan":

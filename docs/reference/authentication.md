@@ -65,7 +65,15 @@ Desktop installation has adopted that store.
    the renewed bearer must belong to the same user, client and session. Live
    identity verification precedes the fixed logout request, which carries the
    public project admission key. It reports remote revocation as `confirmed`,
-   `unconfirmed`, or `not-needed`, separately from local clearing.
+   `unconfirmed`, or `not-needed`, separately from local clearing. The CLI
+   gives the failure stage and the issuer's HTTP status when available.
+
+Supabase Auth 2.196.0, used for the original local proof, accepted this request.
+Starting with 2.198.0, Supabase Auth denies `/logout` for OAuth client sessions,
+including `scope=local`. The hosted issuer reported Auth 2.199.0, returned HTTP
+403 for scoped logout, and advertised no revocation endpoint. Remote revocation
+remains unconfirmed while the CLI clears its local credentials.
+[Supabase Auth session revocation issue](https://github.com/supabase/auth/issues/2998)
 
 Existing browser consent can skip the decision screen; it still authorizes a
 separate native session. The browser callback receipt means a code arrived,

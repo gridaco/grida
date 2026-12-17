@@ -319,6 +319,12 @@ Main resolves chat image funding through the [private image capability](desktop/
 The native worker receives a chat-scoped opaque binding. Main verifies the
 captured image key after reference approval and produces the sidecar witness.
 Restoring a call requires its original binding and operation identity.
+For a subscription edit, Main matches the native source receipt, exact PNG
+digest, and active invocation before transfer and again at dispatch. FX's
+private one-step edit waits for durable acceptance and the authorized file call
+key before it can use the shared one-image turn allowance. Recovery uses that
+accepted operation and verified output. It can run with subscription sending
+disabled or after sign-out.
 The [hosted media executor](desktop/src/main/fx-chat-media.ts) records the FX
 request before it starts. Recovery uses that chat, binding and invocation and
 only reattaches the original funding. [Main's adapters](desktop/src/main/fx-chat-provider.ts)
@@ -468,6 +474,9 @@ http://localhost:*`. The nonce is generated in the proxy, exposed
    Responses and authenticated subscription models destinations. It is a Main-only grant: Main dispatches it for its
    native subscription host, it is never published to the sidecar, and it is
    never eligible for the asset lane.
+   A separate Main-only grant authorizes experimental subscription image
+   generation and editing at two exact first-party endpoints. It has no
+   generic request channel and cannot authorize a download.
    Voice uses Main-only grants for the exact GPT-Transcribe file endpoint on
    each supported provider. Main decrypts the single saved Voice key and sends
    it only to its selected provider. The renderer submits bounded audio and
@@ -643,11 +652,24 @@ effect, captured authority and exact operation. It validates the retained answer
 file identity or prepared command, current controls and authority before dispatch.
 The [review evidence projection](crates/grida-agent/src/host/approval_review/evidence.rs)
 uses the preceding assistant message for context. It checks publication order
-and the conversation known at submission. A rejected input in a completed
-turn breaks reply pairing without contributing text. Unknown user records
-and unresolved checks cannot be skipped. Structured questions keep assistant
-text separate from the person's answer. A manual approval requires a decision
-bound to its pending request. [Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
+and the conversation known at submission. The proposing inference identifies
+the exact accepted human request and attributed answers. The
+[review context](crates/grida-agent-master/src/approval_review/context.rs)
+references those contributions in ordered conversation evidence and encodes
+each contribution once. It fits the complete action, scope and required
+evidence, including the retained set of human refusals, before optional
+context under the encoded byte limit. A rejected input in a completed turn
+breaks reply pairing without contributing text. Unknown user records and
+unresolved checks cannot be skipped. Structured questions associate an
+answer with its question and keep assistant text distinct from the person's
+answer. A manual approval requires a decision bound to its pending request.
+The proposing agent's justification is untrusted display text. Desktop and
+the terminal show it before the typed action and effective scope, which must
+be inspectable before an affirmative decision. Both clients escape terminal
+controls and invisible direction controls for display. A human handoff
+displays its own status. The host binds the decision to the retained action,
+scope and current revisions independently of the text shown in the prompt.
+[Reconsideration](crates/grida-agent/src/host/reconsideration.rs)
 requires an exact denial the client can display without masking or truncation.
 Settings writes stay with the person. A scoped assessment that denies, times out
 or exhausts its technical retries blocks the action. A separate, actionable
@@ -664,9 +686,17 @@ reviews in that chat receive retained observations as quoted, untrusted text.
 A checkpoint cannot inject a tool call or grant authority. Raw results stay
 out of public projections and foreground model context. Replacing the
 active history view or changing the reviewer’s effective settings retires the
-reusable context. The host checks the current action, controls and grants
-before resolving its wait. A scoped external read uses a verified descriptor
-and checks the file version before disclosing its bytes.
+reusable context. Checkpoint reuse also requires a compatible review context
+format. A pending older review keeps its original action binding. Before
+opening a private session in the current format, the host checks its
+disposition. An undispatched review, an allow without a committed approval
+or a provider context limit can hand off the exact action. A retained denial,
+other technical failure or incomplete dispatch blocks execution. The
+[approval owner](crates/grida-agent/src/host/permissions.rs) enforces that
+block when recovery leaves the wait suspended. Completed receipts keep
+their original binding. The host checks the current action, controls and
+grants before resolving its wait. A scoped external read uses a verified
+descriptor and checks the file version before disclosing its bytes.
 Ordinary Act commands in a managed profile receive a host-owned, authenticated
 CONNECT proxy. Launching the command grants no destination.
 The sandbox permits only the bound IPv4 loopback proxy endpoint on macOS
@@ -1068,12 +1098,15 @@ actions.
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),
   [turn grants and consent](crates/grida-agent/src/host/chats/tools.rs),
   [human steering identity](crates/grida-agent/src/host/queue_actions.rs),
+  [native image-edit witness](crates/grida-agent/src/host/image_generation/edit.rs),
+  [Main image-edit request decoder](desktop/src/main/native-image-edit-request.ts),
   [owner admission](crates/grida-agent/src/host/chats/delivery.rs),
   [store version checks](crates/agent-kit-store-sqlite/src/schema.rs)
   and [upgrade tests](crates/agent-kit-store-sqlite/tests/catalog.rs),
   [bounded history](crates/grida-agent/src/host/chats/reader.rs),
   [observation](crates/grida-agent/src/host/chats/wait.rs) and
-  [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs).
+  [private review evidence](crates/grida-agent/src/host/approval_review/evidence.rs)
+  and [review context encoding](crates/grida-agent-master/src/approval_review/context.rs).
   [Projection tests](crates/grida-agent/src/host/chats/reader/tests.rs) and
   [native process cases](crates/grida-agent/tests/process/chats.rs) check
   [admission](crates/grida-agent/tests/process/chats/admission.rs),
@@ -1099,7 +1132,10 @@ actions.
 - The [CLI client](crates/grida-cli/src/runtime/chat.rs) checks
   [receipts](crates/grida-cli/src/runtime/chat/reply.rs) in
   [process tests](crates/grida-cli/tests/agent_chat.rs). The terminal owns
-  [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs),
+  [approval display](crates/grida-cli/src/bin/agent-tui/approval.rs) and sends
+  explicit decisions through private stdio for the current attached wait.
+  Complete command scope or chat delivery details are required for the prompt.
+  The terminal also owns
   [chat switching](crates/grida-cli/src/bin/agent-tui/chats.rs),
   [transcript links](crates/grida-cli/src/bin/agent-tui/transcript_links.rs),
   [message layout](crates/grida-cli/src/bin/agent-tui/message_view.rs) and
@@ -1697,13 +1733,19 @@ actions.
   rechecks the workspace root and frame before returning it. A read
   acknowledgement or manual unread mark also derives its workspace from the
   admitted workspace frame. [Organizer controls](crates/grida-agent/src/acp/extensions/catalog.rs)
-  for renaming or archiving still require an attached chat and its observed
-  organizer revision. [Native process](crates/grida-agent/tests/process/live_catalog.rs),
+  on the original attached route require an attached chat and its observed
+  organizer revision. The [private saved-chat lifecycle route](crates/grida-agent/src/acp/extensions/saved_chats.rs)
+  instead verifies the admitted workspace owner, stable chat ID, and revision
+  before resolving a detached target. The [native organizer](crates/grida-agent/src/host/catalog/organization.rs)
+  fences the verified saved family against new admission during archive.
+  [Native process](crates/grida-agent/tests/process/live_catalog.rs),
   [Main catalog](desktop/src/main/live-chat-catalog.test.ts) and
   [IPC](desktop/src/main/chat-catalog-ipc.test.ts) tests cover these boundaries.
 - [Saved-chat deletion](crates/grida-agent/src/acp/extensions/deletion.rs)
-  requires negotiated private stdio and an attached chat at both observed
-  revisions. An exact scope-bound retry can recover the retirement receipt.
+  requires negotiated private stdio and both observed revisions. The
+  original route requires an attached chat. The detached route fences
+  observation against the verified saved ID. An exact scope-bound retry can
+  recover the retirement receipt.
   A separate negotiated preview captures the exact owned child membership and
   revisions. The [host](crates/grida-agent/src/host/deletion.rs) fences the reviewed
   family under the admission owner, verifies every child belongs to that parent
@@ -1722,7 +1764,11 @@ actions.
   [Main-owned bundled dialog](desktop/src/main/chat-deletion-dialog.ts).
   The isolated dialog runs its bundled UI without the application preload.
   Main intercepts its answer and dismisses it when the requesting frame
-  navigates.
+  navigates. The [saved-chat tool adapter](crates/grida-agent/src/host/chats/lifecycle.rs)
+  binds deletion to a single human confirmation of the exact workspace, target,
+  revisions, and child basis. The answer follows the private approval channel.
+  The [built-host lifecycle tests](crates/grida-agent/tests/process/chats/lifecycle.rs)
+  exercise scoped targeting, denial, and exact confirmation under Auto.
   A lost reply reuses the confirmed request. A matching receipt
   revokes every attachment for that exact chat owner, including subscriptions
   and any in-flight load that could reinstall the retired attachment.
@@ -1762,6 +1808,10 @@ actions.
   The workspace pane receives a bounded display target and an attachment-local
   review token. Its reply supplies only the token and a decision. Main retains
   the action and revision basis, and navigation invalidates its tokens.
+  The [approval prompt](editor/scaffolds/desktop/shared/agent-approval.tsx)
+  renders the reason and exact details as text and withholds approval when the
+  command scope is incomplete. The [browser cases](editor/scaffolds/desktop/workbench/native-permission-mode.browser.tsx)
+  cover inspection in a narrow pane.
 - Native chat question tokens are issued separately from approval tokens.
   Main retains the exact wait and session, control, and history revisions.
   An answer cannot grant access. An ordinary queued message cannot answer a
@@ -3248,7 +3298,9 @@ Codex app-server, or an ACP agent. The localhost OAuth callback completes
 only the exact attempt opened by Main and the credential owner. Credentials
 stay on the trusted side of the renderer bridge. Provider traffic uses fixed
 auth and inference destinations. Stored conversations keep their provider
-selection when ambient readiness changes.
+selection when ambient readiness changes. A source-build experiment uses
+the same credential owner for one subscription image from a current
+human-authored workspace Act turn.
 
 **Vulnerable scenario (prevented).** A webpage or local process races a forged
 request into the fixed callback port and consumes the legitimate user's
@@ -3305,9 +3357,11 @@ trusted merely because it is “local.”
    cancellation and a generation invalidation make sign-out win over
    in-flight exchange/refresh work.
 4. **Narrow renderer capability.** Guarded IPC and the optional
-   `window.grida.chatgpt` namespace expose only connect, cancel, status, and
-   sign-out. Electron main reconstructs the returned status DTO field by field;
-   authorization URLs, codes, PKCE material, access tokens, refresh tokens,
+   `window.grida.chatgpt` namespace expose connect, cancel, status, sign-out,
+   and connection change reads and notifications. Connection changes carry
+   only a coarse phase and revision to admitted Desktop windows. Electron
+   main reconstructs the returned status DTO field by field.
+   Authorization URLs, codes, PKCE material, access tokens, refresh tokens,
    and raw token claims have no renderer type or route. Renderer status reads
    are epoch-ordered so an old read cannot visually restore a signed-out or
    previous account.
@@ -3357,6 +3411,17 @@ trusted merely because it is “local.”
    credentials. The in-process Desktop owner exposes the OAuth ceremony as
    direct start/complete/cancel/status/sign-out calls (no HTTP route or
    in-process router), bounds their string inputs, and injects the selected token and account headers at the provider edge.
+   The experimental image path uses its own Main-only grant and exact
+   `/backend-api/codex/images/generations` and `/backend-api/codex/images/edits`
+   POSTs. The credential owner builds each fixed request from bounded prompt
+   text and, for edits, one verified and bounded inline PNG. It binds the
+   request to an opaque image scope for the exact connection and captured
+   Grida subject. Before dispatch, Desktop revalidates transfer admission and
+   the credential owner rechecks the connection. Each request sends a fresh
+   correlation identifier. The Responses transport cannot use this grant.
+   A successful result contains one bounded inline PNG. Redirects, non-success
+   responses, and interrupted or unusable results after submission remain
+   uncertain. No request replay occurs, including after `401` or `429`.
    For ordinary Desktop, Main intersects the current OAuth connection's visible
    selectors with compatible OpenAI Codex bindings in one verified public
    Models V2 release. The public catalog contributes model facts and candidate
@@ -3366,12 +3431,18 @@ trusted merely because it is “local.”
    A new binding requires a current offer for that exact selector and sign-in
    scope. An account lookup failure withholds new choices. An unavailable saved
    choice remains identifiable for explicit replacement.
-   A saved subscription choice hashes the captured
-   connection scope and exact model; it contains no credential. Main recaptures
-   and compares that binding before admitting its native worker. Refresh keeps
-   the connection identity; a new sign-in invalidates earlier choices. The
-   renderer receives only a recommended choice for untouched new chats and
-   preserves explicit selections and accepted work's captured authority. The opt-in profile
+   An exact subscription profile hashes the captured connection scope and
+   canonical model. Main compares that binding before admitting its native
+   worker. Refresh keeps the connection scope and a new sign-in creates a new
+   scope. Separately, the credential owner can prove a reusable preference
+   for the same provider principal and selected workspace from agreeing
+   authenticated exchange claims. It namespaces the proof by provider,
+   registration and Responses destination and gives Main only an opaque
+   identity. Ambiguous claims, organization-list fallback, and unproven
+   previous lineages require an explicit choice. Main keeps bounded private
+   lineage associations and uses them with a current offer and revision check
+   to resolve a future selection. The renderer sees only the exact profile
+   choices and their availability or replacement. The opt-in profile
    continues to use the reviewed default model. Signing out withdraws
    workspace admission and waits for the native children and custody work
    before replacement. Grida account sign-out releases the workspace without
@@ -3417,12 +3488,12 @@ this repository.
 
 Account metadata is accepted only from the successful response of the exact
 pinned HTTPS token endpoint (or from a token payload delivered in that
-response), after state, PKCE, and code exchange. Token payload parsing checks
-shape and expiry but does **not** independently perform JOSE signature,
-issuer, audience, or nonce validation. The security claim therefore rests on
-the authenticated token-endpoint response, not on generic OIDC JWT
-verification. A future claim source outside that response must add full
-cryptographic OIDC validation before use.
+response), after state, PKCE, and code exchange. Preference evidence checks
+the shape, expiry and agreement of the subject and workspace claims, and
+checks supplied registration claims against the configured issuer and client.
+The exact TLS-authenticated token response is the source of trust.
+Cryptographic OIDC verification would be required for a future claim source
+outside that response.
 
 Long-lived OAuth material currently uses the daemon's owner-only atomic file
 store, not an operating-system keychain. This prevents renderer/network
@@ -3446,7 +3517,7 @@ platform credential store is a separate hardening step.
   `desktop/src/main/{oauth-loopback-callback,chatgpt-oauth}.ts`,
   `desktop/src/main/oauth-loopback-page.html`,
   `desktop/src/{provider-network-policy,services-sidecar,preload}.ts`,
-  `desktop/src/bridge/contract.ts`, `desktop/src/main/ipc-handlers.ts`, and
+  `desktop/src/bridge/contract.ts`, `desktop/src/main/{ipc-admission,ipc-handlers}.ts`, and
   `desktop/src/main.ts` — fixed configuration, callback/orchestration,
   escaped callback HTML, exact network grants, sidecar construction, guarded
   bridge, and shutdown.
@@ -3460,6 +3531,16 @@ platform credential store is a separate hardening step.
   bind one private launch to an exact OAuth connection and the fixed Responses
   route. [Process fixtures](desktop/src/main/native-provider-egress.test.ts)
   exercise the ceremony and scoped continuation with synthetic responses.
+- [Subscription Images projection](packages/grida-ai-host/src/providers/chatgpt-images.ts),
+  [Desktop subscription composition](desktop/src/main/native-desktop-agent.ts),
+  [network policy](desktop/src/provider-network-policy.ts), and
+  [network host](desktop/src/main/provider-network-host.ts) bind the experimental
+  Images operation to the same credential owner through a distinct fixed grant.
+  The [native turn check](crates/grida-agent/src/host.rs) revalidates the command,
+  proposing inference, and latest authored input before dispatch. The
+  [Desktop FX journal](desktop/src/main/fx-chat-command.ts) reserves one
+  subscription image in the originating turn and keeps the captured funding
+  for outcome lookup and recovery.
 - [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) verifies
   the public Models V2 assets before updating the cache. The
   [parser](packages/grida-ai/src/catalogue/public-models.mts) validates the
@@ -3647,7 +3728,9 @@ credential through reuse of an existing browser or daemon bridge.
    or emits signed-in metadata after clearing. Live identity verifies the
    selected bearer before requesting only `scope=local`; failed remote revocation
    is reported rather than changing to global/grant revocation. Only completed
-   200/204 responses confirm logout; their bodies are discarded.
+   200/204 responses confirm logout. The client discards every logout response
+   body and limits CLI failure diagnostics to a fixed stage and, for a response
+   from the issuer, the HTTP status.
 5. **Durable profile authority.** The Node and Rust custody owners bind a private profile to
    canonical home, issuer, client ID, and API origin. Keyring is the initial
    default; explicit file selection is remembered. Backend failure never
@@ -3742,6 +3825,12 @@ credential through reuse of an existing browser or daemon bridge.
 The real local Auth 2.196.0 consumer proof has passed login/denial/consent reuse,
 code replay rejection, bearer credential rejection, rotating refresh, seeded
 organization RLS, and session-local, grant-wide, and account-wide revocation.
+The hosted issuer reported Auth 2.199.0 and returned HTTP 403 for session-local
+logout after a successful CLI login and account read. Auth 2.198.0 began
+rejecting client OAuth sessions at `/logout`. CLI custody was cleared with
+revocation unconfirmed. The
+[Supabase Auth revocation issue](https://github.com/supabase/auth/issues/2998)
+tracks issuer support for ending a single OAuth session.
 The public native organization-page operation also passed the real local API/RLS
 proof: separate users see their own organizations, a temporary non-owner
 membership becomes visible and then disappears with the same native token, and

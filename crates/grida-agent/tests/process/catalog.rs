@@ -1,5 +1,5 @@
 use super::lifecycle::{
-    prompt_request, session_snapshot, task_basis, terminate_shared_server, wait_for_snapshot,
+    prompt_request, session_snapshot, terminate_shared_server, wait_for_snapshot,
 };
 use super::*;
 
@@ -474,7 +474,7 @@ async fn organizer(url: &str) -> SharedSocket {
 }
 
 #[tokio::test]
-async fn archived_chat_keeps_its_turn_and_reopens_with_the_same_title() {
+async fn archived_chat_stops_its_turn_and_reopens_with_the_same_title() {
     let temporary = TempDir::new().unwrap();
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
@@ -546,7 +546,8 @@ async fn archived_chat_keeps_its_turn_and_reopens_with_the_same_title() {
         json!({"sessionId":session}),
     )
     .await;
-    assert_eq!(during["result"]["lastActivityAtMs"], started);
+    let interrupted_at = during["result"]["lastActivityAtMs"].as_u64().unwrap();
+    assert!(interrupted_at >= started);
     let stale = ws_rpc(
         &mut socket,
         6,
@@ -556,7 +557,9 @@ async fn archived_chat_keeps_its_turn_and_reopens_with_the_same_title() {
     .await;
     assert_eq!(stale["error"]["data"], "session_catalog_revision_changed");
     let snapshot = session_snapshot(&mut socket, &session).await;
-    assert_eq!(snapshot["current"]["turnId"], turn);
+    assert!(snapshot["current"].is_null(), "{snapshot}");
+    assert_eq!(snapshot["latest"]["turnId"], turn);
+    assert_eq!(snapshot["latest"]["status"], "cancelled");
     let active = ws_rpc(
         &mut socket,
         7,
@@ -573,18 +576,6 @@ async fn archived_chat_keeps_its_turn_and_reopens_with_the_same_title() {
     )
     .await;
     assert!(ids(&other["result"]).is_empty());
-    let stop = ws_rpc(
-        &mut socket,
-        9,
-        "_co.grida/session/stop",
-        task_basis(&snapshot, &session, "stop-work"),
-    )
-    .await;
-    assert!(stop.get("error").is_none(), "{stop}");
-    wait_for_snapshot(&mut socket, &session, |snapshot| {
-        snapshot["current"].is_null() && snapshot["latest"]["turnId"] == turn
-    })
-    .await;
     let settled = ws_rpc(
         &mut socket,
         23,
@@ -593,7 +584,7 @@ async fn archived_chat_keeps_its_turn_and_reopens_with_the_same_title() {
     )
     .await;
     let settled_at = settled["result"]["lastActivityAtMs"].as_u64().unwrap();
-    assert!(settled_at >= started);
+    assert_eq!(settled_at, interrupted_at);
     let page = ws_rpc(
         &mut socket,
         25,

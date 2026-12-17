@@ -752,6 +752,7 @@ impl Host {
         automatic: AutomaticCompaction,
     ) -> Result<Option<Admitted>> {
         let _admission = self.configuration_admission.lock().await;
+        self.require_chat_admission(session).await?;
         let AutomaticCompaction {
             head,
             expected_revision,

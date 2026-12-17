@@ -87,8 +87,10 @@ transcript.
 - **Long pasted text** opens with a sample card and accepts text pastes of at
   least 1,000 characters or 12 lines. **Show in text field** moves the whole
   passage to the end of the editable draft. Undo returns the card, and redo
-  puts its text back in the draft. Use **Add sample paste** to try
-  another card. The demo keeps the cards in local UI state with sending disabled.
+  puts its text back in the draft. Scroll with the wheel or drag the thumb.
+  Move the caret to the end and type another line to check that it stays
+  visible. Use **Add sample paste** to try another card. The demo keeps the cards
+  in local UI state with sending disabled.
 - **Slide selection** shows the selected text in the composer and a selection
   marker on eligible sent messages. Toggle the selection to check that sent
   context stays put.

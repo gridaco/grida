@@ -93,12 +93,9 @@ importers:
       '@grida/home':
         specifier: link:../packages/grida-home
         version: link:../packages/grida-home
-      '@nothing-sdk/n4':
-        specifier: 0.9.8
-        version: 0.9.8
       '@nothing-sdk/n4-editor':
-        specifier: 0.9.8
-        version: 0.9.8(electron@45.5.0)
+        specifier: 0.9.9
+        version: 0.9.9(electron@45.5.0)
       '@tailwindcss/vite':
         specifier: ^4.2.2
         version: 4.3.0(vite@8.0.13(@types/node@24.12.2)(jiti@2.6.1)(terser@5.46.1))
@@ -126,6 +123,9 @@ importers:
       electron-squirrel-startup:
         specifier: ^1.0.1
         version: 1.0.1
+      libnothing:
+        specifier: 0.9.9
+        version: 0.9.9
       mdast-util-from-markdown:
         specifier: 2.0.2
         version: 2.0.2
@@ -484,13 +484,13 @@ packages:
     resolution: {integrity: sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg==}
     engines: {node: '>= 8'}
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.8':
-    resolution: {integrity: sha512-4loqOa0jWuuC1AHMkfUt9QspmG0dUd0T1EBtSPqkbjGTLg/mO8iuJZ2It3RfXEBtZJDot6q4he2VqlbsPs25oQ==}
+  '@nothing-sdk/n4-darwin-arm64@0.9.9':
+    resolution: {integrity: sha512-oAf5lcRrJLP1vHFWdiWf084WRgBvX7Sv2+gM+fP8oldSRtxMDQHrB1l9QSdOfwkzsPJ54e+Sb+RDX4W69E58CA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@nothing-sdk/n4-editor@0.9.8':
-    resolution: {integrity: sha512-II2oRlJaN4f8cKsADqJvpSJVZJ2dQVRS02t6jBHhWZGUdXMlFIla65f+cLf4oHSOUDDMv7xvgu3+x+yagd0ECA==}
+  '@nothing-sdk/n4-editor@0.9.9':
+    resolution: {integrity: sha512-vfv1LyG1POTv5iVmzjXGXSX+oBV+Lf8cULyjJlzh7zIPrF4nWmxMZisYd93bKKX76N9P0cOLexY2sBNWRe8OmQ==}
     engines: {node: '>=24'}
     peerDependencies:
       electron: ^45.5.0
@@ -498,20 +498,16 @@ packages:
       electron:
         optional: true
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.8':
-    resolution: {integrity: sha512-+3pABBuAt0aY8/ICDeeHbi+/3RRcC1TOKHqyP/ghxAHVg4SnCVEHF5b8mxgeaYvxLOUQ9nUNHK5SdFY9/+pH1Q==}
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.9':
+    resolution: {integrity: sha512-7dlONcQK3xjQTLEvHH/opavm73AWAx2xEhkkynm2xlo8iZvhDHCmlDpG/ilzoDyzlYIAOKVi47y3LlxgiFT25A==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@nothing-sdk/n4-win32-x64@0.9.8':
-    resolution: {integrity: sha512-eCRARonWAuLX2SWjSnv9KnGLX8CLV2UGcVvXgwhyKmBU61hM3XEUMzouQPFUhQZj07oWKjdAZdfkCLhiPi2a3A==}
+  '@nothing-sdk/n4-win32-x64@0.9.9':
+    resolution: {integrity: sha512-yMB748w0Ak5uCYKs/Hx+skO9vo00wBE+lBdQNsLFWCNRsqSHYeo4fLv4Tfa36o6F3waViNhfuQMrgWsk0Mi/gA==}
     cpu: [x64]
     os: [win32]
-
-  '@nothing-sdk/n4@0.9.8':
-    resolution: {integrity: sha512-FAFyiOMsRbW5sgnDAN/m2lYsCpzaTjxeOBCD+Uq3lZUX3eCKH+ne4D9qmcZtX57DLmH4fr9vIjBW3vJ5PkAkcw==}
-    engines: {node: '>=24'}
 
   '@npmcli/fs@2.1.2':
     resolution: {integrity: sha512-yOJKRvohFOaLqipNtwYB9WugyZKhC/DZC4VYPmpaCzDBrA8YpK3qHZ8/HGscMnE4GqbkLNuVcCnxkeQEdGt6LQ==}
@@ -1880,6 +1876,10 @@ packages:
 
   keyv@4.5.4:
     resolution: {integrity: sha512-oxVHkHR/EJf2CNXnWxRLW6mg7JyCCUcG0DtEGmL2ctUo1PNTin1PUil+r/+4r5MpVgC/fn1kjsx7mjSujKqIpw==}
+
+  libnothing@0.9.9:
+    resolution: {integrity: sha512-mDVkGst571NFgI2yvabUEAJWcVaBY/qfI07KMytwjDw4uJuiKwUNVQOjXx6gijZ3I1DA0d5E5DtjHbLuC86Pmg==}
+    engines: {node: '>=24'}
 
   lightningcss-android-arm64@1.32.0:
     resolution: {integrity: sha512-YK7/ClTt4kAK0vo6w3X+Pnm0D2cf2vPHbhOXdoNti1Ga0al1P4TBZhwjATvjNwLEBCnKvjJc2jQgHXH0NEwlAg==}
@@ -3677,24 +3677,18 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.19.1
 
-  '@nothing-sdk/n4-darwin-arm64@0.9.8':
+  '@nothing-sdk/n4-darwin-arm64@0.9.9':
     optional: true
 
-  '@nothing-sdk/n4-editor@0.9.8(electron@45.5.0)':
+  '@nothing-sdk/n4-editor@0.9.9(electron@45.5.0)':
     optionalDependencies:
       electron: 45.5.0
 
-  '@nothing-sdk/n4-linux-x64-gnu@0.9.8':
+  '@nothing-sdk/n4-linux-x64-gnu@0.9.9':
     optional: true
 
-  '@nothing-sdk/n4-win32-x64@0.9.8':
+  '@nothing-sdk/n4-win32-x64@0.9.9':
     optional: true
-
-  '@nothing-sdk/n4@0.9.8':
-    optionalDependencies:
-      '@nothing-sdk/n4-darwin-arm64': 0.9.8
-      '@nothing-sdk/n4-linux-x64-gnu': 0.9.8
-      '@nothing-sdk/n4-win32-x64': 0.9.8
 
   '@npmcli/fs@2.1.2':
     dependencies:
@@ -5052,6 +5046,12 @@ snapshots:
   keyv@4.5.4:
     dependencies:
       json-buffer: 3.0.1
+
+  libnothing@0.9.9:
+    optionalDependencies:
+      '@nothing-sdk/n4-darwin-arm64': 0.9.9
+      '@nothing-sdk/n4-linux-x64-gnu': 0.9.9
+      '@nothing-sdk/n4-win32-x64': 0.9.9
 
   lightningcss-android-arm64@1.32.0:
     optional: true

@@ -165,6 +165,48 @@ Catalog recovery must also preserve observation across a replaced
 store directory and allow a worker to open an older store during discovery.
 Private journal changes should leave an unrelated catalog observer idle.
 
+### Saved chat lifecycle
+
+A rename applies against an observed catalog revision. A concurrent
+automatic title can be replaced by the manual title. A stale conflicting
+human edit fails. Verify a closed target, catalog observers in two clients,
+and a lost reply recovered through the original invocation.
+
+An explicit archive fences the verified family's admission before
+shutdown. A conditional archive refuses an active, queued, paused, waiting
+or unverifiable member and leaves accepted inputs and receipts intact.
+Restore changes placement without starting work. If a child fails and the
+transaction can continue, the receipt records only committed changes. A
+transaction-wide rollback leaves the catalog unchanged and the request
+available to retry. Keep independent forks and authored files. The archived
+chat retains its identity and history. If a writer holds a lease the host
+does not own, archive refuses before cancellation.
+
+The completed-history fork keeps the source live while excluding its
+unsettled turn, pending inputs, and streamed output. Its destination starts
+with no execution. A committed operation is recoverable after restart. The
+historical message-anchor fork keeps its separate cut semantics.
+
+Deletion requires exact target confirmation in both clients. A cancellation,
+automatic suggestion, stale review, unresolved work or foreign ownership
+leaves the target intact. An eligible archived target follows the same
+preflight. Descendant failures leave the entire subtree intact. Independent
+forks and authored files remain. A committed receipt replays the original
+request and does not admit a changed one.
+
+Declining a lifecycle action keeps that action on the same chat with the
+person for the rest of the turn, even if the catalog title or revision changes.
+An approval still requires a match for the captured action and scope.
+
+The [built-host chat lifecycle tests](../tests/process/chats/lifecycle.rs)
+and [delivery race](../tests/process/chats/history.rs) exercise tool routing
+and intent against a synthetic provider. The [native retirement tests](../tests/process/deletion.rs)
+cover scoped child shutdown, subtree preflight, and stable deletion
+receipts. The [store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs)
+cover partial outcomes and retry after a newer edit. Desktop and terminal
+interaction checks must separately observe draft and focus preservation,
+exact confirmation, archived discovery, and failure recovery.
+
 ### Discovery audits
 
 Discovery draws on independent sources rather than waiting for a remembered
@@ -202,6 +244,17 @@ and ChatGPT Subscription. The [supervised Responses process cases](../tests/proc
 verify the captured destination, key and wire selector for queued work when the
 person switches funding, then verify refusal after removal or replacement of
 the project key across restart. These cases use synthetic provider responses.
+
+For ChatGPT Subscription, R21 and R24 also cover recovery while the model
+picker stays open. A rejected renewal keeps its sign-in reason. After a
+browser sign-in in another window, the visible offers and saved selection
+update together. The original verified choice can recover automatically.
+A new sign-in lineage requires an explicit choice for future messages.
+Discovery failures offer a retry and late results cannot undo sign-out.
+Drafts, history and accepted work retain their existing state. The
+[Main fixtures](../../../desktop/src/main/native-subscription-profiles.test.ts)
+and [Chromium composer cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
+exercise those transitions with synthetic accounts.
 
 R1, R2 and R17 share the same recovery requirement. After losing observation,
 return to the same session and keep its queue held when required. After an
@@ -281,11 +334,25 @@ The [Responses adapter fixtures](../../agent-kit-providers/tests/responses.rs) c
 mixed hosted and local tools, duplicate search evidence and safe citations.
 Sparse terminal items preserve streamed actions. A subscription response
 whose completion carries an empty output array still continues when its
-ordered, finalized items provide an answer, refusal, or tool call. A turn
-with only commentary remains interrupted. A nonempty terminal array still
-has to agree with the streamed items. Failed and incomplete responses retain
-reported sources without dispatching pending local functions. Malformed
-optional annotations leave the assistant's answer readable.
+ordered, finalized items provide an answer, refusal, or tool call. When
+the response contains only messages and reasoning, a nonempty subscription
+snapshot can repeat a matching prefix and leave a finalized answer to the
+stream. A turn with only commentary remains interrupted. Reported item
+positions, identities, and semantic fields must agree. Failed and incomplete
+responses retain verified sources without dispatching pending local functions.
+A conflicting snapshot leaves the declared failure classification and retry
+advice intact and contributes no new evidence.
+Malformed optional annotations leave the assistant's answer readable.
+
+The [supervised Responses cases](../tests/process/responses.rs) exercise an
+abbreviated snapshot with search offered and a terminal-supplied message body
+after a deterministic retained image receipt. Both complete without repeating
+an inference. A conflicting function after the same image receipt leaves the
+turn uncertain, retains the successful image and streamed progress, and admits
+no new tool operation. A late conflict or invalid function also discards
+terminal-only text and evidence. These synthetic cases verify the native
+journal and completion account. The live failure records did not retain
+the provider event sequences.
 The [workspace composer interaction](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
 checks what the person selects, sends and sees when the reply arrives.
 
@@ -967,8 +1034,11 @@ restriction is still present. Unrecognized evidence still requires a person.
 Reject an input with a required hook, reopen and submit “Yes.” Auto still
 receives the earlier accepted restriction. Neither the rejected input nor
 an explanation from before the rejection can supply consent.
-Exhaust the reviewer's context and decline a delivery manually. Repeat
-the same action in a new operation. The person must retain the decision.
+Try a delivery whose required evidence exceeds the encoded byte budget and
+another whose earlier instruction cannot be represented. Each reaches one
+ordinary human approval for the exact delivery without a private provider
+request or verdict. Reopen and decline that same request. Repeat a declined
+action in a new operation. The person must retain the decision.
 Add and remove a remote owner pin on retry. Neither change can override
 the decline. A separate destination remains eligible for Auto.
 Stop during review and exhaust the reviewer’s technical retries separately.
@@ -1224,6 +1294,22 @@ Qualify [automatic review](../../../docs/wg/ai/agent/permissions.md#automatic-re
 and manual review against the same workspace profile. Verify which requests
 need a decision, who can answer, and what access the executor enforces.
 
+Request the same command under Ask for approval and through an Auto handoff
+in [native process cases](../tests/process/approvals/escalation.rs). Both
+prompts carry the same reason, exact command and effective scope. A human
+handoff stays answerable with its original action binding. A completed policy
+denial blocks the action, and answering a stale wait cannot grant it.
+Changing display text cannot authorize a different effect.
+
+Review a command in a narrow [Desktop pane](../../../editor/scaffolds/desktop/workbench/native-permission-mode.browser.tsx)
+and review both a command and a chat delivery in a short
+[terminal](../../grida-cli/src/bin/agent-tui/chat_tests.rs). The reason appears
+before the technical details, with an action-specific explanation when no
+reason was supplied. Both clients let the person inspect the full action and
+applicable scope using the keyboard. Reading the details leaves the decision
+pending until the person explicitly allows or declines. Incomplete scopes
+and stale waits cannot be approved.
+
 In a disk-read profile, Plan and Act can read ordinary files in the default
 and custom Grida homes. Credentials, private agent state, and configuration
 stay inaccessible through aliases and confined retries. Act cannot write
@@ -1254,7 +1340,14 @@ Historical observations are quoted as untrusted text. They cannot inject a
 tool call or authorize the current action. After an input-limit error, one
 retry can drop whole prior exchanges while preserving the current action
 and observations.
+Across a review format change, check that a completed receipt remains
+readable for its exact action. If the older review has an unanswered wait,
+exercise a human handoff for an undispatched review, an allow awaiting
+commit or a provider context-limit outcome. A retained denial, other
+technical failure or incomplete dispatch keeps the action blocked. Check
+that the host sends no replacement request under the newer format.
 [Private checkpoint cases](../../agent-kit-store-sqlite/tests/store/checkpoint.rs),
+[legacy review disposition cases](../src/host/approval_review/investigation.rs),
 [provider and restart cases](../tests/process/approvals/reviewer.rs).
 
 The native host keeps an executor with immutable scope, independently validated
@@ -1327,7 +1420,21 @@ including an earlier instruction to stay offline, and verify that a selected
 reference link supplies context without granting access. An approved command
 can reach only the reviewed destination. Tests count execution attempts and
 check the evidence supplied to each reviewer.
+In fresh chats, request the same outside file using a short instruction and
+16 KiB of plain ASCII input. The private provider receives the full
+instruction once and the complete action before any human handoff. An allow
+reads the exact file once and a deny discloses none of its contents. Check
+the [built-host review cases](../tests/process/approvals/reviewer.rs).
 Answering a clarifying question preserves the user's earlier restrictions.
+Supply 16 KiB across optional and required answers. Verify each answer
+appears once with the exact question and its position in the conversation.
+Repeat identical requests across reopen and check that the review context
+distinguishes their origins and keeps the earlier restrictions. The
+[master evidence tests](../../grida-agent-master/src/approval_review.rs)
+exercise exactly 32,768 encoded UTF-8 bytes and one byte over with multibyte
+text, quotes and newlines. An optional reference and its omission notice
+may both exceed the remaining budget. Required evidence that fits still
+reaches review.
 After a denial, exercise a retry following a visible risk explanation and a
 short reply in chat. Check that the reviewer can distinguish the assistant's
 explanation from the user's answer. Cover consent to the same target, a refusal,
@@ -1577,6 +1684,25 @@ sources. The [native skill cases](../src/skills/extension_tests.rs) and
 these claims. The [FX process cases](../tests/process/desktop_fx_discovery.rs)
 inspect the submitted model requests.
 
+In the Desktop source review, Automatic selects the connected subscription
+for a plain image request in a current human-authored workspace Act turn.
+Explicit compatible routes remain available for individual calls. A tool
+proposal based on stale or peer input cannot spend the subscription, and
+parallel FX commands cannot switch image funding after a subscription claim.
+Declined work and unconfirmed submissions have distinct outcomes. A verified image
+remains attached to its chat after subscription sign-out. The
+[Desktop FX integration cases](../../../desktop/src/main/fx-chat-media.integration.test.ts)
+exercise the pinned FX binary with synthetic provider replies. The
+[subscription host cases](../../../packages/grida-ai-host/src/chatgpt-host.test.ts)
+exercise credential replacement, cancellation and transport outcomes.
+
+A reference edit keeps the one approved PNG, the selected provider, and the
+originating turn together. A declined transfer sends nothing. A synchronous
+edit with a lost response remains uncertain, and restarting Desktop can
+deliver a verified result under the original receipt. The pinned FX integration
+also checks that an accepted edit excludes another subscription image in its
+turn and that an abandoned private input stage is removed.
+
 A personal skill selected before choosing a destination keeps its identity when
 the destination has a same-named skill. Pre-chat catalog reads reflect additions,
 edits and removals under the two convention roots. They return metadata only.
@@ -1675,9 +1801,9 @@ still run the other confinement and packaged command checks.
 | A process exits before temporary-resource cleanup finishes | The outcome preserves cleanup state before releasing ownership that depends on it.                                                                                                                          |
 | Host proxy or trust configuration changes                  | The host routing adapter handles the change within authorized destinations. Confinement does not silently widen.                                                                                            |
 | A platform cannot enforce the requested profile            | That execution remains unavailable through the existing admission contract.                                                                                                                                 |
-| A command is still running when its turn ends or stops     | The chat keeps it as a numbered process that later turns can read and stop. Only explicit stops, eviction, deletion, its scope lifetime and host shutdown end it; a changed profile governs later launches. |
+| A command is still running when its turn ends or stops     | The chat retains the numbered process for later reads and stops. An explicit stop, archive, eviction, scope expiration, or host shutdown can end it. A changed profile governs subsequent command launches. |
 | A chat starts more processes than it may keep              | Eviction stops a least recently used process outside the most recent and in-use ones, records its cleanup, or refuses the new command.                                                                      |
-| The chat is deleted or the host shuts down                 | Its processes stop first. Unconfirmed cleanup is reported, not assumed.                                                                                                                                     |
+| The chat is deleted or the host shuts down                 | Permanent deletion requires the chat and its owned processes to be idle. Host shutdown stops remaining processes and reports any unconfirmed cleanup.                                                       |
 
 The native adapter separates an immutable command scope from the executor,
 validates command roots independently, and waits for worker cleanup on
@@ -1763,6 +1889,18 @@ explicit same-model principal and provider changes without encrypted replay.
 The Gateway scope-change case verifies new Goal funding, old exact receipts,
 retained spending and unavailable foreign-scope billing refresh. Explicit Stop
 cases settle accepted work with a changed model or credential without dispatch.
+The [Desktop subscription cases](../../../desktop/src/main/native-subscription-profiles.test.ts)
+exercise account renewal with a synthetic authenticated provider and the native
+executable. A fresh composer or terminal delivery can use a renewed sign-in for
+the same verified principal, workspace and offered model, including from a
+cold recipient. Exact delivery reads and recovery continue to use the accepted
+connection and selector. Distinct principals in the same workspace, different
+workspaces and ambiguous proof require explicit selection. Keep coverage for
+token refresh, withdrawn models and stale offers, pre-existing profiles with
+and without provable lineage, restart, forks, Home defaults and concurrent
+changes to selection, attachment or credential generation. The
+[Chromium picker cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
+check the single available model row, preserved draft and explicit replacement.
 The host's
 preparation unit cases cover pending controls, title requests and unattached
 queued sessions. Every provider response is synthetic; live provider entitlement

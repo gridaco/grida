@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { parseNativeChatDeliveryAction } from "@grida/desktop-bridge";
 import type {
   NativeChatApprovalAction,
+  NativeChatLifecycleApproval,
   NativeChatCommandScope,
   NativeChatEscalatedCommandNetwork,
   NativeApprovalReviewFailure,
@@ -11,6 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import type { NativeCommandProfile } from "./native-agent-command-profile";
+import { NativeAgentFingerprint } from "./native-agent-fingerprint";
 import {
   atomicWrite,
   type WorkspaceDirectoryIdentity,
@@ -58,10 +60,25 @@ type ApprovalBasis = Readonly<{
   directory: string;
   root: string;
   reviewing?: true;
+  reviewHandoff?: true;
   reviewFailure?: NativeApprovalReviewFailure;
 }>;
 
-export type NativeApprovalReview = ApprovalBasis & NativeChatApprovalAction;
+type LifecycleReview = NativeChatLifecycleApproval &
+  Readonly<{
+    targetBasis: Readonly<{
+      ownerId: string;
+      catalogRevision: number;
+      sessionRevision?: number;
+      ownedChildrenBasis?: string;
+    }>;
+  }>;
+
+export type NativeApprovalReview = ApprovalBasis &
+  (
+    | Exclude<NativeChatApprovalAction, NativeChatLifecycleApproval>
+    | LifecycleReview
+  );
 
 type ScopedAccess = Readonly<{
   commandEscalation?: boolean;
@@ -313,7 +330,8 @@ export class NativeAgentPermissions {
     if (
       issuedReviews.get(review) !== this.authority ||
       ((review.tool === "create_thread" ||
-        review.tool === "send_message_to_thread") &&
+        review.tool === "send_message_to_thread" ||
+        review.tool === "saved_chat_lifecycle") &&
         this.chatRoot?.() !== review.root) ||
       (decision === "approve_once" &&
         review.tool === "exec_command" &&
@@ -417,6 +435,12 @@ function readReview(
   const reviewing = row.reviewing;
   if (reviewing !== undefined && typeof reviewing !== "boolean")
     throw invalidApproval();
+  const handoff = row.reviewHandoff;
+  if (
+    (handoff !== undefined && typeof handoff !== "boolean") ||
+    (handoff && reviewing)
+  )
+    throw invalidApproval();
   const failure = row.reviewFailure;
   if (
     failure !== undefined &&
@@ -437,8 +461,14 @@ function readReview(
     directory,
     root,
     ...(reviewing && { reviewing }),
+    ...(handoff && { reviewHandoff: handoff }),
     ...(failure && { reviewFailure: failure }),
   };
+  if (effect.kind === "saved_chat_lifecycle") {
+    if (root !== chatRoot || !/^chats\/[a-f0-9]{64}$/.test(directory))
+      throw invalidApproval();
+    return Object.freeze({ ...basis, ...readChatLifecycle(effect, sessionId) });
+  }
   if (effect.kind === "chat_delivery") {
     // An active review is validated here and filtered out before issuing
     // a decision token. Only a handoff can carry a review failure.
@@ -569,9 +599,10 @@ function readReview(
       Object.keys(network).every((key) => key === "host" || key === "port");
     const declared =
       knownEffect && knownDestination ? commandScope(effect) : undefined;
+    // Ordinary launches retain the requested shell separately from the
+    // executable the sandbox resolved and captured.
     const scope =
       declared?.resolvedCwd === effect.cwd &&
-      declared.resolvedExecutable === effect.executable &&
       (effect.access !== "read" || declared.writeRoots.length === 0)
         ? declared
         : undefined;
@@ -644,6 +675,88 @@ function readReview(
     relativePath: relative,
     ...(typeof effect.query === "string" && { query: effect.query }),
   });
+}
+
+function readChatLifecycle(
+  effect: Record<string, unknown>,
+  caller: string
+): LifecycleReview {
+  const {
+    cwd,
+    thread_id: threadId,
+    owner_id: ownerId,
+    catalog_revision: catalogRevision,
+    title,
+  } = effect;
+  if (
+    !boundedText(cwd, MAX_PATH_BYTES) ||
+    !path.isAbsolute(cwd) ||
+    path.resolve(cwd) !== cwd ||
+    !identity(threadId) ||
+    !identity(ownerId) ||
+    !revision(catalogRevision) ||
+    (title !== null && !validChatTitle(title))
+  )
+    throw invalidApproval();
+  const details = object(effect.action);
+  let action: NativeChatLifecycleApproval["action"];
+  let deletionBasis: object = {};
+  switch (details?.kind) {
+    case "rename":
+      if (effect.tool !== "set_thread_title" || !validChatTitle(details.title))
+        throw invalidApproval();
+      action = { kind: "rename", title: details.title };
+      break;
+    case "archive":
+      if (
+        effect.tool !== "archive_thread" ||
+        threadId === caller ||
+        typeof details.if_idle !== "boolean"
+      )
+        throw invalidApproval();
+      action = { kind: "archive", ifIdle: details.if_idle };
+      break;
+    case "restore":
+      if (effect.tool !== "unarchive_thread") throw invalidApproval();
+      action = { kind: "restore" };
+      break;
+    case "fork":
+      if (effect.tool !== "fork_thread") throw invalidApproval();
+      action = { kind: "fork" };
+      break;
+    case "delete": {
+      const count = details.owned_children;
+      if (
+        effect.tool !== "delete_thread" ||
+        threadId === caller ||
+        !revision(details.session_revision) ||
+        !revision(count) ||
+        count > 128 ||
+        !NativeAgentFingerprint.is(details.owned_children_basis)
+      )
+        throw invalidApproval();
+      action = { kind: "delete", ownedChildren: count };
+      deletionBasis = {
+        sessionRevision: details.session_revision,
+        ownedChildrenBasis: details.owned_children_basis,
+      };
+      break;
+    }
+    default:
+      throw invalidApproval();
+  }
+  return {
+    tool: "saved_chat_lifecycle",
+    cwd,
+    threadId,
+    title,
+    action: Object.freeze(action),
+    targetBasis: Object.freeze({ ownerId, catalogRevision, ...deletionBasis }),
+  };
+}
+
+function validChatTitle(value: unknown): value is string {
+  return boundedText(value, 256) && !/\p{Cc}/u.test(value);
 }
 
 function escalatedCommandNetwork(

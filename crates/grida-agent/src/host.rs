@@ -60,10 +60,14 @@ pub(crate) mod tool_images;
 mod wakeups;
 pub use access::{PermissionModeReceipt, PermissionModeSnapshot, PermissionModeUpdate};
 pub(crate) use catalog::is_archived;
-pub(crate) use catalog::{CatalogListing, ListedSession};
-pub use catalog::{CatalogOrder, SessionCatalog, needs_user_input};
+pub(crate) use catalog::{CatalogListing, ListedSession, SavedChatOrganization};
+pub use catalog::{
+    CatalogOrder, SavedChatOrganizationFailure, SavedChatOrganizationOutcome, SessionCatalog,
+    needs_user_input,
+};
 pub use compaction::{CompactRequest, CompactionReport, CompactionStatus};
 pub use goals::{GoalAction, GoalControl, GoalInspection, GoalRequest, GoalView};
+pub use grida_agent_master::approval_review::AskReason as ApprovalReviewFailure;
 pub(crate) use history::RevisionTarget;
 pub use history::{ConversationDerivation, HistoryPage, HistoryQuery};
 pub(crate) use history::{
@@ -372,7 +376,7 @@ impl Work {
     }
 
     fn defer(&mut self, ready: ReadyWork) {
-        if self.retiring.contains(ready.session()) {
+        if self.retiring.contains(ready.session()) && !matches!(&ready, ReadyWork::Stop(..)) {
             return;
         }
         if let ReadyWork::Queue(session, incoming) = &ready
@@ -408,6 +412,8 @@ impl Work {
 struct Active {
     turn: TurnId,
     admitted: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    authored_image_turn: Option<Arc<image_generation::AuthoredImageTurn>>,
     queued_steer: Option<queue_actions::QueueSteerTarget>,
     handle: AbortHandle,
     pending_stop: Option<TurnId>,
@@ -1539,7 +1545,10 @@ impl Host {
         initial_title: Option<String>,
         mode: PromptAdmission,
     ) -> Result<AcceptedRun> {
-        let host = self.clone().for_fresh_image(&request, false).await;
+        let host = self
+            .clone()
+            .for_fresh_image(&request, false, mode != PromptAdmission::Headless)
+            .await;
         let policy = host.submission_policy(&request, false)?;
         let mut ticket = host
             .register_prompt(request, mode, policy, initial_title)
@@ -1658,7 +1667,7 @@ impl Host {
         if work.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
-        if work.retiring.contains(&session) {
+        if work.retiring.contains(&session) && !matches!(&launch, Launch::RecoverStopped(_)) {
             return Err(problem(ErrorKind::Conflict, "session_deletion_in_progress"));
         }
         if work.active.len() >= MAX_ACTIVE_RUNS {
@@ -1899,6 +1908,8 @@ impl Host {
             Active {
                 turn,
                 admitted: false,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: handle.abort_handle(),
                 pending_stop: None,
@@ -1922,6 +1933,14 @@ impl Host {
         if self.work.lock().await.closed {
             return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
         }
+        // Sponsored and delegated admission verify the retained parent. A
+        // stopped turn may acquire a lease solely to finalize cancellation.
+        if !matches!(
+            &launch,
+            Launch::Sponsored(_) | Launch::Delegated(_) | Launch::RecoverStopped(_)
+        ) {
+            self.require_chat_admission(session).await?;
+        }
         if matches!(
             &launch,
             Launch::Prompt { .. }
@@ -1944,6 +1963,7 @@ impl Host {
                 ..
             } => {
                 let _admission = self.configuration_admission.lock().await;
+                self.require_chat_admission(session).await?;
                 let view = self.store.inspect(session.clone()).await?;
                 self.check_execution(&view).await?;
                 require_idle(&view)?;
@@ -2025,6 +2045,9 @@ impl Host {
         } else {
             None
         };
+        if !matches!(&launch, Launch::RecoverStopped(_)) {
+            self.require_chat_admission(session).await?;
+        }
         let view = self.store.inspect(session.clone()).await?;
         if let Launch::Queued(_, Some(revision)) = &launch
             && revision != &view.revision
@@ -2538,26 +2561,36 @@ impl Host {
             }
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if prepared.operating_regime.is_act()
+        let fx_command_host = if prepared.operating_regime.is_act()
             && !prepared.subagent
             && !cancellation_only
             && let Some(permissions) = &permission_scope
             && let Some(generation) = prepared.image_generation.as_mut()
             && permissions.allows_fx_commands()?
-            && let Some((owner, requests)) = generation.command_host(claim.lease.binding())?
+            && let Some((owner, requests, authored_image_turn)) =
+                generation.command_host(claim.lease.binding())?
         {
-            permissions.attach_fx_commands(owner)?;
             generation.use_command = true;
-            if prepared.skills.as_ref().is_some_and(|listing| {
-                listing
-                    .bundled()
-                    .any(|skill| skill == "desktop-fx/generate-media")
-            }) {
+            if let Some(requests) = requests
+                && prepared.skills.as_ref().is_some_and(|listing| {
+                    listing
+                        .bundled()
+                        .any(|skill| skill == "desktop-fx/generate-media")
+                })
+            {
                 prepared.config.instructions.push_str(&format!(
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
             }
-        }
+            if generation.offers_edit() {
+                prepared.config.instructions.push_str(
+                    "\n\nFor an image edit, use the available reference image tool with the exact attached, Library-selected, or captured workspace PNG. Use the text-only FX command for new artwork without a reference.",
+                );
+            }
+            Some((permissions.clone(), owner, authored_image_turn))
+        } else {
+            None
+        };
         let command = match &permission_scope {
             Some(permissions) if prepared.shell_exploration => permissions.insert_workspace_tools(
                 &mut inventory,
@@ -2805,6 +2838,22 @@ impl Host {
             )
             .await?;
         let operations = opened.turn.operations();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some((permissions, mut owner, authored_image_turn)) = fx_command_host {
+            if authored_image_turn
+                && fresh
+                && !closing
+                && !prepared.worker
+                && !prepared.allow_wakeups
+                && prepared.goal.is_none()
+            {
+                let authority = owner.bind_authored_image_turn(&operations);
+                if let Some(active) = self.work.lock().await.active.get_mut(session) {
+                    active.authored_image_turn = Some(authority);
+                }
+            }
+            permissions.attach_fx_commands(owner)?;
+        }
         if !closing {
             approval_review::withdraw_orphaned_network_waits(&operations).await?;
         }
@@ -3088,6 +3137,47 @@ impl Host {
 
     pub(crate) fn set_run_deadline(&mut self, deadline: std::time::Instant) {
         self.run_deadline = Some(deadline);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) async fn check_authored_image_turn(
+        &self,
+        request: &crate::fx_command::CheckAuthoredImageTurn,
+    ) -> bool {
+        let authority = {
+            let work = self.work.lock().await;
+            if work.closed {
+                return false;
+            }
+            work.active
+                .get(&request.session_id)
+                .filter(|active| {
+                    active.admitted
+                        && active.turn == request.turn_id
+                        && active.pending_stop.is_none()
+                })
+                .and_then(|active| active.authored_image_turn.clone())
+        };
+        let Some(authority) = authority.filter(|turn| turn.image_binding == request.image_binding)
+        else {
+            return false;
+        };
+        let operation = request.call_id.clone();
+        let tool_call = request.tool_call_id.clone();
+        let turn = request.turn_id.clone();
+        // A steering input can commit before the operation owner's view
+        // advances. Read the current journal for the final dispatch check.
+        self.store
+            .inspect_with_current(request.session_id.clone(), move |state| {
+                Ok(state.is_some_and(|state| {
+                    state.binding().turn == turn
+                        && image_generation::AuthoredImageTurn::admits_state(
+                            state, &operation, &tool_call,
+                        )
+                }))
+            })
+            .await
+            .is_ok_and(|(_, current)| current && authority.operations.upgrade().is_some())
     }
 
     async fn open_owned_turn_with_runtime(
@@ -4215,6 +4305,9 @@ impl Host {
         if self.work.lock().await.closed {
             return;
         }
+        if self.require_chat_admission(&session).await.is_err() {
+            return;
+        }
         let Ok(view) = self.store.inspect(session.clone()).await else {
             return;
         };
@@ -4385,7 +4478,9 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let mut policy = host.submission_policy(&request, context.allow_wakeups)?;
         policy.selection_revision = context.selection_revision;
         policy.request_options = options;

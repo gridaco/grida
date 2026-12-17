@@ -1,4 +1,6 @@
-import { WebPreview } from "@grida/desktop-bridge";
+import { WebPreview, type NativeChatReference } from "@grida/desktop-bridge";
+import { ChatOperations } from "./chat-operations";
+import type { turn_activity } from "./turn-activity";
 
 /** Presentation derived from an immutable, completed assistant reply. */
 export namespace ResponseCards {
@@ -6,6 +8,29 @@ export namespace ResponseCards {
     kind: "web-preview";
     url: string;
   }>;
+
+  export type CreatedChat = Readonly<{
+    reference: NativeChatReference;
+    title: string;
+  }>;
+
+  export function createdChats(
+    turn: Extract<turn_activity.Block, { kind: "turn" }>
+  ): readonly CreatedChat[] {
+    if (turn.outcome !== "succeeded" || turn.answers.length === 0) return [];
+    const chats = new Map<string, CreatedChat>();
+    for (const item of turn.work) {
+      if (item.kind !== "activity") continue;
+      for (const call of item.calls) {
+        const chat = ChatOperations.createdChat(call);
+        if (!chat) continue;
+        const { workspace, owner, session } = chat.reference;
+        const key = JSON.stringify([workspace, owner, session]);
+        if (!chats.has(key)) chats.set(key, chat);
+      }
+    }
+    return [...chats.values()];
+  }
 
   type Reply = Readonly<{ text: string }>;
   type Detector = (text: string) => Card | null;

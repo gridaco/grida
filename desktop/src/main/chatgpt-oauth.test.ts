@@ -18,7 +18,7 @@ const readyStatus = {
   ready: true,
   signing_in: false,
   expires_at: 1_900_000_000_000,
-  account: { id: "account-1", email: "user@example.com", plan: "plus" },
+  account: { email: "user@example.com", plan: "plus" },
 };
 const signedOutStatus = {
   configured: true,
@@ -39,7 +39,10 @@ describe("ChatGptOAuthCoordinator", () => {
     openExternal = vi.fn<(url: string) => Promise<void>>(async () => {
       await callback.complete();
     });
-    status = readyStatus;
+    status = {
+      ...readyStatus,
+      account: { ...readyStatus.account, id: "account-1" },
+    };
   });
 
   it("binds first, validates the provider URL, persists, then returns only safe status", async () => {

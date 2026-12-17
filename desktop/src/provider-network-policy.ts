@@ -35,6 +35,12 @@ export namespace ProviderNetworkPolicy {
   export const OPENAI_IMAGE_GRANT_ID = "provider:openai-image";
   export const PROVIDER_ASSET_GRANT_ID = "download:provider-assets";
   export const CHATGPT_SUBSCRIPTION_GRANT_ID = "provider:chatgpt-subscription";
+  export const CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID =
+    "provider:chatgpt-subscription-image";
+  export const CHATGPT_SUBSCRIPTION_IMAGE_URL =
+    "https://chatgpt.com/backend-api/codex/images/generations";
+  export const CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL =
+    "https://chatgpt.com/backend-api/codex/images/edits";
   export const OPENAI_PROJECT_GRANT_ID = "provider:openai-project";
   export const GG_API_CHAT_GRANT_ID = "provider:standalone-gg-chat";
   export const GG_API_BASE = "https://gateway.grida.ai/v1";
@@ -87,6 +93,14 @@ export namespace ProviderNetworkPolicy {
     "authorization",
     "accept",
     "content-type",
+  ]);
+  const CHATGPT_IMAGE_HEADERS = new Set([
+    "accept",
+    "authorization",
+    "chatgpt-account-id",
+    "content-type",
+    "originator",
+    "x-codex-image-turn-id",
   ]);
   const VERCEL_VOICE_HEADERS: Readonly<Record<string, string>> = {
     "ai-gateway-protocol-version": "0.0.1",
@@ -208,6 +222,11 @@ export namespace ProviderNetworkPolicy {
         origins: ["https://auth.openai.com", "https://chatgpt.com"],
       },
       {
+        id: CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID,
+        lane: "provider",
+        origins: [new URL(CHATGPT_SUBSCRIPTION_IMAGE_URL).origin],
+      },
+      {
         id: OPENAI_PROJECT_GRANT_ID,
         lane: "provider",
         origins: [new URL(OPENAI_API_BASE).origin],
@@ -280,6 +299,35 @@ export namespace ProviderNetworkPolicy {
     }
 
     const headers = authorizeHeaders(grant.lane, metadata.headers);
+    if (
+      grant.id === CHATGPT_SUBSCRIPTION_GRANT_ID &&
+      !(
+        (method === "POST" &&
+          (url.href === "https://auth.openai.com/oauth/token" ||
+            url.href === "https://chatgpt.com/backend-api/codex/responses")) ||
+        (method === "GET" &&
+          /^https:\/\/chatgpt\.com\/backend-api\/codex\/models\?client_version=\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(
+            url.href
+          ))
+      )
+    )
+      throw new Error("ChatGPT subscription request is not allowed");
+    if (
+      grant.id === CHATGPT_SUBSCRIPTION_IMAGE_GRANT_ID &&
+      (method !== "POST" ||
+        (url.href !== CHATGPT_SUBSCRIPTION_IMAGE_URL &&
+          url.href !== CHATGPT_SUBSCRIPTION_IMAGE_EDIT_URL) ||
+        headers.get("content-type") !== "application/json" ||
+        headers.get("accept") !== "application/json" ||
+        headers.get("originator") !== "grida" ||
+        !headers.get("chatgpt-account-id") ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          headers.get("x-codex-image-turn-id") ?? ""
+        ) ||
+        !/^Bearer [!-~]+$/.test(headers.get("authorization") ?? "") ||
+        [...headers.keys()].some((name) => !CHATGPT_IMAGE_HEADERS.has(name)))
+    )
+      throw new Error("ChatGPT subscription image request is not allowed");
     if (
       grant.id === BUILTIN_PROVIDER_GRANT_ID &&
       url.origin === GG_DISCOVERY_ORIGIN &&

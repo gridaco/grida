@@ -72,6 +72,43 @@ describe("ChatGPT subscription state", () => {
     expect(JSON.stringify(subscription.peek())).not.toContain("access_token");
   });
 
+  it("recovers when the connection notification's status read fails during sign-in", async () => {
+    const result = deferred<typeof signedIn>();
+    mocks.connect.mockReturnValueOnce(result.promise);
+    mocks.status
+      .mockRejectedValueOnce(new Error("Status temporarily unavailable"))
+      .mockResolvedValueOnce(signedIn);
+
+    const connecting = subscription.connect();
+    const refreshing = subscription.refresh({ connectionChanged: true });
+    result.resolve(signedIn);
+    await connecting;
+
+    await expect(refreshing).resolves.toEqual({
+      kind: "ready",
+      status: signedIn,
+    });
+    expect(subscription.peek()).toEqual({ kind: "ready", status: signedIn });
+    expect(mocks.status).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reconcile a failed sign-in status read after a newer sign-out", async () => {
+    const result = deferred<typeof signedIn>();
+    mocks.connect.mockReturnValueOnce(result.promise);
+    mocks.status.mockRejectedValueOnce(
+      new Error("Status temporarily unavailable")
+    );
+
+    const connecting = subscription.connect();
+    const refreshing = subscription.refresh({ connectionChanged: true });
+    await subscription.signOut();
+    result.resolve(signedIn);
+    await Promise.all([connecting, refreshing]);
+
+    expect(subscription.peek()).toEqual({ kind: "ready", status: signedOut });
+    expect(mocks.status).toHaveBeenCalledOnce();
+  });
+
   it("treats a cancelled browser sign-in as a normal signed-out state", async () => {
     mocks.connect.mockResolvedValueOnce({ outcome: "cancelled" });
 

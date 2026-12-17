@@ -18,9 +18,9 @@ import { createClient } from "@/lib/supabase/server";
 import type { DesktopBillingSummary } from "@grida/desktop-bridge";
 
 /**
- * Ceiling on the best-effort live balance sync. Keeps the settings page
- * open latency bounded when Platform is slow or unreachable — the cached
- * balance is retained when the owner refresh is unavailable. A cached display is never paid execution authority.
+ * Ceiling on the best-effort legacy balance refresh. The cached balance is
+ * retained when the refresh is unavailable. Display eligibility is separate
+ * from paid execution authority.
  */
 export const LIVE_REFRESH_TIMEOUT_MS = 2_000;
 
@@ -43,7 +43,7 @@ export async function getDesktopBillingSummary(
     throw new BillingConsumerError("unauthorized");
   const bearer = session.session.access_token;
   const platform = platformBilling();
-  const [summary, cached, identity] = await Promise.all([
+  const [summary, observed, identity] = await Promise.all([
     platform.summary(org.id, bearer),
     platform.credits(org.id, bearer),
     client
@@ -53,8 +53,8 @@ export async function getDesktopBillingSummary(
       .maybeSingle(),
   ]);
   if (identity.error || !identity.data) throw new BillingConsumerError();
-  let projection = cached;
-  if (cached.state !== "not_provisioned") {
+  let projection = observed;
+  if (observed.source === "cache" && observed.state !== "not_provisioned") {
     try {
       await platform.refresh(
         org.id,

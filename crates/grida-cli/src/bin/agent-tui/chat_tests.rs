@@ -200,6 +200,31 @@ fn pending_finished_cancelled_and_failed_activities_keep_one_row_per_call() {
 }
 
 #[test]
+fn a_created_chat_remains_openable_when_first_delivery_is_unconfirmed() {
+    let input = json!({"title": "Lighting"});
+    let result = json!({"structured": {
+        "created": true,
+        "status": "unconfirmed",
+        "cwd": FIRST_FOLDER,
+        "ownerId": "local",
+        "threadId": TARGET
+    }});
+    let activity = chat_activity::activity(
+        "create_thread",
+        &input,
+        &result,
+        transcript::ToolOutcome::Uncertain,
+    )
+    .unwrap();
+    assert!(activity.lines[0].contains("Created chat"));
+    assert!(activity.lines[1].contains("Delivery unconfirmed"));
+    let link = &activity.links[&0];
+    assert_eq!(link.id, TARGET);
+    assert_eq!(link.owner, "local");
+    assert_eq!(link.cwd, PathBuf::from(FIRST_FOLDER));
+}
+
+#[test]
 fn an_archived_destination_shows_a_restore_hint_instead_of_a_retry() {
     let activity = chat_activity::activity(
         "send_message_to_thread",
@@ -256,25 +281,99 @@ fn chat_switching_waits_for_writes_but_not_for_restored_settings() {
     assert_eq!(app.state.ordinary, "Keep this draft");
 }
 
-#[test]
-fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
-    let mut app = App::default();
-    let pending = json!({
+fn pending_approval(effect: Value) -> Value {
+    json!({
         "sessionId":"example","turnId":"active","controlRevision":7,
         "approvals":[{"waitId":"approve","request":{"session":"example","turn":"active","operation":"call",
         "action":"a".repeat(64),"scope":"b".repeat(64),"root":FIRST_FOLDER,"directory":"chats/owner",
-        "effect":{"kind":"chat_delivery","tool":"send_message_to_thread","cwd":SECOND_FOLDER,"thread_id":"target",
-        "message":"quoted\n\u{202e}untrusted\u{1b}","model":"example-model","reasoning_effort":"high"}}}]
+        "effect":effect}}]
+    })
+}
+
+fn decode_approval(pending: &Value) -> Option<approval::Approval> {
+    approval::Approval::from_list(serde_json::from_value(pending.clone()).unwrap())
+}
+
+#[test]
+fn delete_approval_shows_exact_saved_target_and_uses_the_current_wait() {
+    let mut effect = json!({
+        "kind":"saved_chat_lifecycle", "tool":"delete_thread", "cwd":SECOND_FOLDER,
+        "thread_id":TARGET, "owner_id":"mine", "title":"Duplicate lighting study",
+        "catalog_revision":6, "action":{"kind":"delete","session_revision":9,
+            "owned_children":2,"owned_children_basis":"a".repeat(64)}
     });
+    let mut app = with_pending_approval(&pending_approval(effect.clone()));
+    let view = text(&app, 55, 22);
+    for label in [
+        "Permanently delete this saved chat?",
+        TARGET,
+        SECOND_FOLDER,
+        "Duplicate lighting study",
+        "Owned spawned chats  2",
+        "Ctrl+Y Permanently delete",
+    ] {
+        assert!(view.contains(label), "missing {label}: {view}");
+    }
+    let area = Rect::new(0, 0, 55, 22);
+    assert!(
+        app.key(
+            "example",
+            area,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)
+        )
+        .is_none()
+    );
+    for (key, decision) in [('n', "decline"), ('y', "approve_once")] {
+        let action = app
+            .key(
+                "example",
+                area,
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
+            )
+            .unwrap();
+        assert_eq!(action.params["decision"], decision);
+        assert_eq!(action.params["sessionId"], "example");
+        assert_eq!(action.params["turnId"], "active");
+        assert_eq!(action.params["waitId"], "approve");
+        assert!(action.params["threadId"].is_null());
+    }
+    effect["thread_id"] = json!("example");
+    assert!(decode_approval(&pending_approval(effect)).is_none());
+}
+
+fn with_pending_approval(pending: &Value) -> App {
+    let mut app = App::default();
+    app.state.approval = decode_approval(pending);
+    app.state.snapshot = Some(serde_json::from_value(json!({
+        "sessionId":"example","sessionRevision":19,"queue":[],
+        "current":{"turnId":"active","disposition":"suspended","inputNeeded":true,"controlRevision":7},
+        "admissionPaused":false,"idleQueueResumeAvailable":false
+    })).unwrap());
+    app
+}
+
+fn control(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
+#[test]
+fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
+    let pending = pending_approval(json!({
+        "kind":"chat_delivery","tool":"send_message_to_thread","cwd":SECOND_FOLDER,"thread_id":"target",
+        "message":"quoted\n\u{202e}untrusted\u{1b}","model":"example-model","reasoning_effort":"high"
+    }));
     let mut reviewing = pending.clone();
     reviewing["approvals"][0]["reviewing"] = json!(true);
-    assert!(approval::Approval::from_list(serde_json::from_value(reviewing).unwrap()).is_none());
+    assert!(decode_approval(&reviewing).is_none());
     let mut handoff = pending.clone();
     handoff["approvals"][0]["reviewFailure"] = json!("needs_human");
-    assert!(approval::Approval::from_list(serde_json::from_value(handoff).unwrap()).is_some());
-    app.state.approval = approval::Approval::from_list(serde_json::from_value(pending).unwrap());
-    app.state.snapshot=Some(serde_json::from_value(json!({"sessionId":"example","sessionRevision":19,"queue":[],"current":{"turnId":"active","disposition":"running","inputNeeded":true,"controlRevision":7},"admissionPaused":false,"idleQueueResumeAvailable":false})).unwrap());
+    let mut app = with_pending_approval(&handoff);
     let shown = text(&app, 56, 21);
+    assert!(shown.starts_with("Send this message to the other chat?"));
+    assert!(
+        shown.find("Automatic review needs your decision.").unwrap()
+            < shown.find("Chat ID").unwrap()
+    );
     for s in [
         "target",
         "example-model",
@@ -282,7 +381,7 @@ fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
         SECOND_FOLDER,
         "Ctrl+Y Allow once",
         "Ctrl+N Decline",
-        "quoted\\n",
+        r"quoted\n\u202euntrusted\u001b",
     ] {
         assert!(shown.contains(s), "{shown}");
     }
@@ -293,16 +392,21 @@ fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
         app.key("example", area, KeyCode::Char('y').into())
             .is_none()
     );
-    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
     for (ch, expected) in [('y', "approve_once"), ('n', "decline")] {
-        let request = app.key("example", area, ctrl(ch)).unwrap();
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            let key = KeyEvent::new_with_kind(KeyCode::Char(ch), KeyModifiers::CONTROL, kind);
+            assert!(app.key("example", area, key).is_none());
+        }
+        let request = app.key("example", area, control(ch)).unwrap();
         assert_eq!(request.method, "answer-approval");
         assert_eq!(request.params["sessionId"], "example");
+        assert_eq!(request.params["turnId"], "active");
         assert_eq!(request.params["waitId"], "approve");
         assert_eq!(request.params["decision"], expected);
         assert_eq!(request.params["expectedControlRevision"], 7);
         assert_eq!(request.params["expectedSessionRevision"], 19);
     }
+    assert!(app.key("other-chat", area, control('y')).is_none());
     app.state
         .snapshot
         .as_mut()
@@ -311,8 +415,216 @@ fn review_keys_are_explicit_and_tied_to_the_same_control_revision() {
         .as_mut()
         .unwrap()
         .control_revision += 1;
-    assert!(app.key("example", area, ctrl('y')).is_none());
+    assert!(app.key("example", area, control('y')).is_none());
+    assert!(!text(&app, 56, 21).contains("Allow once"));
     assert!(app.state.ordinary.is_empty());
+}
+
+fn command_effect(command: &str) -> Value {
+    let shell = format!("{FIRST_FOLDER}/bin/sh");
+    json!({
+        "kind": "escalated_command",
+        "command": command,
+        "justification": "Start the local preview.\u{202e}\u{009b}",
+        "cwd": FIRST_FOLDER,
+        "executable": shell,
+        "environment_names": ["PATH", "EXAMPLE_ENV"],
+        "filesystem": {
+            "disk_read": false,
+            "read_roots": [FIRST_FOLDER],
+            "write_roots": [SECOND_FOLDER],
+            "runtime_roots": [format!("{FIRST_FOLDER}/{}", "runtime".repeat(21))],
+            "private_temp_write": true,
+            "resolved_executable": shell,
+            "resolved_cwd": FIRST_FOLDER
+        },
+        "access": "read_write",
+        "network": "listen",
+        "listen_port": 4173
+    })
+}
+
+#[test]
+fn command_review_starts_with_the_reason_and_shows_exact_details_in_a_short_terminal() {
+    let command = format!("printf '  {}  '\n#END", "0123456789".repeat(9));
+    let mut pending = pending_approval(command_effect(&command));
+    pending["approvals"][0]["reviewHandoff"] = json!(true);
+    let mut app = with_pending_approval(&pending);
+    app.state.ordinary = "Keep the existing draft".into();
+    let shown = text(&app, 80, 25);
+    assert!(shown.starts_with(r"Start the local preview.\u202e\u009b"));
+    assert!(
+        shown.find("Automatic review needs your decision.").unwrap()
+            < shown.find("Command").unwrap()
+    );
+    assert!(!shown.contains(['\u{009b}', '\u{202e}']));
+    assert!(!shown.contains("Approval denied"));
+
+    // Reconstruct what can be inspected from the terminal one row at a time.
+    let area = Rect::new(0, 0, 26, 6);
+    let rows = text(&app, area.width, area.height);
+    let mut previous = rows;
+    assert!(previous.starts_with(r"Start the local preview.\u"));
+    let mut reached_end = false;
+    let mut inspected = Vec::new();
+    for _ in 0..160 {
+        assert!(previous.contains("Ctrl+Y Allow once"));
+        assert!(previous.contains("Ctrl+N Decline"));
+        assert!(app.key("example", area, KeyCode::Down.into()).is_none());
+        let next = text(&app, area.width, area.height);
+        if next == previous {
+            inspected.extend(previous.lines().take(3).map(str::to_owned));
+            reached_end = true;
+            break;
+        }
+        inspected.push(previous.lines().next().unwrap().to_owned());
+        previous = next;
+    }
+    assert!(reached_end);
+    let start = inspected
+        .iter()
+        .position(|line| line.trim_end() == "Command")
+        .unwrap()
+        + 1;
+    let end = inspected
+        .iter()
+        .position(|line| line.starts_with("Shell"))
+        .unwrap();
+    let displayed_command = inspected[start..end].concat();
+    assert_eq!(
+        displayed_command.trim_end(),
+        serde_json::to_string(&command).unwrap()
+    );
+    let inspected_rows = inspected;
+    let inspected = inspected_rows.concat();
+    for exact in [
+        "Working directory",
+        "Writable folders",
+        "Read folders",
+        "Incoming TCP on port 4173",
+        "Protected locations",
+        "EXAMPLE_ENV",
+        &format!("{FIRST_FOLDER}/{}", "runtime".repeat(21)),
+        &format!("{FIRST_FOLDER}/bin/sh"),
+        FIRST_FOLDER,
+        SECOND_FOLDER,
+    ] {
+        assert!(inspected.contains(exact), "{exact}: {inspected}");
+    }
+    assert!(app.key("example", area, KeyCode::Home.into()).is_none());
+    assert_eq!(
+        text(&app, area.width, area.height).lines().next().unwrap(),
+        r"Start the local preview.\u"
+    );
+    assert!(app.key("example", area, KeyCode::PageDown.into()).is_none());
+    assert_eq!(
+        text(&app, area.width, area.height).lines().next().unwrap(),
+        inspected_rows[3],
+    );
+    assert!(app.key("example", area, KeyCode::PageUp.into()).is_none());
+    assert!(text(&app, area.width, area.height).starts_with("Start the local preview."));
+    assert!(app.key("example", area, KeyCode::End.into()).is_none());
+    assert!(text(&app, area.width, area.height).contains("EXAMPLE_ENV"));
+    assert_eq!(
+        app.key("example", area, control('y')).unwrap().params["decision"],
+        "approve_once"
+    );
+    assert_eq!(
+        app.key("example", area, control('n')).unwrap().params["decision"],
+        "decline"
+    );
+    assert_eq!(app.state.ordinary, "Keep the existing draft");
+}
+
+#[test]
+fn missing_scope_and_stale_approval_replies_cannot_open_decision_controls() {
+    let mut effect = command_effect("printf example");
+    let mut app = with_pending_approval(&pending_approval(effect.clone()));
+    let too_short = Rect::new(0, 0, 26, 3);
+    assert!(text(&app, too_short.width, too_short.height).starts_with("Resize to review"));
+    assert!(app.key("example", too_short, control('y')).is_none());
+    let area = Rect::new(0, 0, 60, 20);
+    let old = app.key("example", area, control('y')).unwrap();
+    let mut fresh = pending_approval(effect.clone());
+    fresh["controlRevision"] = json!(8);
+    app.state
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .current
+        .as_mut()
+        .unwrap()
+        .control_revision = 8;
+    app.state.approval = decode_approval(&fresh);
+    app.state.committed(&old);
+    assert!(text(&app, area.width, area.height).contains("Allow once"));
+    app.state
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .current
+        .as_mut()
+        .unwrap()
+        .disposition = "settled".into();
+    assert!(app.key("example", area, control('y')).is_none());
+
+    effect["filesystem"] = Value::Null;
+    let app = &mut with_pending_approval(&pending_approval(effect));
+    let shown = text(app, area.width, area.height);
+    assert!(!shown.contains("Allow once"));
+    assert!(shown.contains("The complete permission scope is unavailable."));
+    assert!(app.key("example", area, control('y')).is_none());
+    assert_eq!(
+        app.key("example", area, control('n')).unwrap().params["decision"],
+        "decline"
+    );
+
+    let mut effect = command_effect("printf example");
+    effect["listen_port"] = Value::Null;
+    assert!(decode_approval(&pending_approval(effect)).is_none());
+    let mut effect = command_effect("printf example");
+    effect["filesystem"]["resolved_cwd"] = json!(SECOND_FOLDER);
+    assert!(decode_approval(&pending_approval(effect)).is_none());
+    let unknown = json!({"kind":"read","tool":"read_file","relative_path":"example"});
+    assert!(decode_approval(&pending_approval(unknown)).is_none());
+}
+
+#[test]
+fn confined_commands_show_fallback_and_exact_network_without_requiring_display_text() {
+    let escalated = command_effect("printf example");
+    let mut effect = json!({
+        "kind":"command", "access":"read_write", "command":"printf example", "terminal":false,
+        "finite":true, "managed_network":false, "filesystem":escalated["filesystem"],
+        "cwd":escalated["cwd"], "executable":escalated["executable"],
+        "environment_names":escalated["environment_names"], "network":{"host":"example.org","port":443}
+    });
+    let mut pending = pending_approval(effect.clone());
+    pending["approvals"][0]["reviewFailure"] = json!("timed_out");
+    let app = with_pending_approval(&pending);
+    let shown = text(&app, 86, 25);
+    assert!(
+        shown.starts_with(
+            "The agent is asking to let this command connect to a network destination."
+        )
+    );
+    assert!(shown.contains("Automatic review timed out."));
+    assert!(shown.contains(r#""example.org" port 443 (one outbound connection)"#));
+    assert!(shown.contains("Finite command, without terminal input"));
+    assert!(shown.contains("Allow once"));
+
+    effect["terminal"] = json!(true);
+    assert!(decode_approval(&pending_approval(effect.clone())).is_none());
+    effect["finite"] = json!(false);
+    effect["managed_network"] = json!(true);
+    let mut pending = pending_approval(effect);
+    assert!(decode_approval(&pending).is_none());
+    pending["approvals"][0]["request"]["launch_scope"] = json!("c".repeat(64));
+    let shown = text(&with_pending_approval(&pending), 86, 25);
+    assert!(
+        shown
+            .contains(r#""example.org" port 443 (this process can reconnect to this destination)"#)
+    );
+    assert!(shown.contains("Allow once"));
 }
 
 const TARGET: &str = "019e60fc-0518-7c21-9596-980fe97225ba";
@@ -667,6 +979,177 @@ async fn opening_a_link_rechecks_the_owner_and_restores_drafts_across_folders() 
         Ok(())
     }
     let client = Client.v1().connect_with(transport, exercise);
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn picker_organizes_and_confirms_exact_archived_chat_without_switching_or_sending() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const SOURCE: &str = "019e60fc-0518-7c21-9596-980fe97225bc";
+    const BASIS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    let (local, remote) = tokio::io::duplex(8192);
+    let (read, write) = tokio::io::split(local);
+    let transport = ByteStreams::new(write.compat_write(), read.compat());
+    let peer = async move {
+        let (read, mut write) = tokio::io::split(remote);
+        let mut requests = BufReader::new(read).lines();
+        let mut title = "Original".to_owned();
+        let mut archived = false;
+        let mut revision = 1;
+        let mut deleted = false;
+        let mut previews = 0;
+        while let Some(line) = requests.next_line().await.unwrap() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let params = &request["params"];
+            let response = match request["method"].as_str().unwrap() {
+                "initialize" => {
+                    json!({"protocolVersion":1,"agentCapabilities":{"_meta":params["clientCapabilities"]["_meta"]}})
+                }
+                "session/new" => json!({"sessionId":SOURCE}),
+                "_co.grida/chat/query" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["query"]["action"], "list");
+                    let filter = params["query"]["archived"] == true;
+                    let rows = (!deleted && filter == archived)
+                        .then(|| json!({"threadId":TARGET,"title":title}));
+                    json!({"cwd":FIRST_FOLDER,"ownerId":"mine","archived":filter,"threads":rows.into_iter().collect::<Vec<_>>()})
+                }
+                "_co.grida/chat/lifecycle" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["ownerId"], "mine");
+                    assert_eq!(params["threadId"], TARGET);
+                    assert!(!deleted);
+                    let mut result = json!({"cwd":FIRST_FOLDER,"ownerId":"mine","threadId":TARGET});
+                    match params["action"].as_str().unwrap() {
+                        "inspect" => {}
+                        "rename" => {
+                            assert_eq!(params["catalogRevision"], revision);
+                            title = params["title"].as_str().unwrap().to_owned();
+                            revision += 1;
+                            result["changed"] = json!([TARGET]);
+                        }
+                        "archive" => {
+                            assert_eq!(params["catalogRevision"], revision);
+                            archived = true;
+                            revision += 1;
+                            result["changed"] = json!([TARGET]);
+                        }
+                        "previewDelete" => {
+                            assert!(archived);
+                            previews += 1;
+                            assert_eq!(params["catalogRevision"], revision);
+                            result["ownedChildren"] = json!(2);
+                            result["ownedChildrenBasis"] = json!(BASIS);
+                            result["sessionRevision"] = json!(12);
+                        }
+                        "delete" => {
+                            assert_eq!(previews, 2, "the first review was cancelled");
+                            assert_eq!(params["expectedCatalogRevision"], revision);
+                            assert_eq!(params["expectedSessionRevision"], 12);
+                            assert_eq!(params["expectedOwnedChildren"], BASIS);
+                            deleted = true;
+                        }
+                        _ => panic!("Unexpected action: {request}"),
+                    }
+                    result["title"] = json!(title);
+                    result["archived"] = json!(archived);
+                    result["catalogRevision"] = json!(revision);
+                    result["failed"] = json!([]);
+                    result["requestId"] = params["requestId"].clone();
+                    result
+                }
+                _ => panic!("Unexpected session work: {request}"),
+            };
+            let response = json!({"jsonrpc":"2.0","id":request["id"],"result":response});
+            write
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        assert!(deleted);
+        assert_eq!(title, "Lighting study");
+    };
+
+    async fn finish(app: &mut App, session: &mut Session, jobs: &mut Jobs) {
+        while !jobs.is_empty() {
+            let Some(Completed::Navigation(result)) = jobs.next().await else {
+                panic!("missing picker operation");
+            };
+            app.navigated(session, jobs, result);
+        }
+    }
+
+    let client = Client
+        .v1()
+        .connect_with(transport, async move |connection| {
+            let mut session = Session::attach(
+                connection,
+                FIRST_FOLDER.into(),
+                None,
+                vec![FIRST_FOLDER.into()],
+            )
+            .await?;
+            let mut app = App::default();
+            let mut jobs = Jobs::new();
+            app.state.ordinary = "draft in the current chat".into();
+            for key in [KeyCode::F(9), KeyCode::Char('o'), KeyCode::Char('r')] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(text(&app, 64, 20).contains("Rename chat"));
+            app.chats.paste("Lighting study");
+            for key in [
+                KeyCode::Enter,
+                KeyCode::Esc,
+                KeyCode::Char('o'),
+                KeyCode::Char('a'),
+            ] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(text(&app, 64, 20).contains("Archive chat?"));
+            for key in [
+                KeyCode::Char('y'),
+                KeyCode::Esc,
+                KeyCode::Char('a'),
+                KeyCode::Char('o'),
+                KeyCode::Char('d'),
+            ] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            let review = text(&app, 56, 22);
+            for label in [
+                "Permanently delete chat?",
+                "Lighting study",
+                TARGET,
+                FIRST_FOLDER,
+                "Owned spawned chats: 2",
+                "Ctrl+Y Permanently delete",
+            ] {
+                assert!(review.contains(label), "missing {label}: {review}");
+            }
+            assert!(app.navigate(&session, &jobs, KeyCode::Char('y').into()));
+            assert!(jobs.is_empty(), "plain y must not confirm deletion");
+            for key in [KeyCode::Esc, KeyCode::Char('o'), KeyCode::Char('d')] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                finish(&mut app, &mut session, &mut jobs).await;
+            }
+            assert!(app.navigate(
+                &session,
+                &jobs,
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)
+            ));
+            finish(&mut app, &mut session, &mut jobs).await;
+            assert!(text(&app, 64, 19).contains("Permanently deleted Lighting study"));
+            assert_eq!(session.id, SOURCE);
+            assert_eq!(app.state.ordinary, "draft in the current chat");
+            Ok(())
+        });
     let (result, ()) =
         tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
             .await

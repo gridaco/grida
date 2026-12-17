@@ -5907,6 +5907,7 @@ it("reviews the exact pending request and removes authority on chat switch", asy
     true,
     true,
     true,
+    true,
     true
   );
   await controller.answerApproval("review-a", "approve_once");

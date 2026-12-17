@@ -249,6 +249,8 @@ describe("Retained generated-image preview", () => {
       expect(preview.headers.get("content-type")).toBe(type);
       expect(await preview.arrayBuffer()).toEqual(bytes.buffer);
       expect(image.alt).toBe("Generated image");
+      expect(container.textContent).not.toContain("A blue compass");
+      expect(container.textContent).not.toContain("ChatGPT Subscription");
       expect(
         container.querySelector('[data-state="collapsed"]')
       ).not.toBeNull();
@@ -321,7 +323,7 @@ describe("Retained generated-video preview", () => {
   });
 });
 
-it("shows a direct media call's prompt before delivery and its verified preview on reopening", async () => {
+it("shows the captured image provider and keeps the exact prompt and file actions in a keyboard-accessible menu", async () => {
   const command = {
     callId: "shell",
     title: "exec_command",
@@ -332,7 +334,11 @@ it("shows a direct media call's prompt before delivery and its verified preview 
     id: "direct",
     kind: "call",
     capability: "image.generate",
-    prompt: "A cobalt compass",
+    provider: "chatgpt-subscription",
+    prompt:
+      "A cobalt compass.\n\n  Keep the edges square and use high contrast. ".repeat(
+        4
+      ),
   } as const;
   const load = vi.fn<LoadMedia>(
     async () => new Blob([PNG], { type: "image/png" })
@@ -354,12 +360,16 @@ it("shows a direct media call's prompt before delivery and its verified preview 
     vi.fn<CollectResult>()
   );
   expect(active.container.textContent).toContain("Generating image");
-  expect(active.container.textContent).toContain(operation.prompt);
+  expect(active.container.textContent).toContain("ChatGPT Subscription");
+  expect(active.container.textContent).not.toContain("A cobalt compass");
+  expect(active.container.querySelector("svg.lucide-image")).not.toBeNull();
+  expect(active.container.querySelector("svg.lucide-sparkles")).toBeNull();
   expect(active.container.textContent).not.toContain("Collect result");
   expect(load).not.toHaveBeenCalled();
   act(() => active.root.unmount());
   roots.splice(roots.indexOf(active.root), 1);
   active.container.remove();
+  const reveal = vi.fn<OpenResult>();
   const reopened = await setup(
     {
       ...command,
@@ -381,12 +391,207 @@ it("shows a direct media call's prompt before delivery and its verified preview 
     },
     undefined,
     true,
-    load
+    load,
+    reveal
   );
   expect((await imageIn(reopened.container)).alt).toBe("compass");
   expect(reopened.container.textContent).toContain("Generated image");
-  expect(reopened.container.textContent).toContain(operation.prompt);
+  expect(reopened.container.textContent).toContain("ChatGPT Subscription");
+  expect(reopened.container.textContent).not.toContain("A cobalt compass");
+  expect(reopened.container.textContent).not.toContain("/chat/compass.png");
+  expect(reopened.container.textContent).not.toContain("Show all");
   expect(load).toHaveBeenCalledExactlyOnceWith("compass-preview");
+
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const row = page.getByRole("button", {
+    name: "Generated image · ChatGPT Subscription",
+  });
+  const actions = page.getByRole("button", { name: "Image actions" });
+  const open = page.getByRole("menuitem", { name: "Open image" });
+  const copyPrompt = page.getByRole("menuitem", { name: "Copy prompt" });
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  expect(
+    row.element().querySelector("svg.lucide-chevron-right")
+  ).not.toBeNull();
+  await act(async () => {
+    (row.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(reopened.container.querySelector("img")).toBeNull();
+  expect(reopened.container.textContent).not.toContain("A cobalt compass");
+  expect(reopened.container.textContent).not.toContain("/chat/compass.png");
+  await act(() => userEvent.keyboard("{Enter}"));
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  await imageIn(reopened.container);
+
+  await act(async () => {
+    (actions.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  await expect.element(open).toHaveFocus();
+  await act(() => userEvent.keyboard("{ArrowDown}"));
+  await expect.element(copyPrompt).toHaveFocus();
+  await act(() => userEvent.keyboard("{Enter}"));
+  expect(copy).toHaveBeenCalledExactlyOnceWith(operation.prompt);
+  await expect.element(actions).toHaveFocus();
+
+  await act(() => userEvent.keyboard("{Enter}"));
+  await expect.element(open).toHaveFocus();
+  await act(() => userEvent.keyboard("{Enter}"));
+  await expect
+    .element(page.getByRole("dialog", { name: "Preview compass" }))
+    .toBeVisible();
+  expect(load.mock.calls).toEqual([["compass-preview"], ["compass-preview"]]);
+  await act(() => userEvent.keyboard("{Escape}"));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+  await act(() =>
+    page.getByTestId("generated-image-activity").click({ button: "right" })
+  );
+  await expect.element(open).toBeVisible();
+  await expect.element(copyPrompt).toBeVisible();
+  await act(() =>
+    page.getByRole("menuitem", { name: "Show in file manager" }).click()
+  );
+  expect(reveal).toHaveBeenCalledExactlyOnceWith(
+    "image-turn",
+    "shell",
+    "direct",
+    "compass"
+  );
+});
+
+it.each([
+  ["failed", "Failed to generate image"],
+  ["uncertain", "Unconfirmed image generation"],
+] as const)(
+  "keeps a %s image status and its captured provider without offering a new image",
+  async (status, title) => {
+    const collect = vi.fn<CollectResult>();
+    const { container } = await setup(
+      {
+        callId: "shell",
+        title: "exec_command",
+        kind: "execute",
+        outcome: "failed",
+        fxOperations: [
+          {
+            id: "original-image",
+            kind: "call",
+            status,
+            provider: "vercel",
+            capability: "image.generate",
+          },
+        ],
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      collect
+    );
+    expect(container.textContent).toContain(title);
+    expect(container.textContent).toContain("Vercel AI Gateway");
+    await expect
+      .element(page.getByRole("button", { name: "Image actions" }))
+      .not.toBeInTheDocument();
+    expect(collect).not.toHaveBeenCalled();
+  }
+);
+
+it("opens an older FX image receipt that has no operation capability or prompt", async () => {
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const { container } = await setup(
+    {
+      callId: "shell",
+      title: "exec_command",
+      kind: "execute",
+      outcome: "succeeded",
+      fxOperations: [
+        {
+          id: "original-image",
+          kind: "call",
+          status: "ok",
+          provider: "openrouter",
+          outputs: [
+            {
+              name: "older-image",
+              path: "/chat/old.png",
+              mediaType: "image/png",
+              previewId: "older-preview",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load
+  );
+  expect((await imageIn(container)).alt).toBe("older-image");
+  expect(container.textContent).toContain("OpenRouter");
+  expect(container.textContent).not.toContain("/chat/old.png");
+  await act(() => page.getByRole("button", { name: "Image actions" }).click());
+  await expect
+    .element(page.getByRole("menuitem", { name: "Copy prompt" }))
+    .not.toBeInTheDocument();
+  await act(() => page.getByRole("menuitem", { name: "Open image" }).click());
+  await expect
+    .element(page.getByRole("dialog", { name: "Preview older-image" }))
+    .toBeVisible();
+  expect(load).toHaveBeenCalledExactlyOnceWith("older-preview");
+});
+
+it("presents a private edit receipt as a collapsible image with its captured provider", async () => {
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const { container } = await setup(
+    {
+      callId: "edit-tool",
+      title: "generate_image",
+      kind: "other",
+      outcome: "succeeded",
+      fxOperations: [
+        {
+          id: "edit-operation",
+          kind: "workflow",
+          capability: "image.edit",
+          provider: "chatgpt-subscription",
+          status: "ok",
+          prompt: "Make only the circle magenta",
+          outputs: [
+            {
+              name: "edited",
+              path: "/chat/edited.png",
+              mediaType: "image/png",
+              previewId: "edit-preview",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load
+  );
+  const row = page.getByRole("button", {
+    name: "Edited image · ChatGPT Subscription",
+  });
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  expect((await imageIn(container)).alt).toBe("edited");
+  expect(container.textContent).not.toContain("Open workflow");
+  expect(container.textContent).not.toContain("/chat/edited.png");
+  expect(container.textContent).not.toContain("Make only the circle magenta");
+  await act(() => row.click());
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(page.getByRole("img", { name: "edited" }))
+    .not.toBeInTheDocument();
 });
 
 it.each(["recoverable", "accepted"] as const)(

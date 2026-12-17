@@ -186,6 +186,7 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
           chat: offered
             ? {
                 [NativeChatRoutes.capability]: 1,
+                [NativeChatRoutes.lifecycleCapability]: 1,
                 [NativeChatRoutes.routes]: 1,
                 [NativeChatRoutes.roots]: [cwd],
               }

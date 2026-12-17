@@ -47,6 +47,7 @@ const BLOCKED_HINTS: Record<
   below_floor:
     "Balance too low for AI runs — add credit from the billing page.",
   no_balance: "Balance too low for AI runs — add credit from the billing page.",
+  shared_credit_restricted: "AI spending is unavailable for this organization.",
 };
 
 export function CreditsSection() {

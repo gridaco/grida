@@ -60,6 +60,20 @@ pub enum Status {
 pub struct Logout {
     pub state: &'static str,
     pub revocation: &'static str,
+    /// Hosts can show diagnostics separately from the shared logout projection.
+    #[serde(skip)]
+    pub revocation_failure: Option<RevocationFailure>,
+}
+
+/// Safe logout diagnostics. Issuer response bodies and transport errors stay private.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "stage", rename_all = "kebab-case")]
+pub enum RevocationFailure {
+    SessionBinding,
+    Refresh,
+    Identity,
+    Transport,
+    Issuer { http_status: u16 },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Organization {

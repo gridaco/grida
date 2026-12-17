@@ -356,30 +356,89 @@ impl Host {
 
     pub(crate) async fn fork_latest(
         &self,
-        session: SessionId,
+        source: SessionId,
         request: ChangeId,
     ) -> Result<SessionId> {
-        self.refuse_in_side_chat(&session, side_chats::Refusal::Fork)
-            .await?;
-        let history = self
-            .store
-            .retained_history_with(
-                session.clone(),
-                HistorySelection::Current,
-                self.seed_projection(&session).await?,
-            )
-            .await?;
-        let anchor = latest_anchor(&history, 0)
-            .ok_or_else(|| problem(ErrorKind::InvalidInput, "history_anchor_missing"))?;
-        self.fork_session(
-            session,
-            ConversationDerivation {
-                request,
-                basis: history.basis,
-                anchor,
-            },
-        )
+        self.fork_latest_checked(source, request, None).await
+    }
+
+    pub(crate) async fn fork_latest_checked(
+        &self,
+        source: SessionId,
+        request: ChangeId,
+        expected_catalog_revision: Option<u64>,
+    ) -> Result<SessionId> {
+        self.owned_control(move |host| async move {
+            let _admission = host.configuration_admission.lock().await;
+            let destination = latest_fork_identity(&source, &request)?;
+            let basis = Fingerprint::of(&("completed-history", expected_catalog_revision))?;
+            if host
+                .completed_fork_selection_receipt(&source, &destination, &request, Some(basis))
+                .await?
+            {
+                return Ok(destination);
+            }
+            host.require_not_retiring(&source).await?;
+            let source_config =
+                decode_session_configuration(&host.store.configuration(source.clone()).await?)?;
+            if source_config.side.is_some() {
+                return Err(side_chats::Refusal::Fork.error());
+            }
+            if source_config.subagent.is_some() || source_config.worker.is_some() {
+                return Err(problem(ErrorKind::InvalidInput, "session_missing"));
+            }
+            if let Some(expected) = expected_catalog_revision
+                && host.store.catalog_entry(source.clone()).await?.revision != expected
+            {
+                return Err(problem(
+                    ErrorKind::Conflict,
+                    "session_catalog_revision_changed",
+                ));
+            }
+            let (selection, _) = host
+                .prepare_fork_selection(&source, &destination, &request, basis)
+                .await?;
+            let configuration = SessionConfiguration {
+                creation: None,
+                inherited_route: None,
+                ..source_config
+            };
+            let intent = Fingerprint::of(&(basis, selection))?;
+            host.store
+                .create_seeded_from_completed(
+                    CreateSession {
+                        id: destination.clone(),
+                        request,
+                        configuration: encode(SESSION_SCHEMA, SESSION_VERSION, &configuration)?,
+                    },
+                    source.clone(),
+                    intent,
+                    |state| {
+                        let excluded = excluded_inputs(state);
+                        let mut records = project(state);
+                        records.retain(|HistoryRecord::Message(message)| {
+                            !excluded.contains(&message.id)
+                        });
+                        records
+                    },
+                    move |history| lower_seed(source, ConversationCut::EntirePrefix, history),
+                )
+                .await?;
+            host.finish_fork_selection(&destination).await?;
+            Ok(destination)
+        })
         .await
+    }
+
+    pub(crate) async fn fork_latest_receipt(
+        &self,
+        source: &SessionId,
+        request: &ChangeId,
+    ) -> Result<Option<SessionId>> {
+        let destination = latest_fork_identity(source, request)?;
+        self.completed_fork_selection_receipt(source, &destination, request, None)
+            .await
+            .map(|exists| exists.then_some(destination))
     }
 
     /// The committed context a turn starts from. A side chat's boundary
@@ -955,7 +1014,7 @@ impl Host {
                 (host, None)
             };
             let host = if new_input {
-                host.for_fresh_image(&replacement, false).await
+                host.for_fresh_image(&replacement, false, true).await
             } else {
                 host
             };
@@ -1319,6 +1378,17 @@ fn lower_historical_tool_images(message: &mut Message) {
 pub(super) fn decode_seed(seed: Option<HistorySeed>) -> Result<Option<ConversationSeed>> {
     seed.map(|seed| ConversationSeed::from_parts(seed.records, &seed.provenance))
         .transpose()
+}
+
+fn latest_fork_identity(source: &SessionId, request: &ChangeId) -> Result<SessionId> {
+    let identity = Fingerprint::of(&("completed-history-fork-v1", source, request))?;
+    let id = uuid::Builder::from_custom_bytes(
+        identity.bytes()[..16]
+            .try_into()
+            .expect("fingerprint prefix"),
+    )
+    .into_uuid();
+    SessionId::new(id.to_string())
 }
 
 pub(super) fn lower_seed(

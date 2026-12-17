@@ -93,6 +93,47 @@ it("preserves ready organization/plan/credits/manage_path without source financi
     1
   );
 });
+it.each([false, true])(
+  "displays current shared credits with restricted=%s without refreshing the legacy cache",
+  async (restricted) => {
+    const reason = restricted ? "shared_credit_restricted" : null;
+    const observedAt = "2026-12-17T04:05:06.123456789Z";
+    const transport = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/summary")) return Response.json(summary);
+      expect(path).toBe("/platform/v1/billing/organizations/7/credits");
+      return Response.json({
+        ...cached,
+        state: "current",
+        source: "shared_credit",
+        cache_updated_at: observedAt,
+        billing_gate: { allowed: !restricted, reason },
+        shared_credit: {
+          eligible_mills: "10100",
+          held_mills: "100",
+          available_mills: "10000",
+          restricted,
+          fee_revision: "top_up_fee_v1",
+          auto_reload: {
+            enabled: false,
+            consent_version: "shared-ai-top-up-v1",
+          },
+        },
+      });
+    });
+    vi.stubGlobal("fetch", transport);
+    expect(await getDesktopBillingSummary("user-a")).toMatchObject({
+      state: "ready",
+      credits: {
+        balance_cents: 1000,
+        entitled: !restricted,
+        blocked_reason: reason,
+        as_of: observedAt,
+      },
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+  }
+);
 it("unprovisioned balance remains null and does not request provisioning or refresh", async () => {
   const transport = vi.fn<typeof fetch>(async (input) =>
     String(input).endsWith("/summary")

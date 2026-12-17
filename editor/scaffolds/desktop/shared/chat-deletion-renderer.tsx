@@ -11,9 +11,14 @@ import {
 } from "@app/ui/components/alert-dialog";
 import "./chat-deletion-renderer.css";
 
-const { title, ownedChildren, action } = JSON.parse(
+const { title, ownedChildren, target, action } = JSON.parse(
   document.getElementById("dialog-data")!.textContent!
-) as { title: string | null; ownedChildren?: number; action: string };
+) as {
+  title: string | null;
+  ownedChildren?: number;
+  target?: { sessionId: string; cwd: string };
+  action: string;
+};
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const applyTheme = () =>
@@ -30,8 +35,19 @@ createRoot(document.getElementById("root")!).render(
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>Delete chat?</AlertDialogTitle>
-        {title && (
-          <p className="w-full truncate text-sm font-medium">{title}</p>
+        {(title || target) && (
+          <p
+            dir="auto"
+            className="max-h-16 overflow-auto text-sm font-medium wrap-anywhere"
+          >
+            {title || "Untitled chat"}
+          </p>
+        )}
+        {target && (
+          <div className="max-h-20 overflow-auto font-mono text-xs wrap-anywhere">
+            <div>Chat ID {target.sessionId}</div>
+            <div>Working folder {target.cwd}</div>
+          </div>
         )}
         <AlertDialogDescription>
           This permanently deletes the chat, its private files, and any attached

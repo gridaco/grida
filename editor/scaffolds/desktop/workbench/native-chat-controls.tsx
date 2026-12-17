@@ -16,8 +16,10 @@ import {
 } from "radix-ui";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
+import { lifecycleFailures } from "../shared/chat-lifecycle-outcome";
 import type {
   NativeChatEffort,
+  NativeChatCatalogEntry,
   NativeChatSpeed,
   NativeChatTurnCapabilities,
   NativeChatProfileCatalog,
@@ -25,6 +27,7 @@ import type {
 } from "@grida/desktop-bridge";
 import {
   ArchiveIcon,
+  ArchiveRestoreIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -83,7 +86,14 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
-import { Dialog, DialogTitle, DialogTrigger } from "@app/ui/components/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogTitle,
+  DialogTrigger,
+} from "@app/ui/components/dialog";
+import { Input } from "@app/ui/components/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -105,6 +115,8 @@ import { bindChatListDismissal } from "./chat-list-dismissal";
 import { bindChatListOpening } from "./chat-list-opening";
 import layout from "./native-chat-layout.module.css";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
+import { ChatGptRecoveryNotice } from "../shared/chatgpt-recovery-notice";
+import { ChatGptSubscriptionRecovery } from "@/lib/agent-chat/chatgpt-subscription-recovery";
 
 function ChatListButton({ className, ...props }: ComponentProps<"button">) {
   return (
@@ -319,6 +331,11 @@ export function NativeChatHeader({
     null
   );
   const [openingWindow, setOpeningWindow] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{
+    scope: number;
+    entry: NativeChatCatalogEntry;
+  } | null>(null);
+  const chatListTrigger = useRef<HTMLButtonElement>(null);
   const pickerOpen = useRef(false);
   const pickerPreview = useRef(false);
   const returnFocusToTrigger = useRef(true);
@@ -490,6 +507,7 @@ export function NativeChatHeader({
     const { undo } = archived;
     toast("Chat archived", {
       icon: <ArchiveIcon aria-hidden className="size-4" />,
+      description: lifecycleFailures(archived.failed, "archived"),
       ...(undo
         ? {
             cancel: view,
@@ -497,13 +515,30 @@ export function NativeChatHeader({
             action: {
               label: "Undo",
               onClick: () => {
-                void undo().catch(() => {
-                  toast.error("Couldn't undo archiving this chat.");
-                });
+                void undo()
+                  .then((result) => {
+                    const failure = lifecycleFailures(
+                      result?.failed,
+                      "restored"
+                    );
+                    if (failure) toast.warning(failure);
+                  })
+                  .catch(() => {
+                    toast.error("Couldn't undo archiving this chat.");
+                  });
               },
             },
           }
         : { action: view }),
+    });
+  }
+
+  async function restoreChat() {
+    const restored = await controller.setChatArchived(false);
+    if (!restored) return;
+    toast("Chat unarchived", {
+      icon: <ArchiveRestoreIcon aria-hidden className="size-4" />,
+      description: lifecycleFailures(restored.failed, "restored"),
     });
   }
 
@@ -516,6 +551,15 @@ export function NativeChatHeader({
   }
 
   async function renameFromList(sessionId: string) {
+    if (
+      controller.read().selected !== sessionId &&
+      controller.canRenameSavedChat
+    ) {
+      const { scope } = controller.read();
+      const entry = await controller.renameSavedChat(sessionId);
+      if (controller.read().scope === scope) setRenameTarget({ scope, entry });
+      return;
+    }
     if (controller.read().selected !== sessionId)
       await controller.select(sessionId);
     const { scope, selected, catalogEntry } = controller.read();
@@ -535,6 +579,14 @@ export function NativeChatHeader({
       {previewing && (
         <ChatListSwipePreview controller={controller} state={state} />
       )}
+      {renameTarget && renameTarget.scope === state.scope && (
+        <RenameSavedChatDialog
+          controller={controller}
+          entry={renameTarget.entry}
+          close={() => setRenameTarget(null)}
+          restoreFocus={() => chatListTrigger.current?.focus()}
+        />
+      )}
       <Dialog
         modal={false}
         open={open}
@@ -545,6 +597,7 @@ export function NativeChatHeader({
       >
         <DialogTrigger asChild>
           <Button
+            ref={chatListTrigger}
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -578,7 +631,7 @@ export function NativeChatHeader({
             if (rename) {
               event.preventDefault();
               void renameFromList(rename).catch(() => {
-                toast.error("Couldn't open this chat to rename it.");
+                toast.error("Couldn't load this chat to rename it.");
                 onChatSelected?.();
               });
               return;
@@ -720,6 +773,7 @@ export function NativeChatHeader({
                                           : undefined
                                       }
                                       onArchive={archiveChat}
+                                      onRestore={restoreChat}
                                       onDelete={deleteChat}
                                     />
                                   </DropdownMenuContent>
@@ -929,12 +983,111 @@ export function NativeChatHeader({
                   : undefined
               }
               onArchive={archiveChat}
+              onRestore={restoreChat}
               onDelete={deleteChat}
             />
           </DropdownMenuContent>
         </DropdownMenu>
       )}
     </header>
+  );
+}
+
+function RenameSavedChatDialog({
+  controller,
+  entry,
+  close,
+  restoreFocus,
+}: {
+  controller: NativeChatController;
+  entry: NativeChatCatalogEntry;
+  close: () => void;
+  restoreFocus: () => void;
+}) {
+  const [basis, setBasis] = useState(entry);
+  const [title, setTitle] = useState(entry.title ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+
+  async function save() {
+    const value = title.trim();
+    if (saving) return;
+    if (/\p{Cc}/u.test(value) || new TextEncoder().encode(value).length > 256) {
+      setError(
+        "Use a title of at most 256 UTF-8 bytes without control characters."
+      );
+      return;
+    }
+    setSaving(true);
+    setError(undefined);
+    try {
+      await controller.renameSavedChat(basis.sessionId, {
+        title: value || null,
+        revision: basis.revision,
+      });
+      close();
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes("session_catalog_revision_changed")
+      ) {
+        const current = await controller
+          .renameSavedChat(basis.sessionId)
+          .catch(() => null);
+        if (current) setBasis(current);
+        setError("The chat changed. Review its details and try again.");
+      } else {
+        setError("Couldn't rename this chat. Try again.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent
+        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          selectAll(input.current);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+      >
+        <DialogTitle>Rename saved chat</DialogTitle>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <Input
+            ref={input}
+            aria-label="Chat title"
+            value={title}
+            disabled={saving}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              Rename
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -948,6 +1101,7 @@ function ChatMenuItems({
   onPopOut,
   onRename,
   onArchive,
+  onRestore,
   onDelete,
 }: {
   controller: NativeChatController;
@@ -959,6 +1113,7 @@ function ChatMenuItems({
   onPopOut?: (event: Event) => void;
   onRename?: () => void;
   onArchive: () => void;
+  onRestore: () => void;
   onDelete: () => void;
 }) {
   const active = state.selected === sessionId;
@@ -1044,11 +1199,17 @@ function ChatMenuItems({
           </DropdownMenuPortal>
         </DropdownMenuSub>
       )}
-      {(canArchive || canDelete) && <DropdownMenuSeparator />}
+      {(entry || canDelete) && <DropdownMenuSeparator />}
       {canArchive && (
         <DropdownMenuItem disabled={state.catalogChanging} onSelect={onArchive}>
           <ArchiveIcon aria-hidden />
           Archive
+        </DropdownMenuItem>
+      )}
+      {entry?.archived && (
+        <DropdownMenuItem disabled={state.catalogChanging} onSelect={onRestore}>
+          <ArchiveRestoreIcon aria-hidden />
+          Unarchive
         </DropdownMenuItem>
       )}
       {canDelete && (
@@ -1197,6 +1358,7 @@ export function NativeModelPicker({
   ultraOffered = true,
   defaultUnavailable,
   goal = false,
+  subscription,
 }: {
   profiles: NativeChatProfileCatalog | null;
   busy: boolean;
@@ -1231,6 +1393,13 @@ export function NativeModelPicker({
   defaultUnavailable?: boolean;
   /** The next send starts a goal, whose turns keep the model's reasoning. */
   goal?: boolean;
+  subscription?: {
+    notice?: ChatGptSubscriptionRecovery.Notice;
+    progress?: ChatGptSubscriptionRecovery.Progress;
+    reconnected?: boolean;
+    onReconnect?: () => void;
+    onCancel?: () => void;
+  };
 }) {
   const desktop = useDesktopBridge();
   const [open, setOpen] = useState(false);
@@ -1252,9 +1421,9 @@ export function NativeModelPicker({
   const stops: readonly EffortStop[] = ultraOffered
     ? EFFORT_STOPS
     : EFFORT_STOPS.filter((value) => value !== "ultra");
+  const savedSelection = profiles?.saved.find((p) => p.id === profiles.active);
   const selected =
-    profiles?.saved.find((p) => p.id === profiles.active) ??
-    profiles?.choices.find((p) => p.id === profiles.active);
+    savedSelection ?? profiles?.choices.find((p) => p.id === profiles.active);
   const label =
     selected?.model ??
     (!defaultUnavailable &&
@@ -1263,7 +1432,16 @@ export function NativeModelPicker({
       : !profiles || !onSelect
         ? "Model"
         : "Choose model");
-  // One list of models. A previously used connection keeps its saved identity.
+  // A renewed subscription offer represents the same verified saved choice.
+  const renewedOffer = (saved: NonNullable<typeof savedSelection>) =>
+    profiles?.choices.find(
+      (offer) =>
+        offer.id === saved.renewedSubscriptionProfileId &&
+        !!offer.subscriptionModelId &&
+        offer.subscriptionModelId === saved.subscriptionModelId
+    );
+  const selectedId =
+    (savedSelection && renewedOffer(savedSelection)?.id) ?? selected?.id;
   const models = [
     ...(profiles?.choices ?? []).map((p) => ({
       ...p,
@@ -1271,7 +1449,11 @@ export function NativeModelPicker({
       available: true,
     })),
     ...(profiles?.saved ?? [])
-      .filter((saved) => !profiles?.choices.some((p) => p.id === saved.id))
+      .filter(
+        (saved) =>
+          !renewedOffer(saved) &&
+          !profiles?.choices.some((p) => p.id === saved.id)
+      )
       .map((p) => ({ ...p, saved: true })),
   ];
   // Keep the current connection close at hand; search always spans the catalogue.
@@ -1279,13 +1461,13 @@ export function NativeModelPicker({
   const nearbyModels = selected
     ? models
         .filter(
-          (p) => p.connection === selected.connection && p.id !== selected.id
+          (p) => p.connection === selected.connection && p.id !== selectedId
         )
         .slice(0, 4)
     : models;
   const compact = !!selected && !allModels && !modelSearch.trim();
   const visibleModels = compact
-    ? models.filter((p) => p.id === selected.id || nearbyModels.includes(p))
+    ? models.filter((p) => p.id === selectedId || nearbyModels.includes(p))
     : models;
   const modelGroups = Array.from(
     new Set(visibleModels.map((p) => p.connection)),
@@ -1308,6 +1490,7 @@ export function NativeModelPicker({
   // (see test/desktop-agent-chat-model-refresh.md)
   const showModels = !!onSelect && (!onEffort || view === "models");
   const showEffort = !showModels && !!onEffort;
+  const subscriptionNotice = subscription?.notice;
   const editingEffort = open && showEffort;
   const speedAvailable = !!speed?.capabilities?.speeds.length;
   const activeSpeed =
@@ -1320,21 +1503,29 @@ export function NativeModelPicker({
     );
   const speedDescription = activeSpeed && `${activeSpeed.label} response speed`;
   const speedStatus = speed?.capabilities?.status;
-  const speedError =
-    speedStatus === "reauthenticationRequired"
+  const speedError = subscriptionNotice
+    ? null
+    : speedStatus === "reauthenticationRequired"
       ? "Sign in to ChatGPT again to check faster speeds."
       : speedStatus === "unavailable"
         ? "Couldn’t check available speeds."
         : null;
   const resetSpeed =
     !!speed?.capabilities && speed.value !== "standard" && !speedAvailable;
+  const discoveryIssue =
+    !subscriptionNotice && !subscription?.progress
+      ? profiles?.subscriptionIssue
+      : undefined;
   const modelListError =
-    refreshError ??
-    (profiles?.subscriptionIssue === "unavailable"
-      ? "Couldn’t load ChatGPT models."
-      : profiles?.subscriptionIssue === "reauthenticationRequired"
-        ? "Sign in to ChatGPT again to load its models."
-        : undefined);
+    subscriptionNotice?.kind === "unavailable"
+      ? undefined
+      : (refreshError ??
+        (discoveryIssue === "unavailable"
+          ? "Couldn’t load ChatGPT models."
+          : discoveryIssue === "reauthenticationRequired" &&
+              !subscription?.onReconnect
+            ? "Sign in to ChatGPT again to load its models."
+            : undefined));
   const gatewayApiKeyError =
     profiles?.gatewayApiKeyIssue === "unavailable"
       ? "Couldn’t load models for the Grida Gateway API-key connection."
@@ -1663,7 +1854,11 @@ export function NativeModelPicker({
                         <CommandItem
                           key={p.id}
                           value={`${p.connection} ${p.model} ${p.id}`}
-                          disabled={!p.available}
+                          disabled={
+                            !p.available ||
+                            (!!subscription?.progress &&
+                              ChatGptSubscriptionRecovery.isSubscription(p))
+                          }
                           onSelect={() =>
                             choose({
                               kind: p.saved ? "saved" : "new",
@@ -1675,12 +1870,13 @@ export function NativeModelPicker({
                           <span className="min-w-0 flex-1 truncate">
                             {p.model}
                           </span>
-                          {!p.available && (
-                            <span className="text-[10px] text-muted-foreground">
-                              Unavailable
-                            </span>
-                          )}
-                          {profiles?.active === p.id && (
+                          {!p.available &&
+                            (p.id !== selected?.id || !subscriptionNotice) && (
+                              <span className="text-[10px] text-muted-foreground">
+                                Unavailable
+                              </span>
+                            )}
+                          {(selectedId ?? profiles?.active) === p.id && (
                             <CheckIcon className="size-3.5" />
                           )}
                         </CommandItem>
@@ -1716,6 +1912,20 @@ export function NativeModelPicker({
                     )}
                 </CommandList>
               </Command>
+            )}
+            {subscriptionNotice && (
+              <div className="border-t px-3 py-2">
+                <ChatGptRecoveryNotice
+                  notice={subscriptionNotice}
+                  disabled={busy}
+                  onReconnect={subscription?.onReconnect}
+                  onCancel={subscription?.onCancel}
+                  onRetry={onRefresh}
+                  onUseCurrent={
+                    onSelect && ((id) => choose({ kind: "new", id }))
+                  }
+                />
+              </div>
             )}
             {showEffort && speed && (speedError || resetSpeed) && (
               <div className="flex flex-wrap items-center gap-1.5 border-t px-3 py-2">

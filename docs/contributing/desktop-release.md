@@ -148,10 +148,11 @@ fix and keep published installers available.
 ## Verify Film packaging
 
 When first shipping Film or changing its runtime or supported targets, verify
-the published N4 editor SDK, runtime selector, and each platform package at the
-exact versions used by Desktop. The Film extension declaration lists the
-supported targets. Film ships on Apple Silicon macOS, Linux x64 with glibc
-2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the
+the published N4 editor SDK (`@nothing-sdk/n4-editor`), runtime selector
+(`libnothing`), and each platform package at the exact versions used by Desktop.
+The Film extension declaration lists the supported targets. Film ships on
+Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver,
+and Windows x64 with Direct3D 12 and the
 [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 Update the Desktop pins, lockfile, and
 exact-version `minimumReleaseAgeExclude` entries together when adopting an N4

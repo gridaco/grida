@@ -448,12 +448,12 @@ in place, including after restart. A manual rename takes precedence even if
 generation finishes between the client's read and its rename request.
 `_co.grida/session/organize` replaces the title and archive state at that
 revision. Send a null title to clear it. On a revision conflict, read the
-current entry before asking the user to reapply the edit. Archiving and
-restoring preserve chat identity and leave execution controls unchanged.
-Mutation receipts omit activity and read state. Clients retain their last
-observed values until the next catalog read. Use the read-state operation to
-acknowledge a reply or mark a chat unread. Organize accepts only placement and
-title changes.
+current entry before asking the user to reapply the edit. An explicit
+archive closes writer admission and stops the saved chat's owned work before
+moving catalog placement. The saved spawn family follows it. Restore moves
+archived members back and starts no model work. Placement preserves history,
+identity, and the current title. Mutation receipts omit activity and read state.
+Clients retain their last observed values until the next catalog read.
 
 Settings clients can negotiate `co.grida/settings/archive-catalog` version 1.
 `_co.grida/settings/archive-catalog` takes an absolute workspace `cwd` and an
@@ -472,6 +472,37 @@ second database owner.
 Normal and detached listings read the same bounded retained timing projection
 without decoding turn history, attaching a session, or starting work. Rename,
 archive, restore and exact retries do not manufacture a new activity time.
+
+Private clients with an admitted coordination workspace can negotiate
+`co.grida/chat/lifecycle` version 1. `_co.grida/chat/lifecycle` accepts the
+absolute `cwd`, opaque `ownerId`, stable `threadId`, and an action.
+`inspect` observes the current saved entry. `rename` takes a `title`
+or null. `archive`, `archiveIfIdle`, `restore`, and `rename` take the
+observed `catalogRevision`. Include an operation-specific `requestId` for
+exact retry of a committed result. They return the owner and entry with
+`changed` and `failed` lists. A replay returns the original outcome. Each failure identifies the child
+`sessionId` and error `code`. A detached action starts no session attachment.
+The idle check covers the writer's admission gate, saved and live work,
+pending decisions and Goals, the spawn family, transient sides and
+unverifiable cleanup. Already archived entries remain archived.
+
+`fork` takes `catalogRevision` and a stable `requestId`, then returns
+`forkedThreadId`. Its portable seed uses completed turns and inherited
+history. A source with only an ongoing first turn can produce an empty
+fork. The source keeps its live turn and queue. The explicit message-anchor
+fork endpoint remains available for historical cuts.
+
+`previewDelete` takes `catalogRevision` and returns the target's observed
+`sessionRevision`, `ownedChildren`, and `ownedChildrenBasis`. After the
+person confirms that exact target, send `delete` with the original
+`requestId`, `expectedSessionRevision`, `expectedCatalogRevision`, and
+`expectedOwnedChildren` basis. The eventual response identifies the same
+request. Changes to the reviewed basis require a new confirmation.
+A catalog change is published after its commit. Requests from saved-chat tools
+use the same writer, with a retained decision and an exact operation receipt
+when a catalog edit commits. Permanent deletion accepts only a one-time
+human confirmation bound to the immutable request. It declines automatic
+review, persistent grants, and ambiguous names.
 
 On macOS and Linux, negotiate `co.grida/session/delete` version 1 on private
 stdio. Send `_co.grida/session/delete` with `sessionId`, absolute workspace
@@ -1894,13 +1925,23 @@ that ID and its observed revisions. Snapshot and catalogue `inputNeeded`
 reflect the handoff. The independent configured single-read reviewer retains
 its manual fallback and optional `reviewFailure` field.
 
+A pending row can include `reviewHandoff: true` when scoped Auto review
+needs a human decision for the exact request. An omitted field supplies no
+handoff status. The client shows the status separately from a display reason
+and from any review failure or verdict. When the effect carries a
+`justification`, use it as untrusted text before the exact action and
+scope. Otherwise describe the operation using its typed effect. Resolving
+the wait uses its recorded binding and observed revisions.
+
 A command launch reports `managed_network: true` when its restricted process receives
 a destination broker. The `terminal` and `finite` flags describe actual input and
 lifetime, with an omitted `finite` meaning false. A destination approval effect
 carries `network: {host, port}`, as well as
 `filesystem` with the captured `disk_read`, `read_roots`, `write_roots`,
 `runtime_roots`, `private_temp_write`, `resolved_executable` and
-`resolved_cwd`. The effect's `environment_names` lists names only. A client
+`resolved_cwd`. An ordinary command can carry a shell alias in `executable`
+and its captured target in `resolved_executable`. Clients can show both
+paths. The effect's `environment_names` lists names only. A client
 that cannot present the scope can decline the request. A host offering
 per-command escalation can issue a separate `escalated_command` effect. It
 carries the exact `command`, `justification`, `cwd`, `executable`,
@@ -2328,6 +2369,48 @@ model. Requests without `chatOutput` use the legacy Recents receipt.
 Cancellation aborts the matching request and preserves uncertainty about any
 completed provider work. Confirmed generation without retention ends the turn
 with a factual summary before another inference can repeat the request.
+
+A private Desktop supervisor with the FX command host can also negotiate
+`co.grida/fx/authored-image-turn` version 1. A fresh foreground Act input can
+include `authored: true` when resolving an image route. The native worker
+includes that marker on an FX command open only if the proposing inference saw
+the latest direct human request in its current turn. The optional
+`imageCall` and `imageWorkflow` fields guide routing defaults. The FX broker
+validates the planned operation separately.
+
+Main asks `_co.grida/fx/check-authored-image-turn` just before it uses
+subscription authority, with the original `sessionId`, `turnId`, `callId`,
+`toolCallId`, and `imageBinding`. The reply is `{current}`. A settled,
+interrupted, or resumed turn cannot mint a subscription dispatch. A new
+human steer must be present in the inference that proposed the command.
+Existing receipts remain available through the FX recovery protocol.
+
+The Desktop preview can negotiate `co.grida/media/edit-image` version 1.
+The selected media binding then advertises reference editing independently
+of text generation. A new edit-capable definition of `generate_image` or
+`generate_image_from_workspace_reference` uses the existing native attachment,
+Library selection, or workspace capture. It accepts an optional requested
+model or provider. Historical definitions keep their original recovery policy.
+
+The initial `_co.grida/media/edit-image` request carries the captured session,
+turn, invocation and tool-call IDs, the image binding, a private witness,
+the edit prompt, and a bounded reference. The reference records its source kind,
+opaque ID, SHA-256 and PNG bytes. A workspace reference also carries the original
+relative path for the transfer dialog. The witness distinguishes an exact PNG
+from a normalized Library raster. Main verifies the bytes and captures the route
+before transfer. Attachment and workspace transfer still require the person's
+approval. The native Library selection grants its exact reference transfer.
+
+For reference dispatch, Main asks `_co.grida/media/check-image-edit` with the
+original scope and witness metadata. The `referenceCurrent` result verifies the
+exact running operation, its scope, and the active turn. Subscription dispatch
+also requires `current`, which verifies the committed human-authored basis.
+The verified same-turn Library picker receipt can carry its exact selection
+across the picker's wait. The witness is valid while the initial request
+remains active. `_co.grida/media/recover-image-edit` accepts
+the original scope and reconciles its verified receipt. Supervisors negotiate
+receipt access separately as `co.grida/media/recover-image-edit` version 1 so a
+current worker can reopen an accepted result after the preview is switched off.
 
 The reviewed OpenRouter PNG profile can also negotiate
 `co.grida/media/image-reference` version 1 with both Library operations.

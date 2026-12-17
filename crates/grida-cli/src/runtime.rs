@@ -997,6 +997,7 @@ fn status_output(status: grida_auth::Status, context: StatusContext) -> Result<O
     Ok(out)
 }
 fn logout_output(value: grida_auth::Logout) -> Output {
+    use grida_auth::RevocationFailure;
     let mut out = Output::new(
         json!(value),
         vec![
@@ -1005,6 +1006,25 @@ fn logout_output(value: grida_auth::Logout) -> Output {
             "Other Grida sessions and provider API keys are unchanged.".into(),
         ],
     );
+    if let Some(failure) = value.revocation_failure {
+        let reason = match failure {
+            RevocationFailure::SessionBinding => {
+                "The credential could not be bound to this CLI session.".into()
+            }
+            RevocationFailure::Refresh => {
+                "The CLI session could not be refreshed for revocation.".into()
+            }
+            RevocationFailure::Identity => "The CLI session could not be verified online.".into(),
+            RevocationFailure::Transport => {
+                "The issuer did not return a usable logout response.".into()
+            }
+            RevocationFailure::Issuer { http_status } => {
+                format!("The issuer returned HTTP {http_status} for scoped logout.")
+            }
+        };
+        out.value["revocation_failure"] = json!(failure);
+        out.lines.insert(2, reason);
+    }
     out.exit = u8::from(value.revocation == "unconfirmed");
     out
 }
@@ -1109,16 +1129,17 @@ mod tests {
 
     #[test]
     fn auth_presentation_preserves_logout_revocation_and_exit_status() {
-        for revocation in ["confirmed", "unconfirmed", "not-needed"] {
+        for revocation in ["confirmed", "not-needed"] {
             let out = logout_output(grida_auth::Logout {
                 state: "signed-out",
                 revocation,
+                revocation_failure: None,
             });
             assert_eq!(
                 out.value,
                 json!({"state":"signed-out", "revocation":revocation})
             );
-            assert_eq!(out.exit, u8::from(revocation == "unconfirmed"));
+            assert_eq!(out.exit, 0);
             assert_eq!(
                 out.lines,
                 [
@@ -1128,6 +1149,24 @@ mod tests {
                 ]
             );
         }
+        let out = logout_output(grida_auth::Logout {
+            state: "signed-out",
+            revocation: "unconfirmed",
+            revocation_failure: Some(grida_auth::RevocationFailure::Issuer { http_status: 403 }),
+        });
+        assert_eq!(out.exit, 1);
+        assert_eq!(
+            out.value,
+            json!({
+                "state": "signed-out",
+                "revocation": "unconfirmed",
+                "revocation_failure": {"stage": "issuer", "http_status": 403},
+            })
+        );
+        assert_eq!(
+            out.lines[2],
+            "The issuer returned HTTP 403 for scoped logout."
+        );
     }
 
     struct RigCheckReplay(Mutex<VecDeque<Value>>);

@@ -897,7 +897,7 @@ impl ExecCommand {
             let opened = tokio::select! {
                 biased;
                 () = context.cancellation.cancelled() => return cancelled(),
-                result = host.open(invocation.id(), &call, &stop) => result,
+                result = host.open(invocation.id(), &call, &arguments.cmd, &stop) => result,
             };
             match opened {
                 Ok((socket, lease)) => (Some(socket), Some(lease)),

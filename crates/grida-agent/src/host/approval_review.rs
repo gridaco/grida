@@ -4,10 +4,7 @@ mod evidence;
 mod investigation;
 mod session;
 
-use evidence::{
-    MAX_USER_INSTRUCTIONS, PriorInstructions, observed_reference_urls, prior_instructions,
-    prior_manual_decisions,
-};
+use evidence::{ContextResult, PriorInstructions};
 
 use super::*;
 use crate::permissions::{
@@ -18,7 +15,9 @@ use agent_kit_core::inference::{InferenceRequest, PreparedRequest};
 use agent_kit_core::turn::{OperationInput, TurnState};
 use agent_kit_core::{MessageId, OperationId, WaitId};
 use agent_kit_runtime::{TurnOperations, TurnView, tool_result_message_id};
-use grida_agent_master::approval_review::{self, Decision, ReadProfile, ReadTarget};
+use grida_agent_master::approval_review::{
+    self, Decision, PreparationHandoff, ReadProfile, ReadTarget, ReviewPreparation,
+};
 use std::path::Path;
 
 pub(super) enum ReviewPolicy {
@@ -30,7 +29,7 @@ pub(super) struct AutomaticReview {
     host: Host,
     policy: ReviewPolicy,
     workspace: std::sync::Weak<crate::permissions::TurnPermissions>,
-    prior_instructions: tokio::sync::OnceCell<Option<PriorInstructions>>,
+    prior_instructions: tokio::sync::OnceCell<ContextResult<PriorInstructions>>,
     project_instructions: Option<String>,
     provider: Arc<dyn Provider>,
     execution_identity: (Fingerprint, Fingerprint),
@@ -143,87 +142,6 @@ impl AutomaticReview {
             ErrorKind::Unavailable,
             "approval_authorization_changed",
         ))
-    }
-
-    async fn scoped_request(
-        &self,
-        state: &TurnState,
-        basis: &approval_review::ReviewBasis<'_>,
-        source: &InferenceRequest,
-        action: approval_review::ScopedAction<'_>,
-        approval: &ApprovalRequest,
-        live_network: bool,
-    ) -> Result<Option<InferenceRequest>> {
-        // Only this prompt and its answers can name an outside file to disclose.
-        // Instructions from earlier turns also apply to every reviewed action.
-        let mut answers = Vec::new();
-        let mut supplied = state.history().records().iter().rev().filter_map(|record| {
-            let HistoryRecord::Message(message) = record;
-            (message.role == Role::User && message.provenance.kind == ProvenanceKind::Supplied)
-                .then_some(message)
-        });
-        let intent = loop {
-            let Some(message) = supplied.next() else {
-                return Ok(None);
-            };
-            if queue_actions::is_authored_input(message) {
-                if source.messages.contains(message) {
-                    break message;
-                }
-                // Later steering constrains the decision, but did not author the action.
-                continue;
-            }
-            let Some(replies) =
-                grida_agent_master::questions::replies_in_context(state, message, &source.messages)
-            else {
-                continue;
-            };
-            answers.extend(
-                replies
-                    .into_iter()
-                    .filter(|reply| !reply.skipped)
-                    .map(|reply| reply.answer),
-            );
-            if answers.len() >= MAX_USER_INSTRUCTIONS {
-                return Ok(None);
-            }
-        };
-        let prior = self
-            .prior_instructions
-            .get_or_try_init(|| prior_instructions(&self.host, state.binding()))
-            .await?;
-        let Some(context) = prior.clone().and_then(|prior| prior.with_turn(state)) else {
-            return Ok(None);
-        };
-        let urls = observed_reference_urls(source);
-        // Only user decisions recorded by the host are evidence of consent.
-        // A previous receipt names its exact action; it is never a reusable grant.
-        let mut evidence = prior_manual_decisions(state)?;
-        evidence.extend(super::bundled_skills::review_evidence(state));
-        let informed_reconsideration = self
-            .host
-            .informed_reconsideration(
-                approval,
-                live_network,
-                &action,
-                &source.messages,
-                state.history().records(),
-            )
-            .await?;
-        action.request(
-            basis,
-            source,
-            approval_review::ReviewContext {
-                intent,
-                answers: &answers,
-                conversation: &context.authored,
-                inherited_context: &context.inherited,
-                observed_reference_urls: &urls,
-                action_evidence: &evidence,
-                informed_reconsideration,
-                project_instructions: self.project_instructions.as_deref(),
-            },
-        )
     }
 
     async fn resolve(
@@ -391,22 +309,6 @@ impl AutomaticReview {
         stop: Option<&agent_kit_core::CancellationToken>,
     ) -> Result<CandidateResult> {
         let scoped = matches!(self.policy, ReviewPolicy::ApproveForMe { .. });
-        if scoped
-            && approval_review::recorded_review(
-                &basis.state,
-                &candidate.approval.operation,
-                candidate.approval.action,
-                candidate.approval.scope,
-            )?
-            .is_some_and(|prior| {
-                matches!(&prior.record.input, OperationInput::Inference(input)
-            if !approval_review::is_scoped_assessment(input.request())
-                || input.request().messages[0].provenance.fingerprint.is_none())
-            })
-        {
-            // A pending review issued before private sessions keeps its human fallback.
-            return Ok(CandidateResult::Handoff);
-        }
         let mut investigation =
             investigation::Investigation::new(self.workspace.clone(), operations, stop, deadline);
         let mut request = candidate.request.clone();
@@ -473,6 +375,12 @@ impl AutomaticReview {
             };
             let retained = existing.is_some();
             if !retained {
+                if scoped {
+                    session::ensure_unoccupied_attempt(
+                        current.state.operations().values(),
+                        &request,
+                    )?;
+                }
                 let result = match stop {
                     Some(stop) => {
                         operations
@@ -821,6 +729,36 @@ async fn consume_destination_answer(
     false
 }
 
+/// Decide whether an older pending review can return to its exact ordinary
+/// wait. A denial or technical failure remains blocking across the upgrade.
+pub(super) fn legacy_review_requires_handoff(
+    record: &agent_kit_core::turn::OperationState,
+) -> Result<bool> {
+    let OperationInput::Inference(input) = &record.record.input else {
+        return Err(problem(ErrorKind::Conflict, "review_request_changed"));
+    };
+    let request = input.request();
+    if !approval_review::is_scoped_assessment(request) {
+        return Ok(true);
+    }
+    if approval_review::scoped_evidence_identity(request).is_some()
+        && request.messages[0].provenance.fingerprint.is_some()
+    {
+        return Ok(false);
+    }
+    let decision = approval_review::retained_decision(record, input, &record.record.grants);
+    if (record.attempts.is_empty() && record.rejection.is_none())
+        || decision == Some(Decision::Allow)
+        || (input_exceeded(record) && matches!(decision, Some(Decision::Ask(_))))
+    {
+        return Ok(true);
+    }
+    Err(problem(
+        ErrorKind::Unavailable,
+        "retained_approval_review_blocked",
+    ))
+}
+
 fn input_exceeded(record: &agent_kit_core::turn::OperationState) -> bool {
     matches!(record.outcome(), Some(agent_kit_core::turn::OperationOutcome::Inference(outcome))
         if outcome.failure.as_ref().is_some_and(|failure| failure.kind == agent_kit_core::inference::FailureKind::ContextLimit))
@@ -903,44 +841,67 @@ fn denial_limit_reached(outcomes: &[bool]) -> bool {
     outcomes.ends_with(&[true; 3]) || recent >= 10
 }
 
-/// Only for keeping a refusal manual. The supervisor still checks the original
-/// send, including its owner pin. An omitted pin may name the same remote chat.
-fn repeats_declined_delivery(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
-    if let (
-        ApprovalEffect::ChatDelivery {
-            thread_id: Some(_),
-            owner_id: previous,
-            ..
-        },
-        ApprovalEffect::ChatDelivery {
-            thread_id: Some(_),
-            owner_id: current,
-            ..
-        },
-    ) = (&mut declined, proposed)
-        && (previous.is_none() || current.is_none())
-    {
-        previous.clone_from(current);
+/// Match retries that must stay with the person. Approval and execution still
+/// use the exact captured request, including the catalog revision and owner.
+fn repeats_declined_chat_action(mut declined: ApprovalEffect, proposed: &ApprovalEffect) -> bool {
+    match (&mut declined, proposed) {
+        (
+            ApprovalEffect::SavedChatLifecycle {
+                cwd,
+                thread_id,
+                owner_id,
+                action,
+                ..
+            },
+            ApprovalEffect::SavedChatLifecycle {
+                cwd: proposed_cwd,
+                thread_id: proposed_thread,
+                owner_id: proposed_owner,
+                action: proposed_action,
+                ..
+            },
+        ) => {
+            return cwd == proposed_cwd
+                && thread_id == proposed_thread
+                && owner_id == proposed_owner
+                && action.kind() == proposed_action.kind();
+        }
+        (
+            ApprovalEffect::ChatDelivery {
+                thread_id: Some(_),
+                owner_id: previous,
+                ..
+            },
+            ApprovalEffect::ChatDelivery {
+                thread_id: Some(_),
+                owner_id: current,
+                ..
+            },
+        ) if previous.is_none() || current.is_none() => {
+            // An omitted pin may name the same remote chat.
+            previous.clone_from(current);
+        }
+        _ => {}
     }
     &declined == proposed
 }
 
-/// A fresh operation ID cannot undo a person's refusal of this exact delivery.
-/// Keep that retry with the user without disclosing prior messages to Auto.
-fn manually_declined_delivery(state: &TurnState, delivery: &ApprovalRequest) -> Result<bool> {
+/// Keep a retry with the person who declined it in this turn. Auto receives
+/// neither the earlier request nor the person's response.
+fn manually_declined_chat_action(state: &TurnState, request: &ApprovalRequest) -> Result<bool> {
     for wait in state
         .waits()
         .values()
         .filter(|w| is_approval(w) && w.answer.is_some())
     {
         let prior = read_approval(wait)?;
-        if prior.session == delivery.session
-            && prior.turn == delivery.turn
+        if prior.session == request.session
+            && prior.turn == request.turn
             && matches!(
                 crate::permissions::bound_approval_decision(wait, &prior)?,
                 Some((ApprovalDecision::Decline, None))
             )
-            && repeats_declined_delivery(prior.effect, &delivery.effect)
+            && repeats_declined_chat_action(prior.effect, &request.effect)
         {
             return Ok(true);
         }
@@ -1019,14 +980,17 @@ impl Candidate {
         if basis.history().position() == latest.history().position() {
             return Ok(true);
         }
-        if !approval_review::is_scoped_assessment(&self.request) {
+        let Some(identity) = approval_review::scoped_evidence_identity(&self.request) else {
             return Ok(false);
-        }
+        };
         let Some(mut rebuilt) = Self::for_wait(reviewer, latest, &self.wait).await? else {
             return Ok(false);
         };
-        // The quoted action's envelope ID contains the journal position for
-        // audit and recovery. It is the only field allowed to differ.
+        if approval_review::scoped_evidence_identity(&rebuilt.request) != Some(identity) {
+            return Ok(false);
+        }
+        // The envelope position can change on unrelated appends. The evidence
+        // identity still authenticates its exact inputs and action.
         let [_, original] = self.request.messages.as_slice() else {
             return Ok(false);
         };
@@ -1051,6 +1015,19 @@ impl Candidate {
         };
         let approval = read_approval(wait)?;
         if approval.session != state.binding().session || approval.turn != state.binding().turn {
+            return Ok(None);
+        }
+        if matches!(reviewer.policy, ReviewPolicy::ApproveForMe { .. })
+            && let Some(prior) = approval_review::recorded_review(
+                state,
+                &approval.operation,
+                approval.action,
+                approval.scope,
+            )?
+            && legacy_review_requires_handoff(prior)?
+        {
+            // Stop before current evidence preparation or checkpoint checkout
+            // can make an already admitted review look like fresh work.
             return Ok(None);
         }
         let live_network = is_live_network_wait(wait, &approval);
@@ -1099,7 +1076,7 @@ impl Candidate {
                     speed,
                 },
             ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW => {
-                if manually_declined_delivery(state, &approval)? {
+                if manually_declined_chat_action(state, &approval)? {
                     return Ok(None);
                 }
                 let parent = reviewer.host.side_parent(&approval.session).await?;
@@ -1133,6 +1110,49 @@ impl Candidate {
                     .await?
             }
             (
+                ReviewPolicy::ApproveForMe { .. },
+                ApprovalEffect::SavedChatLifecycle {
+                    cwd,
+                    thread_id,
+                    title,
+                    action,
+                    ..
+                },
+            ) if wait.request.schema().as_str() == crate::permissions::SCOPED_REVIEW
+                && !matches!(
+                    action,
+                    crate::permissions::SavedChatLifecycleAction::Delete { .. }
+                ) =>
+            {
+                if manually_declined_chat_action(state, &approval)? {
+                    return Ok(None);
+                }
+                use crate::permissions::SavedChatLifecycleAction;
+                reviewer
+                    .scoped_request(
+                        state,
+                        &basis,
+                        source.request(),
+                        approval_review::ScopedAction::SavedChatLifecycle {
+                            cwd,
+                            thread_id,
+                            title: title.as_deref(),
+                            action: action.kind(),
+                            new_title: match action {
+                                SavedChatLifecycleAction::Rename { title } => Some(title),
+                                _ => None,
+                            },
+                            if_idle: matches!(
+                                action,
+                                SavedChatLifecycleAction::Archive { if_idle: true }
+                            ),
+                        },
+                        &approval,
+                        false,
+                    )
+                    .await?
+            }
+            (
                 ReviewPolicy::ConfiguredRead(profile),
                 ApprovalEffect::Read {
                     tool,
@@ -1152,7 +1172,10 @@ impl Candidate {
                     directory: &approval.directory,
                     relative_path: path,
                 };
-                profile.request(&target, source.request())?
+                profile.request(&target, source.request())?.map_or(
+                    ReviewPreparation::Handoff(PreparationHandoff::Ineligible),
+                    ReviewPreparation::Ready,
+                )
             }
             (
                 ReviewPolicy::ApproveForMe {
@@ -1312,9 +1335,9 @@ impl Candidate {
                     )
                     .await?
             }
-            _ => None,
+            _ => ReviewPreparation::Handoff(PreparationHandoff::Ineligible),
         };
-        if let Some(request) = request {
+        if let ReviewPreparation::Ready(request) = request {
             return Ok(Some(Self {
                 wait: id.clone(),
                 approval,
@@ -1357,7 +1380,49 @@ mod tests {
             send(None, "palette", "/film"),
             send(None, "lighting", "/elsewhere"),
         ] {
-            assert!(!repeats_declined_delivery(distinct, &retry));
+            assert!(!repeats_declined_chat_action(distinct, &retry));
+        }
+    }
+
+    #[test]
+    fn a_declined_lifecycle_action_stays_manual_after_catalog_changes() {
+        use crate::permissions::SavedChatLifecycleAction;
+        use grida_agent_master::threads::{ARCHIVE, RESTORE};
+
+        let effect = |tool: &str, owner: &str, thread: &str, cwd: &str, title: &str, revision| {
+            ApprovalEffect::SavedChatLifecycle {
+                tool: agent_kit_core::ToolId::new(tool).unwrap(),
+                cwd: cwd.into(),
+                thread_id: SessionId::new(thread).unwrap(),
+                owner_id: agent_kit_core::ConversationOwnerId::new(owner).unwrap(),
+                title: Some(title.into()),
+                catalog_revision: revision,
+                action: match tool {
+                    ARCHIVE => SavedChatLifecycleAction::Archive { if_idle: true },
+                    RESTORE => SavedChatLifecycleAction::Restore,
+                    _ => unreachable!(),
+                },
+            }
+        };
+        let declined = effect(ARCHIVE, "studio", "lighting", "/film", "Untitled", 1);
+        let retry = effect(ARCHIVE, "studio", "lighting", "/film", "Colour pass", 2);
+        assert_ne!(declined, retry);
+        assert!(repeats_declined_chat_action(declined.clone(), &retry));
+
+        for distinct in [
+            effect(ARCHIVE, "other", "lighting", "/film", "Colour pass", 2),
+            effect(ARCHIVE, "studio", "palette", "/film", "Colour pass", 2),
+            effect(
+                ARCHIVE,
+                "studio",
+                "lighting",
+                "/elsewhere",
+                "Colour pass",
+                2,
+            ),
+            effect(RESTORE, "studio", "lighting", "/film", "Colour pass", 2),
+        ] {
+            assert!(!repeats_declined_chat_action(declined.clone(), &distinct));
         }
     }
 

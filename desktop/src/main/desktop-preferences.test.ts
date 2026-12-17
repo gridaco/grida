@@ -49,6 +49,26 @@ describe("DesktopPreferences", () => {
     );
   });
 
+  it("retains explicit subscription selection while older builds read Off", async () => {
+    const preferences = await createPreferences();
+    await preferences.setImageGenerationProvider("chatgpt-subscription");
+
+    const reopened = await createPreferences();
+    expect(reopened.getImageGenerationProvider()).toBe("chatgpt-subscription");
+    await expect(readPersisted()).resolves.toMatchObject({
+      imageGenerationProvider: null,
+      chatgptSubscriptionImages: true,
+    });
+
+    await reopened.setImageGenerationProvider("openrouter");
+    expect((await createPreferences()).getImageGenerationProvider()).toBe(
+      "openrouter"
+    );
+    expect(await readPersisted()).not.toHaveProperty(
+      "chatgptSubscriptionImages"
+    );
+  });
+
   it("migrates renderer onboarding completion exactly once", async () => {
     const preferences = await createPreferences();
 

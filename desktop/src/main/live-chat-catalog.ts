@@ -6,6 +6,7 @@ import type {
   DesktopChatCatalogPage,
   DesktopChatCatalogQuery,
   NativeChatReference,
+  NativeChatReferenceMetadata,
   NativeChatReadChange,
   NativeChatRetainedTranscriptPage,
   NativeChatTranscriptOutline,
@@ -50,6 +51,22 @@ type Options = {
   ): Promise<Connection | null>;
 };
 type Observer = { workspaceId?: string; changed: () => void };
+
+function referenceStatus(
+  archived: boolean,
+  status: unknown
+): NativeChatReferenceMetadata["status"] {
+  if (archived) return "archived";
+  switch (status) {
+    case "idle":
+    case "interrupted":
+    case "needsAnswer":
+    case "needsApproval":
+    case "paused":
+    case "running":
+      return status;
+  }
+}
 
 /** One catalog connection per Desktop profile, shared by its windows. */
 export class LiveChatCatalog {
@@ -276,8 +293,7 @@ export class LiveChatCatalog {
     };
   }
 
-  /** Resolve both ends of a link against the current complete registry. Only
-   * the current label and native navigation IDs may leave Main. */
+  /** Resolve both ends against the current registry and project display metadata. */
   async resolveReference(
     from: string,
     reference: NativeChatReference,
@@ -312,7 +328,7 @@ export class LiveChatCatalog {
         current
       );
       if (
-        result.archived !== false ||
+        typeof result.archived !== "boolean" ||
         (result.title !== null &&
           (typeof result.title !== "string" ||
             Buffer.byteLength(result.title) > 1024 ||
@@ -322,11 +338,13 @@ export class LiveChatCatalog {
       if (source !== target) await source.validate();
       await target.validate();
       active();
+      const status = referenceStatus(result.archived, result.status);
       return {
         result: {
           workspaceId: target.id,
           sessionId: reference.session,
           title: result.title,
+          ...(status !== undefined && { status }),
         },
         check: active,
       };

@@ -3,6 +3,7 @@ import { bundledModelCatalogue, codexClientVersion } from "@grida/ai/catalogue";
 import type { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import {
   ChatGptSubscriptionHost,
+  type ChatGptImageResult,
   type ChatGptModelBinding,
 } from "@grida/ai-host/chatgpt-host";
 import {
@@ -16,6 +17,7 @@ import type { NativeProviderNetwork } from "./native-provider-egress";
 
 export class NativeChatGptHost {
   private readonly owner: ChatGptSubscriptionHost;
+  private onCredentialRejected?: () => void;
   private lastDiscoveryReport?: string;
 
   constructor(
@@ -24,7 +26,11 @@ export class NativeChatGptHost {
     turnPreferences?: ConstructorParameters<
       typeof ChatGptSubscriptionHost
     >[0]["turnPreferences"],
-    private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">
+    private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">,
+    beforePreferenceRetirement?: ConstructorParameters<
+      typeof ChatGptSubscriptionHost
+    >[0]["beforePreferenceRetirement"],
+    enableImages = false
   ) {
     const catalogClientVersion = () =>
       codexClientVersion(modelCatalogue?.view());
@@ -33,6 +39,12 @@ export class NativeChatGptHost {
       turnPreferences,
       configuration: CHATGPT_SUBSCRIPTION_CONFIG,
       catalogClientVersion,
+      beforePreferenceRetirement,
+      prepareImage: enableImages ? network.prepareSubscriptionImage : undefined,
+      prepareImageEdit: enableImages
+        ? network.prepareSubscriptionImageEdit
+        : undefined,
+      onCredentialRejected: () => this.onCredentialRejected?.(),
       getModels: async (target, headers, signal) => {
         const version = catalogClientVersion();
         if (signal.aborted || target !== chatGptModelsUrl(version)) return null;
@@ -51,6 +63,10 @@ export class NativeChatGptHost {
         return dispatch ? await dispatch(body, signal) : null;
       },
     });
+  }
+
+  watchCredentialRejection(listener: () => void) {
+    this.onCredentialRejected = listener;
   }
 
   start(redirectUri: string) {
@@ -83,6 +99,46 @@ export class NativeChatGptHost {
 
   scope() {
     return this.owner.scope();
+  }
+
+  imageScope() {
+    return this.owner.imageScope();
+  }
+
+  imageEditScope() {
+    return this.owner.imageEditScope();
+  }
+
+  generateImage(
+    scope: string,
+    prompt: string,
+    signal: AbortSignal,
+    check?: () => void | Promise<void>,
+    current?: () => boolean
+  ): Promise<ChatGptImageResult> {
+    return this.owner.generateImage(scope, prompt, signal, check, current);
+  }
+
+  editImage(
+    scope: string,
+    prompt: string,
+    reference: Uint8Array,
+    signal: AbortSignal,
+    check?: () => void | Promise<void>,
+    current?: () => boolean
+  ): Promise<ChatGptImageResult> {
+    return this.owner.editImage(
+      scope,
+      prompt,
+      reference,
+      signal,
+      check,
+      current
+    );
+  }
+
+  preference() {
+    return this.owner.preference();
   }
 
   async inventory() {

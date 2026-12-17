@@ -366,6 +366,8 @@ export type NativeChatProfileChoice = Readonly<{
   id: string;
   connection: string;
   model: string;
+  /** Canonical model on an offered ChatGPT subscription connection. */
+  subscriptionModelId?: string;
   /** This exact binding accepts the product's normalized PNG input; no grant. */
   imageInput?: true;
   /** The model accepts a reasoning level, so every effort stop applies. */
@@ -378,6 +380,12 @@ export type NativeChatProfileChoice = Readonly<{
   contextWindow?: number;
 }>;
 
+export type NativeChatSubscriptionIssue =
+  | "disconnected"
+  | "unavailable"
+  | "reauthenticationRequired"
+  | "noCompatibleModels";
+
 export type NativeChatProfileCatalog = Readonly<{
   /** Live named connection. The default connection and a cold workspace both have no named owner. */
   active: string | null;
@@ -387,8 +395,8 @@ export type NativeChatProfileCatalog = Readonly<{
   modelChanges?: true;
   /** The live host can resolve each accepted input's saved connection independently. */
   inputRoutes?: true;
-  /** A signed-in subscription could not supply its model list. Other connections remain usable. */
-  subscriptionIssue?: "unavailable" | "reauthenticationRequired";
+  /** Current subscription or model discovery status. */
+  subscriptionIssue?: NativeChatSubscriptionIssue;
   /** Status of model discovery for a saved OpenAI project key. */
   openAiIssue?:
     | "loading"
@@ -405,7 +413,17 @@ export type NativeChatProfileCatalog = Readonly<{
   /** New Goals on the default connection can enforce a USD spending limit. */
   defaultGoalSpending?: true;
   choices: readonly NativeChatProfileChoice[];
-  saved: readonly (NativeChatProfileChoice & { available: boolean })[];
+  saved: readonly (NativeChatProfileChoice & {
+    available: boolean;
+    subscriptionIssue?:
+      | NativeChatSubscriptionIssue
+      | "unverifiedAccount"
+      | "modelNotOffered";
+    /** Explicit replacement on the current sign-in lineage for this exact model. */
+    currentSubscriptionProfileId?: string;
+    /** Current offered profile for the same verified preference and model. */
+    renewedSubscriptionProfileId?: string;
+  })[];
 }>;
 
 export type NativeChatProfileSelection =
@@ -423,6 +441,12 @@ export type NativeChatCatalogEntry = Readonly<{
   /** A native titler for this chat is still running. */
   titleGenerationPending?: true;
   deletionAvailable?: true;
+  activeForkAvailable?: true;
+}>;
+
+export type NativeChatLifecycleOutcome = Readonly<{
+  changed?: readonly string[];
+  failed?: readonly Readonly<{ sessionId: string; code: string }>[];
 }>;
 
 export type NativeChatCatalogChange = Pick<
@@ -759,11 +783,13 @@ export type NativeChatActivity = Readonly<{
   outcome: NativeChatActivityOutcome;
   /** Ordered display metadata for recognized commands. Omitted on older hosts. */
   commandActions?: readonly NativeChatCommandAction[];
-  /** FX operations attributed by Desktop to this exact native command. */
+  /** FX operations attributed by Desktop to this exact native tool call. */
   fxOperations?: readonly Readonly<{
     id: string;
     kind: "call" | "workflow";
-    capability?: "image.generate" | "video.generate";
+    capability?: "image.generate" | "image.edit" | "video.generate";
+    /** Funding provider captured for this operation, when the receipt records it. */
+    provider?: "chatgpt-subscription" | "openrouter" | "vercel";
     /** Chat-owned files are ready. An explicit workspace copy still needs placement. */
     placement?: "pending" | "unavailable";
     /** The validated provider prompt when attributable to this operation. */
@@ -1233,6 +1259,7 @@ export type NativeChatCommandScope = Readonly<{
 
 export type NativeChatApprovalAction =
   | NativeChatDeliveryAction
+  | NativeChatLifecycleApproval
   | Readonly<{
       tool:
         | "read_file"
@@ -1268,6 +1295,19 @@ export type NativeChatApprovalAction =
       network?: NativeChatEscalatedCommandNetwork;
     }>;
 
+export type NativeChatLifecycleApproval = Readonly<{
+  tool: "saved_chat_lifecycle";
+  cwd: string;
+  threadId: string;
+  title: string | null;
+  action:
+    | { kind: "rename"; title: string }
+    | { kind: "archive"; ifIdle: boolean }
+    | { kind: "restore" }
+    | { kind: "fork" }
+    | { kind: "delete"; ownedChildren: number };
+}>;
+
 export type NativeChatEscalatedCommandNetwork =
   | Readonly<{ kind: "denied" }>
   | Readonly<{ kind: "managed" }>
@@ -1283,6 +1323,7 @@ export type NativeApprovalReviewFailure =
 export type NativeChatApproval = Readonly<{
   reviewId: string;
   root: string;
+  reviewHandoff?: true;
   reviewFailure?: NativeApprovalReviewFailure;
 }> &
   NativeChatApprovalAction;
@@ -1461,6 +1502,20 @@ export type NativeChatWindowDraft = Readonly<{
   scope?: string;
 }>;
 
+export type NativeChatReferenceMetadata = Readonly<{
+  workspaceId: string;
+  sessionId: string;
+  title: string | null;
+  status?:
+    | "archived"
+    | "idle"
+    | "interrupted"
+    | "needsAnswer"
+    | "needsApproval"
+    | "paused"
+    | "running";
+}>;
+
 export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   /** This launch cannot provide native chat for an independently opened file. */
   readonly documentUnavailable?: true;
@@ -1493,9 +1548,13 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   skills?(workspaceId?: string): Promise<readonly NativeChatSkill[]>;
   /**
    * On the Welcome screen only: the connections a new chat can choose before a
-   * workspace opens, with nothing active or saved. Listing starts nothing.
+   * workspace opens. An optional prior unsent choice can be checked for a
+   * verified renewal. Listing starts nothing.
    */
-  welcomeProfiles?(): Promise<NativeChatProfileCatalog | null>;
+  welcomeProfiles?(priorChoice?: {
+    profileId: string;
+    modelId: string;
+  }): Promise<NativeChatProfileCatalog | null>;
   /** On Welcome only: inspect a new chat's selected route without opening it. */
   welcomeTurnCapabilities?(
     workspaceId: string,
@@ -1578,12 +1637,20 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   setReadState?(sessionId: string, change: NativeChatReadChange): Promise<void>;
   listArchived?(cursor?: string | null): Promise<NativeChatPage>;
   catalogEntry?(attachmentId: string): Promise<NativeChatCatalogEntry>;
+  renameSavedChat?(
+    sessionId: string,
+    change?: Readonly<{ title: string | null; revision: number }>
+  ): Promise<NativeChatCatalogEntry>;
   organize?(
     attachmentId: string,
     change: NativeChatCatalogChange
-  ): Promise<NativeChatCatalogEntry & Readonly<{ archiveUndo?: string }>>;
+  ): Promise<
+    NativeChatCatalogEntry &
+      NativeChatLifecycleOutcome &
+      Readonly<{ archiveUndo?: string }>
+  >;
   /** Restores a recently archived chat from this workspace without opening it. */
-  undoArchive?(receipt: string): Promise<void>;
+  undoArchive?(receipt: string): Promise<NativeChatLifecycleOutcome | void>;
   deleteSavedChat?(
     attachmentId: string,
     observationId: string,
@@ -1616,12 +1683,10 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     input: NativeChatRevisionInput
   ): Promise<NativeChatRevisionReceipt>;
   load(sessionId: string): Promise<NativeChatAttachment>;
-  /** Read the current title of an accessible saved chat without attaching or changing focus. */
-  resolveChatReference?(reference: NativeChatReference): Promise<Readonly<{
-    workspaceId: string;
-    sessionId: string;
-    title: string | null;
-  }> | null>;
+  /** Read metadata of an accessible saved chat without attaching or changing focus. */
+  resolveChatReference?(
+    reference: NativeChatReference
+  ): Promise<NativeChatReferenceMetadata | null>;
   /** On explicit navigation, recheck the exact saved chat. Failure preserves focus. */
   openChatReference?(reference: NativeChatReference): Promise<boolean>;
   /** Open a saved workspace chat from its current top-level attachment. */
@@ -1887,7 +1952,8 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
     acceptsCommandRetries?: true,
     acceptsManagedOutbound?: true,
     acceptsCommandSessions?: true,
-    acceptsChatDelivery?: true
+    acceptsChatDelivery?: true,
+    acceptsChatLifecycle?: true
   ): Promise<readonly NativeChatApproval[]>;
   reconsiderDenial?(
     attachmentId: string,

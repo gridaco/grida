@@ -3,12 +3,18 @@ export type DesktopAccountProfile = {
   name: string | null;
 };
 
+// GRIDA-EE: billing — Desktop display contract.
 export type DesktopBillingCredits = {
   /** Null means unprovisioned or unobserved. Render an em dash. */
   balance_cents: number | null;
-  /** Cached display eligibility. Each paid execution needs fresh admission. */
+  /** Display eligibility. Each paid execution needs fresh admission. */
   entitled: boolean;
-  blocked_reason: "no_balance" | "below_floor" | "not_provisioned" | null;
+  blocked_reason:
+    | "no_balance"
+    | "below_floor"
+    | "not_provisioned"
+    | "shared_credit_restricted"
+    | null;
   /** Timestamp of the displayed balance. */
   as_of: string | null;
 };

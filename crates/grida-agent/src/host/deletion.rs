@@ -99,6 +99,17 @@ impl Host {
             let session = request.session.clone();
             let view = host.store.inspect(session.clone()).await?;
             require_saved_workspace(&view.configuration, &cwd)?;
+            if view.revision != request.expected_revision {
+                return Err(problem(ErrorKind::Conflict, "stale_session_revision"));
+            }
+            if host.store.catalog_entry(session.clone()).await?.revision
+                != request.expected_catalog_revision
+            {
+                return Err(problem(
+                    ErrorKind::Conflict,
+                    "session_catalog_revision_changed",
+                ));
+            }
             let child_scope = catalog::child_scope(&session)?;
             let children = host.store.retirement_dependencies(child_scope).await?;
             if let Some(expected) = &request.dependents {
@@ -123,7 +134,9 @@ impl Host {
                     return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
                 }
                 if family.iter().any(|id| {
-                    work.active.contains_key(id)
+                    work.retiring.contains(id)
+                        || work.active.contains_key(id)
+                        || !host.processes.archive_idle(id)
                         || work.ready.iter().any(|ready| ready.session() == id)
                         || work.timers.keys().any(|(owner, _)| owner == id)
                 }) {
@@ -383,13 +396,16 @@ fn require_saved_workspace(configuration: &Envelope, cwd: &Path) -> Result<()> {
     if configuration.side.is_some() {
         return Err(side_chats::Refusal::Catalog.error());
     }
-    if configuration.subagent.is_some() || configuration.cwd != cwd {
+    if configuration.subagent.is_some()
+        || configuration.worker.is_some()
+        || configuration.cwd != cwd
+    {
         return Err(problem(ErrorKind::InvalidInput, "session_missing"));
     }
     Ok(())
 }
 
-fn require_resolved_work(turn: &TurnState) -> Result<()> {
+pub(super) fn require_resolved_work(turn: &TurnState) -> Result<()> {
     let recovered = grida_agent_master::recovered_provider_inferences(turn)?;
     if turn
         .outcome()

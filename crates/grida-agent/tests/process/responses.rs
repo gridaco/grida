@@ -2339,9 +2339,11 @@ mod subscription_history {
         ];
         let reply = Reply::ResponsesEvents(vec![
             json!({"type":"response.web_search_call.searching","item_id":"ws_1"}),
-            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"release date"}}}),
-            json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Release notes","annotations":[{"type":"url_citation","url":"https://example.org/release","title":"Release notes","start_index":0,"end_index":7}]}]}}),
-            json!({"type":"response.completed","response":{"status":"completed"}}),
+            json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Release notes"}]}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"release date"}},
+                {"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Release notes","annotations":[{"type":"url_citation","url":"https://example.org/release","title":"Release notes","start_index":0,"end_index":7}]}]}
+            ]}}),
         ]);
         let mut worker =
             Worker::start(&fixture, model, Some('a'), vec![reply], &capabilities).await;
@@ -2427,6 +2429,242 @@ mod subscription_history {
                     && !frame.to_string().contains("example.org"))
         );
         restored.close().await;
+    }
+
+    enum ReconciliationCase {
+        OmittedAnswer,
+        TerminalBody,
+        ConflictingCall,
+    }
+
+    async fn assert_subscription_reconciliation(case: ReconciliationCase) {
+        use super::super::lifecycle::prompt_request;
+        use agent_kit_core::inference::InferenceStatus;
+        use agent_kit_core::messages::{Content, MessagePhase, OutcomeStatus};
+        use agent_kit_core::turn::{OperationInput, OperationOutcome};
+        use agent_kit_core::{SessionId, TurnId};
+
+        const MODEL: &str = "openai/gpt-6.2-sol";
+        const IMAGE: &str = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
+        let fixture = Fixture::new(false);
+        let after_image = !matches!(case, ReconciliationCase::OmittedAnswer);
+        let conflict = matches!(case, ReconciliationCase::ConflictingCall);
+        let first = if after_image {
+            json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"})
+        } else {
+            json!({"type":"message","id":"msg_progress","role":"assistant","status":"completed",
+                "phase":"commentary","content":[{"type":"output_text","text":"Checking."}]})
+        };
+        let text = if after_image {
+            "Image saved."
+        } else {
+            "Ready."
+        };
+        let final_answer = json!({"type":"message","id":"msg_1","role":"assistant","status":"completed",
+            "phase":"final_answer","content":[{"type":"output_text","text":text}]});
+        let mut streamed_answer = final_answer.clone();
+        if matches!(case, ReconciliationCase::TerminalBody) {
+            streamed_answer.as_object_mut().unwrap().remove("content");
+        }
+        let mut events = vec![
+            json!({"type":"response.output_item.done","output_index":0,"item":first}),
+            json!({"type":"response.output_item.done","output_index":1,"item":streamed_answer}),
+        ];
+        let terminal_output = match case {
+            ReconciliationCase::OmittedAnswer => json!([first]),
+            ReconciliationCase::TerminalBody => json!([first, final_answer]),
+            ReconciliationCase::ConflictingCall => {
+                events.remove(0);
+                let mut pending = json!({"type":"function_call","id":"fc_second","call_id":"call_second",
+                    "name":"generate_image","status":"completed","arguments":r#"{"prompt":"Repeat edit"}"#});
+                events.push(
+                    json!({"type":"response.output_item.done","output_index":2,"item":pending}),
+                );
+                pending["arguments"] = json!(r#"{"prompt":"Different edit"}"#);
+                json!([
+                    {"type":"web_search_call","id":"ws_unverified","status":"completed"},
+                    final_answer, pending
+                ])
+            }
+        };
+        events.push(json!({"type":"response.completed","response":{"status":"completed","output":terminal_output}}));
+        let mut replies = Vec::new();
+        if after_image {
+            replies.push(Reply::Tool(
+                "generate_image",
+                r#"{"prompt":"Edit the square"}"#,
+            ));
+        }
+        replies.push(Reply::ResponsesEvents(events));
+        let mut worker = Worker::start(
+            &fixture,
+            MODEL,
+            Some('a'),
+            replies,
+            &[
+                "provider/routes",
+                "provider/turn-capabilities",
+                "session/selection",
+                "session/updates",
+                "media/generate-image",
+                "media/image-route",
+            ],
+        )
+        .await;
+        if after_image {
+            worker.image_offer =
+                Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        }
+        let session = "reconcile-subscription";
+        let created = worker
+            .request(
+                "_co.grida/session/selection/create",
+                json!({
+                    "cwd":fixture.primary,"sessionId":session,"requestId":"create",
+                    "selection":{"connectionId":"a".repeat(64),"model":MODEL,"effort":"medium"}
+                }),
+            )
+            .await;
+        assert_eq!(created["result"]["revision"], 1, "{created}");
+        worker.load(&fixture, session).await;
+        let mut input = prompt_request(session, "input", "Report the result.");
+        input["_meta"] = json!({"co.grida/selectionRevision":1,"co.grida/webSearch":true});
+        if after_image {
+            input["operatingRegime"] = json!("act");
+        }
+        let accepted = worker.request("_co.grida/session/submit", input).await;
+        let turn = accepted["result"]["turnId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{accepted}"));
+        let settled = worker.idle(session).await;
+        assert_eq!(settled["latest"]["turnId"], turn);
+        let attempts = 1 + usize::from(after_image);
+        assert_eq!(worker.requests.len(), attempts);
+        assert_eq!(worker.image_requests.len(), usize::from(after_image));
+        assert_eq!(worker.requests[0]["model"], "gpt-6.2-sol");
+        assert!(worker.requests.iter().all(|request| {
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["type"] == "web_search")
+        }));
+        if after_image {
+            let outputs: Vec<_> = worker.requests[1]["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "function_call_output")
+                .collect();
+            assert_eq!(outputs.len(), 1);
+            assert!(outputs[0]["output"].to_string().contains(IMAGE));
+        }
+        if conflict {
+            let summary = worker
+                .request(
+                    "_co.grida/session/turn-summary",
+                    json!({"sessionId":session,"turnId":turn}),
+                )
+                .await;
+            assert_eq!(
+                summary["result"]["toolActivity"]["succeeded"], 1,
+                "{summary}"
+            );
+            assert!(!summary["result"]["text"].as_str().unwrap().contains(text));
+            assert!(
+                worker
+                    .updates
+                    .iter()
+                    .all(|update| update["update"]["title"] != "web_search")
+            );
+        }
+        worker.close().await;
+
+        let store =
+            grida_agent::host::open_store(&fixture.state.join(grida_agent::host::DATABASE_FILE))
+                .unwrap();
+        let (inferences, tools) = store
+            .inspect_turn_with(
+                SessionId::new(session).unwrap(),
+                TurnId::new(turn).unwrap(),
+                |state| {
+                    let mut inferences = Vec::new();
+                    let mut tools = Vec::new();
+                    for operation in state.operations().values() {
+                        if let OperationInput::Tool(_) = &operation.record.input {
+                            let Some(OperationOutcome::Tool(outcome)) = operation.outcome() else {
+                                panic!("tool was not settled");
+                            };
+                            tools.push(outcome.clone());
+                        }
+                        if let Some(OperationOutcome::Inference(outcome)) = operation.outcome() {
+                            inferences.push(outcome.clone());
+                        }
+                    }
+                    Ok((inferences, tools))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(inferences.len(), attempts);
+        assert_eq!(tools.len(), usize::from(after_image));
+        if after_image {
+            assert_eq!(tools[0].status, OutcomeStatus::Succeeded);
+            assert!(serde_json::to_string(&tools[0]).unwrap().contains(IMAGE));
+        }
+        if conflict {
+            let mut rejected = inferences
+                .iter()
+                .filter(|outcome| outcome.status != InferenceStatus::Completed);
+            let outcome = rejected
+                .next()
+                .expect("the second inference was interrupted");
+            assert!(rejected.next().is_none());
+            assert_eq!(outcome.status, InferenceStatus::Interrupted);
+            let failure = outcome.failure.as_ref().unwrap();
+            assert_eq!(failure.code, "terminal_output_changed");
+            assert!(failure.retry.is_none());
+            assert_eq!(outcome.messages.len(), 1);
+            assert_eq!(outcome.messages[0].phase, Some(MessagePhase::Progress));
+            assert_eq!(outcome.messages[0].content, [Content::Text(text.into())]);
+            assert_eq!(settled["latest"]["status"], "uncertain");
+            return;
+        }
+        assert!(
+            inferences
+                .iter()
+                .all(|outcome| outcome.status == InferenceStatus::Completed),
+            "{:?}",
+            inferences
+                .iter()
+                .filter_map(|outcome| outcome
+                    .failure
+                    .as_ref()
+                    .map(|failure| (failure, outcome.messages.len())))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            inferences
+                .iter()
+                .flat_map(|outcome| &outcome.messages)
+                .any(|message| message.content.contains(&Content::Text(text.into())))
+        );
+        assert_eq!(settled["latest"]["status"], "succeeded");
+    }
+
+    #[tokio::test]
+    async fn subscription_reconciles_omitted_finalized_items_with_search_offered() {
+        assert_subscription_reconciliation(ReconciliationCase::OmittedAnswer).await;
+    }
+
+    #[tokio::test]
+    async fn subscription_reconciles_terminal_answer_after_an_image_receipt() {
+        assert_subscription_reconciliation(ReconciliationCase::TerminalBody).await;
+    }
+
+    #[tokio::test]
+    async fn subscription_reconciliation_conflict_keeps_the_image_without_new_tools() {
+        assert_subscription_reconciliation(ReconciliationCase::ConflictingCall).await;
     }
 
     #[tokio::test]

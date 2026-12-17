@@ -69,6 +69,12 @@ an unknown balance; recorded zero and negative estimates are preserved. Cache
 timestamps include optimistic usage deductions. Gate eligibility follows the
 existing billing policy and does not promise GG/provider readiness.
 
+Current shared-credit observations use the same `cached` state and `cache`
+source for compatibility. The response preserves Platform's displayed cents and
+observation timestamp. A shared-credit denial uses `no_balance`, the existing
+gate reason for a linked account without usable credit. This can accompany a
+positive displayed balance when spending is restricted.
+
 The shared [credit DTO](../billing/credits.ts) contains no financial policy or
 provider operations. The consumer imports no cookie client, privileged client or
 provider SDK. The read performs no provider refresh, provisioning or writes.

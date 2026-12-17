@@ -51,12 +51,14 @@ pub enum ConversationAnchor {
 pub enum ConversationCut {
     Through(ConversationAnchor),
     BeforeEditableUser(ConversationAnchor),
+    EntirePrefix,
 }
 
 impl ConversationCut {
-    fn anchor(&self) -> &ConversationAnchor {
+    fn anchor(&self) -> Option<&ConversationAnchor> {
         match self {
-            Self::Through(anchor) | Self::BeforeEditableUser(anchor) => anchor,
+            Self::Through(anchor) | Self::BeforeEditableUser(anchor) => Some(anchor),
+            Self::EntirePrefix => None,
         }
     }
 }
@@ -251,7 +253,7 @@ impl ConversationSeed {
                         .expect("seed records match provenance")
                 });
                 let selected = entry.message.as_ref().is_some_and(|message| {
-                    matches!(anchor, ConversationAnchor::Inherited { message: selected } if selected == message)
+                    matches!(anchor, Some(ConversationAnchor::Inherited { message: selected }) if selected == message)
                 });
                 Ok(PrefixEntry { entry, record, selected })
             })
@@ -259,9 +261,9 @@ impl ConversationSeed {
         let local = local
             .into_iter()
             .map(|(turn, position, HistoryRecord::Message(message))| {
-                let selected = matches!(anchor, ConversationAnchor::Turn {
+                let selected = matches!(anchor, Some(ConversationAnchor::Turn {
                 turn: selected_turn, message: selected_message,
-            } if selected_turn == &turn && selected_message == &message.id);
+            }) if selected_turn == &turn && selected_message == &message.id);
                 if selected && !matches!(message.role, Role::User | Role::Assistant) {
                     return Err(Error::new(
                         ErrorKind::InvalidInput,
@@ -309,6 +311,9 @@ impl ConversationSeed {
                         ));
                     }
                 }
+                ConversationCut::EntirePrefix => {
+                    unreachable!("an entire prefix has no selected anchor")
+                }
                 ConversationCut::Through(_) => {
                     let authored = entry.origin.clone();
                     let before = records.len();
@@ -334,6 +339,16 @@ impl ConversationSeed {
                     }
                 }
             }
+            return Ok(Self {
+                records,
+                provenance: SeedProvenance {
+                    source,
+                    cut,
+                    entries,
+                },
+            });
+        }
+        if matches!(cut, ConversationCut::EntirePrefix) {
             return Ok(Self {
                 records,
                 provenance: SeedProvenance {

@@ -4,6 +4,7 @@ use super::super::selection::DeliverySelection;
 use super::*;
 use agent_kit_core::inference::ReasoningEffort;
 use agent_kit_sessions::InputView;
+use agent_kit_store_sqlite::catalog::CatalogEntry;
 use agent_kit_store_sqlite::catalog_reader::CatalogReader;
 use agent_kit_store_sqlite::{FollowUp, FollowUpOutcome, FollowUpReceipt};
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -398,10 +399,7 @@ impl Host {
         &self,
         session: &SessionId,
     ) -> Result<()> {
-        if is_archived(&self.store.catalog_entry(session.clone()).await?) {
-            return Err(problem(ErrorKind::Conflict, ARCHIVED));
-        }
-        Ok(())
+        self.require_chat_admission(session).await
     }
 
     /// A side can name how its parent was opened. Compare only against
@@ -470,7 +468,8 @@ impl Host {
                 None => titles::sanitize(&args.message),
             };
             if label.is_some() {
-                self.organize_session(id, entry.revision, label, false)
+                self.store
+                    .replace_catalog_entry(CatalogEntry { label, ..entry })
                     .await?;
             }
         }
@@ -598,8 +597,11 @@ impl Host {
             DeliverySelection::Pending(receipt) => Some(receipt),
             DeliverySelection::Missing => None,
         };
-        if !is_archived(&self.store.catalog_entry(view.session.clone()).await?) {
-            return Ok(Continue(settings));
+        match self.require_unarchived_delivery(&view.session).await {
+            Ok(()) => return Ok(Continue(settings)),
+            Err(error)
+                if error.code == ARCHIVED || error.code == "session_retirement_in_progress" => {}
+            Err(error) => return Err(error),
         }
         let mut value = mutation.result(space, "failed", settings.is_some())?;
         value["error"] = json!(ARCHIVED);
@@ -820,7 +822,7 @@ impl Host {
                     "chat_reasoning_unsupported",
                 ));
             }
-            let target = target.for_fresh_image(&request, false).await;
+            let target = target.for_fresh_image(&request, false, false).await;
             let lock = self.configuration_admission.lock().await;
             if self.delivered(mutation, space).await?.is_some() {
                 return Ok(());

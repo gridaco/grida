@@ -334,7 +334,7 @@ it("carries multiple prepared images without changing 64 KiB upload frames", asy
       httpStatus: 200,
     });
     expect(dispatch).toHaveBeenCalledOnce();
-    expect(dispatch.mock.calls[0][0]).toEqual(body);
+    expect(dispatch.mock.calls[0][0].equals(body)).toBe(true);
   } finally {
     egress.close();
   }
@@ -661,10 +661,8 @@ it.skipIf(!resourcesPath)(
         state: start.state,
         code: "synthetic-code",
       });
-      expect(result).toMatchObject({
-        ready: true,
-        account: { id: "fixture-account" },
-      });
+      expect(result).toMatchObject({ ready: true });
+      expect(JSON.stringify(result)).not.toContain("fixture-account");
       expect(JSON.stringify(result)).not.toContain("fixture-access-token");
     };
     const updates: unknown[] = [];

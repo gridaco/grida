@@ -98,6 +98,7 @@ import { WindowContentMarker } from "@/scaffolds/desktop/shared/window-content-m
 import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 
 const NOOP = () => {};
+const HOME_WORKSPACE_KEY = "grida.homeWorkspace";
 const WELCOME_LIBRARY_SOURCE = { kind: "browse" } as const;
 type WelcomeDropHandler = (event: ComposerTransfer.Event) => void;
 
@@ -360,9 +361,36 @@ function WelcomeSurface({
   // Recent-projects quick switcher (⌃R, VS Code's "Open Recent"). Keeps the
   // home minimal — no persistent recents list.
   const [commandOpen, setCommandOpen] = useState(false);
-  // Null targets the managed default workspace; an explicit choice is honored
-  // for text, references and templates alike.
-  const [target, setTarget] = useState<Workspace | null>(null);
+  const [savedWorkspaceId] = useState(() => {
+    try {
+      return window.localStorage.getItem(HOME_WORKSPACE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  // Undefined awaits the registry; null targets the managed default workspace.
+  const [target, setTarget] = useState<Workspace | null | undefined>(
+    initialWorkspaceId || savedWorkspaceId ? undefined : null
+  );
+  const selectWorkspace = useCallback(
+    (workspace: Workspace | null) => {
+      if (composer.read().outgoing) return;
+      setTarget(workspace);
+      try {
+        if (workspace)
+          window.localStorage.setItem(HOME_WORKSPACE_KEY, workspace.id);
+        else window.localStorage.removeItem(HOME_WORKSPACE_KEY);
+      } catch {
+        // The picker still works when storage is unavailable.
+      }
+      if (initialWorkspaceId) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("onboardingWorkspace");
+        window.history.replaceState(window.history.state, "", url);
+      }
+    },
+    [composer, initialWorkspaceId]
+  );
   // Older Desktop builds revoke the approval on every preset URL change.
   const permissionPresetScope =
     welcomeFullAccessAcrossPresets === true ? undefined : preset;
@@ -374,21 +402,22 @@ function WelcomeSurface({
     () => composer.draftFor(target?.id ?? "default"),
     [composer, target?.id]
   );
+  const workspaceReady = target !== undefined;
   useEffect(() => {
+    if (!workspaceReady) return;
     composer.recoverDraft(
       composerDraft.key,
       (workspaceId, requestId) =>
         welcome_message.pending(workspaceId)?.message.requestId === requestId
     );
-  }, [composer, composerDraft.key]);
-  const draftReady = staged.draftKey === composerDraft.key;
+  }, [composer, composerDraft.key, workspaceReady]);
+  const draftReady = workspaceReady && staged.draftKey === composerDraft.key;
   const busy =
     !draftReady ||
     openingFolder ||
     staged.busy ||
     staged.permissionBusy ||
     !!staged.outgoing;
-  const pendingInitialWorkspaceId = useRef(initialWorkspaceId);
   const [defaultWorkspace, setDefaultWorkspace] = useState<Workspace | null>(
     null
   );
@@ -474,20 +503,20 @@ function WelcomeSurface({
     try {
       const nextWorkspaces = await workspacesNs.list();
       setWorkspaces(nextWorkspaces);
-      const pendingId = pendingInitialWorkspaceId.current;
-      if (pendingId) {
-        const opened = nextWorkspaces.find(
-          (workspace) => workspace.id === pendingId
+      setTarget((current) => {
+        if (current !== undefined) return current;
+        return (
+          nextWorkspaces.find(({ id }) => id === initialWorkspaceId) ??
+          nextWorkspaces.find(({ id }) => id === savedWorkspaceId) ??
+          null
         );
-        if (opened && !composer.read().outgoing)
-          setTarget((current) => current ?? opened);
-        pendingInitialWorkspaceId.current = null;
-      }
+      });
     } catch (err) {
       // Non-fatal — the welcome page can still create or open a folder.
       console.warn("[welcome] workspaces.list failed:", err);
+      setTarget((current) => current ?? null);
     }
-  }, [composer]);
+  }, [initialWorkspaceId, savedWorkspaceId]);
 
   useEffect(() => {
     void refreshWorkspaces();
@@ -569,24 +598,34 @@ function WelcomeSurface({
     profilesLoaded,
     profileId,
     error: profileReadError,
+    subscriptionProgress,
+    subscriptionRecovery,
+    subscriptionReconnected,
   } = useSyncExternalStore(
     modelSelection.subscribe,
     modelSelection.read,
     modelSelection.read
   );
   const awaitingProfiles = !!welcomeProfiles && !profilesLoaded;
+  const checkTurnCapabilities = !awaitingProfiles && !subscriptionRecovery;
+  const chatgptBridge = bridge?.chatgpt;
+  useEffect(
+    () =>
+      modelSelection.observeChatGptConnection(chatgptBridge, welcomeProfiles),
+    [modelSelection, chatgptBridge, welcomeProfiles]
+  );
   useLayoutEffect(
     () =>
       composer.connectTurnCapabilities(
         destination?.id,
         profileId,
-        !awaitingProfiles ? welcomeTurnCapabilities : undefined
+        checkTurnCapabilities ? welcomeTurnCapabilities : undefined
       ),
     [
       composer,
       destination?.id,
       profileId,
-      awaitingProfiles,
+      checkTurnCapabilities,
       welcomeTurnCapabilities,
     ]
   );
@@ -808,14 +847,14 @@ function WelcomeSurface({
       setBusy(true);
       const ws = await workspacesNs.chooseFolder();
       if (!ws) return;
+      selectWorkspace(ws);
       await refreshWorkspaces();
-      setTarget(ws); // aim the composer at the just-opened project
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't open folder.");
     } finally {
       setBusy(false);
     }
-  }, [refreshWorkspaces]);
+  }, [refreshWorkspaces, selectWorkspace]);
 
   const transferAttachment = useCallback(
     (event: Pick<ComposerTransfer.Event, "resources">) => {
@@ -895,10 +934,8 @@ function WelcomeSurface({
                   <span className="contents" inert={busy}>
                     <WorkspacePicker
                       inline
-                      value={target}
-                      onChange={(workspace) => {
-                        if (!composer.read().outgoing) setTarget(workspace);
-                      }}
+                      value={target ?? null}
+                      onChange={selectWorkspace}
                       workspaces={workspaces}
                       onOpenFolder={onOpen}
                     />
@@ -1064,7 +1101,8 @@ function WelcomeSurface({
                     onSubmitError={reportSubmitError}
                     awaitSubmission
                     submitting={staged.busy}
-                    canSubmit={!busy}
+                    canSubmit={!busy && !subscriptionRecovery}
+                    readOnly={!draftReady}
                     isStreaming={false}
                     onStop={NOOP}
                     allowEmptySubmit
@@ -1164,6 +1202,11 @@ function WelcomeSurface({
                         : []
                     }
                     model={{
+                      subscription: {
+                        notice: subscriptionRecovery,
+                        progress: subscriptionProgress,
+                        reconnected: subscriptionReconnected,
+                      },
                       loading: awaitingProfiles,
                       initialError: awaitingProfiles ? profileReadError : null,
                       profiles: {

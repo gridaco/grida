@@ -12,6 +12,7 @@ automatable: false
 covered_by:
   - editor/scaffolds/desktop/workbench/native-chat-controls.test.tsx
   - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
+  - editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx
   - editor/lib/agent-chat/native-chat-controller.test.ts
 ---
 
@@ -28,6 +29,12 @@ not. Returning to the Welcome or chat window after changing providers in
 Settings reloads the choices as well. The current model and unsent message stay
 selected while choices reload. A reload failure preserves the previous choices
 and offers a compact Retry action inside the model list.
+
+A ChatGPT Subscription sign-in started from the composer, picker, or a
+separate Settings window updates an open picker when Main settles. A verified
+sign-in to the saved account and workspace restores its offered model as one
+available row. A different or unverified account asks for a deliberate choice.
+The unsent draft stays available through either transition.
 
 For an explicit current connection, the list opens with up to five of that
 connection's models, including the selected model. Show all models reveals
@@ -96,3 +103,19 @@ list view. Without a known current connection, the full list appears.
     Re-enable downloads and serve a newer snapshot without the Codex version.
     Verify the account query uses the bundled version and the additional
     choice disappears. The queued message must keep its account and selector.
+19. With a controlled subscription fixture, open Settings and then return to
+    a chat using an explicit subscription model. Type a draft and open its
+    model list. Have the fixture reject renewal and read choices twice.
+    Confirm the reconnect action remains visible in the picker and composer.
+20. Reconnect from Settings while the chat picker remains open. Confirm the
+    picker shows browser sign-in and then **Checking models**. Complete both
+    steps without closing the picker or changing chat focus again. Expect the
+    refreshed offers and an explicit choice if the new sign-in cannot be
+    verified against the saved choice. Choose **Use current account** if the
+    saved model is offered. Confirm the draft and history are still visible,
+    Send is usable, and the chat has made no new request.
+21. Repeat using a verified sign-in for the same account and workspace. Expect
+    one available row for the saved model, unchanged effort and eligible speed,
+    and no account confirmation. Confirm the next deliberate send includes the
+    draft and earlier messages. Repeat from Home and confirm its default model
+    and draft are still selected.

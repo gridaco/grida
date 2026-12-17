@@ -57,6 +57,8 @@ describe("ipc_admission", () => {
       IPC_CHANNELS.CHATGPT_CANCEL,
       IPC_CHANNELS.CHATGPT_STATUS,
       IPC_CHANNELS.CHATGPT_SIGN_OUT,
+      IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+      IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
     ]);
   });
 
@@ -111,6 +113,8 @@ describe("ipc_admission", () => {
           channel !== IPC_CHANNELS.ACCOUNT_START_SIGN_IN &&
           channel !== IPC_CHANNELS.ACCOUNT_PROFILE &&
           channel !== IPC_CHANNELS.ACCOUNT_BILLING_SUMMARY &&
+          channel !== IPC_CHANNELS.CHATGPT_CONNECTION_STATE &&
+          channel !== IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED &&
           channel !== IPC_CHANNELS.LIBRARY_PAGE &&
           channel !== IPC_CHANNELS.LIBRARY_ATTACHMENT &&
           channel !== IPC_CHANNELS.LIBRARY_PREVIEW &&
@@ -289,10 +293,11 @@ describe("ipc_admission", () => {
     }
   });
 
-  it("keeps archived-chat metadata and restoration in Settings", () => {
+  it("keeps archived-chat metadata and mutations in Settings", () => {
     for (const channel of [
       IPC_CHANNELS.ARCHIVES_LIST,
       IPC_CHANNELS.ARCHIVES_UNARCHIVE,
+      IPC_CHANNELS.ARCHIVES_DELETE,
       IPC_CHANNELS.ARCHIVES_OPEN_RESTORED,
     ]) {
       expect(allowedFor("main", "/desktop/settings")).toContain(channel);
@@ -305,6 +310,12 @@ describe("ipc_admission", () => {
         expect(allowedFor("main", route)).not.toContain(channel);
       }
     }
+    expect(allowedFor("main", "/desktop/settings")).toContain(
+      IPC_CHANNELS.CHAT_CATALOG_OBSERVE
+    );
+    expect(allowedFor("main", "/desktop/settings")).not.toContain(
+      IPC_CHANNELS.CHAT_CATALOG_LIST
+    );
   });
 
   it("keeps workspace archive undo in the workbench", () => {

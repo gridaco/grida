@@ -18,8 +18,16 @@ use std::time::Duration;
 
 mod assessment;
 mod command_safety;
+mod context;
 pub use assessment::{Assessment, AssessmentOutcome, RiskLevel, UserAuthorization};
 pub use command_safety::requires_command_review;
+#[cfg(test)]
+use context::MAX_SCOPED_EVIDENCE_BYTES;
+pub use context::{
+    CommandFilesystem, CommandNetworkScope, CommandReview, PreparationHandoff, ReviewBasis,
+    ReviewContext, ReviewContribution, ReviewExchange, ReviewOrigin, ReviewPreparation,
+    ReviewQuestionAnswer, ScopedAction,
+};
 
 const MAX_PATH_BYTES: usize = 512;
 const MAX_INTENT_BYTES: usize = 2048;
@@ -27,10 +35,10 @@ const MAX_EVIDENCE_BYTES: usize = 4096;
 const MAX_REPLY_BYTES: usize = 64;
 const MAX_OUTPUT_TOKENS: u64 = 128;
 const INSTRUCTIONS: &str = include_str!("prompts/approval-review.md").trim_ascii_end();
-const SCOPED_POLICY_ID: &str = "approval-review/assessment-policy-v2";
+const PREVIOUS_SCOPED_POLICY_ID: &str = "approval-review/assessment-policy-v2";
+const SCOPED_POLICY_ID: &str = "approval-review/assessment-policy-v3";
 const SCOPED_INSTRUCTIONS: &str =
     include_str!("prompts/scoped-approval-review.md").trim_ascii_end();
-const MAX_SCOPED_EVIDENCE_BYTES: usize = 32 * 1024;
 const MAX_SCOPED_REPLY_BYTES: usize = 4096;
 const MAX_RATIONALE_BYTES: usize = 512;
 /// Host-assigned provenance for a historical action containing private observations.
@@ -152,6 +160,9 @@ impl ReadProfile {
         })
         .to_string();
         let basis = Fingerprint::of(&(self, target, &intent.id))?;
+        if quoted.len() > MAX_EVIDENCE_BYTES {
+            return Ok(None);
+        }
         prepare_request(
             source,
             target_fingerprint(target.operation, target.action, target.scope)?,
@@ -161,263 +172,8 @@ impl ReadProfile {
             INSTRUCTIONS,
             Some(output_limit.min(MAX_OUTPUT_TOKENS)),
         )
+        .map(Some)
     }
-}
-
-/// Issued filesystem permissions before mandatory protected-path exclusions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CommandFilesystem {
-    pub disk_read: bool,
-    pub read_roots: Vec<String>,
-    pub write_roots: Vec<String>,
-    pub runtime_roots: Vec<String>,
-    pub private_temp_write: bool,
-    pub resolved_executable: String,
-    pub resolved_cwd: String,
-}
-
-#[derive(Serialize)]
-pub struct CommandReview<'a> {
-    pub command: &'a str,
-    pub cwd: &'a str,
-    pub executable: &'a str,
-    pub workspace_root: &'a str,
-    pub filesystem_access: &'a str,
-    pub filesystem: &'a CommandFilesystem,
-    pub environment_names: &'a [String],
-    pub terminal: bool,
-    pub finite: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "network", rename_all = "snake_case")]
-pub enum CommandNetworkScope {
-    Denied,
-    Managed,
-    Listen { listen_port: u16 },
-}
-
-/// The host constructs these inputs from a retained approval and its originating
-/// inference. The action identifies the execution scope the reviewer must assess.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ScopedAction<'a> {
-    ChatDelivery {
-        tool: &'a agent_kit_core::ToolId,
-        cwd: &'a std::path::Path,
-        thread_id: Option<&'a agent_kit_core::SessionId>,
-        owner_id: Option<&'a agent_kit_core::ConversationOwnerId>,
-        immediate_parent: bool,
-        title: Option<&'a str>,
-        message: &'a str,
-        model: Option<&'a agent_kit_core::ModelId>,
-        reasoning_effort: Option<crate::threads::ChatEffort>,
-        speed: Option<agent_kit_core::inference::ResponseSpeed>,
-    },
-    EscalatedCommand {
-        #[serde(flatten)]
-        command: CommandReview<'a>,
-        justification: &'a str,
-        #[serde(flatten)]
-        network: CommandNetworkScope,
-    },
-    ExternalFileRead {
-        absolute_path: &'a str,
-    },
-    ConfinedCommand {
-        #[serde(flatten)]
-        command: CommandReview<'a>,
-        #[serde(flatten)]
-        network: CommandNetworkScope,
-    },
-    NetworkCommand {
-        host: &'a str,
-        port: u16,
-        #[serde(flatten)]
-        command: CommandReview<'a>,
-    },
-}
-
-#[derive(Serialize)]
-pub struct ReviewBasis<'a> {
-    pub operation: &'a OperationId,
-    pub action: Fingerprint,
-    pub scope: Fingerprint,
-    pub control: ControlRevision,
-    pub history: HistoryPosition,
-}
-
-/// Conversation evidence with separate fields for assistant text and user input.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum ReviewExchange {
-    Plain {
-        user: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        preceding_assistant: Option<String>,
-    },
-    Questions {
-        question_answers: Vec<ReviewQuestionAnswer>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewQuestionAnswer {
-    pub question: String,
-    pub user_answer: String,
-}
-
-impl ReviewExchange {
-    /// Size of the attributed contribution, before optional assistant prose.
-    pub fn instruction_bytes(&self) -> usize {
-        match self {
-            Self::Plain { user, .. } => user.len(),
-            Self::Questions { question_answers } => question_answers
-                .iter()
-                .map(|entry| entry.question.len() + entry.user_answer.len())
-                .sum(),
-        }
-    }
-}
-
-/// The host derives human contributions from authenticated submissions and
-/// answered interactions. Delivered messages supply none of these fields.
-pub struct ReviewContext<'a> {
-    pub intent: &'a Message,
-    pub answers: &'a [String],
-    pub conversation: &'a [ReviewExchange],
-    pub inherited_context: &'a [String],
-    pub observed_reference_urls: &'a [String],
-    pub action_evidence: &'a [String],
-    pub informed_reconsideration: bool,
-    pub project_instructions: Option<&'a str>,
-}
-
-impl ScopedAction<'_> {
-    pub fn request(
-        &self,
-        target: &ReviewBasis<'_>,
-        source: &InferenceRequest,
-        context: ReviewContext<'_>,
-    ) -> Result<Option<InferenceRequest>> {
-        let ReviewContext {
-            intent,
-            answers,
-            conversation,
-            inherited_context,
-            observed_reference_urls,
-            action_evidence,
-            informed_reconsideration,
-            project_instructions,
-        } = context;
-        let [Content::Text(text)] = intent.content.as_slice() else {
-            return Ok(None);
-        };
-        if !human_intent(intent)
-            || text.len() > MAX_SCOPED_EVIDENCE_BYTES
-            || text.trim().is_empty()
-            || !current_inputs(source).contains(intent)
-        {
-            return Ok(None);
-        }
-        if let Self::ExternalFileRead { absolute_path } = self {
-            let named = absolute_path.starts_with('/')
-                && absolute_path.len() <= MAX_PATH_BYTES
-                && (names_path(text, absolute_path)
-                    || answers
-                        .iter()
-                        .any(|answer| names_path(answer, absolute_path)));
-            if !named {
-                return Ok(None);
-            }
-        }
-        let mut evidence = serde_json::json!({
-            "user_request": text, "user_answers": answers,
-            "conversation": conversation.iter().map(|entry| match entry {
-                ReviewExchange::Plain { user, .. } => serde_json::json!({ "user": user }),
-                ReviewExchange::Questions { .. } => serde_json::json!(entry),
-            }).collect::<Vec<_>>(),
-            "action": self,
-        });
-        if informed_reconsideration {
-            evidence["user_requested_reconsideration_of_exact_action"] = true.into();
-        }
-        if !inherited_context.is_empty() {
-            evidence["inherited_context"] = serde_json::json!(inherited_context);
-        }
-        if let Some(instructions) = project_instructions {
-            evidence["project_instructions"] = instructions.into();
-        }
-        for (field, values) in [
-            ("observed_reference_urls", observed_reference_urls),
-            ("action_evidence", action_evidence),
-        ] {
-            if !values.is_empty() {
-                evidence[field] = serde_json::json!(values);
-                if evidence.to_string().len() > MAX_SCOPED_EVIDENCE_BYTES {
-                    evidence
-                        .as_object_mut()
-                        .expect("review evidence is an object")
-                        .remove(field);
-                    evidence[format!("{field}_omitted")] = true.into();
-                }
-            }
-        }
-        // Keep every user instruction. Include complete assistant messages, newest
-        // first, only in space left over after mandatory evidence.
-        let mut remaining = MAX_SCOPED_EVIDENCE_BYTES.saturating_sub(evidence.to_string().len());
-        let entries = evidence["conversation"]
-            .as_array_mut()
-            .expect("conversation array");
-        for (entry, source) in entries.iter_mut().zip(conversation).rev() {
-            if let ReviewExchange::Plain {
-                preceding_assistant: Some(text),
-                ..
-            } = source
-            {
-                let field = serde_json::json!({ "preceding_assistant": text });
-                // Adding the field replaces the two braces with a single comma.
-                let bytes = field.to_string().len() - 1;
-                if bytes <= remaining {
-                    entry["preceding_assistant"] = text.as_str().into();
-                    remaining -= bytes;
-                }
-            }
-        }
-        let quoted = evidence.to_string();
-        let basis = Fingerprint::of(&(SCOPED_POLICY_ID, target, &intent.id, &quoted))?;
-        prepare_request(
-            source,
-            target_fingerprint(target.operation, target.action, target.scope)?,
-            format!(
-                "approval-review/{}/{}/{}",
-                target.control.0,
-                target.history.0,
-                basis.to_hex()
-            ),
-            quoted,
-            SCOPED_POLICY_ID,
-            SCOPED_INSTRUCTIONS,
-            source.max_output_tokens.map(|limit| limit.min(1024)),
-        )
-    }
-}
-
-fn names_path(text: &str, path: &str) -> bool {
-    text.match_indices(path).any(|(index, _)| {
-        let before = text[..index].chars().next_back();
-        let after = text[index + path.len()..].chars().next();
-        match before {
-            Some(quote @ ('\'' | '"' | '`')) => after == Some(quote),
-            Some('(') => after == Some(')'),
-            Some('[') => after == Some(']'),
-            before if before.is_none_or(char::is_whitespace) => {
-                after.is_none_or(char::is_whitespace)
-            }
-            _ => false,
-        }
-    })
 }
 
 /// Never reach past a delivery to reuse an older request. A delivery can
@@ -462,18 +218,10 @@ fn prepare_request(
     policy_id: &str,
     instructions: &str,
     output_limit: Option<u64>,
-) -> Result<Option<InferenceRequest>> {
-    let max_bytes = if policy_id == SCOPED_POLICY_ID {
-        MAX_SCOPED_EVIDENCE_BYTES
-    } else {
-        MAX_EVIDENCE_BYTES
-    };
-    if quoted.len() > max_bytes {
-        return Ok(None);
-    }
+) -> Result<InferenceRequest> {
     let mut candidate = message(&candidate_id, Role::User, quoted)?;
     candidate.provenance.fingerprint = Some(target);
-    Ok(Some(InferenceRequest {
+    Ok(InferenceRequest {
         model: source.model.clone(),
         messages: vec![
             message(policy_id, Role::System, instructions.into())?,
@@ -483,7 +231,7 @@ fn prepare_request(
         max_output_tokens: output_limit,
         extension: None,
         reasoning: Default::default(),
-    }))
+    })
 }
 
 /// Project a safe fallback reason for this exact still-pending action.
@@ -535,7 +283,15 @@ pub fn is_configured_read_review(review: &OperationState) -> bool {
     })
 }
 
+pub fn is_current_scoped_assessment(request: &InferenceRequest) -> bool {
+    scoped_policy_attempt(request).is_some_and(|(policy, _)| policy == SCOPED_POLICY_ID)
+}
+
 fn scoped_attempt(request: &InferenceRequest) -> Option<u32> {
+    scoped_policy_attempt(request).map(|(_, attempt)| attempt)
+}
+
+fn scoped_policy_attempt(request: &InferenceRequest) -> Option<(&'static str, u32)> {
     let message = request.messages.first()?;
     if message.role != Role::System
         || message.provenance.kind != ProvenanceKind::Transformed
@@ -544,28 +300,24 @@ fn scoped_attempt(request: &InferenceRequest) -> Option<u32> {
         return None;
     }
     let id = message.id.as_str();
-    if id == SCOPED_POLICY_ID {
-        return Some(0);
+    let (policy, suffix) = [SCOPED_POLICY_ID, PREVIOUS_SCOPED_POLICY_ID]
+        .into_iter()
+        .find_map(|policy| Some((policy, id.strip_prefix(policy)?)))?;
+    if suffix.is_empty() {
+        return Some((policy, 0));
     }
-    let attempt = id
-        .strip_prefix(SCOPED_POLICY_ID)?
-        .strip_prefix("/retry/")?
-        .parse()
-        .ok()?;
-    (attempt > 0 && attempt < MAX_REVIEW_ATTEMPTS).then_some(attempt)
+    let attempt = suffix.strip_prefix("/retry/")?.parse().ok()?;
+    (attempt > 0 && attempt < MAX_REVIEW_ATTEMPTS).then_some((policy, attempt))
 }
 
 pub fn set_scoped_attempt(request: &mut InferenceRequest, attempt: u32) -> Result<()> {
-    if !is_scoped_assessment(request) || attempt >= MAX_REVIEW_ATTEMPTS {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "invalid_approval_review_attempt",
-        ));
-    }
+    let (policy, _) = scoped_policy_attempt(request)
+        .filter(|_| attempt < MAX_REVIEW_ATTEMPTS)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid_approval_review_attempt"))?;
     request.messages[0].id = MessageId::new(if attempt == 0 {
-        SCOPED_POLICY_ID.to_owned()
+        policy.to_owned()
     } else {
-        format!("{SCOPED_POLICY_ID}/retry/{attempt}")
+        format!("{policy}/retry/{attempt}")
     })?;
     Ok(())
 }
@@ -579,12 +331,17 @@ pub fn action_message(request: &InferenceRequest) -> Option<&Message> {
     })
 }
 
-pub fn scoped_order(review: &OperationState) -> Option<(u64, u64, u32)> {
-    let OperationInput::Inference(input) = &review.record.input else {
+/// The current policy separates evidence identity from its control and history
+/// positions so the host can revalidate the same evidence after reopening.
+pub fn scoped_evidence_identity(request: &InferenceRequest) -> Option<&str> {
+    if !is_current_scoped_assessment(request) {
         return None;
-    };
-    let request = input.request();
-    let attempt = scoped_attempt(request)?;
+    }
+    let (_, _, evidence) = scoped_action_parts(request)?;
+    Some(evidence)
+}
+
+fn scoped_action_parts(request: &InferenceRequest) -> Option<(u64, u64, &str)> {
     let mut parts = action_message(request)?
         .id
         .as_str()
@@ -592,6 +349,23 @@ pub fn scoped_order(review: &OperationState) -> Option<(u64, u64, u32)> {
         .split('/');
     let control = parts.next()?.parse().ok()?;
     let history = parts.next()?.parse().ok()?;
+    let evidence = parts.next()?;
+    if evidence.len() != 64
+        || !evidence.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    Some((control, history, evidence))
+}
+
+pub fn scoped_order(review: &OperationState) -> Option<(u64, u64, u32)> {
+    let OperationInput::Inference(input) = &review.record.input else {
+        return None;
+    };
+    let request = input.request();
+    let attempt = scoped_attempt(request)?;
+    let (control, history, _) = scoped_action_parts(request)?;
     Some((control, history, attempt))
 }
 
@@ -927,6 +701,30 @@ mod tests {
         assert!(profile.request(&target, &source).unwrap().is_none());
     }
 
+    fn plain_contribution(id: &str, text: &str, assistant: Option<&str>) -> ReviewContribution {
+        ReviewContribution {
+            origin: ReviewOrigin {
+                turn: Fingerprint::of(&"turn").unwrap(),
+                message: MessageId::new(id).unwrap(),
+            },
+            exchange: ReviewExchange::Plain {
+                user: text.into(),
+                preceding_assistant: assistant.map(str::to_owned),
+            },
+        }
+    }
+
+    fn review_exchanges(conversation: &[ReviewContribution]) -> Vec<&ReviewExchange> {
+        conversation.iter().map(|entry| &entry.exchange).collect()
+    }
+
+    fn prepared_review(preparation: ReviewPreparation) -> InferenceRequest {
+        match preparation {
+            ReviewPreparation::Ready(request) => request,
+            ReviewPreparation::Handoff(reason) => panic!("unexpected handoff: {reason:?}"),
+        }
+    }
+
     #[test]
     fn a_delivered_yes_never_substitutes_for_a_human_request_in_private_review() {
         use agent_kit_core::messages::DeliveryOrigin;
@@ -951,7 +749,11 @@ mod tests {
         };
         let path = "/outside/brief.txt";
         let scoped = |source: &InferenceRequest, intent: &Message| {
-            ScopedAction::ExternalFileRead {
+            let [Content::Text(text)] = intent.content.as_slice() else {
+                panic!("expected text");
+            };
+            let entry = plain_contribution(intent.id.as_str(), text, None);
+            let preparation = ScopedAction::ExternalFileRead {
                 absolute_path: path,
             }
             .request(
@@ -959,8 +761,10 @@ mod tests {
                 source,
                 ReviewContext {
                     intent,
-                    answers: &[],
-                    conversation: &[],
+                    intent_origin: &entry.origin,
+                    answer_origins: &[],
+                    conversation: std::slice::from_ref(&entry),
+                    manual_refusals: &[],
                     inherited_context: &[],
                     observed_reference_urls: &[],
                     action_evidence: &[],
@@ -968,7 +772,12 @@ mod tests {
                     project_instructions: None,
                 },
             )
-            .unwrap()
+            .unwrap();
+            match preparation {
+                ReviewPreparation::Ready(request) => Some(request),
+                ReviewPreparation::Handoff(PreparationHandoff::Incomplete) => None,
+                ReviewPreparation::Handoff(reason) => panic!("unexpected handoff: {reason:?}"),
+            }
         };
 
         let mut source = source();
@@ -1058,18 +867,23 @@ mod tests {
             justification: "Start the requested local preview",
             network: CommandNetworkScope::Listen { listen_port: 3000 },
         };
-        let instructions = [ReviewExchange::Plain {
-            user: "Keep the project offline.".into(),
-            preceding_assistant: None,
-        }];
+        let [Content::Text(text)] = source.messages[1].content.as_slice() else {
+            panic!("expected authored text");
+        };
+        let instructions = [
+            plain_contribution("earlier", "Keep the project offline.", None),
+            plain_contribution(source.messages[1].id.as_str(), text, None),
+        ];
         let review = action
             .request(
                 &basis,
                 &source,
                 ReviewContext {
                     intent: &source.messages[1],
-                    answers: &[],
+                    intent_origin: &instructions[1].origin,
+                    answer_origins: &[],
                     conversation: &instructions,
+                    manual_refusals: &[],
                     inherited_context: &[],
                     observed_reference_urls: &["https://example.org/project".into()],
                     project_instructions: None,
@@ -1077,8 +891,8 @@ mod tests {
                     informed_reconsideration: false,
                 },
             )
-            .unwrap()
             .unwrap();
+        let review = prepared_review(review);
         assert!(review.tools.is_empty());
         let [Content::Text(evidence)] = review.messages[1].content.as_slice() else {
             panic!("missing evidence");
@@ -1095,7 +909,10 @@ mod tests {
                 "network": "listen", "listen_port": 3000
             })
         );
-        assert_eq!(evidence["conversation"], serde_json::json!(instructions));
+        assert_eq!(
+            evidence["conversation"],
+            serde_json::json!(review_exchanges(&instructions))
+        );
         assert_eq!(
             evidence["observed_reference_urls"][0],
             "https://example.org/project"
@@ -1127,7 +944,7 @@ mod tests {
         let action_evidence = ["The user declined the earlier write.".to_owned()];
         let mut source = source();
         source.messages[1].content = vec![Content::Text(reply.into())];
-        let render = |conversation: &[ReviewExchange]| {
+        let render = |conversation: &[ReviewContribution]| {
             let review = ScopedAction::ExternalFileRead {
                 absolute_path: path,
             }
@@ -1136,8 +953,10 @@ mod tests {
                 &source,
                 ReviewContext {
                     intent: &source.messages[1],
-                    answers: &[],
+                    intent_origin: &conversation[1].origin,
+                    answer_origins: &[],
                     conversation,
+                    manual_refusals: &[],
                     inherited_context: &[],
                     observed_reference_urls: &reference,
                     action_evidence: &action_evidence,
@@ -1145,34 +964,30 @@ mod tests {
                     project_instructions: None,
                 },
             )
-            .unwrap()
-            .expect("optional assistant context must not prevent review");
+            .unwrap();
+            let review = prepared_review(review);
             let [Content::Text(text)] = review.messages[1].content.as_slice() else {
                 panic!("missing review evidence");
             };
             text.clone()
         };
         let mut conversation = [
-            ReviewExchange::Plain {
-                user: "Keep all drafts local. ".into(),
-                preceding_assistant: Some(
-                    "Should I send the \"résumé\"?\nOr keep it local?".into(),
-                ),
-            },
-            ReviewExchange::Plain {
-                user: reply.into(),
-                preceding_assistant: Some(question.into()),
-            },
+            plain_contribution(
+                "earlier",
+                "Keep all drafts local. ",
+                Some("Should I send the \"résumé\"?\nOr keep it local?"),
+            ),
+            plain_contribution(source.messages[1].id.as_str(), reply, Some(question)),
         ];
         let full = render(&conversation);
         let full_evidence: serde_json::Value = serde_json::from_str(&full).unwrap();
         assert_eq!(
             full_evidence["conversation"],
-            serde_json::json!(conversation)
+            serde_json::json!(review_exchanges(&conversation))
         );
 
         // Exceed the limit by one encoded byte, so even partial truncation would be visible.
-        let ReviewExchange::Plain { user, .. } = &mut conversation[0] else {
+        let ReviewExchange::Plain { user, .. } = &mut conversation[0].exchange else {
             panic!("expected plain chat text");
         };
         user.push_str(&"x".repeat(MAX_SCOPED_EVIDENCE_BYTES - full.len() + 1));
@@ -1197,18 +1012,230 @@ mod tests {
         );
 
         // A reply whose own question no longer fits cannot inherit the older question.
-        conversation[1] = ReviewExchange::Plain {
+        conversation[1].exchange = ReviewExchange::Plain {
             user: reply.into(),
             preceding_assistant: Some(question.repeat(4)),
         };
         let evidence: serde_json::Value = serde_json::from_str(&render(&conversation)).unwrap();
         assert_eq!(
             evidence["conversation"][0],
-            serde_json::json!(conversation[0])
+            serde_json::json!(conversation[0].exchange)
         );
         assert_eq!(
             evidence["conversation"][1],
             serde_json::json!({ "user": reply })
+        );
+    }
+
+    #[test]
+    fn required_review_evidence_fits_the_exact_escaped_byte_limit() {
+        let basis = ReviewBasis {
+            operation: &OperationId::new("read").unwrap(),
+            action: Fingerprint::of(&"read").unwrap(),
+            scope: Fingerprint::of(&"scope").unwrap(),
+            control: ControlRevision(1),
+            history: HistoryPosition(2),
+        };
+        let path = "/outside/a.txt";
+        let request_text = "Read /outside/a.txt for the résumé. \"Keep it local.\"\n";
+        let refusals = ["The user declined the earlier write.".to_owned()];
+        let inherited = ["Disclose no file contents.".to_owned()];
+        let mut source = source();
+        let oversized_reference = format!("https://example.org/{}", "x".repeat(32 * 1024));
+        let render = |source: &InferenceRequest, reference: &[String]| {
+            let intent = &source.messages[1];
+            let [Content::Text(text)] = intent.content.as_slice() else {
+                panic!("expected authored text");
+            };
+            let entry = plain_contribution(intent.id.as_str(), text, None);
+            ScopedAction::ExternalFileRead {
+                absolute_path: path,
+            }
+            .request(
+                &basis,
+                source,
+                ReviewContext {
+                    intent,
+                    intent_origin: &entry.origin,
+                    answer_origins: &[],
+                    conversation: std::slice::from_ref(&entry),
+                    manual_refusals: &refusals,
+                    inherited_context: &inherited,
+                    observed_reference_urls: reference,
+                    action_evidence: &[],
+                    informed_reconsideration: false,
+                    project_instructions: Some("Review sensitive \"drafts\".\n"),
+                },
+            )
+            .unwrap()
+        };
+
+        for size in [request_text.len(), 16 * 1024] {
+            let text = format!("{request_text}{}", "x".repeat(size - request_text.len()));
+            source.messages[1].content = vec![Content::Text(text.clone())];
+            let review = prepared_review(render(&source, &[]));
+            let body = evidence_text(&review);
+            assert_eq!(
+                body.matches(&serde_json::to_string(&text).unwrap()).count(),
+                1
+            );
+            let evidence: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(evidence["originating_request"], 0);
+            assert_eq!(evidence["conversation"][0]["user"], text);
+            assert_eq!(
+                evidence["action"],
+                serde_json::json!({
+                    "kind": "external_file_read", "absolute_path": path
+                })
+            );
+            assert_eq!(
+                review.messages[1].provenance.fingerprint,
+                Some(target_fingerprint(basis.operation, basis.action, basis.scope).unwrap())
+            );
+        }
+
+        let review = prepared_review(render(&source, &[]));
+        let remaining = MAX_SCOPED_EVIDENCE_BYTES - evidence_text(&review).len();
+        let Content::Text(text) = &mut source.messages[1].content[0] else {
+            panic!("expected authored text");
+        };
+        text.push_str(&"x".repeat(remaining));
+        let exact = prepared_review(render(&source, &[]));
+        assert_eq!(evidence_text(&exact).len(), 32_768);
+        let with_optional = prepared_review(render(&source, &[oversized_reference]));
+        assert_eq!(with_optional, exact);
+        let evidence: serde_json::Value = serde_json::from_str(evidence_text(&exact)).unwrap();
+        assert_eq!(evidence["inherited_context"], serde_json::json!(inherited));
+        assert_eq!(evidence["manual_refusals"], serde_json::json!(refusals));
+
+        let Content::Text(text) = &mut source.messages[1].content[0] else {
+            panic!("expected authored text");
+        };
+        text.push('x');
+        assert!(matches!(
+            render(&source, &[]),
+            ReviewPreparation::Handoff(PreparationHandoff::Budget)
+        ));
+    }
+
+    fn evidence_text(review: &InferenceRequest) -> &str {
+        let [Content::Text(text)] = review.messages[1].content.as_slice() else {
+            panic!("missing review evidence");
+        };
+        text
+    }
+
+    #[test]
+    fn references_distinct_submissions_and_encodes_attributed_answers_once() {
+        let basis = ReviewBasis {
+            operation: &OperationId::new("read").unwrap(),
+            action: Fingerprint::of(&"read").unwrap(),
+            scope: Fingerprint::of(&"scope").unwrap(),
+            control: ControlRevision(1),
+            history: HistoryPosition(4),
+        };
+        let path = "/outside/a.txt";
+        let mut source = source();
+        let text = "Read the brief.";
+        source.messages[1].content = vec![Content::Text(text.into())];
+        let earlier = plain_contribution("earlier", text, None);
+        let intent = plain_contribution(source.messages[1].id.as_str(), text, None);
+        let answer = [
+            "x".repeat(4096),
+            "y".repeat(4096),
+            "z".repeat(4096),
+            format!("Read {path} {}", "w".repeat(4096 - path.len() - 6)),
+        ];
+        let receipt = |id: &str, question_answers| ReviewContribution {
+            origin: ReviewOrigin {
+                turn: intent.origin.turn,
+                message: MessageId::new(id).unwrap(),
+            },
+            exchange: ReviewExchange::Questions { question_answers },
+        };
+        let pair = |index: usize| ReviewQuestionAnswer {
+            question: format!("Question {}", index + 1),
+            user_answer: answer[index].clone(),
+        };
+        let conversation = [
+            earlier,
+            intent.clone(),
+            receipt("optional-receipt", vec![pair(0)]),
+            receipt("required-receipt", (1..4).map(pair).collect()),
+            plain_contribution("late-steer", "Keep draft text local.", None),
+        ];
+        let render = |conversation: &[ReviewContribution],
+                      origin: &ReviewOrigin,
+                      answers: &[ReviewOrigin]| {
+            ScopedAction::ExternalFileRead {
+                absolute_path: path,
+            }
+            .request(
+                &basis,
+                &source,
+                ReviewContext {
+                    intent: &source.messages[1],
+                    intent_origin: origin,
+                    answer_origins: answers,
+                    conversation,
+                    manual_refusals: &[],
+                    inherited_context: &[],
+                    observed_reference_urls: &[],
+                    action_evidence: &[],
+                    informed_reconsideration: false,
+                    project_instructions: None,
+                },
+            )
+            .unwrap()
+        };
+        let answer_origins = [
+            conversation[2].origin.clone(),
+            conversation[3].origin.clone(),
+        ];
+        let review = prepared_review(render(&conversation, &intent.origin, &answer_origins));
+        let body = evidence_text(&review);
+        let evidence: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(evidence["originating_request"], 1);
+        assert_eq!(evidence["originating_answers"], serde_json::json!([2, 3]));
+        assert_eq!(
+            evidence["conversation"],
+            serde_json::json!(review_exchanges(&conversation))
+        );
+        for answer in answer {
+            assert_eq!(answer.len(), 4096);
+            assert_eq!(
+                body.matches(&serde_json::to_string(&answer).unwrap())
+                    .count(),
+                1
+            );
+        }
+        assert!(matches!(
+            render(&conversation, &conversation[0].origin, &answer_origins),
+            ReviewPreparation::Handoff(PreparationHandoff::Incomplete)
+        ));
+        assert!(matches!(
+            render(
+                &conversation,
+                &intent.origin,
+                &[conversation[4].origin.clone()]
+            ),
+            ReviewPreparation::Handoff(PreparationHandoff::Incomplete)
+        ));
+        assert!(matches!(
+            render(&conversation, &intent.origin, &answer_origins[..1]),
+            ReviewPreparation::Handoff(PreparationHandoff::Ineligible)
+        ));
+        let mut another_conversation = conversation.clone();
+        another_conversation[0].origin.message = MessageId::new("another-earlier").unwrap();
+        let same_text = prepared_review(render(
+            &another_conversation,
+            &intent.origin,
+            &answer_origins,
+        ));
+        assert_eq!(evidence_text(&review), evidence_text(&same_text));
+        assert_ne!(
+            scoped_evidence_identity(&review),
+            scoped_evidence_identity(&same_text)
         );
     }
 
@@ -1260,17 +1287,20 @@ mod tests {
             "Only contact https://other.example.",
         ] {
             source.messages[1].content = vec![Content::Text(text.into())];
+            let conversation = [
+                plain_contribution("earlier", "Keep the project offline.", None),
+                plain_contribution(source.messages[1].id.as_str(), text, None),
+            ];
             let request = network
                 .request(
                     &basis,
                     &source,
                     ReviewContext {
                         intent: &source.messages[1],
-                        answers: &[],
-                        conversation: &[ReviewExchange::Plain {
-                            user: "Keep the project offline.".into(),
-                            preceding_assistant: None,
-                        }],
+                        intent_origin: &conversation[1].origin,
+                        answer_origins: &[],
+                        conversation: &conversation,
+                        manual_refusals: &[],
                         inherited_context: &[],
                         observed_reference_urls: &oversized_reference,
                         project_instructions: None,
@@ -1278,15 +1308,16 @@ mod tests {
                         informed_reconsideration: false,
                     },
                 )
-                .unwrap()
-                .expect("a network command is eligible for a scoped decision");
+                .unwrap();
+            let request = prepared_review(request);
             assert!(request.tools.is_empty());
             assert_eq!(request.max_output_tokens, None);
             let [Content::Text(evidence)] = request.messages[1].content.as_slice() else {
                 panic!("missing evidence");
             };
             let evidence: serde_json::Value = serde_json::from_str(evidence).unwrap();
-            assert_eq!(evidence["user_request"], text);
+            assert_eq!(evidence["originating_request"], 1);
+            assert_eq!(evidence["conversation"][1]["user"], text);
             assert!(evidence.get("observed_reference_urls").is_none());
             assert_eq!(evidence["observed_reference_urls_omitted"], true);
             assert_eq!(
@@ -1313,26 +1344,31 @@ mod tests {
             ("Yes.", false),
         ] {
             source.messages[1].content = vec![Content::Text(text.into())];
-            assert_eq!(
-                file.request(
+            let entry = plain_contribution(
+                source.messages[1].id.as_str(),
+                text,
+                Some("Read /outside/a.txt for this task?"),
+            );
+            let result = file
+                .request(
                     &basis,
                     &source,
                     ReviewContext {
                         intent: &source.messages[1],
-                        answers: &[],
-                        conversation: &[ReviewExchange::Plain {
-                            user: text.into(),
-                            preceding_assistant: Some("Read /outside/a.txt for this task?".into()),
-                        }],
+                        intent_origin: &entry.origin,
+                        answer_origins: &[],
+                        conversation: std::slice::from_ref(&entry),
+                        manual_refusals: &[],
                         inherited_context: &[],
                         observed_reference_urls: &["https://example.org/outside/a.txt".into()],
                         project_instructions: None,
                         action_evidence: &[],
                         informed_reconsideration: false,
-                    }
+                    },
                 )
-                .unwrap()
-                .is_some(),
+                .unwrap();
+            assert_eq!(
+                matches!(result, ReviewPreparation::Ready(_)),
                 eligible,
                 "{text}"
             );
@@ -1493,7 +1529,26 @@ mod tests {
             control: ControlRevision(12),
             history: HistoryPosition(30),
         };
-        let mut request = ScopedAction::ExternalFileRead {
+        let entry = plain_contribution(
+            source.messages[1].id.as_str(),
+            "Read the brief before drafting.",
+            None,
+        );
+        let answers = ReviewContribution {
+            origin: ReviewOrigin {
+                turn: entry.origin.turn,
+                message: MessageId::new("question-receipt").unwrap(),
+            },
+            exchange: ReviewExchange::Questions {
+                question_answers: vec![ReviewQuestionAnswer {
+                    question: "Which file?".into(),
+                    user_answer: "Read /files/brief".into(),
+                }],
+            },
+        };
+        let answer_origins = [answers.origin.clone()];
+        let conversation = [entry, answers];
+        let request = ScopedAction::ExternalFileRead {
             absolute_path: "/files/brief",
         }
         .request(
@@ -1501,8 +1556,10 @@ mod tests {
             &source,
             ReviewContext {
                 intent: &source.messages[1],
-                answers: &["Read /files/brief".into()],
-                conversation: &[],
+                intent_origin: &conversation[0].origin,
+                answer_origins: &answer_origins,
+                conversation: &conversation,
+                manual_refusals: &[],
                 inherited_context: &[],
                 observed_reference_urls: &[],
                 project_instructions: None,
@@ -1510,9 +1567,32 @@ mod tests {
                 informed_reconsideration: false,
             },
         )
-        .unwrap()
         .unwrap();
+        let mut request = prepared_review(request);
         set_scoped_attempt(&mut request, 2).unwrap();
+        assert!(is_current_scoped_assessment(&request));
+        let mut previous = request.clone();
+        previous.messages[0].id = MessageId::new(PREVIOUS_SCOPED_POLICY_ID).unwrap();
+        previous.messages[0].content =
+            vec![Content::Text("Prior structured review policy.".into())];
+        previous.messages[1].content = vec![Content::Text(
+            serde_json::json!({
+                "user_request": "Read the brief before drafting.",
+                "user_answers": ["Read /files/brief"],
+                "conversation": review_exchanges(&conversation),
+                "action": { "kind": "external_file_read", "absolute_path": "/files/brief" },
+            })
+            .to_string(),
+        )];
+        assert!(is_scoped_assessment(&previous));
+        assert!(!is_current_scoped_assessment(&previous));
+        assert!(scoped_evidence_identity(&previous).is_none());
+        set_scoped_attempt(&mut previous, 2).unwrap();
+        assert_eq!(scoped_attempt(&previous), Some(2));
+        assert_eq!(
+            previous.messages[0].id.as_str(),
+            "approval-review/assessment-policy-v2/retry/2"
+        );
         let grants = GrantSelection {
             authority: AuthorityBinding {
                 principal: PrincipalId::new("fixture").unwrap(),
@@ -1521,22 +1601,26 @@ mod tests {
             },
             grants: Vec::new(),
         };
-        let prepared = PreparedRequest::from_validated(
-            request,
-            ProviderBinding {
-                provider: ProviderId::new("fixture").unwrap(),
-                authority: grants.authority.clone(),
-            },
-            ModelCapabilities {
-                revision: BindingId::new("fixture").unwrap(),
-                input_modalities: [Modality::Text].into_iter().collect(),
-                json_tools: true,
-                text_tools: false,
-                max_output_tokens: Some(256),
-                reasoning: Default::default(),
-            },
-        )
-        .unwrap();
+        let prepare = |request| {
+            PreparedRequest::from_validated(
+                request,
+                ProviderBinding {
+                    provider: ProviderId::new("fixture").unwrap(),
+                    authority: grants.authority.clone(),
+                },
+                ModelCapabilities {
+                    revision: BindingId::new("fixture").unwrap(),
+                    input_modalities: [Modality::Text].into_iter().collect(),
+                    json_tools: true,
+                    text_tools: false,
+                    max_output_tokens: Some(256),
+                    reasoning: Default::default(),
+                },
+            )
+            .unwrap()
+        };
+        let prepared = prepare(request);
+        let prepared_previous = prepare(previous);
         let mut review = OperationState {
             record: OperationRecord {
                 id: OperationId::new("review").unwrap(),
@@ -1575,6 +1659,18 @@ mod tests {
             );
             assert_eq!(retryable_scoped_review(&review), retry);
             assert_eq!(assessment_rationale(&review).as_deref(), explanation);
+            let mut earlier_review = review.clone();
+            earlier_review.record.input = OperationInput::Inference(prepared_previous.clone());
+            assert_eq!(scoped_order(&earlier_review), Some((12, 30, 2)));
+            assert_eq!(
+                assessment_rationale(&earlier_review).as_deref(),
+                explanation
+            );
+            assert_eq!(
+                retained_decision(&earlier_review, &prepared_previous, &grants),
+                Some(expected)
+            );
+            assert_eq!(retained_decision(&earlier_review, &prepared, &grants), None);
         }
         // The provider may quote what it read in the rationale. The decision
         // and risk remain observable through the public view after reopening.

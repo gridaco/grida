@@ -1578,6 +1578,16 @@ pub enum ApprovalEffect {
         #[serde(skip_serializing_if = "Option::is_none")]
         speed: Option<agent_kit_core::inference::ResponseSpeed>,
     },
+    /// One catalog operation against the exact saved chat observed by the writer.
+    SavedChatLifecycle {
+        tool: ToolId,
+        cwd: PathBuf,
+        thread_id: SessionId,
+        owner_id: agent_kit_core::ConversationOwnerId,
+        title: Option<String>,
+        catalog_revision: u64,
+        action: SavedChatLifecycleAction,
+    },
     Read {
         tool: ToolId,
         relative_path: PathBuf,
@@ -1624,6 +1634,36 @@ pub enum ApprovalEffect {
         tool: ToolId,
         relative_path: PathBuf,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SavedChatLifecycleAction {
+    Rename {
+        title: String,
+    },
+    Archive {
+        if_idle: bool,
+    },
+    Restore,
+    Fork,
+    Delete {
+        session_revision: agent_kit_sessions::SessionRevision,
+        owned_children: usize,
+        owned_children_basis: Fingerprint,
+    },
+}
+
+impl SavedChatLifecycleAction {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Rename { .. } => "rename",
+            Self::Archive { .. } => "archive",
+            Self::Restore => "restore",
+            Self::Fork => "fork",
+            Self::Delete { .. } => "delete",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1682,7 +1722,7 @@ pub(crate) fn is_live_network_wait(wait: &WaitRecord, request: &ApprovalRequest)
     .is_ok_and(|expected| expected == wait.id)
 }
 
-fn network_wait_id(scope: Fingerprint, human: bool) -> Result<WaitId> {
+pub(crate) fn network_wait_id(scope: Fingerprint, human: bool) -> Result<WaitId> {
     let phase = if human { "network/human" } else { "network" };
     WaitId::new(format!("approval/{phase}/{}", scope.to_hex()))
 }
@@ -1741,6 +1781,17 @@ fn encode_approval_answer(
     deferred_review: Option<OperationId>,
 ) -> Result<Envelope> {
     let request = read_approval(wait)?;
+    if (review.is_some() || deferred_review.is_some())
+        && matches!(
+            request.effect,
+            ApprovalEffect::SavedChatLifecycle {
+                action: SavedChatLifecycleAction::Delete { .. },
+                ..
+            }
+        )
+    {
+        return Err(approval_invalid());
+    }
     encode(
         ANSWER,
         &ApprovalAnswer {
@@ -2694,6 +2745,7 @@ impl TurnPermissions {
             ApprovalEffect::Write { .. } if state.read_only => return Err(denied()),
             ApprovalEffect::Write { .. } => true,
             ApprovalEffect::ChatDelivery { .. }
+            | ApprovalEffect::SavedChatLifecycle { .. }
             | ApprovalEffect::Command { .. }
             | ApprovalEffect::EscalatedCommand { .. } => {
                 return Err(denied());
@@ -3092,7 +3144,8 @@ impl AuthorityValidator for TurnPermissions {
                 let state = self.state()?;
                 let ready = current(&state, &request.operation, request.action)?;
                 let selection = match ready.request.effect {
-                    ApprovalEffect::ChatDelivery { .. } => return Err(denied()),
+                    ApprovalEffect::ChatDelivery { .. }
+                    | ApprovalEffect::SavedChatLifecycle { .. } => return Err(denied()),
                     ApprovalEffect::Read { .. } if ready.feeds_command() => &self.commands,
                     ApprovalEffect::Read { .. } | ApprovalEffect::Write { .. } => &self.files,
                     ApprovalEffect::Command { .. } | ApprovalEffect::EscalatedCommand { .. } => {
@@ -3249,7 +3302,7 @@ pub(crate) fn approved(wait: &WaitRecord, request: &ApprovalRequest) -> Result<b
 
 /// Keep a delivery bound to the sender's accepted mode and exact operation.
 /// A retained human decision must never be upgraded to automatic review.
-pub(crate) async fn confirm_delivery(
+pub(crate) async fn confirm_chat_action(
     request: ApprovalRequest,
     context: AdmissionContext,
     mode: PermissionMode,
@@ -3292,6 +3345,16 @@ pub(crate) async fn confirm_delivery(
         })
         .await?;
     Ok(ToolDecision::Defer(id))
+}
+
+/// Lifecycle proposals must retain the reviewed target rather than resolve it
+/// again after a wait. Keep the operation identity and invocation digest in
+/// the same approval record as the target and its immutable revisions.
+pub(crate) fn retained_chat_approval<'a>(
+    waits: &'a BTreeMap<WaitId, WaitRecord>,
+    operation: &OperationId,
+) -> Result<Option<&'a WaitRecord>> {
+    Ok(waits.get(&wait_id(operation)?))
 }
 
 fn response_contract() -> Result<ResponseContract> {

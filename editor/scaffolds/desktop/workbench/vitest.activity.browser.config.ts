@@ -40,6 +40,8 @@ export default defineConfig(async () => {
         "tailwind-merge",
         "next/image",
         "next/link",
+        "embla-carousel-react",
+        "embla-carousel-wheel-gestures",
         "nanoid",
         "streamdown",
         "@streamdown/cjk",
@@ -59,11 +61,13 @@ export default defineConfig(async () => {
     },
     test: {
       include: [
+        "scaffolds/desktop/settings/chat-image-generation-settings.browser.tsx",
         "scaffolds/desktop/settings/personalization-settings.browser.tsx",
         "scaffolds/desktop/workbench/conversation-navigator.browser.tsx",
         "scaffolds/desktop/workbench/conversation-scrollbar.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-focus.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-recovery.browser.tsx",
+        "scaffolds/desktop/workbench/native-chat-subscription.browser.tsx",
         "scaffolds/desktop/workbench/native-tool-media.browser.tsx",
         "scaffolds/desktop/workbench/native-message-revision.browser.tsx",
         "scaffolds/desktop/workbench/native-permission-mode.browser.tsx",

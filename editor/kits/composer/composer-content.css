@@ -31,6 +31,30 @@
   outline: none;
 }
 
+.composer-scroll-area {
+  margin-inline-end: calc(-1 * var(--composer-content-padding-inline));
+}
+
+.composer-scroll-area .composer-draft {
+  padding-inline-end: var(--composer-content-padding-inline);
+}
+
+.composer-scroll-area > [data-slot="scroll-area-viewport"] {
+  max-height: inherit;
+}
+
+/* Radix uses a table wrapper to measure horizontal overflow. Draft text
+ * needs block layout to wrap at the viewport width. */
+.composer-scroll-area > [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+}
+
+.composer-scroll-area:has(> [data-slot="scroll-area-scrollbar"])
+  > [data-slot="scroll-area-viewport"] {
+  @apply scroll-fade-y scroll-fade-3;
+  --scroll-fade-reveal: 0.75rem;
+}
+
 .composer-formatting-bubble {
   --composer-bubble-padding: 0.125rem;
   --composer-bubble-border: 1px;
@@ -65,16 +89,16 @@
   color: var(--composer-placeholder-color);
 }
 
-.composer-content[data-composer-suggestion] {
+.composer-draft[data-composer-suggestion] {
   /* Let wrapped suggestions size the same space as the editable draft. */
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
-.composer-content[data-composer-suggestion] > .composer-editor,
+.composer-draft[data-composer-suggestion] > .composer-editor,
 .composer-suggestion {
   grid-area: 1 / 1;
 }
-.composer-content[data-composer-suggestion]
+.composer-draft[data-composer-suggestion]
   [data-composer-editor]
   > p.is-editor-empty:first-child::before {
   content: none;
@@ -86,7 +110,7 @@
   white-space: break-spaces;
   color: var(--composer-placeholder-color);
 }
-.composer-content:has([data-composer-editor] > p.is-editor-empty:first-child)
+.composer-draft:has([data-composer-editor] > p.is-editor-empty:first-child)
   > .composer-suggestion {
   display: block;
 }

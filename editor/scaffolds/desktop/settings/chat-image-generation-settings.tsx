@@ -11,6 +11,7 @@ import {
   type DesktopChatImageGeneration,
   type DesktopChatImageGenerationSettings,
 } from "@grida/desktop-bridge";
+import { useChatGptSubscription } from "@/lib/desktop/chatgpt-subscription-react";
 import { SettingsGroup } from "./settings-layout";
 
 const PROVIDERS = [
@@ -29,29 +30,32 @@ export function ChatImageGenerationSettings({
   const [settings, setSettings] =
     useState<DesktopChatImageGenerationSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const chatgptStatus = useChatGptSubscription();
 
   useEffect(() => {
+    if (saving) return;
     let active = true;
     void api.get().then(
       (value) => {
         if (!active) return;
         setSettings(value);
-        setError(null);
+        setLoadError(false);
       },
       () => {
-        if (active) setError("Couldn’t load chat image generation settings.");
+        if (active) setLoadError(true);
       }
     );
     return () => {
       active = false;
     };
-  }, [api, providerKeysRevision]);
+  }, [api, chatgptStatus, providerKeysRevision, saving]);
 
   if (!settings)
-    return error ? (
+    return loadError ? (
       <p role="alert" className="text-sm text-destructive">
-        {error}
+        Couldn’t load chat image generation settings.
       </p>
     ) : null;
 
@@ -59,31 +63,41 @@ export function ChatImageGenerationSettings({
     const provider = value === "off" ? null : value;
     if (!isDesktopChatImageGenerationPreference(provider)) return;
     setSaving(true);
-    setError(null);
+    setSaveError(false);
     try {
       setSettings(await api.set(provider));
     } catch {
-      setError(
-        "Couldn’t save the chat image provider. Check your provider key and try again."
-      );
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
   }
 
+  const subscription = settings.chatgptSubscription;
+  const usesSubscription = settings.provider === "chatgpt-subscription";
   const selectedProvider =
     settings.provider === "auto"
       ? settings.availableProviders[0]
-      : settings.provider;
+      : usesSubscription
+        ? undefined
+        : settings.provider;
   const selectedUnavailable =
-    selectedProvider != null &&
-    !settings.availableProviders.includes(selectedProvider);
+    (usesSubscription && !subscription?.ready) ||
+    (selectedProvider != null &&
+      !settings.availableProviders.includes(selectedProvider));
   const selectedLabel = PROVIDERS.find(
     ([provider]) => provider === selectedProvider
   )?.[1];
   let description: string | undefined;
-  if (selectedUnavailable)
+  if (usesSubscription)
+    description = subscription?.ready
+      ? "Experimental. Images in project chats use your ChatGPT plan."
+      : "ChatGPT Subscription is unavailable. Check your connection in LLM Providers.";
+  else if (selectedUnavailable)
     description = "The selected provider is unavailable.";
+  else if (settings.provider === "auto" && subscription?.ready)
+    description =
+      "Automatic prefers your ChatGPT plan for text-to-image PNGs in eligible project chats. Other requests use a compatible saved provider.";
   else if (selectedLabel)
     description = `Chat images are billed to ${selectedLabel}.`;
   else if (settings.provider === "auto")
@@ -102,16 +116,27 @@ export function ChatImageGenerationSettings({
             {description}
           </p>
         )}
-        {error && (
+        {(loadError || saveError) && (
           <p role="alert" className="mt-1 text-sm text-destructive">
-            {error}
+            {saveError
+              ? "Couldn’t save the chat image provider. Check its connection and try again."
+              : "Couldn’t refresh chat image generation settings."}
+          </p>
+        )}
+        {subscription && !subscription.ready && !usesSubscription && (
+          <p className="mt-1 text-sm text-muted-foreground">
+            Connect ChatGPT in LLM Providers to use your plan for chat images.
           </p>
         )}
       </div>
       <NativeSelect
         id={id}
         aria-describedby={description ? `${id}-description` : undefined}
-        value={settings.provider ?? "off"}
+        value={
+          usesSubscription && !subscription
+            ? "off"
+            : (settings.provider ?? "off")
+        }
         disabled={saving}
         onChange={(event) => void change(event.currentTarget.value)}
       >
@@ -125,6 +150,14 @@ export function ChatImageGenerationSettings({
             {label}
           </NativeSelectOption>
         ))}
+        {subscription && (
+          <NativeSelectOption
+            value="chatgpt-subscription"
+            disabled={!subscription.ready}
+          >
+            ChatGPT Subscription
+          </NativeSelectOption>
+        )}
         <NativeSelectOption value="off">Off</NativeSelectOption>
       </NativeSelect>
     </SettingsGroup>

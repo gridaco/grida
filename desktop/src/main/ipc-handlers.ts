@@ -39,6 +39,8 @@ import {
 import {
   isDesktopChatImageGenerationPreference,
   isDesktopVoiceReady,
+  type ChatGptSubscriptionChange,
+  type DesktopChatImageGenerationSettings,
   type DesktopImageGenerationProvider,
   type DesktopProjectOpenResult,
   type DesktopVoiceSettings,
@@ -71,10 +73,8 @@ import {
   unsubscribeWorkspaceChanges,
 } from "./workspace-watcher-host";
 import { trashWorkspaceEntry } from "./workspace-files";
-import {
-  unavailableChatGptOAuth,
-  type ChatGptOAuthCoordinator,
-} from "./chatgpt-oauth";
+import { unavailableChatGptOAuth } from "./chatgpt-oauth";
+import type { NativeDesktopAgent } from "./native-desktop-agent";
 import {
   isPersonalizationChange,
   type DesktopPersonalization,
@@ -166,6 +166,9 @@ type RegisterIpcHandlersOptions = {
     availableProviders: () => Promise<
       readonly DesktopImageGenerationProvider[]
     >;
+    chatgptSubscription?: () => Promise<
+      DesktopChatImageGenerationSettings["chatgptSubscription"]
+    >;
   };
   personalization?: DesktopPersonalization;
   recent_files?: Pick<RecentStore, "list" | "touch" | "pin" | "forget">;
@@ -210,10 +213,7 @@ type RegisterIpcHandlersOptions = {
     event: IpcMainInvokeEvent,
     viewId: number
   ) => void;
-  native_chatgpt_oauth?: Pick<
-    ChatGptOAuthCoordinator,
-    "connect" | "cancel" | "status" | "signOut"
-  >;
+  native_chatgpt_oauth?: NativeDesktopAgent["chatgptOAuth"];
   on_onboarding_complete?: (input: {
     window: BrowserWindow;
     workspace_id?: string;
@@ -269,9 +269,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       admits: (sender) => admittedWindow(sender) !== null,
       ensure: options.ensure_native_chat,
     },
-    async (sender, title, ownedChildren) => {
+    async (sender, title, ownedChildren, target) => {
       const window = admittedWindow(sender);
-      return window ? confirmChatDeletion(window, title, ownedChildren) : false;
+      return window
+        ? confirmChatDeletion(window, title, ownedChildren, target)
+        : false;
     },
     async (sender) => {
       const window = admittedWindow(sender);
@@ -593,6 +595,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     (event, id: unknown, revision: unknown) =>
       archives.unarchive(event, id, revision)
   );
+  guarded(
+    IPC_CHANNELS.ARCHIVES_DELETE,
+    (event, id: unknown, revision: unknown) =>
+      archives.deleteSavedChat(event, id, revision, (title, count, target) => {
+        const window = admittedWindow(event.sender);
+        return window
+          ? confirmChatDeletion(window, title, count, target)
+          : Promise.resolve(false);
+      })
+  );
   guarded(IPC_CHANNELS.ARCHIVES_OPEN_RESTORED, (event, id: unknown) =>
     archives.openRestored(event, id)
   );
@@ -807,8 +819,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
   );
   guarded(IPC_CHANNELS.WELCOME_CHAT_PROFILES, (event, ...args: unknown[]) => {
-    if (args.length) throw new Error("native_chat_profiles_invalid");
-    return nativeChat.welcomeProfiles(event);
+    if (args.length > 1) throw new Error("native_chat_profiles_invalid");
+    return nativeChat.welcomeProfiles(event, args[0]);
   });
   guarded(
     IPC_CHANNELS.WELCOME_CHAT_TURN_CAPABILITIES,
@@ -870,6 +882,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     IPC_CHANNELS.NATIVE_CHAT_ORGANIZE,
     (event, id: string, change: unknown) =>
       nativeChat.organize(event, id, change)
+  );
+  guarded(
+    IPC_CHANNELS.NATIVE_CHAT_RENAME_SAVED,
+    (event, id: unknown, change?: unknown) =>
+      nativeChat.renameSavedChat(event, id, change)
   );
   guarded(IPC_CHANNELS.NATIVE_CHAT_UNDO_ARCHIVE, (event, receipt: unknown) =>
     nativeChat.undoArchive(event, receipt)
@@ -1467,7 +1484,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       acceptsCommandRetries?: unknown,
       acceptsManagedOutbound?: unknown,
       acceptsCommandSessions?: unknown,
-      acceptsChatDelivery?: unknown
+      acceptsChatDelivery?: unknown,
+      acceptsChatLifecycle?: unknown
     ) =>
       nativeChat.approvals(
         event,
@@ -1476,7 +1494,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         acceptsCommandRetries,
         acceptsManagedOutbound,
         acceptsCommandSessions,
-        acceptsChatDelivery
+        acceptsChatDelivery,
+        acceptsChatLifecycle
       )
   );
   guarded(
@@ -1827,6 +1846,19 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   });
   guarded(IPC_CHANNELS.CHATGPT_STATUS, () => chatgptOAuth.status());
   guarded(IPC_CHANNELS.CHATGPT_SIGN_OUT, () => chatgptOAuth.signOut());
+  guarded(
+    IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+    (_event, ...args: unknown[]): ChatGptSubscriptionChange => {
+      if (args.length)
+        throw new Error("Invalid ChatGPT connection state request.");
+      const { phase, revision } =
+        options.native_chatgpt_oauth?.connectionState() ?? {
+          phase: "settled",
+          revision: 0,
+        };
+      return { phase, revision };
+    }
+  );
 
   // Connect/Save is the explicit consent action. Background reads/metadata
   // consume the matching Main receipt and never mint network authority.
@@ -1953,6 +1985,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   options.updates?.onChange((status) =>
     broadcastState(IPC_CHANNELS.UPDATES_CHANGED, status)
   );
+  options.native_chatgpt_oauth?.onChange(({ phase, revision }) =>
+    broadcastState(IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED, { phase, revision })
+  );
   personalization?.onChange((state) =>
     broadcastState(IPC_CHANNELS.COMPOSER_PREDICTIONS_CHANGED, state)
   );
@@ -2044,18 +2079,34 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
   });
   const chatImageGeneration = options.chat_image_generation;
+  const readChatImageAvailability = async (
+    owner: NonNullable<typeof chatImageGeneration>
+  ): Promise<Omit<DesktopChatImageGenerationSettings, "provider">> => {
+    const [availableProviders, chatgptSubscription] = await Promise.all([
+      owner.availableProviders().catch(() => []),
+      owner.chatgptSubscription?.().catch(() => undefined),
+    ]);
+    return {
+      availableProviders,
+      ...(chatgptSubscription && { chatgptSubscription }),
+    };
+  };
   guarded(
     IPC_CHANNELS.CHAT_IMAGE_GENERATION_GET,
     async (_event, ...args: unknown[]) => {
       if (args.length)
         throw new Error("chat_image_generation_provider_invalid");
       if (!chatImageGeneration) return null;
-      const availableProviders = await chatImageGeneration
-        .availableProviders()
-        .catch(() => []);
+      const availability = await readChatImageAvailability(chatImageGeneration);
+      const provider =
+        chatImageGeneration.preferences.getImageGenerationProvider();
       return {
-        provider: chatImageGeneration.preferences.getImageGenerationProvider(),
-        availableProviders,
+        provider:
+          provider === "chatgpt-subscription" &&
+          !availability.chatgptSubscription
+            ? null
+            : provider,
+        ...availability,
       };
     }
   );
@@ -2070,20 +2121,21 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         event,
         "chat_image_generation_settings_denied",
         async (_signal, check) => {
-          const availableProviders: Promise<
-            readonly DesktopImageGenerationProvider[]
-          > = chatImageGeneration.availableProviders().catch(() => []);
-          if (
-            provider !== null &&
-            provider !== "auto" &&
-            !(await availableProviders).includes(provider)
-          )
+          const availability =
+            await readChatImageAvailability(chatImageGeneration);
+          const eligible =
+            provider === "chatgpt-subscription"
+              ? availability.chatgptSubscription?.ready === true
+              : provider === null ||
+                provider === "auto" ||
+                availability.availableProviders.includes(provider);
+          if (!eligible)
             throw new Error("chat_image_generation_provider_unavailable");
           await chatImageGeneration.preferences.setImageGenerationProvider(
             provider,
             check
           );
-          return { provider, availableProviders: await availableProviders };
+          return { provider, ...availability };
         },
         (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
       );

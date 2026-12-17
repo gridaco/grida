@@ -23,6 +23,7 @@ pub(super) use processes::PROCESSES;
 mod questions;
 mod queue_actions;
 mod routes;
+mod saved_chats;
 mod selection;
 mod side_chats;
 mod skills;
@@ -238,6 +239,7 @@ fn capability_keys(
         .chain(lifecycle::CAPABILITIES)
         .chain(reviewer.then_some(queue_actions::CAPABILITY))
         .chain(reviewer.then_some(crate::host::chats::CAPABILITY))
+        .chain(reviewer.then_some(crate::host::chats::LIFECYCLE))
         .chain(reviewer.then_some(crate::host::chats::ROUTES))
         .chain(reviewer.then_some(lifecycle::FOLLOW_UP))
         .chain(reviewer.then_some(attachments::CAPABILITY))
@@ -774,7 +776,42 @@ pub(super) fn handlers(
     let image_intake = reviewer && host.accepts_images();
     let embedded_context = reviewer && host.accepts_files();
 
-    RequestRoutes::default()
+    let routes = RequestRoutes::default();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let routes = {
+        use crate::fx_command::{
+            AUTHORED_IMAGE_TURN, AuthoredImageTurnReply, CheckAuthoredImageTurn,
+        };
+        let host = host.clone();
+        let sessions = sessions.clone();
+        routes.on_supervised_request(
+            async move |request: CheckAuthoredImageTurn, responder, _| {
+                if let Err(error) =
+                    require(&sessions, AUTHORED_IMAGE_TURN, Some(&request.session_id))
+                {
+                    return responder.respond_with_error(error);
+                }
+                let current = host.check_authored_image_turn(&request).await;
+                responder.respond(AuthoredImageTurnReply { current })
+            },
+            on_receive_request!(),
+        )
+    };
+    let edit_host = host.clone();
+    let edit_sessions = sessions.clone();
+    use crate::host::image_generation::edit;
+    routes
+        .on_supervised_request(
+            async move |request: edit::Check, responder, _| {
+                if let Err(error) =
+                    require(&edit_sessions, edit::CAPABILITY, Some(request.session_id()))
+                {
+                    return responder.respond_with_error(error);
+                }
+                responder.respond(edit_host.check_image_edit(request).await)
+            },
+            on_receive_request!(),
+        )
         .extend(lifecycle::handlers(
             host.clone(),
             sessions.clone(),
@@ -784,6 +821,11 @@ pub(super) fn handlers(
         .extend(questions::handlers(host.clone(), sessions.clone()))
         .extend(queue_actions::handlers(host.clone(), sessions.clone()))
         .extend(chats::handlers(host.clone(), sessions.clone()))
+        .extend(saved_chats::handlers(
+            host.clone(),
+            sessions.clone(),
+            side_chats.clone(),
+        ))
         .extend(approvals::handlers(
             host.clone(),
             sessions.clone(),

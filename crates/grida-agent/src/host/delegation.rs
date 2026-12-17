@@ -1223,6 +1223,7 @@ impl Host {
     ) -> Result<Value> {
         let _admission = self.configuration_admission.lock().await;
         let parent = source.binding.clone();
+        self.require_chat_admission(&parent.session).await?;
         let request = self
             .worker_claim(source, name, instructions, policy)
             .await?;

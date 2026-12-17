@@ -755,3 +755,76 @@ async fn deletion_preserves_a_goal_after_its_turn_settles() {
     client.close().await;
     endpoint.done().await;
 }
+
+#[tokio::test]
+async fn archive_stops_an_active_owned_child_and_restore_preserves_its_outcome() {
+    let temporary = TempDir::new().unwrap();
+    let state = temporary.path().join("state");
+    let workspace = TempDir::new().unwrap();
+    let cwd = workspace.path();
+    let (disconnect, disconnected) = tokio::sync::oneshot::channel();
+    let mut endpoint = Endpoint::start(vec![
+        Reply::Finished("Saved source."),
+        Reply::AwaitDisconnect(disconnect),
+    ])
+    .await;
+    let mut client = start(&state, &endpoint.url).await;
+    let parent = created(&mut client, cwd).await;
+    let untouched = created(&mut client, cwd).await;
+    let child = create_child(&mut client, &parent, "child").await;
+    let unopened = create_child(&mut client, &parent, "unopened").await;
+    prompt(&mut client, &parent, "Keep this source.").await;
+    endpoint.request().await;
+    let snapshot = client.request(SNAPSHOT, json!({"sessionId":parent})).await;
+    let turn = &snapshot["result"]["latest"]["turnId"];
+    let assigned = client
+        .request(
+            "_co.grida/subagent/assign",
+            json!({
+                "parentSessionId":parent,"childId":child,"parentTurnId":turn,
+                "inputId":"child-work","instructions":"Check the evidence."
+            }),
+        )
+        .await;
+    assert!(assigned["result"].is_object(), "{assigned}");
+    endpoint.request().await;
+
+    let entry = client.request(CATALOG, json!({"sessionId":parent})).await;
+    let archived = client.request("_co.grida/session/organize", json!({
+        "sessionId":parent,"revision":entry["result"]["revision"],"title":"Source","archived":true
+    })).await;
+    assert_eq!(archived["result"]["archived"], true, "{archived}");
+    let observed = inspect_child(&mut client, &parent, &child).await;
+    assert!(observed["result"]["current"].is_null(), "{observed}");
+    assert_eq!(
+        observed["result"]["latest"]["status"], "cancelled",
+        "{observed}"
+    );
+    timeout(WAIT, disconnected).await.unwrap().unwrap();
+    assert!(inspect_child(&mut client, &parent, &unopened).await["result"]["current"].is_null());
+    assert_eq!(
+        client
+            .request(CATALOG, json!({"sessionId":untouched}))
+            .await["result"]["archived"],
+        false
+    );
+    let restored = client.request("_co.grida/session/organize", json!({
+        "sessionId":parent,"revision":archived["result"]["revision"],"title":"Source","archived":false
+    })).await;
+    assert_eq!(restored["result"]["archived"], false, "{restored}");
+    let mut exact = deletion(&mut client, &parent, cwd).await;
+    exact["expectedOwnedChildren"] = preview(&mut client, &parent, cwd, 2).await;
+    // The held provider attempt was interrupted. Its uncertainty keeps the
+    // restored family ineligible for permanent removal.
+    refused(
+        &client.request(DELETE, exact).await,
+        "session_deletion_work_unresolved",
+    );
+    assert!(client.request(CATALOG, json!({"sessionId":parent})).await["result"].is_object());
+    assert_eq!(
+        inspect_child(&mut client, &parent, &child).await["result"]["childId"],
+        child
+    );
+    client.close().await;
+    endpoint.done().await;
+}

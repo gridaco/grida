@@ -1,4 +1,10 @@
-import { Fragment, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { BoxIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { differenceInCalendarDays } from "date-fns";
 import { models } from "@grida/ai/catalogue";
@@ -16,11 +22,14 @@ import {
   ChatMessageView,
   CompactionNotice,
   ToolCallGroupView,
+  workspace_links,
 } from "@/kits/agent-chat";
 import { native_tool_parts } from "@/lib/agent-chat/native-tool-parts";
 import { ChatOperations } from "@/lib/agent-chat/chat-operations";
+import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import type { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
 import { NativeChatOperation } from "./native-chat-operation";
+import { ChatReference } from "./native-chat-reference";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { reviewText } from "../shared/agent-approval";
@@ -61,7 +70,8 @@ export function NativeTurnActivity({
   onReconsider?: (reviewId: string) => void;
   renderMessage: (
     message: NativeChatMessage,
-    completedAnswer?: boolean
+    completedAnswer?: boolean,
+    createdChats?: readonly ResponseCards.CreatedChat[]
   ) => ReactNode;
   subagentEvents?: readonly NativeSubagentLifecycleEvent[];
   onOpenSubagent?: (childId: string, inputId: string) => void;
@@ -81,6 +91,10 @@ export function NativeTurnActivity({
   loadGeneratedMedia?: (previewId: string) => Promise<Blob>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const createdChats = useMemo(
+    () => ResponseCards.createdChats(block),
+    [block]
+  );
   // A stopped turn shows its partial work as is; there is no answer to keep
   // apart from it.
   const stopped = block.outcome === "cancelled";
@@ -145,7 +159,28 @@ export function NativeTurnActivity({
       timeline.unplaced.length > 0 ||
       !!visibleReviews?.length) &&
     !stopped;
-  return (
+  const renderThreadReference = useCallback(
+    (id: string, label: ReactNode) => {
+      const target = ChatOperations.referenceFor(
+        block.work.flatMap((item) =>
+          item.kind === "activity" ? item.calls : []
+        ),
+        id
+      );
+      return target ? (
+        <ChatReference
+          reference={target.reference}
+          references={references}
+          fallback={target.name}
+          inline
+        />
+      ) : (
+        label
+      );
+    },
+    [block.work, references]
+  );
+  const content = (
     <div
       data-testid="native-turn-activity"
       data-turn-id={block.turnId}
@@ -322,13 +357,23 @@ export function NativeTurnActivity({
           )}
         </div>
       )}
-      {block.answers.map((message, index) =>
-        renderMessage(
+      {block.answers.map((message, index) => {
+        const completedAnswer =
+          block.outcome === "succeeded" && index === block.answers.length - 1;
+        return renderMessage(
           message,
-          block.outcome === "succeeded" && index === block.answers.length - 1
-        )
-      )}
+          completedAnswer,
+          completedAnswer ? createdChats : undefined
+        );
+      })}
     </div>
+  );
+  return (
+    <workspace_links.ThreadReference.Provider
+      value={references ? renderThreadReference : null}
+    >
+      {content}
+    </workspace_links.ThreadReference.Provider>
   );
 }
 

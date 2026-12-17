@@ -106,6 +106,7 @@ impl Host {
             if self.work.lock().await.closed {
                 return Err(problem(ErrorKind::Unavailable, "host_shutting_down"));
             }
+            self.require_chat_admission(session).await?;
             let view = self.store.inspect(session.clone()).await?;
             if !queue_actions::main_chat(&view)? || view.latest.is_none() {
                 return Err(problem(
@@ -167,12 +168,15 @@ impl Host {
         // Provider resolution belongs only to the independent run. An intervening
         // selection change must fail capture rather than reroute the input.
         let (host, options) = self.for_foreground(session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let _admission = self.configuration_admission.lock().await;
         if let Some(receipt) = intent.replay(self, session, &request.id).await? {
             return Ok(receipt);
         }
         let session = request.session.clone();
+        self.require_chat_admission(&session).await?;
         let view = self.store.inspect(session.clone()).await?;
         // An absent revision may use launch settings only when there is no
         // saved selection. An explicit revision is checked by capture_input.

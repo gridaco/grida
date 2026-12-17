@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::acp::observation::Observation;
-use crate::host::is_archived;
+use crate::host::{SavedChatOrganizationFailure, SavedChatOrganizationOutcome, is_archived};
 use agent_client_protocol::v1::schema::ListSessionsResponse;
 use agent_kit_store_sqlite::catalog::{CatalogRecord, ConversationReadState, ReadStateUpdate};
 use std::path::PathBuf;
@@ -70,6 +70,10 @@ struct Entry {
     title_generation_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     read_state: Option<ConversationReadState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed: Vec<SessionId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<SavedChatOrganizationFailure>,
 }
 
 impl From<CatalogRecord> for Entry {
@@ -84,6 +88,18 @@ impl From<CatalogRecord> for Entry {
             last_activity_at_ms: record.latest_turn_activity_ms,
             title_generation_pending: false,
             read_state: None,
+            changed: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+}
+
+impl From<SavedChatOrganizationOutcome> for Entry {
+    fn from(outcome: SavedChatOrganizationOutcome) -> Self {
+        Self {
+            changed: outcome.changed,
+            failed: outcome.failed,
+            ..outcome.record.into()
         }
     }
 }
@@ -143,11 +159,11 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
             async move |request: Unarchive, responder, _| {
                 let result = async {
                     require(&restore_sessions, ARCHIVE_CATALOG, None)?;
-                    restore_host
+                    let outcome = restore_host
                         .unarchive_catalog(request.cwd, request.session_id, request.revision)
                         .await
                         .map_err(host_error)?;
-                    Ok(Value::Null)
+                    serde_json::to_value(Entry::from(outcome)).map_err(|_| Error::internal_error())
                 }
                 .await;
                 responder.respond_with_result(result)
@@ -195,7 +211,13 @@ pub(super) fn handlers(host: Arc<Host>, sessions: Arc<Mutex<ConnectionSessions>>
                             request.archived,
                         )
                         .await
-                        .map(Entry::from)
+                        .map(|outcome| {
+                            if require(&update_sessions, "co.grida/chat/lifecycle", None).is_ok() {
+                                Entry::from(outcome)
+                            } else {
+                                Entry::from(outcome.record)
+                            }
+                        })
                         .map_err(host_error)
                 }
                 .await;

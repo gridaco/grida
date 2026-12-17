@@ -220,11 +220,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archiving_a_chat_orders_the_change_between_inflight_and_later_admissions() {
+    async fn conditional_archive_rechecks_a_concurrent_durable_admission() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let host = fixture_host(&cwd.join("state"), "fixture");
-        host.attach_chat_scope(vec![cwd.clone()], None, false, (false, false))
+        host.attach_chat_scope(vec![cwd.clone()], None, false, (false, false), false)
             .unwrap();
         let session = host.new_session(cwd.clone()).await.unwrap();
         let request: chats::Mutation = serde_json::from_value(serde_json::json!({
@@ -245,20 +245,44 @@ mod tests {
             );
         }
 
-        // Another input has passed its last eligibility check. Queue the
-        // archive, then the next input, without relying on scheduler timing.
+        // Hold admission across a competing durable acceptance. The
+        // organizer queued behind it must observe the accepted input.
         let inflight = host.configuration_admission.lock().await;
-        let mut archive = std::pin::pin!(host.organize_session(session.clone(), 0, None, true));
-        assert!(futures_util::poll!(archive.as_mut()).is_pending());
-        let mut later = std::pin::pin!(host.configuration_admission.lock());
-        assert!(futures_util::poll!(later.as_mut()).is_pending());
+        let retry = session.clone();
+        let actor = host.clone();
+        let workspace = cwd.clone();
+        let archive = tokio::spawn(async move {
+            actor
+                .organize_saved_chat(workspace, retry, 0, SavedChatOrganization::ArchiveIfIdle)
+                .await
+        });
+        let snapshot = host.store.inspect(session.clone()).await.unwrap();
+        let input = Submission {
+            id: ChangeId::new("already-admitted").unwrap(),
+            payload: encode(
+                "fixture-archive-input",
+                1,
+                &serde_json::json!({"retained":true}),
+            )
+            .unwrap(),
+        };
+        host.store
+            .submit_at_revision(session.clone(), input.clone(), snapshot.revision)
+            .await
+            .unwrap();
         drop(inflight);
-        assert!(
-            futures_util::poll!(later.as_mut()).is_pending(),
-            "a later admission overtook the archive"
+        assert_eq!(
+            archive.await.unwrap().err().unwrap().code,
+            "session_archive_requires_idle"
         );
-        assert!(is_archived(&archive.await.unwrap().entry));
-        drop(later.await);
+        assert!(!is_archived(
+            &host.store.catalog_entry(session.clone()).await.unwrap()
+        ));
+        let archived = host
+            .organize_session(session.clone(), 0, None, true)
+            .await
+            .unwrap();
+        assert!(is_archived(&archived.record.entry));
         let delivery = host.commit_chat(request, session.clone()).await;
         if has_ledger {
             assert_eq!(delivery.unwrap()["error"], "chat_archived_restore_required");
@@ -269,7 +293,129 @@ mod tests {
             );
         }
         let view = host.store.inspect(session).await.unwrap();
-        assert!(view.current.is_none() && view.queued.is_empty());
+        assert!(view.current.is_none());
+        assert_eq!(view.queued[0].input, input);
+        host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn archive_refuses_a_suspended_lease_it_does_not_own() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let host = fixture_host(&cwd.join("state"), "fixture");
+        let id = host.new_session(cwd.clone()).await.unwrap();
+        let request = PromptRequest {
+            id: ChangeId::new("fixture-input").unwrap(),
+            session: id.clone(),
+            parts: vec![PromptPart::Text {
+                text: "Saved fixture.".into(),
+            }],
+            questions: false,
+            question_batches: false,
+            operating_regime: None,
+            effort: None,
+            reasoning: Default::default(),
+        };
+        let view = host.store.inspect(id.clone()).await.unwrap();
+        let policy = host.submission_policy(&request, false).unwrap();
+        let captured = host
+            .capture_input(&view, request.id, request.parts, policy)
+            .await
+            .unwrap();
+        let input = captured.id.clone();
+        host.store.submit(id.clone(), captured).await.unwrap();
+        let view = host.store.inspect(id.clone()).await.unwrap();
+        let turn = TurnId::new("foreign-turn").unwrap();
+        let claim = new_claim(id.clone(), turn.clone(), view.revision, vec![input]).unwrap();
+        let ClaimOutcome::Acquired(owner) = host.store.claim(claim).await.unwrap() else {
+            panic!("expected a live lease")
+        };
+        let state = owner.lease.journal().load().await.unwrap();
+        owner
+            .lease
+            .journal()
+            .commit(
+                JournalChange::new(
+                    change_id().unwrap(),
+                    state.binding().clone(),
+                    state.position(),
+                    state.controls().revision,
+                    vec![JournalAction::Suspend],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let current = host
+            .store
+            .inspect(id.clone())
+            .await
+            .unwrap()
+            .current
+            .unwrap();
+        assert_eq!(current.disposition, TurnDisposition::Suspended);
+        let catalog = host.store.catalog_entry(id.clone()).await.unwrap();
+        let revision = catalog.revision;
+        let refusal = host
+            .organize_saved_chat(
+                cwd.clone(),
+                id.clone(),
+                revision,
+                SavedChatOrganization::Archive,
+            )
+            .await;
+        assert_eq!(
+            refusal.err().unwrap().code,
+            "session_archive_writer_not_owned"
+        );
+        assert_eq!(host.store.catalog_entry(id.clone()).await.unwrap(), catalog);
+        assert_eq!(
+            host.store
+                .inspect_turn(id.clone(), turn.clone())
+                .await
+                .unwrap(),
+            current
+        );
+
+        drop(owner);
+        let archived = host
+            .organize_saved_chat(
+                cwd.clone(),
+                id.clone(),
+                revision,
+                SavedChatOrganization::Archive,
+            )
+            .await
+            .unwrap();
+        assert_eq!(archived.changed, std::slice::from_ref(&id));
+        let restored = host
+            .organize_saved_chat(
+                cwd,
+                id.clone(),
+                archived.record.entry.revision,
+                SavedChatOrganization::Restore,
+            )
+            .await
+            .unwrap();
+        assert_eq!(restored.changed, std::slice::from_ref(&id));
+        let finished = host.store.inspect_turn(id.clone(), turn).await.unwrap();
+        assert_eq!(finished.outcome.unwrap().status, OutcomeStatus::Cancelled);
+        if host.deletion_available() {
+            let view = host.store.inspect(id.clone()).await.unwrap();
+            let cwd = session_configuration(&view).unwrap().cwd;
+            let receipt = host
+                .delete_saved_chat(crate::host::deletion::SavedChatDeletion {
+                    session: id.clone(),
+                    cwd,
+                    request: ChangeId::new("confirmed").unwrap(),
+                    expected_revision: view.revision,
+                    expected_catalog_revision: restored.record.entry.revision,
+                    expected_owned_children: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt.session, id);
+        }
         host.shutdown().await.unwrap();
     }
 
@@ -694,6 +840,8 @@ mod tests {
             Active {
                 turn,
                 admitted,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: finishing.abort_handle(),
                 pending_stop: None,
@@ -995,6 +1143,8 @@ mod tests {
             Active {
                 turn: TurnId::new("finishing").unwrap(),
                 admitted: true,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: finishing.abort_handle(),
                 pending_stop: None,
@@ -1438,7 +1588,9 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let admission = self.configuration_admission.lock().await;
         if let Some(accepted) = self.existing_submission(&request, &context).await? {
             return Ok(accepted);
@@ -1737,6 +1889,7 @@ impl Host {
                 host.check_ready_capacity(&session).await?;
             }
             let _admission = host.configuration_admission.lock().await;
+            host.require_chat_admission(&session).await?;
             let receipt = host.store.control(control).await?;
             host.kick_queue(session).await;
             Ok(receipt)

@@ -2,9 +2,20 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { DesktopArchivedChatPage } from "@grida/desktop-bridge";
+import type {
+  DesktopArchivedChatPage,
+  NativeChatLifecycleOutcome,
+} from "@grida/desktop-bridge";
 import type { Workspace } from "@grida/daemon/server";
 import { NativeAgentProcess } from "./native-agent-process";
+import {
+  readNativeChatLifecycleOutcome,
+  type NativeAgentChat,
+} from "./native-agent-chat";
+import {
+  NativeAgentDeletion,
+  type NativeArchivedChatDeletion,
+} from "./native-agent-deletion";
 
 const execute = promisify(execFile);
 const MAX_HANDLES = 4096;
@@ -18,16 +29,29 @@ type CatalogPage = {
   }[];
   nextCursor: string | null;
 };
-type Receipt = { workspace: Workspace; session: string; revision: number };
+type Receipt = {
+  workspace: Workspace;
+  session: string;
+  revision: number;
+  deletion?: NativeArchivedChatDeletion;
+};
+type ArchiveWriter = Pick<
+  NativeAgentChat,
+  "previewArchivedDeletion" | "deleteArchivedChat"
+>;
 export type NativeRestoredChat = Readonly<{
   workspaceId: string;
   sessionId: string;
+  outcome?: NativeChatLifecycleOutcome;
   checkWorkspace(): Promise<void>;
 }>;
 type Cursor = { workspaces: Workspace[]; index: number; after: string | null };
 type Active = {
   archiveCatalog?(cursor: string | null): Promise<unknown>;
-  unarchiveCatalog?(id: string, revision: number): Promise<void>;
+  unarchiveCatalog?(
+    id: string,
+    revision: number
+  ): Promise<NativeChatLifecycleOutcome | void>;
 };
 type Request = {
   directory: string;
@@ -42,6 +66,11 @@ type Options = {
   withStore<T>(
     workspace: Workspace,
     use: (active: Active | null, directory: string | null) => Promise<T>
+  ): Promise<T>;
+  withWriter?<T>(
+    workspace: Workspace,
+    check: () => void,
+    use: (chat: ArchiveWriter, current: () => void) => Promise<T>
   ): Promise<T>;
   /** Native command adapter; the owner still resolves all paths and handles. */
   execute?: (request: Request) => Promise<unknown>;
@@ -111,18 +140,20 @@ export class NativeArchives {
         await this.requireWorkspace(workspace);
         check();
         const entries = page.entries.map((entry) => {
-          const id = randomUUID();
-          remember(
-            this.receipts,
-            id,
-            { workspace, session: entry.sessionId, revision: entry.revision },
-            MAX_HANDLES
-          );
+          const prior = this.pendingDeletion(workspace, entry.sessionId);
+          const id = prior ?? randomUUID();
+          if (!prior)
+            remember(
+              this.receipts,
+              id,
+              { workspace, session: entry.sessionId, revision: entry.revision },
+              MAX_HANDLES
+            );
           return {
             id,
             workspace: workspace.name,
             title: entry.title,
-            revision: entry.revision,
+            revision: this.receipts.get(id)!.revision,
             ...(entry.lastActivityAtMs !== undefined && {
               lastActivityAtMs: entry.lastActivityAtMs,
             }),
@@ -151,6 +182,17 @@ export class NativeArchives {
     });
   }
 
+  private pendingDeletion(workspace: Workspace, sessionId: string) {
+    for (const [id, receipt] of this.receipts)
+      if (
+        receipt.deletion &&
+        receipt.workspace.id === workspace.id &&
+        receipt.workspace.root === workspace.root &&
+        receipt.session === sessionId
+      )
+        return id;
+  }
+
   async unarchive(
     id: string,
     revision: number,
@@ -168,14 +210,14 @@ export class NativeArchives {
         throw new Error("native_archive_handle_invalid");
       await this.requireWorkspace(receipt.workspace);
       check();
-      await this.options.withStore(
+      const outcome = await this.options.withStore(
         receipt.workspace,
         async (active, directory) => {
           check();
           if (active) {
             if (!active.unarchiveCatalog)
               throw new Error("native_archive_catalog_unavailable");
-            await active.unarchiveCatalog(receipt.session, revision);
+            return await active.unarchiveCatalog(receipt.session, revision);
           } else {
             if (!directory) throw new Error("native_archive_store_unavailable");
             check();
@@ -192,6 +234,7 @@ export class NativeArchives {
               result.restored !== true
             )
               throw new Error("native_archive_response_invalid");
+            return readNativeChatLifecycleOutcome(result);
           }
         }
       );
@@ -201,8 +244,77 @@ export class NativeArchives {
       return {
         workspaceId: receipt.workspace.id,
         sessionId: receipt.session,
+        ...(outcome && { outcome }),
         checkWorkspace: () => this.requireWorkspace(receipt.workspace),
       };
+    });
+  }
+
+  async deleteSavedChat(
+    id: string,
+    revision: number,
+    confirm: (
+      title: string | null,
+      count: number,
+      target: Readonly<{ sessionId: string; cwd: string }>
+    ) => Promise<boolean>,
+    check: () => void
+  ): Promise<boolean> {
+    return this.exclusive(async () => {
+      check();
+      const receipt = this.receipts.get(id);
+      if (!receipt || receipt.revision !== revision)
+        throw new Error("native_archive_handle_invalid");
+      const write = this.options.withWriter;
+      if (!write) throw new Error("native_chat_deletion_unavailable");
+      const { workspace, session } = receipt;
+      await this.requireWorkspace(workspace);
+      check();
+      const retry = !!receipt.deletion;
+      if (!receipt.deletion) {
+        const preview = await write(workspace, check, async (chat, current) => {
+          const target = await chat.previewArchivedDeletion(session, revision);
+          current();
+          return target;
+        });
+        check();
+        const confirmed = await confirm(preview.title, preview.ownedChildren, {
+          sessionId: preview.threadId,
+          cwd: preview.cwd,
+        });
+        check();
+        if (!confirmed) return false;
+        const { title: _title, ownedChildren: _count, ...target } = preview;
+        receipt.deletion = { ...target, requestId: randomUUID() };
+      }
+      const deletion = receipt.deletion;
+      let sent = false;
+      try {
+        await write(workspace, check, async (chat, current) => {
+          current();
+          sent = true;
+          await chat.deleteArchivedChat(deletion);
+        });
+      } catch (error) {
+        if (
+          NativeAgentDeletion.isUnverified(error) ||
+          (retry &&
+            (!sent ||
+              (error instanceof Error &&
+                [
+                  "session_deletion_in_progress",
+                  "session_deletion_observation_in_progress",
+                  "native_chat_deletion_unavailable",
+                ].includes(error.message))))
+        ) {
+          throw new Error("native_chat_deletion_unverified", { cause: error });
+        }
+        receipt.deletion = undefined;
+        throw error;
+      }
+      this.receipts.delete(id);
+      check();
+      return true;
     });
   }
 

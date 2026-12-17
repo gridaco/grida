@@ -1,8 +1,8 @@
 # Agent TUI backlog
 
 The harness switches between saved and temporary chats with separate
-drafts, live output, recent transcript replay, delivery review, direct
-steering, queue controls, blocking questions and compaction.
+drafts, live output, recent transcript replay, command and chat delivery
+approvals, direct steering, queue controls, blocking questions and compaction.
 Use the [native ACP contract](../../../../grida-agent/docs/rust-client-protocol.md)
 for shared behavior and the [feature catalog](../../../../../docs/agent/features.md)
 for current Desktop coverage.
@@ -11,15 +11,14 @@ for current Desktop coverage.
 
 - [ ] **Subagent activity.** Browse the current chat's workers and inspect
       their live and retained conversations using the read-only observation capability.
-- [ ] **Chat management.** Add search, rename, unread state, archive,
-      restore and guarded deletion to the chat picker.
-- [ ] **Fork and revise.** Fork at a supported transcript anchor and revise an
+- [ ] **Chat management.** Add search and unread state to the chat picker.
+- [ ] **Fork and revise.** Choose a transcript anchor to fork from and revise an
       eligible earlier message using the host's retained history.
 - [ ] **Turn controls and recovery.** Pause, resume or stop the exact active
       turn. Show interrupted and uncertain work
       and restore observation without starting a new turn.
 - [ ] **Permissions and approvals.** Show the chat's access mode, handle
-      file and command approvals and display automatic review outcomes and available retry actions.
+      file approvals and display automatic review outcomes and available retry actions.
 - [ ] **Questions.** Add optional prompts, navigation within a batch and an
       explicit final submission. Show answered or skipped questions in replay.
 - [ ] **Plan, Goals and execution settings.** Select Plan or Act, start and

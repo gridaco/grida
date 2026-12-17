@@ -15,12 +15,12 @@ use agent_kit_core::inference::{
     InferenceStatus, InferenceUpdate, ProviderEvent, RetryEligibility,
 };
 use agent_kit_core::messages::{
-    Content, Message, Provenance, ProvenanceKind, ProviderEvidence, Role, ToolCall,
+    Content, Message, MessagePhase, Provenance, ProvenanceKind, ProviderEvidence, Role, ToolCall,
 };
 use agent_kit_core::{AttemptId, MessageId, ToolCallId, ToolId};
 use futures_core::stream::BoxStream;
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -71,19 +71,34 @@ struct Response {
     finished: bool,
 }
 
+#[derive(Clone)]
 struct PartialItem {
     message: Message,
     ordinal: usize,
     visible: Visible,
     annotations: BTreeMap<(usize, usize), Value>,
     search: Option<Box<search::Call>>,
+    message_body_omitted: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Visible {
     text: String,
     reasoning: String,
     refusal: String,
+}
+
+enum TerminalEvidence {
+    Search(usize, search::Call),
+    Citations(usize, Vec<ProviderEvidence>),
+}
+
+impl TerminalEvidence {
+    fn index(&self) -> usize {
+        match self {
+            Self::Search(index, _) | Self::Citations(index, _) => *index,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -286,22 +301,14 @@ impl Response {
                 {
                     return Err("inconsistent_terminal_status");
                 }
-                let output = response.output;
                 self.terminal_metadata(response.id, response.usage)?;
-                if let Some(output) = output.as_deref() {
-                    self.terminal_search_evidence(output)?;
-                }
-                self.validate_completion(output.as_deref())?;
-                if self
-                    .partial
-                    .values()
-                    .any(|item| !item.visible.refusal.is_empty())
-                {
-                    self.finish(InferenceStatus::Refused, None, None);
+                let messages = self.reconcile_terminal(response.output.as_deref(), true)?;
+                let status = if messages.is_some() {
+                    InferenceStatus::Completed
                 } else {
-                    let messages = self.completed_messages()?;
-                    self.finish(InferenceStatus::Completed, None, Some(messages));
-                }
+                    InferenceStatus::Refused
+                };
+                self.finish(status, None, messages);
             }
             Event::Incomplete { response } => {
                 let details = response
@@ -323,9 +330,7 @@ impl Response {
                     failure.source = Some(InferenceFailureSource::StreamError);
                 }
                 self.terminal_metadata(response.id, response.usage)?;
-                if let Some(output) = response.output.as_deref() {
-                    self.terminal_search_evidence(output)?;
-                }
+                self.retain_partial_evidence(response.output.as_deref());
                 self.finish(status, failure, None);
             }
             Event::Failed { response } => {
@@ -338,9 +343,7 @@ impl Response {
                 }
                 let (status, failure) = provider_error(None, response.error.as_ref(), None);
                 self.terminal_metadata(response.id, response.usage)?;
-                if let Some(output) = response.output.as_deref() {
-                    self.terminal_search_evidence(output)?;
-                }
+                self.retain_partial_evidence(response.output.as_deref());
                 let status = if self.response_id.is_some() {
                     status
                 } else {
@@ -411,52 +414,218 @@ impl Response {
         self.evidence(id, next)
     }
 
-    /// Some endpoints supply the complete action or annotations only in the terminal
-    /// response. Reconcile with the exact streamed item and visible text.
-    fn terminal_search_evidence(&mut self, output: &[Value]) -> Result<(), &'static str> {
-        if !self.search {
-            return Ok(());
+    fn retain_partial_evidence(&mut self, output: Option<&[Value]>) {
+        // An unsuccessful terminal already declares its outcome. Reconciliation
+        // discards conflicting snapshot evidence without replacing that outcome.
+        let _ = self.reconcile_terminal(output, false);
+    }
+
+    /// Check the terminal inventory before publishing terminal text or evidence.
+    fn reconcile_terminal(
+        &mut self,
+        output: Option<&[Value]>,
+        completed: bool,
+    ) -> Result<Option<Vec<Message>>, &'static str> {
+        if !completed && !self.search {
+            return Ok(None);
         }
-        for (index, value) in output.iter().enumerate() {
-            let Some(item) = self.items.get_mut(&index) else {
-                if value["type"] == "web_search_call"
-                    || value["type"] == "message" && value["content"].is_array()
+        let mut additions = BTreeMap::new();
+        let mut evidence = Vec::new();
+        let mut ids = BTreeSet::new();
+        for (index, value) in output.unwrap_or_default().iter().enumerate() {
+            let id = value["id"].as_str().filter(|id| valid_item_id(id));
+            let Some(item) = self.items.get(&index) else {
+                if self.search
+                    && (value["type"] == "web_search_call"
+                        || value["type"] == "message" && value["content"].is_array())
                 {
-                    self.complete_item(
-                        index,
-                        serde_json::from_value(value.clone())
-                            .map_err(|_| "invalid_responses_event")?,
-                    )?;
+                    let id = id.ok_or("invalid_output_item_identity")?;
+                    if !ids.insert(id) || self.done_ids.contains(id) {
+                        return Err("terminal_output_changed");
+                    }
+                    additions.insert(index, parse_terminal_item(value)?);
+                } else if completed && !self.items.is_empty() {
+                    return Err("terminal_output_changed");
                 }
                 continue;
             };
             if value["id"] != item.id() || value["type"] != item.kind() {
                 return Err("terminal_output_changed");
             }
-            let id = item.id().to_owned();
+            if !ids.insert(item.id()) {
+                return Err("terminal_output_changed");
+            }
             match item {
                 WireItem::WebSearchCall { call, .. } => {
-                    call.merge(
-                        serde_json::from_value(value.clone())
-                            .map_err(|_| "invalid_responses_event")?,
-                    );
-                    let observation = call.evidence();
-                    self.evidence(&id, observation)?;
+                    let terminal = serde_json::from_value(value.clone())
+                        .map_err(|_| "invalid_responses_event")?;
+                    evidence.push(TerminalEvidence::Search(index, call.reconcile(terminal)?));
                 }
                 WireItem::Message {
-                    content: Some(original),
+                    role,
+                    status,
+                    phase,
+                    content,
                     ..
                 } => {
-                    if let Some(parts) = value["content"].as_array() {
-                        for citation in search::terminal_citations(original, parts)? {
-                            self.evidence(&id, citation)?;
+                    if !agrees_optional(value, "role", role)
+                        || !agrees_optional(value, "phase", phase)
+                        || !agrees_optional(
+                            value,
+                            "status",
+                            &status.or(Some(ItemStatus::Completed)),
+                        )
+                    {
+                        return Err("terminal_output_changed");
+                    }
+                    if let Some(parts) = value.get("content").filter(|parts| !parts.is_null()) {
+                        let parts = parts.as_array().ok_or("terminal_output_changed")?;
+                        let original = content.as_deref().unwrap_or_default();
+                        if self.search
+                            && original.is_empty()
+                            && self.partial[item.id()].message_body_omitted
+                            && !parts.is_empty()
+                        {
+                            // This endpoint can report the message body in the
+                            // terminal snapshot. The done frame supplied no body.
+                            let mut replacement = item.clone();
+                            let WireItem::Message { content, .. } = &mut replacement else {
+                                unreachable!();
+                            };
+                            *content = Some(parse_terminal_content(parts)?);
+                            additions.insert(index, replacement);
+                        } else {
+                            let citations =
+                                search::reconcile_content(original, parts, self.search)?;
+                            if !citations.is_empty() {
+                                evidence.push(TerminalEvidence::Citations(index, citations));
+                            }
                         }
                     }
                 }
-                _ => {}
+                WireItem::Reasoning {
+                    summary,
+                    encrypted_content,
+                    ..
+                } => {
+                    if !agrees(value, "summary", summary)
+                        || !agrees_optional(value, "encrypted_content", encrypted_content)
+                    {
+                        return Err("terminal_output_changed");
+                    }
+                }
+                WireItem::FunctionCall {
+                    call_id,
+                    name,
+                    arguments,
+                    namespace,
+                    encrypted_function_args,
+                    status,
+                    ..
+                } => {
+                    if !agrees(value, "call_id", call_id)
+                        || !agrees(value, "name", name)
+                        || !agrees(value, "arguments", arguments)
+                        || !agrees_optional(value, "namespace", namespace)
+                        || !agrees_optional(
+                            value,
+                            "encrypted_function_args",
+                            encrypted_function_args,
+                        )
+                        || !agrees_optional(
+                            value,
+                            "status",
+                            &status.or(Some(ItemStatus::Completed)),
+                        )
+                    {
+                        return Err("terminal_output_changed");
+                    }
+                }
             }
         }
-        Ok(())
+        if completed {
+            self.validate_completion(output, &additions)?;
+        }
+        // Final message materialization can still fail, for example on an
+        // unoffered function. Keep the streamed state until the batch settles.
+        let queued = self.updates.len();
+        let previous: Vec<_> = additions
+            .iter()
+            .map(|(&index, item)| (index, item.id()))
+            .chain(evidence.iter().map(|update| {
+                let index = update.index();
+                (index, self.items[&index].id())
+            }))
+            .map(|(index, id)| {
+                (
+                    index,
+                    id.to_owned(),
+                    self.items.get(&index).cloned(),
+                    self.partial.get(id).cloned(),
+                )
+            })
+            .collect();
+        let result = self.publish_terminal(additions, evidence, completed);
+        if result.is_err() {
+            self.updates.truncate(queued);
+            for (index, id, item, partial) in previous {
+                self.items.remove(&index);
+                self.partial.remove(&id);
+                self.done_ids.remove(&id);
+                if let Some(item) = item {
+                    self.items.insert(index, item);
+                    self.done_ids.insert(id.clone());
+                }
+                if let Some(partial) = partial {
+                    self.partial.insert(id, partial);
+                }
+            }
+        }
+        result
+    }
+
+    fn publish_terminal(
+        &mut self,
+        additions: BTreeMap<usize, WireItem>,
+        evidence: Vec<TerminalEvidence>,
+        completed: bool,
+    ) -> Result<Option<Vec<Message>>, &'static str> {
+        for (index, item) in additions {
+            if let Some(previous) = self.items.remove(&index) {
+                self.done_ids.remove(previous.id());
+            }
+            self.complete_item(index, item)?;
+        }
+        for update in evidence {
+            match update {
+                TerminalEvidence::Search(index, report) => {
+                    let WireItem::WebSearchCall { id, call } =
+                        self.items.get_mut(&index).expect("reconciled search item")
+                    else {
+                        unreachable!();
+                    };
+                    let id = id.clone();
+                    *call = report;
+                    let observation = call.evidence();
+                    self.evidence(&id, observation)?;
+                }
+                TerminalEvidence::Citations(index, citations) => {
+                    let id = self.items[&index].id().to_owned();
+                    for citation in citations {
+                        self.evidence(&id, citation)?;
+                    }
+                }
+            }
+        }
+        if completed
+            && self
+                .partial
+                .values()
+                .all(|item| item.visible.refusal.is_empty())
+        {
+            return self.completed_messages().map(Some);
+        }
+        Ok(None)
     }
 
     fn response_identity(&mut self, id: Option<String>) -> Result<(), &'static str> {
@@ -530,6 +699,7 @@ impl Response {
                     visible: Visible::default(),
                     annotations: BTreeMap::new(),
                     search: None,
+                    message_body_omitted: false,
                 }))
             }
         }
@@ -588,6 +758,7 @@ impl Response {
                 let partial = self.partial_item(&id)?;
                 partial.message.phase = phase.map(Into::into);
                 if partial.visible.reasoning.is_empty() {
+                    partial.message_body_omitted = content.is_none();
                     let content = content.get_or_insert_with(|| {
                         let mut parts = Vec::new();
                         if !partial.visible.text.is_empty() {
@@ -686,46 +857,55 @@ impl Response {
         self.delta(id, channel, suffix)
     }
 
-    fn validate_completion(&self, output: Option<&[Value]>) -> Result<(), &'static str> {
-        if self.items.is_empty() || self.partial.len() != self.items.len() {
+    fn validate_completion(
+        &self,
+        output: Option<&[Value]>,
+        additions: &BTreeMap<usize, WireItem>,
+    ) -> Result<(), &'static str> {
+        let count = self.items.len()
+            + additions
+                .keys()
+                .filter(|index| !self.items.contains_key(index))
+                .count();
+        let partial_count = self.partial.len()
+            + additions
+                .values()
+                .filter(|item| !self.partial.contains_key(item.id()))
+                .count();
+        if count == 0 || count != partial_count {
             return Err("output_items_incomplete");
         }
-        if !self.items.keys().copied().eq(0..self.items.len()) {
+        if self
+            .items
+            .keys()
+            .chain(additions.keys())
+            .any(|&index| index >= count)
+        {
             return Err("output_item_order_incomplete");
         }
-        // The subscription backend can send a metadata-only completion with
-        // output: []. Use the finalized items only if they contain an answer,
-        // a refusal, or a tool call. Commentary alone cannot finish a turn.
-        let omitted = self.scope.endpoint != ResponsesEndpoint::Api
-            && output.is_some_and(<[_]>::is_empty)
-            && self.items.values().any(|item| match item {
-                WireItem::FunctionCall { .. } => true,
-                WireItem::Message {
-                    content: Some(parts),
-                    phase,
-                    ..
-                } => parts.iter().any(|part| match part {
-                    WireContent::OutputText { text, .. } => {
-                        matches!(phase, None | Some(WirePhase::FinalAnswer))
-                            && !text.trim().is_empty()
-                    }
-                    WireContent::Refusal { refusal } => !refusal.trim().is_empty(),
-                }),
-                _ => false,
-            });
-        if let Some(output) = output.filter(|_| !omitted)
-            && !self
-                .items
-                .values()
-                .map(|item| (item.id(), item.kind()))
-                .eq(output.iter().map(|item| {
-                    (
-                        item["id"].as_str().unwrap_or_default(),
-                        item["type"].as_str().unwrap_or_default(),
-                    )
-                }))
+        if let Some(output) = output
+            && count != output.len()
         {
-            return Err("terminal_output_changed");
+            // Restricted completions may leave the finalized items to the
+            // stream. A nonempty abbreviated snapshot can only complete
+            // passive output. Every position it supplies matched the stream.
+            let passive_output = output.is_empty()
+                || self.items.values().chain(additions.values()).all(|item| {
+                    matches!(item, WireItem::Message { .. } | WireItem::Reasoning { .. })
+                });
+            let has_result = self
+                .items
+                .iter()
+                .map(|(index, item)| additions.get(index).unwrap_or(item))
+                .chain(additions.values())
+                .any(decisive_item);
+            if self.scope.endpoint == ResponsesEndpoint::Api
+                || count < output.len()
+                || !passive_output
+                || !has_result
+            {
+                return Err("terminal_output_changed");
+            }
         }
         Ok(())
     }
@@ -814,6 +994,9 @@ impl Response {
             }
             _ => (InferenceStatus::Interrupted, FailureKind::Protocol),
         };
+        for partial in self.partial.values_mut() {
+            partial.message.phase = Some(MessagePhase::Progress);
+        }
         self.finish(status, Some(failure(kind, code)), None);
     }
 
@@ -855,6 +1038,44 @@ impl Response {
                 receipt: None,
                 terminal_receipt: None,
             }));
+    }
+}
+
+fn agrees(value: &Value, field: &str, stream: &impl Serialize) -> bool {
+    value.get(field).is_none_or(|supplied| {
+        serde_json::to_value(stream).is_ok_and(|expected| supplied == &expected)
+    })
+}
+
+fn agrees_optional(value: &Value, field: &str, stream: &impl Serialize) -> bool {
+    value[field].is_null() || agrees(value, field, stream)
+}
+
+fn parse_terminal_item(value: &Value) -> Result<WireItem, &'static str> {
+    WireItem::deserialize(value).map_err(|_| "invalid_responses_event")
+}
+
+fn parse_terminal_content(parts: &[Value]) -> Result<Vec<WireContent>, &'static str> {
+    parts
+        .iter()
+        .map(|part| WireContent::deserialize(part).map_err(|_| "invalid_responses_event"))
+        .collect()
+}
+
+fn decisive_item(item: &WireItem) -> bool {
+    match item {
+        WireItem::FunctionCall { .. } => true,
+        WireItem::Message {
+            content: Some(parts),
+            phase,
+            ..
+        } => parts.iter().any(|part| match part {
+            WireContent::OutputText { text, .. } => {
+                matches!(phase, None | Some(WirePhase::FinalAnswer)) && !text.trim().is_empty()
+            }
+            WireContent::Refusal { refusal } => !refusal.trim().is_empty(),
+        }),
+        _ => false,
     }
 }
 

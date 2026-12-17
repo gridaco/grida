@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { ImageIcon } from "lucide-react";
@@ -152,11 +153,13 @@ export namespace AttachmentImagePreview {
     loader,
     name,
     maxBytes,
+    disclosure,
   }: {
     previewId: string;
     loader: Loader;
     name: string;
     maxBytes?: number;
+    disclosure?: ComponentProps<typeof FullscreenImagePreview>["disclosure"];
   }) {
     const { preview, state, target } = usePreview<HTMLDivElement>(
       previewId,
@@ -170,6 +173,7 @@ export namespace AttachmentImagePreview {
           alt={name}
           title={`Preview ${name}`}
           downloadName={name}
+          disclosure={disclosure}
         >
           {state.source ? (
             <Thumbnail
@@ -241,10 +245,12 @@ export namespace AttachmentImagePreview {
     source,
     name,
     downloadName,
+    disclosure,
   }: {
     source: string;
     name: string;
     downloadName?: string;
+    disclosure?: ComponentProps<typeof FullscreenImagePreview>["disclosure"];
   }) {
     const [failedSource, setFailedSource] = useState<string | null>(null);
     return (
@@ -253,6 +259,7 @@ export namespace AttachmentImagePreview {
         alt={name}
         title={`Preview ${name}`}
         downloadName={downloadName ?? name}
+        disclosure={disclosure}
       >
         {failedSource === source ? (
           <span className="flex w-52 max-w-full items-center gap-2 rounded-lg border bg-background p-2 text-xs">

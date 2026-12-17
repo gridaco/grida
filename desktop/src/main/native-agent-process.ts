@@ -43,6 +43,7 @@ import {
   NativeImageGeneration,
   type ImageReferenceReview,
 } from "./native-image-generation";
+import { NativeImageEditRequest } from "./native-image-edit-request";
 import { NativeImagePlacement } from "./native-image-placement";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import {
@@ -263,6 +264,8 @@ export class NativeAgentProcess {
   private imagePlacementEnabled = false;
   private imageAttachmentEnabled = false;
   private imageWorkspaceReferenceEnabled = false;
+  private imageEditSupport = false;
+  private imageEditRecoverySupport = false;
   private librarySelection = false;
   private libraryReferences = false;
   private fileInput = false;
@@ -337,6 +340,7 @@ export class NativeAgentProcess {
   private chatSelection = false;
   private permissionMode = false;
   private readonly commandCapabilities = new Set<string>();
+  private chatLifecycle = false;
   private observedExit = false;
   private shutdown: Promise<void> | undefined;
   private failure: Error | undefined;
@@ -749,6 +753,10 @@ export class NativeAgentProcess {
 
   get acceptsSavedChatDeletion(): boolean {
     return this.connected && this.savedChatDeletion;
+  }
+
+  get acceptsChatLifecycle(): boolean {
+    return this.connected && this.chatLifecycle;
   }
 
   get acceptsSavedChatDeletionPreview(): boolean {
@@ -1207,6 +1215,9 @@ export class NativeAgentProcess {
                   [NativeChatRoutes.capability]: 1,
                   [NativeChatRoutes.routes]: 1,
                   [NativeChatRoutes.roots]: [chatRoot],
+                  ...(requestDeletion && {
+                    [NativeChatRoutes.lifecycleCapability]: 1,
+                  }),
                 }),
                 ...(permissionProfile && {
                   [NativeAgentPermissions.reconsideration]: 1,
@@ -1216,9 +1227,19 @@ export class NativeAgentProcess {
                 }),
                 ...(imageRoutes && { [NativeImageRoutes.capability]: 1 }),
                 ...(offerFxHost && { [NativeFxCommandHost.capability]: 1 }),
+                ...(offerFxHost &&
+                  options.imageRouteSettings?.reviewChatGptImages && {
+                    [NativeFxCommandHost.authoredImageCapability]: 1,
+                    ...(reviewImageReference && {
+                      [NativeImageEditRequest.capability]: 1,
+                    }),
+                  }),
                 ...(imageRoutes &&
                   options.imageRouteSettings?.media && {
                     [FxChatMedia.capability]: 1,
+                    ...(offerFxHost && {
+                      [NativeImageEditRequest.recoveryCapability]: 1,
+                    }),
                   }),
                 ...((imageGeneration?.supportsReference ||
                   routeImages ||
@@ -1390,7 +1411,18 @@ export class NativeAgentProcess {
           imageRoutes!,
           executable,
           processOwner.child.pid!,
-          (scope, signal) => processOwner.fxCommandHooks(scope, signal)
+          (scope, signal) => processOwner.fxCommandHooks(scope, signal),
+          options.imageRouteSettings?.reviewChatGptImages &&
+            advertised?.[NativeFxCommandHost.authoredImageCapability] === 1
+            ? async (scope) =>
+                object(
+                  await processOwner.request(
+                    NativeFxCommandHost.checkAuthoredImageTurn,
+                    scope,
+                    5000
+                  )
+                )?.current === true
+            : undefined
         );
       }
       const independentImage = processOwner.imageRouteSupport;
@@ -1417,6 +1449,15 @@ export class NativeAgentProcess {
           independentImage) &&
         reviewImageReference !== undefined &&
         advertised?.[NativeImageGeneration.workspaceReferenceCapability] === 1;
+      processOwner.imageEditSupport =
+        !!processOwner.fxCommands?.authoredImageEnabled &&
+        !!reviewImageReference &&
+        processOwner.hostedMediaSupport &&
+        advertised?.[NativeImageEditRequest.capability] === 1;
+      processOwner.imageEditRecoverySupport =
+        offerFxHost &&
+        processOwner.hostedMediaSupport &&
+        advertised?.[NativeImageEditRequest.recoveryCapability] === 1;
       processOwner.librarySelection =
         options.workspace !== undefined &&
         (processOwner.imageInput || routedImages) &&
@@ -1489,6 +1530,10 @@ export class NativeAgentProcess {
       processOwner.savedChatDeletionPreview =
         requestDeletion &&
         advertised?.[NativeAgentDeletion.previewCapability] === 1;
+      processOwner.chatLifecycle =
+        !!chatRoot &&
+        requestDeletion &&
+        advertised?.[NativeChatRoutes.lifecycleCapability] === 1;
       processOwner.editorSurfaces =
         providerEgress !== undefined &&
         advertised?.[NativeEditorSurfaceEndpoints.capability] === 1;
@@ -2095,19 +2140,92 @@ export class NativeAgentProcess {
           message.method === NativeImageRoutes.method
         ) {
           const id = message.id;
-          if (
-            this.chatOutputs === null &&
-            object(message.params)?.binding === undefined
-          ) {
+          const { authored, ...route } = object(message.params) ?? {};
+          if (this.chatOutputs === null && route.binding === undefined) {
             this.write({ jsonrpc: "2.0", id, result: null });
             return;
           }
           void this.imageRoutes
-            .resolve(message.params, this.hostedMediaSupport, !!this.fxCommands)
+            .resolve(
+              route,
+              this.hostedMediaSupport,
+              !!this.fxCommands,
+              this.fxCommands?.authoredImageEnabled === true &&
+                authored === true,
+              this.imageEditSupport
+            )
             .catch(() => null)
             .then((result) => {
               if (this.connected) this.write({ jsonrpc: "2.0", id, result });
             });
+          return;
+        }
+        if (
+          this.connected &&
+          this.imageRoutes &&
+          ((this.imageEditSupport &&
+            message.method === NativeImageEditRequest.start) ||
+            (this.imageEditRecoverySupport &&
+              message.method === NativeImageEditRequest.recover))
+        ) {
+          const routes = this.imageRoutes;
+          const recover = message.method === NativeImageEditRequest.recover;
+          const edit = recover
+            ? undefined
+            : NativeImageEditRequest.parse(message.params);
+          const scope =
+            edit?.request.scope ??
+            (recover
+              ? NativeImageEditRequest.recovery(message.params)
+              : undefined);
+          const unavailable = () => ({ kind: "unavailable" as const });
+          if (!scope) {
+            this.writeEditorBusyReply(message.id, unavailable());
+            return;
+          }
+          this.startEditorRequest<object>(
+            message.id,
+            async (signal) => {
+              const hooks = this.fxCommandHooks(scope, signal);
+              try {
+                if (!edit)
+                  return await routes.recoverEdit(scope, hooks, signal);
+                const witness = async (key: "current" | "referenceCurrent") =>
+                  !signal.aborted &&
+                  object(
+                    await this.request(
+                      NativeImageEditRequest.check,
+                      edit.witness,
+                      5000
+                    ).catch(() => undefined)
+                  )?.[key] === true &&
+                  !signal.aborted;
+                return await routes.edit(
+                  edit.request,
+                  {
+                    chatOutputs: this.chatOutputs ?? undefined,
+                    libraryReference: this.imageReference,
+                    checkReference: () => witness("referenceCurrent"),
+                    reviewAttachment: this.imageAttachmentEnabled
+                      ? this.reviewImageReference
+                      : undefined,
+                    reviewWorkspace: this.imageWorkspaceReferenceEnabled
+                      ? this.reviewImageReference
+                      : undefined,
+                  },
+                  {
+                    ...hooks,
+                    checkAuthoredImageTurn: () => witness("current"),
+                  },
+                  signal
+                );
+              } catch {
+                return { kind: "uncertain" };
+              }
+            },
+            unavailable,
+            () => () => undefined
+          );
           return;
         }
         if (

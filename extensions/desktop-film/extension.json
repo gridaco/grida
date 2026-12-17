@@ -5,7 +5,7 @@
   "agent": {
     "systemInstructions": "system-instructions.md"
   },
-  "package": "@nothing-sdk/n4",
+  "package": "libnothing",
   "sdkPackage": "@nothing-sdk/n4-editor",
   "resourceDirectory": "n4",
   "hostExecutable": "native/n4-host",

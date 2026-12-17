@@ -86,6 +86,150 @@ describe("NativeChatSelections", () => {
     return id;
   }
 
+  it("projects verified renewal on reads, then advances only a fresh input's exact binding", async () => {
+    const base = options();
+    let renewed = false;
+    const owner = await NativeChatSelections.open({
+      ...base,
+      choice: async (workspace, id) => {
+        if (renewed && id === a) throw new Error("unavailable");
+        return id === b
+          ? { connectionId: b, model: "model-a" }
+          : base.choice(workspace, id);
+      },
+      equivalent: async (_workspace, selected) =>
+        renewed && selected.connectionId === a
+          ? { connectionId: b, model: "model-a", check() {} }
+          : null,
+    });
+    const id = session();
+    await owner.update("workspace", { sessionId: id }, 0, randomUUID(), {
+      profileId: a,
+      effort: "high",
+      speed: "fast",
+    });
+    renewed = true;
+    expect(await owner.read("workspace", id)).toMatchObject({
+      available: true,
+      revision: 1,
+      selection: {
+        profileId: b,
+        modelId: "model-a",
+        effort: "high",
+        speed: "fast",
+      },
+    });
+    expect(settings.get(id)?.selection?.connectionId).toBe(a);
+    expect(await owner.presentedDefaults()).toMatchObject({
+      connectionId: b,
+      effort: "high",
+    });
+    expect(owner.readDefaults()).toMatchObject({
+      connectionId: a,
+      effort: "high",
+    });
+    const result = await owner.prepareInput("workspace", id, 1, () => {});
+    expect(result).toMatchObject({
+      renewed: true,
+      revision: 2,
+      selection: { connectionId: b, effort: "high", speed: "fast" },
+    });
+    expect(settings.get(id)?.selection).toEqual(result.selection);
+    expect(owner.readDefaults()?.connectionId).toBe(a);
+  });
+
+  it("discards an uncommitted renewal after the admitted generation is lost", async () => {
+    const base = options();
+    let renewed = false;
+    let live = true;
+    let refused = false;
+    const config: NativeChatSelections.Options = {
+      ...base,
+      choice: async (workspace, id) => {
+        if (renewed && id === a) throw new Error("unavailable");
+        return base.choice(workspace, id);
+      },
+      equivalent: async (_workspace, selected) =>
+        renewed && selected.connectionId === a
+          ? {
+              connectionId: b,
+              model: "model-a",
+              check() {
+                if (!live) throw new Error("current sign-in changed");
+              },
+            }
+          : null,
+      query: async (workspace, id, operation, body) => {
+        if (renewed && operation === "receipt" && !refused) {
+          refused = true;
+          live = false;
+          throw new Error("lost process");
+        }
+        return base.query(workspace, id, operation, body);
+      },
+    };
+    let owner = await NativeChatSelections.open(config);
+    const id = session();
+    await owner.update("workspace", { sessionId: id }, 0, randomUUID(), {
+      profileId: a,
+      effort: "high",
+    });
+    renewed = true;
+    await expect(
+      owner.prepareInput("workspace", id, 1, () => {})
+    ).rejects.toThrow("lost process");
+    owner = await NativeChatSelections.open(config);
+    await owner.recover();
+    expect(settings.get(id)).toMatchObject({
+      revision: 1,
+      selection: { connectionId: a },
+    });
+    expect(owner.readDefaults()?.connectionId).toBe(a);
+  });
+
+  it("keeps an explicit native selection committed while the verified replacement is resolving", async () => {
+    const base = options();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let renewing = false;
+    const owner = await NativeChatSelections.open({
+      ...base,
+      choice: async (workspace, id) => {
+        if (renewing && id === a) throw new Error("unavailable");
+        return base.choice(workspace, id);
+      },
+      equivalent: async (_workspace, selected) => {
+        if (!renewing || selected.connectionId !== a) return null;
+        started.resolve();
+        await release.promise;
+        return { connectionId: b, model: "model-a", check() {} };
+      },
+    });
+    const id = session();
+    await owner.update("workspace", { sessionId: id }, 0, randomUUID(), {
+      profileId: a,
+      effort: "high",
+    });
+    renewing = true;
+    const refreshing = owner.prepareInput("workspace", id, 1, () => {});
+    await started.promise;
+    const explicit = { connectionId: b, model: "model-b", effort: "low" };
+    try {
+      await base.query("workspace", id, "update", {
+        operationId: randomUUID(),
+        expectedRevision: 1,
+        selection: explicit,
+      });
+    } finally {
+      release.resolve();
+    }
+    await expect(refreshing).rejects.toThrow("selection_revision_changed");
+    expect(settings.get(id)).toMatchObject({
+      revision: 2,
+      selection: explicit,
+    });
+  });
+
   it("keeps unsent pairs across restart and uses the complete explicit pair for new drafts", async () => {
     let owner = await open();
     const first = await owner.read("workspace", null, randomUUID());

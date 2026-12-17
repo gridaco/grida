@@ -26,12 +26,8 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
     let root = TempDir::new().unwrap();
     let cwd = root.path().canonicalize().unwrap();
     let state = cwd.join("state");
-    let (release, held) = tokio::sync::oneshot::channel();
-    let mut provider = Endpoint::start(vec![Reply::After(
-        held,
-        Box::new(Reply::Finished("Original work complete.")),
-    )])
-    .await;
+    let (disconnect, disconnected) = tokio::sync::oneshot::channel();
+    let mut provider = Endpoint::start(vec![Reply::AwaitDisconnect(disconnect)]).await;
     let mut client = start(&state, &provider.url, std::slice::from_ref(&cwd), true).await;
     let first = settings::peer(
         &cwd,
@@ -55,8 +51,10 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
         );
     }
     organize(&mut client, id, 1, "Lighting", true).await;
-    let before = snapshot(&mut client, id).await;
-    assert_eq!(before["current"]["turnId"], receipt["turnId"]);
+    let before = settled(&mut client, id).await;
+    assert_eq!(before["latest"]["turnId"], receipt["turnId"]);
+    assert_eq!(before["latest"]["status"], "cancelled", "{before}");
+    timeout(WAIT, disconnected).await.unwrap().unwrap();
     for (next, settings) in [(&correction, "applied"), (&queued, "unchanged")] {
         for method in [PREPARE, COMMIT] {
             let rejected = call(&mut client, method, next.clone()).await;
@@ -79,15 +77,13 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
             .is_some()
     );
     assert_eq!(snapshot(&mut client, id).await, before);
-    release.send(()).unwrap();
-    settled(&mut client, id).await;
     client.close().await;
 
     let mut client = start(&state, &provider.url, std::slice::from_ref(&cwd), true).await;
     assert_eq!(call(&mut client, RECEIPT, first).await, receipt);
     let read = query(&mut client, &cwd, json!({"action":"read","threadId":id})).await;
     assert_eq!(read["archived"], true);
-    assert_eq!(read["items"][1]["text"], "Original work complete.");
+    assert!(!read.to_string().contains("Original work complete."));
     assert!(!read.to_string().contains("Change the sky."));
     client.close().await;
     provider.done().await;

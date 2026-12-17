@@ -135,8 +135,24 @@ own decision. A command and a connection it opens can require separate decisions
 Later instructions such as “keep this project offline” apply even if a review
 was already running.
 
-When a request needs your decision, the composer shows its target with
-**Allow once** and **Decline**. Activity shows the reason for a blocked action.
+## Inspect an approval before deciding
+
+An **Ask for approval** prompt starts with why the agent is asking. If the
+agent supplied no reason, the prompt describes the requested action. When
+**Auto** hands off a decision, its status appears separately below the reason.
+
+In Desktop, focus **Command and permissions** and use the arrow keys to read
+the full command, shell, working directory, filesystem and network access.
+If the shell was requested through an alias, the details show both paths.
+For a chat delivery, use **Message and destination** to read the full message,
+exact destination and any requested settings. Choose **Allow once** for this
+action or **Decline** to refuse it.
+
+The terminal development harness shows the same details for supported commands
+and chat deliveries. Use **↑/↓** or **Page Up/Down** to read through the
+request, then press **Ctrl+Y** to allow once or **Ctrl+N** to decline.
+
+A policy denial appears in activity with the reason the action was blocked.
 An eligible denial offers **Request reconsideration**. Choosing it records your
 instruction for the exact action. If the agent tries it again, Auto reviews it
 under the current permissions. You can pause or stop a turn during review.

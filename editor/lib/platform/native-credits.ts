@@ -42,13 +42,23 @@ export async function nativeCredits(
       "native"
     );
     const { organization_id: _organization_id, ...state } = projection;
+    const organization = {
+      id: organizationId,
+      name: org.name,
+      display_name: org.display_name,
+    };
+    if (state.source === "cache") return { organization, ...state };
+
+    // The installed clients' cache DTO uses no_balance for an ineligible
+    // linked account, including when its displayed balance is positive.
     return {
-      organization: {
-        id: organizationId,
-        name: org.name,
-        display_name: org.display_name,
-      },
+      organization,
       ...state,
+      state: "cached",
+      source: "cache",
+      billing_gate: state.billing_gate.allowed
+        ? { allowed: true, reason: null }
+        : { allowed: false, reason: "no_balance" },
     };
   } catch (error) {
     if (error instanceof BillingConsumerError && error.code !== "unavailable")

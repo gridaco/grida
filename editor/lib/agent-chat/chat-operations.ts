@@ -20,12 +20,50 @@ export namespace ChatOperations {
       "Waited for chats",
       "Couldn’t wait for chats",
     ],
+    set_thread_title: ["Renaming chat", "Renamed chat", "Couldn’t rename chat"],
+    archive_thread: [
+      "Archiving chat",
+      "Archived chat",
+      "Couldn’t archive chat",
+    ],
+    unarchive_thread: [
+      "Restoring chat",
+      "Restored chat",
+      "Couldn’t restore chat",
+    ],
+    fork_thread: ["Forking chat", "Forked chat", "Couldn’t fork chat"],
+    delete_thread: [
+      "Permanently deleting chat",
+      "Permanently deleted chat",
+      "Couldn’t permanently delete chat",
+    ],
   } as const;
   type Tool = keyof typeof verbs;
   export type Call = NativeChatActivity & { title: Tool };
 
   export function is(call: NativeChatActivity): call is Call {
     return !call.source && Object.hasOwn(verbs, call.title);
+  }
+
+  /** A saved destination and its first message have independent outcomes. */
+  export function createdChat(call: NativeChatActivity) {
+    if (
+      !is(call) ||
+      call.title !== "create_thread" ||
+      call.outcome === "running"
+    )
+      return;
+    const result = row(call.output?.structured);
+    if (
+      result.created !== true ||
+      (result.status !== "accepted" &&
+        result.status !== "failed" &&
+        result.status !== "unconfirmed")
+    )
+      return;
+    const { reference } = target(result);
+    if (reference)
+      return { reference, title: string(row(call.input).title) ?? "New chat" };
   }
 
   export type Target = {
@@ -39,7 +77,7 @@ export namespace ChatOperations {
   };
 
   export type Display = {
-    icon: "archive" | "clock" | "message" | "create";
+    icon: "archive" | "clock" | "message" | "create" | "delete";
     title: string;
     summary?: string;
     target?: Target;
@@ -47,6 +85,30 @@ export namespace ChatOperations {
     details: string[];
     message?: string;
   };
+
+  /** Resolve an inline ID only when the observed owner and workspace agree. */
+  export function referenceFor(
+    calls: Iterable<NativeChatActivity>,
+    id: string
+  ) {
+    let match: { reference: NativeChatReference; name: string } | undefined;
+    for (const call of calls) {
+      if (!is(call) || call.outcome !== "succeeded") continue;
+      const { target, rows } = describe(call);
+      for (const item of [target, ...rows]) {
+        const reference = item?.reference;
+        if (!reference || reference.session !== id) continue;
+        if (
+          match &&
+          (match.reference.workspace !== reference.workspace ||
+            match.reference.owner !== reference.owner)
+        )
+          return undefined;
+        match = { reference, name: item.name };
+      }
+    }
+    return match;
+  }
 
   type Row = Record<string, unknown>;
   function row(value: unknown): Row {
@@ -205,6 +267,77 @@ export namespace ChatOperations {
     }
   }
 
+  const lifecycleStatuses = {
+    set_thread_title: "renamed",
+    archive_thread: "archived",
+    unarchive_thread: "restored",
+    fork_thread: "forked",
+    delete_thread: "deleted",
+  } as const;
+
+  function lifecycle(
+    display: Display,
+    tool: keyof typeof lifecycleStatuses,
+    result: Row,
+    succeeded: boolean
+  ) {
+    if (!succeeded || !string(result.threadId)) return;
+    const status = lifecycleStatuses[tool];
+    const partial =
+      result.status === "partial" && result.targetStatus === status;
+    if (result.status !== status && !partial) return;
+    display.target =
+      tool === "delete_thread"
+        ? target({ threadId: result.threadId, title: result.title })
+        : target(
+            result,
+            undefined,
+            tool === "fork_thread" ? "New fork" : undefined
+          );
+    if (partial) {
+      display.title += " with exceptions";
+      const failed = rows(result.failures);
+      display.summary = `${count(failed.length)} unavailable`;
+      display.rows = failed.map((child) =>
+        target(
+          { threadId: child.threadId },
+          lifecycleError(child.error) ?? "Unavailable"
+        )
+      );
+    } else if (
+      tool === "delete_thread" &&
+      typeof result.ownedChildren === "number" &&
+      Number.isSafeInteger(result.ownedChildren) &&
+      result.ownedChildren > 0
+    ) {
+      display.details.push(
+        `${count(result.ownedChildren)} spawned from this chat also deleted`
+      );
+    }
+  }
+
+  function lifecycleError(value: unknown): string | undefined {
+    switch (value) {
+      case "permission_declined":
+        return "Declined";
+      case "session_catalog_revision_changed":
+      case "stale_session_revision":
+      case "session_deletion_dependencies_changed":
+        return "The chat changed. Review its current state before trying again.";
+      case "session_deletion_requires_idle":
+      case "session_archive_requires_idle":
+        return "The chat or its spawned work is busy.";
+      case "chat_archive_self":
+      case "chat_delete_self":
+        return "Choose another saved chat.";
+      case "session_catalog_scope_mismatch":
+      case "chat_scope_unavailable":
+        return "The chat is unavailable in this workspace.";
+      default:
+        return undefined;
+    }
+  }
+
   export function describe(call: Call): Display {
     const input = row(call.input);
     const output = row(call.output?.structured);
@@ -226,13 +359,20 @@ export namespace ChatOperations {
           ]
         : verbs[call.title];
     const display: Display = {
-      icon: archive
-        ? "archive"
-        : call.title === "wait_threads"
-          ? "clock"
-          : call.title === "create_thread"
-            ? "create"
-            : "message",
+      icon:
+        archive ||
+        call.title === "archive_thread" ||
+        call.title === "unarchive_thread"
+          ? "archive"
+          : call.title === "wait_threads"
+            ? "clock"
+            : call.title === "create_thread" ||
+                call.title === "fork_thread" ||
+                call.title === "set_thread_title"
+              ? "create"
+              : call.title === "delete_thread"
+                ? "delete"
+                : "message",
       title: running ? active : success ? done : failed,
       rows: [],
       details: [],
@@ -247,6 +387,17 @@ export namespace ChatOperations {
     switch (call.title) {
       case "wait_threads":
         wait(display, input, output, running);
+        break;
+      case "set_thread_title":
+      case "archive_thread":
+      case "unarchive_thread":
+      case "fork_thread":
+      case "delete_thread":
+        lifecycle(display, call.title, output, success);
+        if (running && call.title === "archive_thread" && input.ifIdle === true)
+          display.details.push("Only if idle");
+        if (running && call.title === "set_thread_title" && string(input.title))
+          display.details.push(`New title: ${input.title}`);
         break;
       case "list_threads":
         if (success && Array.isArray(output.threads)) {
@@ -336,7 +487,12 @@ export namespace ChatOperations {
         display.details.push(
           "Open the chat to check what’s blocking delivery."
         );
-      else if (detail) display.details.push(detail);
+      else if (detail)
+        display.details.push(
+          Object.hasOwn(lifecycleStatuses, call.title)
+            ? (lifecycleError(detail) ?? detail)
+            : detail
+        );
     }
     if (output.truncated || call.output?.truncated)
       display.details.push("Some details shortened");

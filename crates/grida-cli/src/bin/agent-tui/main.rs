@@ -6,6 +6,7 @@ mod chats;
 mod file_picker;
 mod message_view;
 mod protocol;
+mod saved_chats;
 mod screen;
 mod state;
 #[cfg(test)]
@@ -256,6 +257,8 @@ struct App {
     awaiting_compaction_snapshot: bool,
     refresh: bool,
     replay: bool,
+    archived: bool,
+    chat_title: Option<String>,
 }
 
 struct TerminalSummaryRead {
@@ -267,6 +270,9 @@ type Jobs = FuturesUnordered<LocalBoxFuture<'static, Completed>>;
 
 impl App {
     fn schedule(&mut self, session: &Session, jobs: &Jobs) {
+        if self.chats.retired() {
+            return;
+        }
         if matches!(self.settings, InputSettings::Loading) && !self.acting {
             self.acting = true;
             let session = session.clone();
@@ -403,7 +409,10 @@ impl App {
                         self.awaiting_compaction_snapshot = false;
                         self.replay |= self.state.observe(*observed);
                     }
-                    Err(error) => self.status = explain(&error),
+                    Err(error) => {
+                        self.state.approval = None;
+                        self.status = explain(&error);
+                    }
                 }
             }
             Completed::TerminalSummary { turn_id, result } => {
@@ -452,8 +461,11 @@ impl App {
                         };
                     }
                     Err(error) if self.pending.is_some() && Mutation::confirms_refusal(&error) => {
-                        self.state
-                            .refused(self.pending.take().expect("checked pending"));
+                        let action = self.pending.take().expect("checked pending");
+                        if action.method == "answer-approval" {
+                            self.state.approval = None;
+                        }
+                        self.state.refused(action);
                         self.status = match explain(&error).as_str() {
                             "chat_selection_revision_changed" => {
                                 self.settings = InputSettings::Loading;
@@ -492,18 +504,18 @@ impl App {
     }
 
     fn key(&mut self, session: &str, area: Rect, key: KeyEvent) -> Option<Mutation> {
-        if let Some(approval) = &mut self.state.approval
+        if let (Some(approval), Some(snapshot)) = (&mut self.state.approval, &self.state.snapshot)
             && !self.acting
             && self.pending.is_none()
+            && approval.matches(session, snapshot)
         {
-            let snapshot = self.state.snapshot.as_ref()?;
-            if snapshot
-                .current
-                .as_ref()
-                .is_some_and(|turn| approval.matches(turn))
-            {
-                return approval.key(key, session, snapshot.session_revision);
-            }
+            return approval.key(key, area, snapshot.session_revision);
+        }
+        if self.archived
+            && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(2..=7))
+            && key.modifiers.is_empty()
+        {
+            self.status = "Restore this chat from F9 Chats before sending.".into();
             return None;
         }
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
@@ -617,6 +629,8 @@ async fn interact(
         chats: chats::Navigation::new(session.coordination, session.side_chats),
         refresh: true,
         replay: true,
+        archived: session.archived,
+        chat_title: session.title.clone(),
         ..App::default()
     };
     if let Some(id) = receipt {
@@ -676,13 +690,15 @@ async fn interact(
                         MouseEventKind::ScrollDown => app.state.scroll = app.state.scroll.saturating_sub(3),
                         _ => {}
                     },
-                    Some(Ok(Event::Paste(text))) if !app.chats.visible() && app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
+                    Some(Ok(Event::Paste(text))) if app.chats.visible() => app.chats.paste(&text),
+                    Some(Ok(Event::Paste(text))) if app.state.approval.is_none() => app.state.input().push_str(&printable(&text)),
                     Some(Err(error)) => return Err(io_failure(error)),
                     None => break false,
                     _ => {}
                 }
             }
             _ = tick.tick() => {
+                app.chats.observe_catalog(&session, &jobs);
                 app.refresh |= app.awaiting_compaction_snapshot || app.state.snapshot.as_ref().is_none_or(|view|
                     view.current.is_some() || view.queue_checkout.is_some() || !view.queue.is_empty());
             }

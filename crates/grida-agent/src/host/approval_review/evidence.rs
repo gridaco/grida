@@ -1,18 +1,121 @@
 //! GRIDA-SEC-004 — evidence from the current history view for a single private assessment.
 
 use super::*;
-use grida_agent_master::approval_review::{ReviewExchange, ReviewQuestionAnswer};
+use grida_agent_master::approval_review::{
+    PreparationHandoff, ReviewContext, ReviewContribution, ReviewExchange, ReviewOrigin,
+    ReviewPreparation, ReviewQuestionAnswer,
+};
 use std::collections::BTreeSet;
 
-pub(super) const MAX_USER_INSTRUCTIONS: usize = 256;
+const MAX_USER_INSTRUCTIONS: usize = 256;
 const MAX_INSTRUCTION_BYTES: usize = 32 * 1024;
 const MAX_ASSISTANT_MESSAGE_BYTES: usize = 4096;
 
 #[derive(Clone, Default)]
 pub(super) struct PriorInstructions {
-    pub(super) authored: Vec<ReviewExchange>,
+    authored: Vec<ReviewContribution>,
     trailing_assistant: Option<(Fingerprint, String)>,
-    pub(super) inherited: Vec<String>,
+    inherited: Vec<String>,
+}
+
+pub(super) type ContextResult<T> = std::result::Result<T, PreparationHandoff>;
+
+impl AutomaticReview {
+    pub(super) async fn scoped_request(
+        &self,
+        state: &TurnState,
+        basis: &approval_review::ReviewBasis<'_>,
+        source: &InferenceRequest,
+        action: approval_review::ScopedAction<'_>,
+        approval: &ApprovalRequest,
+        live_network: bool,
+    ) -> Result<ReviewPreparation> {
+        let binding = state.binding();
+        let turn = crate::host::preceding_turn_fingerprint(&binding.session, &binding.turn)?;
+        let (intent, answer_origins) = match originating_inputs(state, source, turn) {
+            Ok(inputs) => inputs,
+            Err(reason) => return Ok(ReviewPreparation::Handoff(reason)),
+        };
+        let intent_origin = ReviewOrigin {
+            turn,
+            message: intent.id.clone(),
+        };
+        let prior = self
+            .prior_instructions
+            .get_or_try_init(|| prior_instructions(&self.host, binding))
+            .await?;
+        let context = match prior.clone().and_then(|prior| prior.with_turn(state, turn)) {
+            Ok(context) => context,
+            Err(reason) => return Ok(ReviewPreparation::Handoff(reason)),
+        };
+        let urls = observed_reference_urls(source);
+        // Receipts identify the exact previous action. They grant no future access.
+        let mut decisions = prior_manual_decisions(state)?;
+        decisions
+            .approvals
+            .extend(crate::host::bundled_skills::review_evidence(state));
+        let informed_reconsideration = self
+            .host
+            .informed_reconsideration(
+                approval,
+                live_network,
+                &action,
+                &source.messages,
+                state.history().records(),
+            )
+            .await?;
+        action.request(
+            basis,
+            source,
+            ReviewContext {
+                intent,
+                intent_origin: &intent_origin,
+                answer_origins: &answer_origins,
+                conversation: &context.authored,
+                inherited_context: &context.inherited,
+                observed_reference_urls: &urls,
+                manual_refusals: &decisions.refusals,
+                action_evidence: &decisions.approvals,
+                informed_reconsideration,
+                project_instructions: self.project_instructions.as_deref(),
+            },
+        )
+    }
+}
+
+/// A later input still constrains the conversation, but only an input that
+/// reached the proposing inference can identify what that inference acted on.
+fn originating_inputs<'a>(
+    state: &'a TurnState,
+    source: &InferenceRequest,
+    turn: Fingerprint,
+) -> ContextResult<(&'a Message, Vec<ReviewOrigin>)> {
+    let mut answers = Vec::new();
+    let mut answer_count = 0;
+    for HistoryRecord::Message(message) in state.history().records().iter().rev() {
+        if queue_actions::is_authored_input(message) && source.messages.contains(message) {
+            answers.reverse();
+            return Ok((message, answers));
+        }
+        let Some(replies) =
+            grida_agent_master::questions::replies_in_context(state, message, &source.messages)
+        else {
+            continue;
+        };
+        let count = replies.into_iter().filter(|reply| !reply.skipped).count();
+        if count == 0 {
+            continue;
+        }
+        answer_count += count;
+        if answer_count >= MAX_USER_INSTRUCTIONS {
+            return Err(PreparationHandoff::Budget);
+        }
+        answers.push(ReviewOrigin {
+            turn,
+            message: message.id.clone(),
+        });
+    }
+    Err(PreparationHandoff::Incomplete)
 }
 
 /// Read the owning chat's authored instructions across storage pages. Each
@@ -21,7 +124,7 @@ pub(super) struct PriorInstructions {
 pub(super) async fn prior_instructions(
     host: &Host,
     binding: &agent_kit_core::turn::TurnBinding,
-) -> Result<Option<PriorInstructions>> {
+) -> Result<ContextResult<PriorInstructions>> {
     let mut cursor = None;
     let mut conversation = ReverseConversation::new();
     let mut inherited = Vec::new();
@@ -66,13 +169,11 @@ pub(super) async fn prior_instructions(
             Ok(window) => window,
             // A voluntary review may hand off when its supporting context is
             // incomplete. A failed store read is a technical failure.
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "approval_review_incomplete_seed" | "history_projection_limit"
-                ) =>
-            {
-                return Ok(None);
+            Err(error) if error.code.as_str() == "approval_review_incomplete_seed" => {
+                return Ok(Err(PreparationHandoff::Incomplete));
+            }
+            Err(error) if error.code.as_str() == "history_projection_limit" => {
+                return Ok(Err(PreparationHandoff::Budget));
             }
             Err(error) => return Err(error),
         };
@@ -90,8 +191,11 @@ pub(super) async fn prior_instructions(
         for entry in window.records.iter().rev() {
             let HistoryRecord::Message(message) = &entry.record;
             if let Some(turn) = &entry.turn {
-                if turn != &binding.turn && conversation.push_prior(message).is_none() {
-                    return Ok(None);
+                if turn != &binding.turn {
+                    let identity = crate::host::preceding_turn_fingerprint(&binding.session, turn)?;
+                    if let Err(reason) = conversation.push_prior(message, identity) {
+                        return Ok(Err(reason));
+                    }
                 }
             } else if message.role == Role::User
                 && message.provenance.delivery_origin().is_none()
@@ -99,7 +203,7 @@ pub(super) async fn prior_instructions(
             {
                 for part in message.content.iter().rev() {
                     let Content::Text(text) = part else {
-                        return Ok(None);
+                        return Ok(Err(PreparationHandoff::Incomplete));
                     };
                     inherited_bytes += text.len();
                     inherited.push(text.clone());
@@ -108,7 +212,7 @@ pub(super) async fn prior_instructions(
             if conversation.reversed.len() + inherited.len() > MAX_USER_INSTRUCTIONS
                 || conversation.user_bytes + inherited_bytes > MAX_INSTRUCTION_BYTES
             {
-                return Ok(None);
+                return Ok(Err(PreparationHandoff::Budget));
             }
         }
         cursor = window.older;
@@ -117,7 +221,7 @@ pub(super) async fn prior_instructions(
         }
     }
     inherited.reverse();
-    Ok(Some(conversation.finish(PriorInstructions {
+    Ok(Ok(conversation.finish(PriorInstructions {
         inherited,
         ..Default::default()
     })))
@@ -128,15 +232,40 @@ pub(super) async fn prior_instructions(
 fn review_transcript(turn: &TurnState) -> Vec<HistoryRecord> {
     let mut transcript = grida_agent_master::questions::transcript(turn);
     let excluded = grida_agent_master::history::excluded_inputs(turn);
+    let journal = turn.history().records();
+    let committed_answers = journal
+        .iter()
+        .filter_map(|HistoryRecord::Message(message)| {
+            grida_agent_master::questions::is_answer_contribution(message).then_some(&message.id)
+        })
+        .collect::<BTreeSet<_>>();
     // Removing a rejected instruction could attach a later "yes" to the
     // wrong assistant reply. Preserve the gap without retaining the input.
     for HistoryRecord::Message(message) in &mut transcript {
         if excluded.contains(&message.id) {
             crate::host::history::redact_input(message);
+        } else if grida_agent_master::questions::is_answer_contribution(message)
+            && !(grida_agent_master::questions::recorded_replies(turn, message).is_some()
+                && (committed_answers.contains(&message.id)
+                    || journal.iter().any(|HistoryRecord::Message(result)| {
+                        // Legacy required answers were committed only through
+                        // the exact tool result that renders the reply bubble.
+                        result.role == Role::Tool
+                            && grida_agent_master::questions::replies_in_context(
+                                turn,
+                                message,
+                                std::slice::from_ref(result),
+                            )
+                            .is_some()
+                    })))
+        {
+            // A rendered answer without an exact receipt and a committed input
+            // position cannot carry authority in the reviewer conversation.
+            message.provenance.kind = ProvenanceKind::Observed;
         }
     }
     project_conversation(
-        turn.history().records(),
+        journal,
         transcript,
         &grida_agent_master::history::interrupted_responses(turn),
         crate::host::preceding_turn_fingerprint(&turn.binding().session, &turn.binding().turn).ok(),
@@ -175,10 +304,13 @@ fn project_conversation(
                         // A transferred queue entry can predate the assistant
                         // message even when its transfer came later. Its words
                         // are authored, but that ordering cannot bind a "yes".
-                        message.provenance.fingerprint = turn_id.filter(|_| {
-                            message.provenance.source != queue_actions::STEERING_SOURCE
-                                && submitted_after.get(&message.id).copied().flatten() == Some(&id)
-                        });
+                        if queue_actions::is_authored_input(&message) {
+                            message.provenance.fingerprint = turn_id.filter(|_| {
+                                message.provenance.source != queue_actions::STEERING_SOURCE
+                                    && submitted_after.get(&message.id).copied().flatten()
+                                        == Some(&id)
+                            });
+                        }
                     }
                 }
                 Role::Assistant => {
@@ -216,21 +348,22 @@ fn visible_part(part: &Content) -> bool {
 }
 
 impl PriorInstructions {
-    pub(super) fn with_turn(self, state: &TurnState) -> Option<Self> {
+    fn with_turn(self, state: &TurnState, origin: Fingerprint) -> ContextResult<Self> {
         let mut conversation = ReverseConversation::new();
         for HistoryRecord::Message(message) in review_transcript(state).iter().rev() {
-            conversation.push(message)?;
+            conversation.push(message, origin)?;
         }
         let latest = conversation.finish(self);
         let mut bytes = latest.inherited.iter().map(String::len).sum::<usize>();
         bytes += latest
             .authored
             .iter()
-            .map(ReviewExchange::instruction_bytes)
+            .map(|entry| entry.exchange.instruction_bytes())
             .sum::<usize>();
         (latest.authored.len() + latest.inherited.len() <= MAX_USER_INSTRUCTIONS
             && bytes <= MAX_INSTRUCTION_BYTES)
             .then_some(latest)
+            .ok_or(PreparationHandoff::Budget)
     }
 }
 
@@ -243,7 +376,7 @@ enum Awaiting {
 }
 
 struct ReverseConversation {
-    reversed: Vec<ReviewExchange>,
+    reversed: Vec<ReviewContribution>,
     awaiting: Awaiting,
     trailing_assistant: Option<(Fingerprint, String)>,
     user_bytes: usize,
@@ -259,25 +392,25 @@ impl ReverseConversation {
         }
     }
 
-    fn push_prior(&mut self, message: &Message) -> Option<()> {
+    fn push_prior(&mut self, message: &Message, origin: Fingerprint) -> ContextResult<()> {
         // Only past turns have finished admission. An excluded input in the
         // live turn could still be a restriction awaiting its required check.
         if crate::host::history::is_redacted_input(message) {
             self.awaiting = Awaiting::Neither;
-            return Some(());
+            return Ok(());
         }
-        self.push(message)
+        self.push(message, origin)
     }
 
-    fn push(&mut self, message: &Message) -> Option<()> {
+    fn push(&mut self, message: &Message, origin: Fingerprint) -> ContextResult<()> {
         if message.provenance.delivery_origin().is_some() {
             self.awaiting = Awaiting::Neither;
-            return Some(());
+            return Ok(());
         }
         if message.role == Role::Assistant {
             let awaiting = std::mem::replace(&mut self.awaiting, Awaiting::Neither);
             if matches!(awaiting, Awaiting::Neither) {
-                return Some(());
+                return Ok(());
             }
             if let Some(origin) = message.provenance.fingerprint {
                 let text: String = message
@@ -295,7 +428,7 @@ impl ReverseConversation {
                             if let Some(ReviewExchange::Plain {
                                 preceding_assistant,
                                 ..
-                            }) = self.reversed.last_mut()
+                            }) = self.reversed.last_mut().map(|entry| &mut entry.exchange)
                             {
                                 *preceding_assistant = Some(text);
                             }
@@ -304,7 +437,7 @@ impl ReverseConversation {
                     }
                 }
             }
-            return Some(());
+            return Ok(());
         }
         let exchange =
             if let Some(replies) = grida_agent_master::questions::visible_replies(message) {
@@ -318,17 +451,17 @@ impl ReverseConversation {
                     .collect::<Vec<_>>();
                 if question_answers.is_empty() {
                     self.awaiting = Awaiting::Neither;
-                    return Some(());
+                    return Ok(());
                 }
                 ReviewExchange::Questions { question_answers }
             } else if queue_actions::is_authored_input(message) {
                 let [Content::Text(text)] = message.content.as_slice() else {
-                    return None;
+                    return Err(PreparationHandoff::Incomplete);
                 };
                 // Resource-link-only inputs are normalized to one JSON text part.
                 // An attachment label cannot stand in for authored instructions.
                 if text.starts_with(r#"{"kind":"resource_link","#) {
-                    return None;
+                    return Err(PreparationHandoff::Incomplete);
                 }
                 ReviewExchange::Plain {
                     user: text.clone(),
@@ -339,21 +472,27 @@ impl ReverseConversation {
                 || crate::skills::CapturedGuidance::is_message(message)
             {
                 // Guidance and observations are distinct from authored instructions.
-                return Some(());
+                return Ok(());
             } else {
                 // An unfamiliar user contribution may contain a restriction.
-                return None;
+                return Err(PreparationHandoff::Incomplete);
             };
-        self.user_bytes = self.user_bytes.checked_add(exchange.instruction_bytes())?;
+        self.user_bytes = self.user_bytes.saturating_add(exchange.instruction_bytes());
         if self.reversed.len() >= MAX_USER_INSTRUCTIONS || self.user_bytes > MAX_INSTRUCTION_BYTES {
-            return None;
+            return Err(PreparationHandoff::Budget);
         }
         self.awaiting = match (message.provenance.fingerprint, &exchange) {
             (Some(origin), ReviewExchange::Plain { .. }) => Awaiting::Reply(origin),
             _ => Awaiting::Neither,
         };
-        self.reversed.push(exchange);
-        Some(())
+        self.reversed.push(ReviewContribution {
+            origin: ReviewOrigin {
+                turn: origin,
+                message: message.id.clone(),
+            },
+            exchange,
+        });
+        Ok(())
     }
 
     fn finish(mut self, mut earlier: PriorInstructions) -> PriorInstructions {
@@ -362,7 +501,7 @@ impl ReverseConversation {
                 if let Some(ReviewExchange::Plain {
                     preceding_assistant,
                     ..
-                }) = self.reversed.last_mut()
+                }) = self.reversed.last_mut().map(|entry| &mut entry.exchange)
                 {
                     *preceding_assistant = Some(text);
                 }
@@ -376,8 +515,14 @@ impl ReverseConversation {
     }
 }
 
-pub(super) fn prior_manual_decisions(state: &TurnState) -> Result<Vec<String>> {
-    let mut evidence = Vec::new();
+#[derive(Default)]
+struct ManualDecisions {
+    approvals: Vec<String>,
+    refusals: Vec<String>,
+}
+
+fn prior_manual_decisions(state: &TurnState) -> Result<ManualDecisions> {
+    let mut evidence = ManualDecisions::default();
     for wait in state
         .waits()
         .values()
@@ -389,7 +534,9 @@ pub(super) fn prior_manual_decisions(state: &TurnState) -> Result<Vec<String>> {
             continue;
         };
         let target = match &request.effect {
-            ApprovalEffect::ChatDelivery { .. } => continue,
+            ApprovalEffect::ChatDelivery { .. } | ApprovalEffect::SavedChatLifecycle { .. } => {
+                continue;
+            }
             ApprovalEffect::Command {
                 network: Some(destination),
                 ..
@@ -406,12 +553,15 @@ pub(super) fn prior_manual_decisions(state: &TurnState) -> Result<Vec<String>> {
                 format!("command invocation {}", request.operation)
             }
         };
-        let decision = match decision {
-            ApprovalDecision::ApproveOnce => "approved once",
-            ApprovalDecision::Decline => "declined",
-        };
-        if target.len() <= 256 && evidence.len() < 8 {
-            evidence.push(format!("User {decision}: {target}"));
+        if target.len() <= 256 && evidence.approvals.len() + evidence.refusals.len() < 8 {
+            match decision {
+                ApprovalDecision::ApproveOnce => evidence
+                    .approvals
+                    .push(format!("User approved once: {target}")),
+                ApprovalDecision::Decline => {
+                    evidence.refusals.push(format!("User declined: {target}"))
+                }
+            }
         }
     }
     Ok(evidence)
@@ -480,6 +630,10 @@ pub(super) fn observed_reference_urls(source: &InferenceRequest) -> Vec<String> 
 mod tests {
     use super::*;
 
+    fn test_turn() -> Fingerprint {
+        Fingerprint::of(&"turn").unwrap()
+    }
+
     #[tokio::test]
     async fn unavailable_history_cannot_transfer_a_decision_to_the_person() {
         let directory = tempfile::tempdir().unwrap();
@@ -519,7 +673,7 @@ mod tests {
         )
         .unwrap()
         .remove(0);
-        let turn = Fingerprint::of(&"turn").unwrap();
+        let turn = test_turn();
         let preceding =
             |question: &Message, reply: &Message, replied_early: bool, interrupted: bool| {
                 let transcript = vec![
@@ -537,9 +691,14 @@ mod tests {
                 let records = project_conversation(&journal, transcript, &cut, Some(turn));
                 let mut conversation = ReverseConversation::new();
                 for HistoryRecord::Message(message) in records.iter().rev() {
-                    conversation.push(message).unwrap();
+                    conversation.push(message, test_turn()).unwrap();
                 }
-                match conversation.finish(Default::default()).authored.remove(0) {
+                match conversation
+                    .finish(Default::default())
+                    .authored
+                    .remove(0)
+                    .exchange
+                {
                     ReviewExchange::Plain {
                         preceding_assistant,
                         ..
@@ -573,16 +732,32 @@ mod tests {
             }],
         )
         .unwrap();
-        assert!(ReverseConversation::new().push(&message).is_some());
+        assert!(
+            ReverseConversation::new()
+                .push(&message, test_turn())
+                .is_ok()
+        );
         let original = message.provenance.clone();
         message.provenance.kind = ProvenanceKind::Generated;
-        assert!(ReverseConversation::new().push(&message).is_none());
+        assert!(
+            ReverseConversation::new()
+                .push(&message, test_turn())
+                .is_err()
+        );
         message.provenance = original.clone();
         message.provenance.source = "unknown".into();
-        assert!(ReverseConversation::new().push(&message).is_none());
+        assert!(
+            ReverseConversation::new()
+                .push(&message, test_turn())
+                .is_err()
+        );
         message.provenance = original;
         message.id = prompt_message_id(&id).unwrap();
-        assert!(ReverseConversation::new().push(&message).is_none());
+        assert!(
+            ReverseConversation::new()
+                .push(&message, test_turn())
+                .is_err()
+        );
     }
 
     #[test]
@@ -597,15 +772,15 @@ mod tests {
         .remove(0);
         crate::host::history::redact_input(&mut message);
         let mut conversation = ReverseConversation::new();
-        assert!(conversation.push(&message).is_none());
-        conversation.push_prior(&message).unwrap();
+        assert!(conversation.push(&message, test_turn()).is_err());
+        conversation.push_prior(&message, test_turn()).unwrap();
         assert!(matches!(conversation.awaiting, Awaiting::Neither));
         assert!(conversation.reversed.is_empty());
         message.content.push(Content::Text("Keep local.".into()));
-        assert!(conversation.push_prior(&message).is_none());
+        assert!(conversation.push_prior(&message, test_turn()).is_err());
         message.content.clear();
         message.provenance.source = "unknown".into();
-        assert!(conversation.push_prior(&message).is_none());
+        assert!(conversation.push_prior(&message, test_turn()).is_err());
     }
 
     #[test]
@@ -622,14 +797,14 @@ mod tests {
         let changed = input("Also cancel permission for that outside file.");
         let mut conversation = ReverseConversation::new();
         for HistoryRecord::Message(message) in [&changed, &earlier] {
-            conversation.push(message).unwrap();
+            conversation.push(message, test_turn()).unwrap();
         }
         let evidence = conversation.finish(Default::default());
         assert_eq!(
             evidence
                 .authored
                 .iter()
-                .map(|entry| match entry {
+                .map(|entry| match &entry.exchange {
                     ReviewExchange::Plain { user, .. } => user.as_str(),
                     _ => panic!("expected plain chat text"),
                 })
@@ -664,12 +839,9 @@ mod tests {
             vec![earlier; MAX_USER_INSTRUCTIONS + 1],
         ] {
             let mut conversation = ReverseConversation::new();
-            assert!(
-                records
-                    .iter()
-                    .rev()
-                    .any(|HistoryRecord::Message(message)| conversation.push(message).is_none())
-            );
+            assert!(records.iter().rev().any(|HistoryRecord::Message(message)| {
+                conversation.push(message, test_turn()).is_err()
+            }));
         }
     }
 }

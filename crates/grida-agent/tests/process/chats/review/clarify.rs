@@ -80,8 +80,15 @@ async fn an_answer_can_disambiguate_the_original_send_without_a_second_prompt() 
     choose_print(&mut client, &source, &turn["turnId"]).await;
     endpoint.request().await;
     let facts = review(&endpoint.request().await);
-    assert_eq!(facts["user_request"], prompt);
-    assert_eq!(facts["user_answers"], json!(["Print"]));
+    assert_eq!(review_originating_exchange(&facts)["user"], prompt);
+    let [answer] = facts["originating_answers"].as_array().unwrap().as_slice() else {
+        panic!("expected one originating answer: {facts}");
+    };
+    let answer = usize::try_from(answer.as_u64().unwrap()).unwrap();
+    assert_eq!(
+        facts["conversation"][answer]["question_answers"],
+        json!([{"question":"Which edition?", "user_answer":"Print"}])
+    );
     assert_eq!(facts["action"]["thread_id"], print);
     assert_eq!(facts["action"]["message"], "Use cobalt.");
     let pair = [endpoint.request().await, endpoint.request().await];

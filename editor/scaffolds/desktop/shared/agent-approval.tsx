@@ -1,12 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type {
   NativeChatApproval,
   NativeChatApprovalDecision,
 } from "@grida/desktop-bridge";
 import { Button } from "@app/ui/components/button";
-import { ShieldAlertIcon } from "lucide-react";
+import { ShieldIcon } from "lucide-react";
 import { AgentPromptCard } from "@/kits/agent-chat/prompt-card";
 
 const APPROVAL_ACTION = {
@@ -16,6 +16,14 @@ const APPROVAL_ACTION = {
   write_file: "Replace file",
   edit_file: "Edit file",
 } as const;
+const FILE_REASON = {
+  read_file: "The agent is asking for permission to read this file.",
+  list_files: "The agent is asking for permission to list this folder.",
+  search_text: "The agent is asking for permission to search this folder.",
+  write_file:
+    "The agent is asking for permission to replace its settings file.",
+  edit_file: "The agent is asking for permission to edit its settings file.",
+} as const;
 const REVIEW_FAILURE = {
   timed_out: "Automatic review timed out.",
   interrupted: "Automatic review was interrupted.",
@@ -24,6 +32,8 @@ const REVIEW_FAILURE = {
   needs_human: "The reviewer needs your decision.",
 } as const;
 
+// GRIDA-SEC-004: Display the captured action and scope. The response carries
+// only the choice back to the controller with its retained review token.
 export function AgentApprovalPrompt({
   approval,
   recipient,
@@ -36,6 +46,7 @@ export function AgentApprovalPrompt({
   disabled?: boolean;
   onDecision: (decision: NativeChatApprovalDecision) => void | Promise<void>;
 }) {
+  const reasonId = useId();
   const command = approval.tool === "exec_command" ? approval : undefined;
   const escalated =
     command?.sandboxPermissions === "require_escalated" ? command : undefined;
@@ -45,52 +56,55 @@ export function AgentApprovalPrompt({
   const delivery =
     approval.tool === "send_message_to_thread" ||
     approval.tool === "create_thread";
+  const lifecycle =
+    approval.tool === "saved_chat_lifecycle" ? approval : undefined;
   const verified =
     scope && (!escalated || (escalated.access && escalated.network));
-  const description =
-    approval.tool === "create_thread"
-      ? "Create a saved chat and send this message?"
-      : approval.tool === "send_message_to_thread"
-        ? "Send this message to the other chat? It can start or steer its work."
-        : escalated
-          ? "Allow this command to run with additional access?"
-          : confined
-            ? confined.network
-              ? "Allow this command to connect to the requested destination?"
-              : "Allow this command to run in the sandbox?"
-            : approval.tool === "write_file" || approval.tool === "edit_file"
-              ? "The agent is asking to change its settings file."
-              : "The agent is asking for additional read access.";
+  const status = approval.reviewFailure
+    ? REVIEW_FAILURE[approval.reviewFailure]
+    : approval.reviewHandoff
+      ? "Automatic review needs your decision."
+      : undefined;
   return (
     <AgentPromptCard
+      key={approval.reviewId}
       role="group"
       aria-label="Permission approval"
+      aria-describedby={reasonId}
       className={
         delivery ? "min-h-40 grid-rows-[auto_minmax(0,1fr)_auto]" : "shrink-0"
       }
     >
-      <div className="flex min-h-6 items-center gap-2 px-2">
-        <ShieldAlertIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        {delivery ? (
-          description
-        ) : (
-          <span className="text-muted-foreground">Permission approval</span>
+      <div className="min-w-0 space-y-1 px-2">
+        <div className="flex min-h-6 items-start gap-2">
+          <ShieldIcon
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+          />
+          <p id={reasonId} dir="auto" className="min-w-0 wrap-anywhere">
+            {approvalReason(approval)}
+          </p>
+        </div>
+        {status && (
+          <p role="status" className="pl-6 text-xs text-muted-foreground">
+            {status}
+          </p>
         )}
       </div>
       <div
-        className={
+        className="max-h-[min(32vh,12rem)] min-w-0 overflow-y-auto px-2 wrap-anywhere [scrollbar-width:thin]"
+        role="region"
+        aria-label={
           delivery
-            ? "max-h-[min(40vh,16rem)] min-w-0 overflow-y-auto px-2 wrap-anywhere [scrollbar-width:thin]"
-            : "min-w-0 px-2"
+            ? "Message and destination"
+            : lifecycle
+              ? "Saved chat and action"
+              : command
+                ? "Command and permissions"
+                : "File and permissions"
         }
-        role={delivery ? "region" : undefined}
-        aria-label={delivery ? "Message and destination" : undefined}
-        tabIndex={delivery ? 0 : undefined}
+        tabIndex={0}
       >
-        {!delivery && <p>{description}</p>}
         {approval.tool === "send_message_to_thread" && recipient && (
           <div className="flex min-w-0 items-center gap-1">
             <span className="text-muted-foreground">To</span>
@@ -98,23 +112,16 @@ export function AgentApprovalPrompt({
           </div>
         )}
         <div
-          className={
-            delivery
-              ? "space-y-0.5 text-xs text-foreground/80"
-              : "mt-1 max-h-24 overflow-y-auto break-all font-mono text-xs text-foreground/80"
-          }
+          className={`space-y-0.5 text-xs whitespace-pre-wrap text-foreground/80 ${
+            delivery ? "" : "font-mono"
+          }`}
         >
-          {approval.reviewFailure && (
-            <p className="font-sans">
-              {REVIEW_FAILURE[approval.reviewFailure]}
-            </p>
-          )}
           {delivery ? (
             <>
               {approval.title && (
                 <div>New chat {reviewText(approval.title)}</div>
               )}
-              <p className="py-1 text-sm whitespace-pre-wrap text-foreground">
+              <p className="py-1 text-sm text-foreground">
                 Message {reviewText(approval.message)}
               </p>
               {approval.model && <div>Model {reviewText(approval.model)}</div>}
@@ -132,8 +139,33 @@ export function AgentApprovalPrompt({
                 </>
               )}
             </>
+          ) : approval.tool === "saved_chat_lifecycle" ? (
+            <>
+              <div>Chat {reviewText(approval.title ?? "Untitled chat")}</div>
+              <div>Chat ID {reviewText(approval.threadId)}</div>
+              <div>Working folder {reviewText(approval.cwd)}</div>
+              {approval.action.kind === "rename" && (
+                <div>New title {reviewText(approval.action.title)}</div>
+              )}
+              {approval.action.kind === "delete" &&
+                approval.action.ownedChildren > 0 && (
+                  <div>Spawned chats {approval.action.ownedChildren}</div>
+                )}
+            </>
           ) : approval.tool === "exec_command" ? (
             <>
+              <div>Command {reviewText(approval.command)}</div>
+              <div>Shell {reviewText(approval.executable)}</div>
+              {confined &&
+                scope &&
+                scope.resolvedExecutable !== approval.executable && (
+                  <div>
+                    Resolved shell {reviewText(scope.resolvedExecutable)}
+                  </div>
+                )}
+              <div>
+                Working folder {reviewText(scope?.resolvedCwd ?? approval.cwd)}
+              </div>
               <div>
                 {confined?.network ? (
                   <>
@@ -153,39 +185,34 @@ export function AgentApprovalPrompt({
                 ) : verified ? (
                   "Network access denied"
                 ) : null}
-                {escalated?.access === "read_write" &&
-                  verified &&
-                  escalated.network?.kind === "denied" && (
-                    <p className="font-sans">
-                      This command can change version-control metadata in the
-                      project.
-                    </p>
-                  )}
-                {confined?.process && verified && (
-                  <p className="font-sans">
-                    {confined.process === "terminal"
-                      ? "The command can accept terminal input and may keep running after this turn."
-                      : "The command may keep running after this turn."}
-                  </p>
-                )}
-                {escalated && verified && (
-                  <p className="font-sans">
-                    Protected locations stay restricted. It may keep running
-                    after this turn.
-                  </p>
-                )}
               </div>
-              {escalated && (
-                <div>Reason {reviewText(escalated.justification)}</div>
+              {confined?.network && verified && (
+                <p className="font-sans">
+                  This command can reconnect to this host and port while it
+                  runs.
+                </p>
               )}
-              <div>Command {reviewText(approval.command)}</div>
-              <div>
-                Shell{" "}
-                {reviewText(scope?.resolvedExecutable ?? approval.executable)}
-              </div>
-              <div>
-                Working folder {reviewText(scope?.resolvedCwd ?? approval.cwd)}
-              </div>
+              {escalated?.access === "read_write" &&
+                verified &&
+                escalated.network?.kind === "denied" && (
+                  <p className="font-sans">
+                    This command can change version-control metadata in the
+                    project.
+                  </p>
+                )}
+              {confined?.process && verified && (
+                <p className="font-sans">
+                  {confined.process === "terminal"
+                    ? "The command can accept terminal input and may keep running after this turn."
+                    : "The command may keep running after this turn."}
+                </p>
+              )}
+              {escalated && verified && (
+                <p className="font-sans">
+                  Protected locations stay restricted. It may keep running after
+                  this turn.
+                </p>
+              )}
               {verified ? (
                 <>
                   <div>
@@ -271,17 +298,72 @@ export function AgentApprovalPrompt({
           disabled={disabled || (command !== undefined && !verified)}
           onClick={() => void onDecision("approve_once")}
         >
-          Allow once
+          {lifecycle?.action.kind === "delete"
+            ? "Review deletion"
+            : "Allow once"}
         </Button>
       </div>
     </AgentPromptCard>
   );
 }
 
-/** Quote untrusted approval details, including invisible direction controls. */
+function approvalReason(approval: NativeChatApproval): string {
+  switch (approval.tool) {
+    case "create_thread":
+      return "Create a saved chat and send this message?";
+    case "send_message_to_thread":
+      return "Send this message to the other chat? It can start or steer its work.";
+    case "saved_chat_lifecycle":
+      switch (approval.action.kind) {
+        case "rename":
+          return "Rename this saved chat?";
+        case "archive":
+          return approval.action.ifIdle
+            ? "Archive this saved chat and its spawned chats if all are idle?"
+            : "Archive this saved chat and its spawned chats? Ongoing work will stop.";
+        case "restore":
+          return "Restore this saved chat and its archived spawned chats?";
+        case "fork":
+          return "Create a separate chat from this chat’s completed history?";
+        case "delete":
+          return "The agent is asking to permanently delete this saved chat.";
+      }
+    case "exec_command":
+      if (approval.sandboxPermissions === "require_escalated") {
+        const reason = approval.justification?.trim();
+        if (reason) return escapeInvisible(reason);
+        switch (approval.network?.kind) {
+          case "listen":
+            return "The agent is asking to run a command that listens for connections.";
+          case "managed":
+            return "The agent is asking to run a command that can request network access.";
+          case "denied":
+            return "The agent is asking to run a command with additional file access.";
+          default:
+            return "The agent is asking to run this command again with additional access.";
+        }
+      }
+      if (approval.network)
+        return "The agent is asking to let this command connect to a network destination.";
+      if (approval.managedNetwork)
+        return "The agent is asking to run a command that can request network access.";
+      return "The agent is asking to run this command in the sandbox.";
+    default:
+      return FILE_REASON[approval.tool];
+  }
+}
+
+/** Quote untrusted approval details and make invisible controls visible. */
 export function reviewText(value: string): string {
-  return JSON.stringify(value).replace(
-    /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
+  return escapeInvisible(JSON.stringify(value));
+}
+
+function escapeInvisible(value: string): string {
+  return value.replace(
+    /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu,
+    (char) => {
+      const hex = char.codePointAt(0)!.toString(16);
+      return hex.length <= 4 ? `\\u${hex.padStart(4, "0")}` : `\\u{${hex}}`;
+    }
   );
 }

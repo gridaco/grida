@@ -98,8 +98,13 @@ pub(super) fn render_with_links(
     if let Some(approval) = &app.state.approval
         && app.pending.is_none()
         && !app.acting
+        && app
+            .state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| approval.matches(session, snapshot))
     {
-        return approval.render(frame, session);
+        return approval.render(frame);
     }
     let state = &app.state;
     let question = state.question.as_ref().filter(|_| state.question_focused);
@@ -128,6 +133,7 @@ pub(super) fn render_with_links(
         .as_ref()
         .and_then(|view| view.current.as_ref());
     let status = match current {
+        _ if app.archived => "Archived · restore from Chats",
         Some(turn) => turn.disposition.as_str(),
         None if state.snapshot.is_none() => "loading",
         None => "idle",
@@ -135,11 +141,11 @@ pub(super) fn render_with_links(
     frame.render_widget(
         Paragraph::new(format!(
             "{}  {}  ·  {}",
-            if app.chats.side {
+            crate::transcript::one_line(app.chat_title.as_deref().unwrap_or(if app.chats.side {
                 "Side chat"
             } else {
                 "Grida Agent"
-            },
+            })),
             printable(session),
             printable(status)
         )),

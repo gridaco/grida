@@ -1,5 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — local FX with a synthetic provider and no paid traffic.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import type { Socket } from "node:net";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +32,7 @@ import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeImageGeneration } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
+import type { NativeChatGptHost } from "./native-chatgpt-host";
 
 vi.mock("@grida/ai/catalogue", async (original) => {
   const catalogue = await original<typeof import("@grida/ai/catalogue")>();
@@ -112,8 +115,14 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     async function worker(
-      provider: "openrouter" | "vercel" = "openrouter",
-      catalogue = bundledModelCatalogue
+      provider:
+        | "openrouter"
+        | "vercel"
+        | "chatgpt-subscription"
+        | "auto" = "openrouter",
+      catalogue = bundledModelCatalogue,
+      chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"],
+      reviewChatGptImages = !!chatgptImages
     ) {
       const media = await FxChatMedia.open({
         resourcesPath: resources,
@@ -121,6 +130,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         providerHome,
         catalogue,
         outputs,
+        chatgptImages,
         network: async () => ({
           prepare(url, headers) {
             const key = url === VERCEL_IMAGES ? VERCEL_KEY : KEY;
@@ -142,11 +152,807 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         directory,
         chatOutputs: outputs,
         media,
+        reviewChatGptImages,
         request: async () => {
           throw new Error("legacy image path used");
         },
       });
     }
+
+    const authored = { checkAuthoredImageTurn: async () => true };
+    const imageCommand = (
+      routes: NativeImageRoutes,
+      scope: Parameters<NativeImageRoutes["openCommand"]>[0],
+      hooks: Parameters<NativeImageRoutes["openCommand"]>[1] = authored
+    ) => routes.openCommand(scope, hooks, undefined, true, true);
+    const openRouter = "openai/gpt-image-2.6-sunburst@openrouter";
+    const subscriptionRoute = "gpt-image-2@chatgpt-subscription";
+
+    const subscriptionCommand = [
+      "call",
+      "image.generate",
+      "--prompt",
+      "A blue square",
+      "--max-usd",
+      "0",
+      "--live",
+      "--json",
+    ];
+
+    it("isolates subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
+      const selected = "a".repeat(64);
+      let connected = true;
+      const imageScope = async () => (connected ? selected : null);
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+        async () => ({
+          status: "complete" as const,
+          bytes: Buffer.from(PNG, "base64"),
+        })
+      );
+      const host = () => ({ imageScope, generateImage });
+      const automatic = await worker("auto", bundledModelCatalogue, host);
+      const ready = await automatic.resolve(
+        { sessionId: "subscription" },
+        true,
+        true,
+        true
+      );
+      const routes = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        host
+      );
+      expect(
+        await routes.resolve({ sessionId: "subscription" }, true, false)
+      ).toBeNull();
+      const subscription = await routes.resolve(
+        { sessionId: "subscription" },
+        true,
+        true,
+        true
+      );
+      expect(subscription).toMatchObject({
+        references: false,
+        media: { video: false },
+      });
+      expect(subscription!.binding).not.toBe(ready!.binding);
+      expect(
+        await routes.hosted(FxChatMedia.routesMethod, 0, {
+          sessionId: "subscription",
+          imageBinding: subscription!.binding,
+        })
+      ).toEqual({ routes: [] });
+      const scope = {
+        sessionId: "subscription",
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: subscription!.binding,
+      };
+      const first = (await imageCommand(routes, scope))!;
+      const second = (await imageCommand(routes, {
+        ...scope,
+        callId: "competing",
+        toolCallId: "competing-tool",
+      }))!;
+      const runs = await Promise.allSettled([
+        runCommand(first, subscriptionCommand),
+        runCommand(second, subscriptionCommand),
+      ]);
+      await Promise.all([first.close(), second.close()]);
+      expect(runs.filter(({ status }) => status === "fulfilled")).toHaveLength(
+        1
+      );
+      expect(generateImage).toHaveBeenCalledExactlyOnceWith(
+        selected,
+        "A blue square",
+        expect.any(AbortSignal),
+        expect.any(Function)
+      );
+      expect(submit).not.toHaveBeenCalled();
+      const winner =
+        runs[0]?.status === "fulfilled"
+          ? scope
+          : {
+              ...scope,
+              callId: "competing",
+              toolCallId: "competing-tool",
+            };
+      connected = false;
+      const reopened = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        host
+      );
+      expect(
+        await reopened.resolve({ sessionId: "subscription" }, true, true, true)
+      ).toBeNull();
+      const [receipt] = await reopened.recoverCommand(winner, "collect");
+      expect(receipt).toMatchObject({
+        status: "ok",
+        capability: "image.generate",
+        outputs: [{ name: "image", mediaType: "image/png" }],
+      });
+      expect(await fs.readFile(receipt!.outputs![0]!.path)).toEqual(
+        Buffer.from(PNG, "base64")
+      );
+      expect(generateImage).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("declines subscription workflows and an image without a current authored basis before transport", async () => {
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+      const routes = await worker(
+        "chatgpt-subscription",
+        bundledModelCatalogue,
+        () => ({
+          imageScope: async () => "a".repeat(64),
+          generateImage,
+        })
+      );
+      const sessionId = "subscription";
+      const offer = await routes.resolve({ sessionId }, true, true, true);
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      const checkAuthoredImageTurn = vi
+        .fn<typeof authored.checkAuthoredImageTurn>()
+        .mockResolvedValue(false);
+      await fs.writeFile(
+        path.join(root, "project", "poster.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: poster",
+          "title: A compass poster",
+          "steps:",
+          "  draw:",
+          "    uses: fx/image.generate@1",
+          "    with: {prompt: A compass}",
+          "outputs:",
+          "  poster: ${{ steps.draw.outputs.image }}",
+          "",
+        ].join("\n")
+      );
+      const workflow = (await imageCommand(routes, scope, {
+        checkAuthoredImageTurn,
+      }))!;
+      await expect(
+        runCommand(workflow, ["run", "poster.yaml", "--live", "--no-view"])
+      ).rejects.toThrow(/declined|denied|authorize/i);
+      await workflow.close();
+      expect(checkAuthoredImageTurn).not.toHaveBeenCalled();
+      const cancelled = (await imageCommand(routes, scope, {
+        checkAuthoredImageTurn,
+      }))!;
+      await expect(runCommand(cancelled, subscriptionCommand)).rejects.toThrow(
+        "was not submitted"
+      );
+      await cancelled.close();
+      expect(generateImage).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it.each(["unavailable", "uncertain"] as const)(
+      "retains a %s subscription outcome without resubmitting through another command",
+      async (status) => {
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+          async () => ({ status })
+        );
+        const routes = await worker(
+          "chatgpt-subscription",
+          bundledModelCatalogue,
+          () => ({
+            imageScope: async () => "a".repeat(64),
+            generateImage,
+          })
+        );
+        const offer = await routes.resolve(
+          { sessionId: "subscription" },
+          true,
+          true,
+          true
+        );
+        const scope = {
+          sessionId: "subscription",
+          turnId: "turn",
+          callId: "call",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        };
+        const session = (await imageCommand(routes, scope))!;
+        await expect(runCommand(session, subscriptionCommand)).rejects.toThrow(
+          /ChatGPT/
+        );
+        await session.close();
+        expect(await routes.recoverCommand(scope, "collect")).toMatchObject([
+          { status: status === "uncertain" ? "uncertain" : "failed" },
+        ]);
+        const repeat = (await imageCommand(routes, {
+          ...scope,
+          callId: "repeat",
+          toolCallId: "repeat-tool",
+        }))!;
+        await expect(runCommand(repeat, subscriptionCommand)).rejects.toThrow(
+          /declined|denied|authorize/i
+        );
+        await repeat.close();
+        expect(generateImage).toHaveBeenCalledTimes(1);
+      },
+      30_000
+    );
+
+    it("offers per-operation Automatic routes and prevents switching funding after a subscription submission", async () => {
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+        async () => ({
+          status: "uncertain",
+        })
+      );
+      const routes = await worker("auto", bundledModelCatalogue, () => ({
+        imageScope: async () => "a".repeat(64),
+        generateImage,
+      }));
+      const sessionId = "automatic";
+      const offer = await routes.resolve({ sessionId }, true, true, true);
+      expect(offer).toMatchObject({ references: true, media: { video: true } });
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      await fs.writeFile(
+        path.join(root, "project", "poster.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: poster",
+          "title: Workflow image",
+          "steps:",
+          "  draw:",
+          "    uses: fx/image.generate@1",
+          "    with: {prompt: Workflow image}",
+          "outputs:",
+          "  poster: ${{ steps.draw.outputs.image }}",
+          "",
+        ].join("\n")
+      );
+      const bare = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "Bare shell image",
+        "--live",
+        "--json",
+      ];
+      const generic = (await routes.openCommand(
+        scope,
+        authored,
+        undefined,
+        true
+      ))!;
+      try {
+        await expect(runCommand(generic, bare)).rejects.toThrow(
+          "select an admitted route"
+        );
+      } finally {
+        await generic.close();
+      }
+      const discovery = (await imageCommand(routes, scope))!;
+      try {
+        const listed = await runCommand(discovery, [
+          "nodes",
+          "fx/image.generate@2",
+        ]);
+        expect(listed).toContain(subscriptionRoute);
+        expect(listed).toContain(openRouter);
+        expect(listed).toContain("openai/gpt-image-2.6-sunburst@vercel");
+      } finally {
+        await discovery.close();
+      }
+      const first = (await imageCommand(routes, scope))!;
+      try {
+        await Promise.all([
+          expect(runCommand(first, subscriptionCommand)).rejects.toThrow(
+            /ChatGPT/
+          ),
+          expect(
+            runCommand(first, ["run", "poster.yaml", "--live", "--no-view"])
+          ).rejects.toThrow(/declined/i),
+        ]);
+      } finally {
+        await first.close();
+      }
+      expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject([
+        { provider: "chatgpt-subscription", status: "uncertain" },
+      ]);
+      const alternate = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "An amber square",
+        "--route",
+        openRouter,
+        "--live",
+        "--json",
+      ];
+      const blocked = (await imageCommand(routes, {
+        ...scope,
+        callId: "alternate",
+        toolCallId: "alternate",
+      }))!;
+      try {
+        await expect(runCommand(blocked, alternate)).rejects.toThrow(
+          /declined/i
+        );
+      } finally {
+        await blocked.close();
+      }
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      const explicitScope = { ...scope, turnId: "new-turn" };
+      const explicit = (await imageCommand(routes, explicitScope))!;
+      try {
+        expect(JSON.parse(await runCommand(explicit, alternate))).toMatchObject(
+          {
+            route: openRouter,
+            status: "ok",
+          }
+        );
+      } finally {
+        await explicit.close();
+      }
+      expect(generateImage).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(generateImage).toHaveBeenCalledWith(
+        "a".repeat(64),
+        "A blue square",
+        expect.any(AbortSignal),
+        expect.any(Function)
+      );
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      const workflow = (await routes.openCommand(
+        { ...scope, turnId: "workflow-turn" },
+        authored,
+        undefined,
+        true,
+        false,
+        true
+      ))!;
+      try {
+        await runCommand(workflow, [
+          "run",
+          "poster.yaml",
+          "--live",
+          "--no-view",
+        ]);
+      } finally {
+        await workflow.close();
+      }
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ prompt: "Workflow image" })
+      );
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(
+        await routes.recoverCommand(explicitScope, "collect")
+      ).toMatchObject([{ provider: "openrouter", status: "ok" }]);
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: GIF }] })
+      );
+      const gif = (await imageCommand(routes, {
+        ...scope,
+        turnId: "gif-turn",
+      }))!;
+      try {
+        expect(
+          JSON.parse(
+            await runCommand(gif, [...alternate, "--output-format", "gif"])
+          )
+        ).toMatchObject({ route: openRouter, status: "ok" });
+      } finally {
+        await gif.close();
+      }
+      expect(
+        routes.commandActivity(sessionId, "gif-turn", "tool")
+      ).toMatchObject([
+        { provider: "openrouter", outputs: [{ mediaType: "image/gif" }] },
+      ]);
+      expect(generateImage).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("honors a BYOK setting and an inactive preview without consulting subscription funding", async () => {
+      const imageScope = vi
+        .fn<NativeChatGptHost["imageScope"]>()
+        .mockResolvedValue("a".repeat(64));
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+      const host = () => ({ imageScope, generateImage });
+      for (const [index, routes] of [
+        await worker("openrouter", bundledModelCatalogue, host),
+        await worker("auto", bundledModelCatalogue, host, false),
+      ].entries()) {
+        const sessionId = `byok-${index}`;
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        const attached = (await imageCommand(routes, {
+          sessionId,
+          turnId: "turn",
+          toolCallId: "tool",
+          callId: "call",
+          imageBinding: offer!.binding,
+        }))!;
+        try {
+          const listed = await runCommand(attached, [
+            "nodes",
+            "fx/image.generate@2",
+          ]);
+          expect(listed).toContain(openRouter);
+          expect(listed).not.toContain(subscriptionRoute);
+          await expect(
+            runCommand(attached, [
+              ...subscriptionCommand,
+              "--route",
+              subscriptionRoute,
+            ])
+          ).rejects.toThrow(/route/i);
+        } finally {
+          await attached.close();
+        }
+      }
+      expect(imageScope).not.toHaveBeenCalled();
+      expect(generateImage).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it.each([null, "rotated"])(
+      "refuses a captured subscription that is %s before dispatch",
+      async (replacement) => {
+        let connected: string | null = "a".repeat(64);
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+        const routes = await worker("auto", bundledModelCatalogue, () => ({
+          imageScope: async () => connected,
+          generateImage,
+        }));
+        const sessionId = "captured";
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        connected = replacement;
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          toolCallId: "tool",
+          callId: "call",
+          imageBinding: offer!.binding,
+        };
+        const attached = (await imageCommand(routes, scope))!;
+        try {
+          await expect(
+            runCommand(attached, subscriptionCommand)
+          ).rejects.toThrow("was not submitted");
+        } finally {
+          await attached.close();
+        }
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [{ provider: "chatgpt-subscription", status: "failed" }]
+        );
+        expect(generateImage).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+      },
+      30_000
+    );
+
+    const EDIT_PNG = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQcbsEAAGeAS3nC9h9AAAAAElFTkSuQmCC",
+      "base64"
+    );
+
+    it("submits one exact subscription edit and recovers its original PNG without an account", async () => {
+      const funding = "a".repeat(64);
+      let ready = true;
+      const editImage = vi.fn<NativeChatGptHost["editImage"]>(
+        async (_scope, _prompt, _reference, _signal, check) => {
+          await check?.();
+          return { status: "complete", bytes: EDIT_PNG };
+        }
+      );
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+      const host = () => ({
+        imageScope: async () => (ready ? funding : null),
+        imageEditScope: async () => (ready ? funding : null),
+        generateImage,
+        editImage,
+      });
+      const routes = await worker("auto", bundledModelCatalogue, host);
+      const sessionId = "reference";
+      const offer = await routes.resolve({ sessionId }, true, true, true, true);
+      expect(offer?.media?.edit).toBe(true);
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "edit",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      const reference = Buffer.from(PNG, "base64");
+      const request = {
+        scope,
+        prompt: "Replace only the square",
+        reference: {
+          kind: "attachment" as const,
+          id: "input/reference",
+          png: PNG,
+          sha256: createHash("sha256").update(reference).digest("hex"),
+        },
+      };
+      const reviewAttachment = vi.fn<
+        NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+      >(async ({ signal }) => ({
+        kind: "approved",
+        signal,
+        check: () => signal.throwIfAborted(),
+        close: () => {},
+      }));
+      const signal = new AbortController().signal;
+      const result = await routes.edit(
+        request,
+        { reviewAttachment },
+        authored,
+        signal
+      );
+      expect(result.kind).toBe("retained");
+      expect(editImage).toHaveBeenCalledExactlyOnceWith(
+        funding,
+        request.prompt,
+        reference,
+        expect.any(AbortSignal),
+        expect.any(Function)
+      );
+      expect(reviewAttachment).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "chatgpt-subscription",
+          source: { kind: "attachment" },
+        })
+      );
+      ready = false;
+      const reopened = await worker("auto", bundledModelCatalogue, host);
+      expect(await reopened.recoverEdit(scope, {}, signal)).toEqual(result);
+      expect(await reopened.edit(request, {}, {}, signal)).toEqual(result);
+      expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject([
+        {
+          status: "ok",
+          capability: "image.edit",
+          provider: "chatgpt-subscription",
+        },
+      ]);
+      const competing = (await imageCommand(routes, {
+        ...scope,
+        callId: "text-image",
+        toolCallId: "other",
+      }))!;
+      try {
+        await expect(
+          runCommand(competing, subscriptionCommand)
+        ).rejects.toThrow(/declined/i);
+      } finally {
+        await competing.close();
+      }
+      expect(generateImage).not.toHaveBeenCalled();
+      expect(editImage).toHaveBeenCalledTimes(1);
+    }, 35_000);
+
+    it("requires the current exact reference again after reviewing a captured BYOK fallback", async () => {
+      const host = () => ({
+        imageScope: async () => null,
+        imageEditScope: async () => "a".repeat(64),
+        generateImage: vi.fn<NativeChatGptHost["generateImage"]>(),
+        editImage: vi.fn<NativeChatGptHost["editImage"]>(),
+      });
+      const routes = await worker("auto", bundledModelCatalogue, host);
+      const sessionId = "fallback-reference";
+      const offer = await routes.resolve({ sessionId }, true, true, true, true);
+      expect(offer?.media?.edit).toBe(true);
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "edit",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      const request = {
+        scope,
+        prompt: "Edit the square",
+        reference: {
+          kind: "attachment" as const,
+          id: "input/reference",
+          png: PNG,
+          sha256: createHash("sha256")
+            .update(Buffer.from(PNG, "base64"))
+            .digest("hex"),
+        },
+      };
+      const signal = new AbortController().signal;
+      const reviewAttachment = vi.fn<
+        NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+      >(async () => ({
+        kind: "approved",
+        signal,
+        check: () => {},
+        close: () => {},
+      }));
+      const hooks = { checkAuthoredImageTurn: async () => false };
+      const checkReference = vi
+        .fn<() => Promise<boolean>>()
+        .mockResolvedValue(false);
+      expect(
+        await routes.edit(
+          request,
+          { checkReference, reviewAttachment, chatOutputs: outputs },
+          hooks,
+          signal
+        )
+      ).toEqual({ kind: "unavailable" });
+      expect(reviewAttachment).not.toHaveBeenCalled();
+      checkReference.mockClear().mockResolvedValueOnce(true);
+      expect(
+        await routes.edit(
+          request,
+          { checkReference, reviewAttachment, chatOutputs: outputs },
+          hooks,
+          signal
+        )
+      ).toEqual({ kind: "unavailable" });
+      expect(reviewAttachment).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ provider: "openrouter" })
+      );
+      expect(checkReference).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a declined or stale scoped edit and preserves uncertainty after dispatch", async () => {
+      const editImage = vi
+        .fn<NativeChatGptHost["editImage"]>()
+        .mockResolvedValue({ status: "uncertain" });
+      const host = () => ({
+        imageScope: async () => null,
+        imageEditScope: async () => "a".repeat(64),
+        generateImage: vi.fn<NativeChatGptHost["generateImage"]>(),
+        editImage,
+      });
+      const routes = await worker("auto", bundledModelCatalogue, host);
+      const sessionId = "reference-without-generation";
+      const offer = await routes.resolve({ sessionId }, true, true, true, true);
+      expect(offer?.media?.edit).toBe(true);
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "edit",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      const request = {
+        scope,
+        prompt: "Edit the square",
+        reference: {
+          kind: "attachment" as const,
+          id: "input/reference",
+          png: PNG,
+          sha256: createHash("sha256")
+            .update(Buffer.from(PNG, "base64"))
+            .digest("hex"),
+        },
+      };
+      const signal = new AbortController().signal;
+      expect(
+        await routes.edit(
+          request,
+          {
+            reviewAttachment: async () => ({ kind: "declined" }),
+          },
+          authored,
+          signal
+        )
+      ).toEqual({ kind: "reference_declined" });
+      expect(
+        await routes.edit(
+          { ...request, scope: { ...scope, turnId: "stale" } },
+          { libraryReference: true },
+          {
+            checkAuthoredImageTurn: async () => false,
+          },
+          signal
+        )
+      ).toEqual({ kind: "unavailable" });
+      expect(editImage).not.toHaveBeenCalled();
+      const library = {
+        ...request,
+        scope: { ...scope, turnId: "uncertain" },
+        reference: {
+          ...request.reference,
+          kind: "library" as const,
+          id: "e88dbc19-8d34-4ef4-9c64-9db495f8405c",
+        },
+      };
+      expect(
+        await routes.edit(library, { libraryReference: true }, authored, signal)
+      ).toEqual({ kind: "uncertain" });
+      const reopened = await worker("auto", bundledModelCatalogue, host);
+      expect(await reopened.recoverEdit(library.scope, {}, signal)).toEqual({
+        kind: "uncertain",
+      });
+      expect(
+        await reopened.edit(
+          library,
+          { libraryReference: true },
+          authored,
+          signal
+        )
+      ).toEqual({ kind: "uncertain" });
+      expect(editImage).toHaveBeenCalledTimes(1);
+    }, 35_000);
+
+    it("recaptures the original text-command binding when edit is also available", async () => {
+      const host = () => ({
+        imageScope: async () => "a".repeat(64),
+        imageEditScope: async () => "b".repeat(64),
+        generateImage: vi.fn<NativeChatGptHost["generateImage"]>(),
+        editImage: vi.fn<NativeChatGptHost["editImage"]>(),
+      });
+      const sessionId = "cold-with-edit";
+      const original = await worker("auto", bundledModelCatalogue, host);
+      const offer = await original.resolve(
+        { sessionId },
+        true,
+        true,
+        true,
+        true
+      );
+      const reopened = await worker("auto", bundledModelCatalogue, host);
+      const attached = (await imageCommand(reopened, {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      }))!;
+      try {
+        const listed = await runCommand(attached, [
+          "nodes",
+          "fx/image.generate@2",
+        ]);
+        expect(listed).toContain(subscriptionRoute);
+      } finally {
+        await attached.close();
+      }
+    }, 15_000);
+
+    it("cleans an abandoned image edit stage without touching another active process stage", async () => {
+      const child = spawn(process.execPath, ["-e", ""]);
+      const exited = child.pid!;
+      await once(child, "exit");
+      await worker();
+      const root = path.join(directory, "chat-media");
+      const hash = createHash("sha256").update("test-chat").digest("hex");
+      const abandoned = path.join(root, `image-edit-${exited}-${hash}-XXXXXX`);
+      const active = path.join(
+        root,
+        `image-edit-${process.pid}-${hash}-XXXXXX`
+      );
+      for (const dir of [abandoned, active]) {
+        await fs.mkdir(dir, { mode: 0o700 });
+        await fs.writeFile(path.join(dir, "reference.png"), PNG, {
+          mode: 0o600,
+        });
+      }
+      await worker();
+      await expect(fs.access(abandoned)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(
+        await fs.readFile(path.join(active, "reference.png"), "utf8")
+      ).toBe(PNG);
+    });
 
     async function runCommand(
       attachment: {
