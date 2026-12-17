@@ -1392,6 +1392,301 @@ async fn subscription_completion_can_omit_its_output_array_contents() {
 }
 
 #[tokio::test]
+async fn subscription_reconciles_omitted_finalized_items_with_search_offered() {
+    use agent_kit_core::inference::RequestOptions;
+
+    let mut commentary = answer("msg_progress", "Checking.");
+    commentary["item"]["phase"] = json!("commentary");
+    let mut final_answer = answer("msg_1", "Ready.");
+    final_answer["output_index"] = json!(1);
+    let terminal = completed(Some(json!([commentary["item"]])));
+    let events = [commentary, final_answer, terminal].map(frame);
+    let api = adapter(
+        FixtureTransport::new([Ok(response(events.clone(), true))]),
+        ResponsesEndpoint::Api,
+        "lineage",
+        "live",
+    );
+    let transport = FixtureTransport::new([Ok(response(events, true))]);
+    let provider = adapter(
+        transport.clone(),
+        ResponsesEndpoint::RestrictedImages,
+        "lineage",
+        "live",
+    );
+    let mut input = request();
+    input.max_output_tokens = None;
+    input.extension = RequestOptions {
+        web_search: true,
+        ..Default::default()
+    }
+    .extension()
+    .unwrap();
+    let outcome = run(&provider, input, "search-offered").await;
+    assert_eq!(
+        outcome.status,
+        InferenceStatus::Completed,
+        "{:?}",
+        outcome.failure
+    );
+    assert!(
+        outcome.messages[1]
+            .content
+            .contains(&Content::Text("Ready.".into()))
+    );
+    assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    assert_eq!(body(&transport, 0)["tools"][0]["type"], "web_search");
+    let api_outcome = run(&api, request(), "api-prefix").await;
+    assert_eq!(api_outcome.status, InferenceStatus::Interrupted);
+    assert_eq!(api_outcome.failure.unwrap().code, "terminal_output_changed");
+}
+
+#[tokio::test]
+async fn subscription_reconciles_terminal_answer_after_a_tool_receipt() {
+    use agent_kit_core::inference::RequestOptions;
+
+    let final_answer = answer("msg_1", "Image saved.")["item"].clone();
+    let mut sparse = final_answer.clone();
+    sparse.as_object_mut().unwrap().remove("content");
+    let reasoning =
+        json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"});
+    let transport = FixtureTransport::new([
+        Ok(response(
+            [call(0, "fc_image", "{}"), completed(None)].map(frame),
+            true,
+        )),
+        Ok(response(
+            [
+                item(0, reasoning.clone()),
+                item(1, sparse),
+                completed(Some(json!([reasoning, final_answer]))),
+            ]
+            .map(frame),
+            true,
+        )),
+    ]);
+    let provider = adapter(
+        transport.clone(),
+        ResponsesEndpoint::RestrictedImages,
+        "lineage",
+        "live",
+    );
+    let mut input = tool_request();
+    input.max_output_tokens = None;
+    input.extension = RequestOptions {
+        web_search: true,
+        ..Default::default()
+    }
+    .extension()
+    .unwrap();
+    let output = run(&provider, input.clone(), "tool").await;
+    let tool_call = first_call(&output).id.clone();
+    input.messages.extend(output.messages);
+    input.messages.push(message(
+        "image-receipt",
+        Role::Tool,
+        vec![Content::ToolResult(ToolResult {
+            call: tool_call,
+            status: OutcomeStatus::Succeeded,
+            content: vec![ResultContent::Text("Retained image fixture.".into())],
+            structured: None,
+            truncated: false,
+        })],
+    ));
+    let outcome = run(&provider, input, "after-tool").await;
+    assert_eq!(
+        outcome.status,
+        InferenceStatus::Completed,
+        "{:?}",
+        outcome.failure
+    );
+    assert!(
+        outcome.messages[1]
+            .content
+            .contains(&Content::Text("Image saved.".into()))
+    );
+    assert_eq!(transport.requests.lock().unwrap().len(), 2);
+    assert_eq!(
+        body(&transport, 1)["input"][2]["type"],
+        "function_call_output"
+    );
+}
+
+#[tokio::test]
+async fn terminal_conflicts_never_release_local_functions() {
+    let answer = answer("msg_1", "Streamed.");
+    let reasoning = item(
+        1,
+        json!({
+            "type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Checking."}]
+        }),
+    );
+    let tool = call(2, "fc_1", r#"{"value":"original"}"#);
+    let original = json!([answer["item"], reasoning["item"], tool["item"]]);
+
+    for endpoint in [ResponsesEndpoint::RestrictedImages, ResponsesEndpoint::Api] {
+        let mut input = tool_request();
+        if endpoint != ResponsesEndpoint::Api {
+            input.max_output_tokens = None;
+        }
+        let mut reordered = original.clone();
+        reordered.as_array_mut().unwrap().swap(0, 1);
+        let mut omitted_tool = original.clone();
+        omitted_tool.as_array_mut().unwrap().pop();
+        let mut terminals = vec![reordered, omitted_tool];
+        for (path, replacement) in [
+            ("/0/id", json!("msg_other")),
+            ("/0/type", json!("reasoning")),
+            ("/0/role", json!("user")),
+            ("/0/phase", json!("commentary")),
+            (
+                "/0/content",
+                json!([{"type":"refusal","refusal":"Streamed."}]),
+            ),
+            ("/0/content/0/text", json!("Replaced.")),
+            ("/1/summary/0/text", json!("Changed.")),
+            ("/2/call_id", json!("call_other")),
+            ("/2/name", json!("other_tool")),
+            ("/2/arguments", json!(r#"{"value":"changed"}"#)),
+            ("/2/status", json!("incomplete")),
+        ] {
+            let mut changed = original.clone();
+            *changed.pointer_mut(path).unwrap() = replacement;
+            terminals.push(changed);
+        }
+        for (index, terminal) in terminals.into_iter().enumerate() {
+            let provider = adapter(
+                FixtureTransport::new([Ok(response(
+                    [
+                        answer.clone(),
+                        reasoning.clone(),
+                        tool.clone(),
+                        completed(Some(terminal)),
+                    ]
+                    .map(frame),
+                    true,
+                ))]),
+                endpoint,
+                "lineage",
+                "live",
+            );
+            let outcome = run(&provider, input.clone(), "conflicting-terminal").await;
+            assert_eq!(outcome.status, InferenceStatus::Interrupted, "{index}");
+            assert_eq!(
+                outcome.failure.unwrap().code,
+                "terminal_output_changed",
+                "{index}"
+            );
+            assert_eq!(outcome.messages[0].phase, Some(MessagePhase::Progress));
+            assert_eq!(
+                outcome.messages[0].content,
+                [Content::Text("Streamed.".into())]
+            );
+            assert!(
+                outcome
+                    .messages
+                    .iter()
+                    .flat_map(|message| &message.content)
+                    .all(|content| !matches!(
+                        content,
+                        Content::ToolCall(_) | Content::ProviderState(_)
+                    ))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn subscription_cannot_release_a_repeated_function_in_an_abbreviated_snapshot() {
+    let tool = call(0, "fc_1", "{}");
+    let mut text = answer("msg_1", "Streamed.");
+    text["output_index"] = json!(1);
+    let terminal = completed(Some(json!([tool["item"]])));
+    let provider = adapter(
+        FixtureTransport::new([Ok(response([tool, text, terminal].map(frame), true))]),
+        ResponsesEndpoint::RestrictedImages,
+        "lineage",
+        "live",
+    );
+    let mut input = tool_request();
+    input.max_output_tokens = None;
+    let outcome = run(&provider, input, "abbreviated-tool").await;
+    assert_eq!(outcome.status, InferenceStatus::Interrupted);
+    assert_eq!(outcome.failure.unwrap().code, "terminal_output_changed");
+    assert_eq!(outcome.messages.len(), 1);
+    assert_eq!(
+        outcome.messages[0].content,
+        [Content::Text("Streamed.".into())]
+    );
+}
+
+#[tokio::test]
+async fn terminal_only_evidence_is_published_only_after_the_entire_output_agrees() {
+    use agent_kit_core::inference::RequestOptions;
+
+    let mut answer = answer("msg_1", "Streamed.");
+    answer["output_index"] = json!(2);
+    answer["item"].as_object_mut().unwrap().remove("phase");
+    let tool = call(3, "fc_1", "{}");
+    let mut cited = answer["item"].clone();
+    cited["content"][0]["annotations"] = json!([{
+        "type":"url_citation","url":"https://example.org/","start_index":0,"end_index":8
+    }]);
+    for expected in ["terminal_output_changed", "unoffered_tool_call"] {
+        let mut streamed = tool.clone();
+        let mut terminal = tool["item"].clone();
+        if expected == "unoffered_tool_call" {
+            streamed["item"]["name"] = json!("unoffered");
+            terminal = streamed["item"].clone();
+        } else {
+            terminal["arguments"] = json!(r#"{"value":"changed"}"#);
+        }
+        let terminal = completed(Some(json!([
+            {"type":"web_search_call","id":"ws_1","status":"completed"},
+            {"type":"message","id":"msg_unverified","role":"assistant","status":"completed",
+             "content":[{"type":"output_text","text":"Rejected terminal text."}]},
+            cited,
+            terminal
+        ])));
+        let provider = adapter(
+            FixtureTransport::new([Ok(response(
+                [answer.clone(), streamed, terminal].map(frame),
+                true,
+            ))]),
+            ResponsesEndpoint::RestrictedImages,
+            "lineage",
+            "live",
+        );
+        let mut input = tool_request();
+        input.max_output_tokens = None;
+        input.extension = RequestOptions {
+            web_search: true,
+            ..Default::default()
+        }
+        .extension()
+        .unwrap();
+        let mut stream = provider
+            .start(provider.prepare(input).unwrap(), control("late-conflict"))
+            .unwrap();
+        while let Some(update) = stream.next().await {
+            assert!(!matches!(update, InferenceUpdate::ProviderEvidence { .. }));
+            if let InferenceUpdate::TextDelta { text, .. } = update {
+                assert_eq!(text, "Streamed.");
+            }
+        }
+        let outcome = stream.finish().await;
+        assert_eq!(outcome.status, InferenceStatus::Interrupted);
+        assert_eq!(outcome.failure.unwrap().code, expected);
+        assert_eq!(outcome.messages.len(), 1);
+        assert_eq!(outcome.messages[0].phase, Some(MessagePhase::Progress));
+        assert_eq!(
+            outcome.messages[0].content,
+            [Content::Text("Streamed.".into())]
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_arguments_complete_and_replay_as_the_model_wrote_them() {
     let transport = FixtureTransport::new([
         Ok(response(

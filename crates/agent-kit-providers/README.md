@@ -133,7 +133,14 @@ attempt.
   A restricted endpoint can send a completed response with an empty output
   array after streaming its output items. The adapter uses the complete,
   ordered streamed items when they include an answer, refusal, or tool call.
-  Nonempty terminal output still has to agree with the streamed items.
+  A nonempty restricted snapshot can omit a finalized suffix when the
+  response contains only messages and reasoning and includes an answer or
+  refusal. Each reported item keeps its position and identity, and any
+  repeated semantic fields agree with the stream. With search offered, the
+  terminal snapshot can supply search evidence and a message body that the
+  stream did not supply. The adapter verifies the entire output before
+  publishing terminal text, citations, replay state, or a local tool call.
+  On a conflict, previously streamed content remains available as progress.
   The provider executes searches within the inference. Search activity and
   cited HTTP(S) sources survive streaming and history replay. A completed
   search creates no local tool invocation or function result.

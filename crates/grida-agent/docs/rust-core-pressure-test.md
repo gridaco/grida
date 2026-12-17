@@ -328,11 +328,23 @@ The [Responses adapter fixtures](../../agent-kit-providers/tests/responses.rs) c
 mixed hosted and local tools, duplicate search evidence and safe citations.
 Sparse terminal items preserve streamed actions. A subscription response
 whose completion carries an empty output array still continues when its
-ordered, finalized items provide an answer, refusal, or tool call. A turn
-with only commentary remains interrupted. A nonempty terminal array still
-has to agree with the streamed items. Failed and incomplete responses retain
-reported sources without dispatching pending local functions. Malformed
-optional annotations leave the assistant's answer readable.
+ordered, finalized items provide an answer, refusal, or tool call. When
+the response contains only messages and reasoning, a nonempty subscription
+snapshot can repeat a matching prefix and leave a finalized answer to the
+stream. A turn with only commentary remains interrupted. Reported item
+positions, identities, and semantic fields must agree. Failed and incomplete
+responses retain verified sources without dispatching pending local functions.
+Malformed optional annotations leave the assistant's answer readable.
+
+The [supervised Responses cases](../tests/process/responses.rs) exercise an
+abbreviated snapshot with search offered and a terminal-supplied message body
+after a deterministic retained image receipt. Both complete without repeating
+an inference. A conflicting function after the same image receipt leaves the
+turn uncertain, retains the successful image and streamed progress, and admits
+no new tool operation. A late conflict or invalid function also discards
+terminal-only text and evidence. These synthetic cases verify the native
+journal and completion account. The live failure records did not retain
+the provider event sequences.
 The [workspace composer interaction](../../../editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx)
 checks what the person selects, sends and sees when the reply arrives.
 

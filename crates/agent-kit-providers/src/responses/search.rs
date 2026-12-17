@@ -93,6 +93,42 @@ impl Call {
         }
     }
 
+    pub(super) fn reconcile(&self, mut terminal: Self) -> Result<Self, &'static str> {
+        let streamed = search_status(self.status.as_deref());
+        let reported = search_status(terminal.status.as_deref());
+        if terminal.status.is_some()
+            && (matches!(streamed, SearchStatus::Completed | SearchStatus::Failed)
+                && streamed != reported
+                || streamed == SearchStatus::InProgress && reported == SearchStatus::Unknown)
+            || matches!((&self.encrypted_content, &terminal.encrypted_content),
+                (Some(first), Some(second)) if first != second)
+        {
+            return Err("terminal_output_changed");
+        }
+        match (&self.action, &mut terminal.action) {
+            (Some(Value::Object(streamed)), Some(Value::Object(reported))) => {
+                for (key, field) in streamed {
+                    match reported.get(key) {
+                        Some(supplied) if supplied != field => {
+                            return Err("terminal_output_changed");
+                        }
+                        Some(_) => {}
+                        None => {
+                            reported.insert(key.clone(), field.clone());
+                        }
+                    }
+                }
+            }
+            (Some(streamed), Some(reported)) if streamed != reported => {
+                return Err("terminal_output_changed");
+            }
+            _ => {}
+        }
+        let mut call = self.clone();
+        call.merge(terminal);
+        Ok(call)
+    }
+
     pub(super) fn evidence(&self) -> ProviderEvidence {
         let status = search_status(self.status.as_deref());
         let action = self
@@ -144,9 +180,10 @@ pub(super) fn citation(
     }))
 }
 
-pub(super) fn terminal_citations(
+pub(super) fn reconcile_content(
     original: &[super::WireContent],
     parts: &[Value],
+    include_citations: bool,
 ) -> Result<Vec<ProviderEvidence>, &'static str> {
     use super::WireContent;
     if parts.len() != original.len() {
@@ -170,7 +207,7 @@ pub(super) fn terminal_citations(
             _ => return Err("terminal_output_changed"),
         };
         let count = text.chars().count();
-        if let Some(annotations) = part["annotations"].as_array() {
+        if include_citations && let Some(annotations) = part["annotations"].as_array() {
             citations.extend(
                 annotations
                     .iter()
