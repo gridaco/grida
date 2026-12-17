@@ -28,7 +28,7 @@ vi.mock("../shared/agent-library-attachment-picker", () => ({
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useRouter: () => ({ push: () => {}, replace: () => {} }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 type Subscription = NonNullable<DesktopBridge["chatgpt"]>;
@@ -718,6 +718,72 @@ it("keeps a Home draft blocked until the person chooses the current ChatGPT acco
   await expect.element(send).toBeEnabled();
   expect(f.native.updateSelection).not.toHaveBeenCalled();
   expectNoWork(f, editor);
+});
+
+it("remembers the Home workspace selection and the reset to default", async ({
+  onTestFinished,
+}) => {
+  const storageKey = "grida.homeWorkspace";
+  const originalUrl = window.location.href;
+  localStorage.setItem(storageKey, "unregistered-workspace");
+  onTestFinished(() => {
+    localStorage.removeItem(storageKey);
+    window.history.replaceState(window.history.state, "", originalUrl);
+  });
+
+  const f = fixture({ start: "ready" });
+  const bridge = f.bridge();
+  const registered = await bridge.workspaces.list();
+  const list = vi.spyOn(bridge.workspaces, "list");
+  const mountHome = async () => {
+    root?.unmount();
+    root = undefined;
+    document.body.replaceChildren();
+    await mountComposer({ ...f, bridge: () => bridge }, true);
+  };
+  const picker = page.getByTestId("desktop-home-workspace-picker");
+  const workspace = page.getByRole("option", { name: "Fixture workspace" });
+  const defaultWorkspace = page.getByRole("option", {
+    name: "Default workspace",
+  });
+
+  await mountHome();
+  await picker.click();
+  await expect.element(workspace).toBeVisible();
+  await expect.element(picker).toHaveTextContent("Default workspace");
+  await workspace.click();
+  await expect.element(picker).toHaveTextContent("Fixture workspace");
+
+  const lookup = Promise.withResolvers<typeof registered>();
+  list.mockReturnValue(lookup.promise);
+  const remount = mountHome();
+  try {
+    await expect
+      .poll(() =>
+        document
+          .querySelector(
+            '[data-testid="desktop-welcome"] [data-composer-editor]'
+          )
+          ?.getAttribute("contenteditable")
+      )
+      .toBe("false");
+  } finally {
+    lookup.resolve(registered);
+  }
+  await remount;
+  await expect.element(picker).toHaveTextContent("Fixture workspace");
+
+  const onboardingUrl = new URL(originalUrl);
+  onboardingUrl.searchParams.set("onboardingWorkspace", registered[0].id);
+  window.history.replaceState(window.history.state, "", onboardingUrl);
+  await mountHome();
+  await picker.click();
+  await defaultWorkspace.click();
+
+  await mountHome();
+  await picker.click();
+  await expect.element(workspace).toBeVisible();
+  await expect.element(picker).toHaveTextContent("Default workspace");
 });
 
 it("keeps a Home draft and its offered default after the same account signs in again", async () => {
