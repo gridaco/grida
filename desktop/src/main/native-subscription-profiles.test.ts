@@ -1,14 +1,23 @@
 // GRIDA-SEC-004 / GRIDA-SEC-008 — ordinary model selection keeps subscription custody and chat funding bound.
 import { AuthStore } from "@grida/daemon/server";
+import { CHATGPT_PROVIDER_ID } from "@grida/ai-host";
 import { bundledModelCatalogue, TIER_MODEL_IDS } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
-import type { ChatGptSubscriptionChange } from "@grida/desktop-bridge";
+import type {
+  ChatGptSubscriptionChange,
+  NativeChatProfileCatalog,
+} from "@grida/desktop-bridge";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 import { ProviderCredentialStore } from "@grida/auth/providers";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
+import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import type { IpcMainInvokeEvent } from "electron";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   CHATGPT_CALLBACK_URIS,
@@ -17,9 +26,13 @@ import {
   CHATGPT_SUBSCRIPTION_CONFIG,
 } from "../chatgpt-configuration";
 import { DesktopAccountSession } from "./account-session";
+import { NativeChatCli } from "./native-chat-cli";
+import { NativeChatIpc } from "./native-chat-ipc";
+import { NativeChatSelections } from "./native-chat-selections";
 import { NativeWorkspaceCatalog } from "./native-workspace-catalog";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 import { NativeChatProfiles } from "./native-chat-profiles";
+import type { NativeChatRoutes } from "./native-chat-routes";
 import { NativeOpenAiModels } from "./native-openai-models";
 import { NativeProviderSelection } from "./native-provider-selection";
 import type { OAuthLoopbackCallback } from "./oauth-loopback-callback";
@@ -46,6 +59,14 @@ const sidecar = vi.hoisted(() => ({
   findWorkspace:
     vi.fn<
       typeof import("./services-sidecar-client").servicesSidecarClient.findWorkspace
+    >(),
+  listWorkspaces:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.listWorkspaces
+    >(),
+  onWorkspaceMembershipChange:
+    vi.fn<
+      typeof import("./services-sidecar-client").servicesSidecarClient.onWorkspaceMembershipChange
     >(),
   listProviderEndpoints:
     vi.fn<
@@ -597,14 +618,15 @@ it("publishes the new subscription only after draining delayed discovery from th
     expect((await stale).choices).toEqual([]);
     await expect(connecting).resolves.toMatchObject({
       ready: true,
-      account: { id: "fixture-new-account" },
     });
     await waitingForStatus;
     expect(status).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         ready: true,
-        account: { id: "fixture-new-account" },
       })
+    );
+    expect(JSON.stringify(status.mock.calls)).not.toContain(
+      "fixture-new-account"
     );
     expect(changes.mock.calls.map(([change]) => change)).toEqual([
       { phase: "signingIn", revision: 1 },
@@ -1600,10 +1622,695 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "backfills only provable legacy profiles before replacing or clearing the original credential",
+  async () => {
+    for (const operation of [
+      "reconnect",
+      "sign-out",
+      "external replacement",
+    ] as const) {
+      const f = await subscriptionDesktop();
+      try {
+        const legacy = subscriptionExchange();
+        await f.seed({
+          access: legacy.access_token,
+          accountId: fixtureAccount,
+        });
+        const oldOffer = subscriptionOffer(await f.agent.welcomeProfiles());
+        const { stateDir } = await f.agent.catalogLocation(f.workspace.id);
+        await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
+        const receipt = {
+          id: oldOffer.id,
+          providerId: CHATGPT_PROVIDER_ID,
+          modelId: oldOffer.subscriptionModelId!,
+          connection: oldOffer.connection,
+          model: oldOffer.model,
+        };
+        await NativeChatProfiles.remember(stateDir, receipt, () => {});
+        const preferences = path.join(
+          f.agent.catalogRegistryDirectory,
+          "chat-subscription-preferences.json"
+        );
+        await expect(fs.lstat(preferences)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        const signedOut = operation === "sign-out";
+        if (signedOut) await f.agent.chatgptOAuth!.signOut();
+        const hadProofBeforeReconnect = await fs.lstat(preferences).then(
+          (stat) => (stat.mode & 0o777) === 0o600,
+          () => false
+        );
+        expect(hadProofBeforeReconnect).toBe(signedOut);
+        if (operation === "external replacement") {
+          await f.seed({
+            access: legacy.access_token,
+            accountId: fixtureAccount,
+            lineage: "synthetic-new-lineage",
+          });
+        }
+        expect(await f.reconnect(legacy)).toMatchObject({ ready: true });
+        const current = subscriptionOffer(await f.agent.welcomeProfiles());
+        const saved = (await f.agent.profiles(f.workspace.id)).saved.find(
+          ({ id }) => id === oldOffer.id
+        );
+        const replacementIsVerified = operation !== "external replacement";
+        expect(saved).toMatchObject(
+          replacementIsVerified
+            ? { available: true, renewedSubscriptionProfileId: current.id }
+            : {
+                available: false,
+                subscriptionIssue: "unverifiedAccount",
+                currentSubscriptionProfileId: current.id,
+              }
+        );
+        expect(
+          saved && "renewedSubscriptionProfileId" in saved
+            ? saved.renewedSubscriptionProfileId
+            : undefined
+        ).toBe(replacementIsVerified ? current.id : undefined);
+        expect((await fs.lstat(preferences)).mode & 0o777).toBe(0o600);
+        expect(await NativeChatProfiles.read(stateDir)).toEqual([receipt]);
+        expect(f.dispatch).not.toHaveBeenCalled();
+        const text = await fs.readFile(preferences, "utf8");
+        expect(text).not.toContain(fixtureAccount);
+        expect(text).not.toContain(fixturePrincipal);
+        expect(text).not.toContain(legacy.access_token);
+      } finally {
+        await f.close();
+        vi.resetModules();
+      }
+    }
+  },
+  20_000
+);
+
+it("keeps a verified choice unavailable when its model is withdrawn and recovers it after discovery refresh", async () => {
+  const f = await subscriptionDesktop();
+  try {
+    expect(await f.reconnect(subscriptionExchange())).toMatchObject({
+      ready: true,
+    });
+    const oldOffer = subscriptionOffer(await f.agent.welcomeProfiles());
+    const { stateDir } = await f.agent.catalogLocation(f.workspace.id);
+    await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
+    await NativeChatProfiles.remember(
+      stateDir,
+      {
+        ...oldOffer,
+        providerId: CHATGPT_PROVIDER_ID,
+        modelId: oldOffer.subscriptionModelId!,
+      },
+      () => {}
+    );
+    f.getModels.mockResolvedValueOnce(
+      Response.json({ models: [{ slug: "gpt-5.6-terra", visibility: "list" }] })
+    );
+    expect(await f.reconnect(subscriptionExchange())).toMatchObject({
+      ready: true,
+    });
+    const withdrawn = await f.agent.profiles(f.workspace.id);
+    expect(withdrawn.choices).not.toContainEqual(
+      expect.objectContaining({ model: oldOffer.model })
+    );
+    expect(withdrawn.saved).toContainEqual(
+      expect.objectContaining({
+        id: oldOffer.id,
+        available: false,
+        subscriptionIssue: "modelNotOffered",
+      })
+    );
+    f.publish({
+      ...bundledModelCatalogue(),
+      version: "2.20990102.0",
+      codexClientVersion: "7.1.0",
+    });
+    const refreshed = await f.agent.profiles(f.workspace.id);
+    const current = subscriptionOffer(refreshed);
+    expect(refreshed.saved).toContainEqual(
+      expect.objectContaining({
+        id: oldOffer.id,
+        available: true,
+        renewedSubscriptionProfileId: current.id,
+      })
+    );
+    expect(f.dispatch).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+  }
+});
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "keeps the verified model through reconnect, sends from the composer, and delivers to cold and live forks",
+  async () => {
+    const f = await subscriptionDesktop();
+    let cli: NativeChatCli | undefined;
+    try {
+      const originalCredential = subscriptionExchange();
+      expect(await f.reconnect(originalCredential)).toMatchObject({
+        ready: true,
+      });
+      const oldOffer = subscriptionOffer(await f.agent.welcomeProfiles());
+      let selections = await f.selections();
+      let route!: NativeChatRoutes.Local;
+      const startCli = async () => {
+        const { createDesktopChatCatalog } =
+          await import("./native-desktop-chat-catalog");
+        const { live } = createDesktopChatCatalog(f.agent, resources!)!;
+        const directory = f.agent.catalogRegistryDirectory;
+        const routeErrors: string[] = [];
+        route = f.agent.bindChatRoutes(live, selections, () => true);
+        cli = await NativeChatCli.start(directory, (request, signal) =>
+          route(request, signal).catch((error: Error) => {
+            routeErrors.push(error.stack ?? error.message);
+            throw error;
+          })
+        );
+        return (
+          request: Parameters<typeof sendFixtureCli>[2],
+          receiptOnly = false
+        ) =>
+          sendFixtureCli(
+            path.join(directory, "cli.sock"),
+            f.workspace.root,
+            request,
+            receiptOnly
+          ).catch((error: Error) => {
+            throw new Error(`${error.message} ${routeErrors.join(", ")}`, {
+              cause: error,
+            });
+          });
+      };
+      let cliSend = await startCli();
+      const { ipc, event, home } = f.composer(selections);
+      await expect(
+        ipc.startWorkspaceChat(event, { kind: "new", id: oldOffer.id })
+      ).resolves.toMatchObject({ readiness: "native-ready" });
+      const draftId = randomUUID();
+      const draft = await ipc.selection(event, { draftId });
+      await ipc.updateSelection(
+        event,
+        { draftId },
+        draft.revision,
+        randomUUID(),
+        {
+          profileId: oldOffer.id,
+          effort: "high",
+          speed: "fast",
+        }
+      );
+      const attachment = await ipc.createFromDraft(event, draftId, true);
+      const target = { sessionId: attachment.sessionId };
+      const oldSelection = await ipc.selection(event, target);
+      const send = async (
+        id: string,
+        inputId: string,
+        message: string,
+        revision: number
+      ) => {
+        await ipc.submit(
+          event,
+          id,
+          inputId,
+          message,
+          "act",
+          "high",
+          undefined,
+          revision
+        );
+        return vi.waitFor(
+          async () => {
+            const receipt = await ipc.inputReceipt(event, id, inputId);
+            expect(receipt.disposition).toBe("completed");
+            return receipt;
+          },
+          { timeout: 5000 }
+        );
+      };
+      const originalInput = randomUUID();
+      const history = "Remember the original subscription history.";
+      const privateContinuation = "private-subscription-reasoning-fixture";
+      f.dispatch.mockResolvedValueOnce(
+        subscriptionResponse(
+          "Subscription fixture reply.",
+          "fixture-message",
+          privateContinuation
+        )
+      );
+      const originalReceipt = await send(
+        attachment.attachmentId,
+        originalInput,
+        history,
+        oldSelection.revision
+      );
+      const fork = async () => {
+        const result = await ipc.runCommand(
+          event,
+          attachment.attachmentId,
+          "fork",
+          randomUUID()
+        );
+        if (result.command !== "fork")
+          throw new Error("fixture could not fork chat");
+        return result.sessionId;
+      };
+      const coldFork = await fork();
+      const liveFork = await fork();
+      const coldTarget = { sessionId: coldFork };
+      const inherited = await ipc.selection(event, coldTarget);
+      expect(inherited.selection?.speed).toBeUndefined();
+      await ipc.updateSelection(
+        event,
+        coldTarget,
+        inherited.revision,
+        randomUUID(),
+        {
+          profileId: oldOffer.id,
+          effort: "high",
+          speed: "fast",
+        }
+      );
+      const coldMessage = {
+        sessionId: coldFork,
+        requestId: randomUUID(),
+        message: "A CLI message on the original route.",
+      };
+      const originalDelivery = await cliSend(coldMessage);
+      const waitForDelivery = (sessionId: string, inputId: string) =>
+        vi.waitFor(
+          async () => {
+            const chat = f.agent.currentForWindow(f.workspace.id)!.chat;
+            const session = await chat.load(sessionId);
+            expect(
+              (await chat.inputReceipt(session, inputId)).disposition
+            ).toBe("completed");
+          },
+          { timeout: 5000 }
+        );
+      await waitForDelivery(coldFork, originalDelivery.inputId);
+      const cwd = f.workspace.root;
+      const signal = new AbortController().signal;
+      const deferDelivery = async (message: string) => {
+        const request = {
+          kind: "deliver" as const,
+          cwd,
+          mutation: {
+            cwd,
+            requestId: randomUUID(),
+            write: { action: "create" as const, message },
+          },
+        };
+        const attachmentFailure = vi
+          .spyOn(f.agent.currentForWindow(f.workspace.id)!.chat, "load")
+          .mockRejectedValueOnce(
+            new Error("fixture delivery attachment closed")
+          );
+        try {
+          const interrupted = (await route(request, signal)).result;
+          expect(interrupted).toMatchObject({
+            status: "failed",
+            settings: "applied",
+            error: "chat_attachment_unavailable",
+            threadId: expect.any(String),
+          });
+          return { request, threadId: interrupted.threadId as string };
+        } finally {
+          attachmentFailure.mockRestore();
+        }
+      };
+      const { request: preparedRequest, threadId: preparedId } =
+        await deferDelivery("Do not reroute this prepared request.");
+
+      const stagedTarget = { draftId: randomUUID() };
+      const staged = await ipc.selection(event, stagedTarget);
+      await ipc.updateSelection(
+        event,
+        stagedTarget,
+        staged.revision,
+        randomUUID(),
+        {
+          profileId: oldOffer.id,
+          effort: "high",
+          speed: "fast",
+        }
+      );
+
+      const oldDefault = selections.readDefaults();
+      expect(oldDefault).toMatchObject({
+        connectionId: oldOffer.id,
+        effort: "high",
+      });
+      const renewedCredential = subscriptionExchange();
+      expect(await f.reconnect(renewedCredential)).toMatchObject({
+        ready: true,
+      });
+      const current = subscriptionOffer(await f.agent.welcomeProfiles());
+      expect(current.id).not.toBe(oldOffer.id);
+      expect(await ipc.profiles(event)).toMatchObject({
+        saved: expect.arrayContaining([
+          expect.objectContaining({
+            id: oldOffer.id,
+            available: true,
+            renewedSubscriptionProfileId: current.id,
+          }),
+        ]),
+      });
+      const saved = await ipc.selection(event, target);
+      expect(saved).toMatchObject({
+        available: true,
+        revision: oldSelection.revision,
+        selection: {
+          profileId: current.id,
+          modelId: oldOffer.subscriptionModelId,
+          effort: "high",
+          speed: "fast",
+        },
+      });
+      expect(await ipc.welcomeProfiles(home)).toMatchObject({
+        newChatDefault: expect.objectContaining({
+          profileId: current.id,
+          effort: "high",
+        }),
+      });
+      expect(selections.readDefaults()).toEqual(oldDefault);
+      expect(
+        await f.agent.selectionRequest(
+          f.workspace.id,
+          target.sessionId,
+          "inspect"
+        )
+      ).toMatchObject({
+        revision: oldSelection.revision,
+        selection: { connectionId: oldOffer.id },
+      });
+      expect(f.dispatch).toHaveBeenCalledTimes(2);
+      await expect(
+        ipc.submit(
+          event,
+          attachment.attachmentId,
+          randomUUID(),
+          "Stale attachment",
+          "act",
+          "high",
+          undefined,
+          saved.revision
+        )
+      ).rejects.toThrow(/native_chat_(scope_changed|attachment_unavailable)/);
+
+      await expect(
+        ipc.startWorkspaceChat(event, { kind: "new", id: current.id })
+      ).resolves.toMatchObject({ readiness: "native-ready" });
+      const restored = await ipc.load(event, target.sessionId);
+      expect(await ipc.transcript(event, restored.attachmentId)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: history })])
+      );
+      expect(
+        await ipc.inputReceipt(event, restored.attachmentId, originalInput)
+      ).toEqual(originalReceipt);
+      expect(f.dispatch).toHaveBeenCalledTimes(2);
+      const draftText = "Continue with the preserved composer draft.";
+      await send(
+        restored.attachmentId,
+        randomUUID(),
+        draftText,
+        saved.revision
+      );
+      expect(
+        await f.agent.selectionRequest(
+          f.workspace.id,
+          target.sessionId,
+          "inspect"
+        )
+      ).toMatchObject({
+        revision: saved.revision + 1,
+        selection: { connectionId: current.id, effort: "high", speed: "fast" },
+      });
+      expect(selections.readDefaults()).toEqual(oldDefault);
+      const request = JSON.parse(f.dispatch.mock.calls[2][0].toString());
+      expect(request).toMatchObject({
+        model: "gpt-6.2-sol",
+        reasoning: { effort: "high" },
+        service_tier: "priority",
+      });
+      expect(JSON.stringify(request.input)).toContain(history);
+      expect(JSON.stringify(request.input)).toContain(draftText);
+      expect(JSON.stringify(request.input)).not.toContain(privateContinuation);
+
+      const stagedSelection = await ipc.selection(event, stagedTarget);
+      expect(stagedSelection).toMatchObject({
+        available: true,
+        selection: { profileId: current.id, effort: "high", speed: "fast" },
+      });
+      const promoted = await ipc.createFromDraft(
+        event,
+        stagedTarget.draftId,
+        true
+      );
+      const promotedSelection = await ipc.selection(event, {
+        sessionId: promoted.sessionId,
+      });
+      const stagedText = "Submit this staged draft for the first time.";
+      await send(
+        promoted.attachmentId,
+        promoted.firstInputId,
+        stagedText,
+        promotedSelection.revision
+      );
+      const firstMessage = JSON.parse(f.dispatch.mock.calls[3][0].toString());
+      expect(firstMessage).toMatchObject({
+        model: "gpt-6.2-sol",
+        reasoning: { effort: "high" },
+        service_tier: "priority",
+      });
+      expect(JSON.stringify(firstMessage.input)).toContain(stagedText);
+
+      const retry = (await route(preparedRequest, signal)).result;
+      expect(retry).toMatchObject({
+        status: "failed",
+        threadId: preparedId,
+        settings: "applied",
+      });
+      expect(
+        await f.agent.selectionRequest(f.workspace.id, preparedId, "inspect")
+      ).toMatchObject({ selection: { connectionId: oldOffer.id } });
+      expect(f.dispatch).toHaveBeenCalledTimes(4);
+
+      await cli!.close();
+      cli = undefined;
+      await f.reopen();
+      selections = await f.selections();
+      cliSend = await startCli();
+      expect(f.agent.currentForWindow(f.workspace.id)).toBeNull();
+      const unresolved = (
+        await route({ ...preparedRequest, kind: "receipt" }, signal)
+      ).result;
+      expect(unresolved).toMatchObject({
+        threadId: preparedId,
+        status: "unconfirmed",
+        settings: "applied",
+      });
+      await expect(route(preparedRequest, signal)).rejects.toThrow(
+        "chat_scope_unavailable"
+      );
+      expect(await cliSend(coldMessage, true)).toEqual(originalDelivery);
+      expect(f.agent.currentForWindow(f.workspace.id)).toBeNull();
+      expect(f.dispatch).toHaveBeenCalledTimes(4);
+      for (const [sessionId, speed] of [
+        [coldFork, "fast"],
+        [liveFork, undefined],
+      ] as const) {
+        const message = {
+          sessionId,
+          requestId: randomUUID(),
+          message: `Continue the saved fork ${sessionId}.`,
+        };
+        const delivered = await cliSend(message);
+        await waitForDelivery(sessionId, delivered.inputId);
+        expect(await cliSend(message, true)).toEqual(delivered);
+        const renewed = await f.agent.selectionRequest(
+          f.workspace.id,
+          sessionId,
+          "inspect"
+        );
+        expect(renewed).toMatchObject({
+          selection: {
+            connectionId: current.id,
+            effort: "high",
+          },
+        });
+        expect(
+          (renewed as NativeChatSelections.Snapshot).selection?.speed
+        ).toBe(speed);
+      }
+      expect(f.dispatch).toHaveBeenCalledTimes(6);
+      expect(
+        f.prepare.mock.calls
+          .filter(([url]) => url === CHATGPT_RESPONSES_URL)
+          .map(([, headers]) => headers.get("authorization"))
+      ).toEqual([
+        ...Array(2).fill(`Bearer ${originalCredential.access_token}`),
+        ...Array(4).fill(`Bearer ${renewedCredential.access_token}`),
+      ]);
+      for (const [body] of f.dispatch.mock.calls.slice(-2)) {
+        const forkRequest = JSON.parse(body.toString());
+        expect(forkRequest).toMatchObject({
+          model: "gpt-6.2-sol",
+          reasoning: { effort: "high" },
+        });
+        expect(JSON.stringify(forkRequest.input)).toContain(history);
+      }
+      expect(
+        f.dispatch.mock.calls
+          .slice(-2)
+          .map(([body]) => JSON.parse(body.toString()).service_tier)
+      ).toEqual(["priority", undefined]);
+      const exact = await deferDelivery(
+        "Resume this prepared delivery on its original sign-in."
+      );
+      await cli!.close();
+      cli = undefined;
+      await f.reopen();
+      selections = await f.selections();
+      await startCli();
+      expect(f.agent.currentForWindow(f.workspace.id)).toBeNull();
+      const completed = (await route(exact.request, signal)).result;
+      expect(completed).toMatchObject({
+        status: "accepted",
+        threadId: exact.threadId,
+        settings: "applied",
+        inputId: expect.any(String),
+      });
+      await waitForDelivery(exact.threadId, completed.inputId as string);
+      expect(f.dispatch).toHaveBeenCalledTimes(7);
+      expect(f.prepare.mock.calls.at(-1)?.[1].get("authorization")).toBe(
+        `Bearer ${renewedCredential.access_token}`
+      );
+      expect(f.accountHttp).not.toHaveBeenCalled();
+    } finally {
+      await cli?.close();
+      await f.close();
+    }
+  },
+  35_000
+);
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "fences a running Goal and queued input to their accepted credential after verified renewal",
+  async () => {
+    const f = await subscriptionDesktop();
+    const held = Promise.withResolvers<Response>();
+    try {
+      const original = subscriptionExchange();
+      expect(await f.reconnect(original)).toMatchObject({ ready: true });
+      const prior = subscriptionOffer(await f.agent.welcomeProfiles());
+      await f.agent.selectProfile(
+        f.workspace.id,
+        { kind: "new", id: prior.id },
+        () => {}
+      );
+      const active = f.agent.current(f.workspace.id, prior.id)!.chat;
+      const selected = {
+        connectionId: prior.id,
+        model: prior.subscriptionModelId!,
+        effort: "high" as const,
+      };
+      const session = await active.createSelected!({
+        sessionId: randomUUID(),
+        requestId: randomUUID(),
+        selection: selected,
+      });
+      f.dispatch.mockReturnValueOnce(held.promise);
+      const goalId = randomUUID();
+      const queuedId = randomUUID();
+      const goal = await active.startGoal(session, goalId, {
+        objective: "Keep the accepted Goal with its original connection.",
+        criteria: ["Collect evidence"],
+        allowance: { workTurns: 2, inferenceSteps: 7 },
+        automatic: true,
+        effort: "high",
+        selectionRevision: 1,
+      });
+      await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      });
+      const queued = await active.enqueue(
+        session,
+        queuedId,
+        "Keep the queued input with its original connection.",
+        "act",
+        undefined,
+        "high",
+        1
+      );
+      expect(queued.disposition).toBe("queued");
+      const running = await active.observe(session);
+      const claimed = await active.inputReceipt(session, goal.inputId);
+      expect(running.current).toMatchObject({
+        disposition: "running",
+        turnId: claimed.turnId,
+      });
+      await active.pause(session, running, randomUUID());
+      const paused = await vi.waitFor(
+        async () => {
+          const state = await active.observe(session);
+          expect(state.current).toMatchObject({
+            disposition: "suspended",
+            paused: true,
+          });
+          return state;
+        },
+        { timeout: 5000 }
+      );
+      held.resolve(subscriptionResponse("Stale answer", "stale-goal-answer"));
+
+      expect(await f.reconnect(subscriptionExchange())).toMatchObject({
+        ready: true,
+      });
+      const current = subscriptionOffer(await f.agent.welcomeProfiles());
+      expect(current.id).not.toBe(prior.id);
+      await f.agent.selectProfile(
+        f.workspace.id,
+        { kind: "new", id: current.id },
+        () => {}
+      );
+      const reopened = f.agent.current(f.workspace.id, current.id)!.chat;
+      const previous = await reopened.load(session.id);
+      const before = await reopened.observe(previous);
+      expect(before.current).toMatchObject({
+        disposition: "suspended",
+        turnId: paused.current!.turnId,
+      });
+      expect(await reopened.inputReceipt(previous, queuedId)).toMatchObject({
+        disposition: "queued",
+        inputPosition: queued.inputPosition,
+      });
+      await expect(
+        reopened.resume(previous, before, randomUUID())
+      ).rejects.toThrow("chat_selection_route_unavailable");
+      const after = await reopened.observe(previous);
+      expect(after.current).toEqual(before.current);
+      expect(after.queuedInputs).toBe(1);
+      expect(f.dispatch).toHaveBeenCalledTimes(1);
+      expect(
+        f.prepare.mock.calls
+          .find(([url]) => url === CHATGPT_RESPONSES_URL)?.[1]
+          .get("authorization")
+      ).toBe(`Bearer ${original.access_token}`);
+    } finally {
+      held.resolve(subscriptionResponse("Stale answer", "stale-goal-answer"));
+      await f.close();
+    }
+  },
+  25_000
+);
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
   "refuses stale saved subscriptions, accepts an explicit idle account change and withdraws work on sign-out",
   async () => {
     const fixture = await subscriptionDesktop();
     try {
+      expect(await fixture.reconnect(subscriptionExchange())).toMatchObject({
+        ready: true,
+      });
       const original = (await fixture.agent.welcomeProfiles()).choices[0];
       await fixture.agent.selectProfile(
         fixture.workspace.id,
@@ -1627,14 +2334,19 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           }),
         { timeout: 5000 }
       );
-      for (const connection of [
-        { lineage: "subscription-reconnected-lineage" },
-        {
-          accountId: "subscription-other-account",
-          lineage: "subscription-other-lineage",
-        },
+      for (const exchange of [
+        subscriptionExchange(fixturePrincipal, "synthetic-other-workspace"),
+        subscriptionExchange("synthetic-other-principal"),
+        subscriptionExchange(null),
+        subscriptionExchange(
+          fixturePrincipal,
+          fixtureAccount,
+          "synthetic-other-principal"
+        ),
       ]) {
-        await fixture.seed(connection);
+        expect(await fixture.reconnect(exchange)).toMatchObject({
+          ready: true,
+        });
         const profiles = await fixture.agent.profiles(fixture.workspace.id);
         const currentOffer = profiles.choices.find(
           ({ subscriptionModelId }) =>
@@ -1853,7 +2565,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 
 async function subscriptionDesktop() {
   const base = await fs.mkdtemp(
-    path.join(await fs.realpath(os.tmpdir()), "grida-subscription-picker-")
+    path.join(await fs.realpath(os.tmpdir()), "gcs-")
   );
   const source = {
     userDataPath: path.join(base, "agent"),
@@ -1940,6 +2652,7 @@ async function subscriptionDesktop() {
   });
   const workspace = await workspaces.openSelected(root);
   sidecar.findWorkspace.mockImplementation((id) => workspaces.find(id));
+  sidecar.listWorkspaces.mockImplementation(() => workspaces.list());
   let catalogue = bundledModelCatalogue();
   const modelCatalogue = { view: () => catalogue };
   const launch = async () => {
@@ -1969,6 +2682,63 @@ async function subscriptionDesktop() {
     workspace,
     seed,
     getModels,
+    async reconnect(tokens: Record<string, unknown>) {
+      const { opened, complete } = await fixtureOAuthCallback(browser);
+      prepare.mockImplementationOnce((target) =>
+        target === CHATGPT_TOKEN_URL ? async () => Response.json(tokens) : null
+      );
+      const connecting = agent.chatgptOAuth!.connect();
+      await opened;
+      await complete();
+      return connecting;
+    },
+    async selections() {
+      const native = agent;
+      return NativeChatSelections.open({
+        userDataPath: source.desktopUserDataPath,
+        choice: (id, profileId) => native.selectionChoice(id, profileId),
+        initial: (id) => native.initialSelection(id),
+        legacy: (id, value) => native.legacySelection(id, value),
+        query: (id, sessionId, operation, body) =>
+          native.selectionRequest(id, sessionId, operation, body),
+        equivalent: (id, selected) =>
+          native.equivalentSubscriptionChoice(id, selected),
+      });
+    },
+    composer(selections: NativeChatSelections) {
+      const native = agent;
+      const origin = "https://editor.example.test";
+      const ipc = new NativeChatIpc(
+        origin,
+        (_sender, id, profileId) => native.currentForWindow(id, profileId),
+        { admits: () => true, ensure: native.ensure.bind(native) },
+        undefined,
+        undefined,
+        {
+          list: native.profiles.bind(native),
+          select: native.selectProfile.bind(native),
+          fallback: native.fallbackProfile.bind(native),
+          welcome: native.welcomeProfiles.bind(native),
+          welcomeSaved: native.welcomeSavedSubscriptionChoice.bind(native),
+          turnCapabilities: native.turnCapabilities.bind(native),
+        },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        selections,
+        undefined,
+        native.welcomeWorkspace.bind(native)
+      );
+      return {
+        ipc,
+        event: fixtureChatFrame(
+          `${origin}/desktop/workspace?id=${workspace.id}`
+        ),
+        home: fixtureChatFrame(`${origin}/desktop/welcome`),
+      };
+    },
     async scope() {
       const { NativeChatGptHost } = await import("./native-chatgpt-host");
       const host = new NativeChatGptHost(source.userDataPath, { prepare });
@@ -2015,9 +2785,149 @@ async function subscriptionDesktop() {
   };
 }
 
+function fixtureChatFrame(url: string): IpcMainInvokeEvent {
+  const frame = {
+    url,
+    send: vi.fn<(channel: string, payload: unknown) => void>(),
+  };
+  const sender = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+  });
+  return { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+}
+
+const fixturePrincipal = "synthetic-chatgpt-principal";
+const fixtureAccount = "synthetic-chatgpt-workspace";
+
+function subscriptionToken(principal: string | null, account: string) {
+  const headers = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = Buffer.from(
+    JSON.stringify({
+      iss: "https://auth.openai.com",
+      client_id: CHATGPT_SUBSCRIPTION_CONFIG.oauth.client_id,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      jti: randomUUID(),
+      email: "same-label@example.invalid",
+      "https://api.openai.com/auth": {
+        ...(principal !== null && { chatgpt_user_id: principal }),
+        chatgpt_account_id: account,
+        chatgpt_plan_type: "pro",
+      },
+    })
+  );
+  return `${headers.toString("base64url")}.${body.toString("base64url")}.c2ln`;
+}
+
+function subscriptionExchange(
+  principal: string | null = fixturePrincipal,
+  account = fixtureAccount,
+  idTokenPrincipal = principal
+) {
+  return {
+    access_token: subscriptionToken(principal, account),
+    id_token: subscriptionToken(idTokenPrincipal, account),
+    refresh_token: "synthetic-oauth-renewal",
+    expires_in: 3600,
+    account_id: account,
+  };
+}
+
+function subscriptionOffer(
+  catalogue: Pick<NativeChatProfileCatalog, "choices">
+) {
+  const sol = catalogue.choices.find(
+    ({ subscriptionModelId }) => subscriptionModelId === "openai/gpt-6.2-sol"
+  );
+  if (!sol) throw new Error("Subscription fixture must offer Sol");
+  return sol;
+}
+
+async function sendFixtureCli(
+  filename: string,
+  cwd: string,
+  request: { sessionId: string; requestId: string; message: string },
+  receiptOnly: boolean
+): Promise<{ inputId: string; receipt: unknown }> {
+  const { sessionId, requestId, message } = request;
+  const executable = process.env.GRIDA_DESKTOP_TEST_CLI;
+  if (executable) {
+    const { stdout } = await promisify(execFile)(executable, [
+      "agent",
+      "chat",
+      "send",
+      "--cwd",
+      cwd,
+      "--socket",
+      filename,
+      "--session",
+      sessionId,
+      "--request-id",
+      requestId,
+      "--text",
+      message,
+      "--json",
+      ...(receiptOnly ? ["--receipt-only"] : []),
+    ]).catch((error: Error & { stdout?: string; stderr?: string }) => {
+      throw new Error(
+        `Synthetic CLI command failed: ${error.stdout || error.stderr || error.message}`
+      );
+    });
+    const receipt = JSON.parse(stdout);
+    if (
+      receipt.status !== "accepted" ||
+      receipt.session_id !== sessionId ||
+      receipt.request_id !== requestId ||
+      typeof receipt.input_id !== "string"
+    )
+      throw new Error("Synthetic CLI command returned an invalid receipt");
+    return { inputId: receipt.input_id, receipt };
+  }
+  const frame =
+    JSON.stringify({
+      version: 1,
+      cwd,
+      request: {
+        kind: receiptOnly ? "receipt" : "deliver",
+        mutation: {
+          cwd,
+          requestId,
+          write: { action: "send", threadId: sessionId, message },
+        },
+      },
+    }) + "\n";
+  const { result: receipt } = await new Promise<{
+    result: { inputId: string };
+  }>((resolve, reject) => {
+    const socket = connect(filename, () => socket.end(frame));
+    socket.setEncoding("utf8");
+    let response = "";
+    socket.on("data", (chunk) => {
+      response += chunk;
+    });
+    socket.once("error", reject);
+    socket.once("end", () => {
+      try {
+        resolve(JSON.parse(response));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+  expect(receipt).toMatchObject({
+    status: "accepted",
+    threadId: sessionId,
+    requestId,
+    inputId: expect.any(String),
+  });
+  return { inputId: receipt.inputId, receipt };
+}
+
 function subscriptionResponse(
   reply: string | { name: string; arguments: Record<string, unknown> },
-  id: string
+  id: string,
+  encryptedReasoning?: string
 ): Response {
   const item =
     typeof reply === "string"
@@ -2037,10 +2947,28 @@ function subscriptionResponse(
           arguments: JSON.stringify(reply.arguments),
         };
   const events = [
+    ...(encryptedReasoning
+      ? [
+          {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: {
+              type: "reasoning",
+              id: "fixture-private-reasoning",
+              summary: [],
+              encrypted_content: encryptedReasoning,
+            },
+          },
+        ]
+      : []),
     ...(typeof reply === "string"
       ? [{ type: "response.output_text.delta", item_id: id, delta: reply }]
       : []),
-    { type: "response.output_item.done", output_index: 0, item },
+    {
+      type: "response.output_item.done",
+      output_index: encryptedReasoning ? 1 : 0,
+      item,
+    },
     {
       type: "response.completed",
       response: {

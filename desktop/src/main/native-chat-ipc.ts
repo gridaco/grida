@@ -385,6 +385,9 @@ export type NativeChatProfileOwner = Readonly<{
    * opens. Gateway models need a running workspace and are not included.
    */
   welcome?(): Promise<Omit<NativeChatProfileCatalog, "active" | "saved">>;
+  welcomeSaved?(
+    selected: Pick<NativeChatSelections.Selection, "connectionId" | "model">
+  ): Promise<NativeChatProfileCatalog["saved"][number] | null>;
 }>;
 
 type SelectedProfile = Readonly<{
@@ -937,6 +940,7 @@ export class NativeChatIpc {
     const profiles = this.profilesOwner;
     const selected = this.profile(sender, frame, workspaceId);
     let retiredSubscription = false;
+    let renewedSubscription: string | undefined;
     if (selected && profiles) {
       try {
         await profiles.select(
@@ -961,12 +965,14 @@ export class NativeChatIpc {
           .list(workspaceId)
           .catch(() => undefined);
         check();
-        retiredSubscription = !!catalogue?.saved.some(
-          (choice) =>
-            choice.id === selected.id &&
-            !choice.available &&
-            !!choice.subscriptionIssue &&
-            choice.subscriptionIssue !== "unavailable"
+        const saved = catalogue?.saved.find(({ id }) => id === selected.id);
+        renewedSubscription = saved?.renewedSubscriptionProfileId;
+        retiredSubscription = !!(
+          renewedSubscription ||
+          (saved &&
+            !saved.available &&
+            saved.subscriptionIssue &&
+            saved.subscriptionIssue !== "unavailable")
         );
         if (!retiredSubscription) throw error;
         // The frame's retired worker can no longer attach the transcript.
@@ -998,6 +1004,12 @@ export class NativeChatIpc {
       return true;
     };
     if (preferred && (await tryProfile(preferred))) return;
+    if (
+      !preferred &&
+      renewedSubscription &&
+      (await tryProfile({ kind: "new", id: renewedSubscription }))
+    )
+      return;
     check();
     try {
       await startDefault();
@@ -1078,7 +1090,10 @@ export class NativeChatIpc {
       admitted = false;
     });
     try {
-      const result = await owner.list(workspaceId);
+      const [result, newChatDefault] = await Promise.all([
+        owner.list(workspaceId),
+        this.newChatDefault(workspaceId),
+      ]);
       if (
         !admitted ||
         frame.url !== href ||
@@ -1087,7 +1102,6 @@ export class NativeChatIpc {
       )
         throw new Error("native_chat_scope_changed");
       const active = this.scope(sender, frame);
-      const newChatDefault = this.newChatDefault();
       return {
         ...result,
         ...(active?.chat.acceptsInputRoutes && { inputRoutes: true as const }),
@@ -1109,10 +1123,10 @@ export class NativeChatIpc {
    * Welcome main frame; it names no workspace, starts nothing and selects
    * nothing. The workspace that opens selects the choice as a new connection.
    */
-  async welcomeProfiles({
-    sender,
-    senderFrame: frame,
-  }: IpcMainInvokeEvent): Promise<NativeChatProfileCatalog | null> {
+  async welcomeProfiles(
+    { sender, senderFrame: frame }: IpcMainInvokeEvent,
+    priorChoice?: unknown
+  ): Promise<NativeChatProfileCatalog | null> {
     const href = frame?.url;
     if (
       !frame ||
@@ -1124,33 +1138,95 @@ export class NativeChatIpc {
       ipc_sender.pathname(href) !== "/desktop/welcome"
     )
       throw new Error("native_chat_scope_changed");
-    const list = this.profilesOwner?.welcome;
-    if (this.disabled || !list) return null;
+    const owner = this.profilesOwner;
+    if (this.disabled || !owner?.welcome) return null;
+    const prior = priorChoice === undefined ? null : record(priorChoice);
+    if (
+      priorChoice !== undefined &&
+      (!prior ||
+        Object.keys(prior).length !== 2 ||
+        !NativeChatProfiles.validId(prior.profileId) ||
+        typeof prior.modelId !== "string" ||
+        !/^[A-Za-z0-9_.:@/-]{1,256}$/.test(prior.modelId))
+    )
+      throw new Error("native_chat_profiles_invalid");
     let admitted = true;
     const stopWatching = ipc_sender.watchNavigation(sender, () => {
       admitted = false;
     });
     try {
-      const result = await list.call(this.profilesOwner);
+      const defaults = this.selections?.readDefaults();
+      const requested = prior && {
+        connectionId: prior.profileId as string,
+        model: prior.modelId as string,
+      };
+      const [result, oldDefault, previous] = await Promise.all([
+        owner.welcome(),
+        defaults?.connectionId && owner.welcomeSaved?.(defaults),
+        requested && owner.welcomeSaved?.(requested),
+      ]);
       if (!admitted || frame.url !== href)
         throw new Error("native_chat_scope_changed");
-      const newChatDefault = this.newChatDefault();
-      const unavailable =
-        newChatDefault?.profileId &&
-        !result.choices.some(({ id }) => id === newChatDefault.profileId)
-          ? [
-              {
-                id: newChatDefault.profileId,
-                connection: "Saved connection",
-                model: newChatDefault.modelId,
-                available: false,
-              },
-            ]
-          : [];
+      const inOffer = (selected: NativeChatProfileCatalog["saved"][number]) =>
+        result.choices.some(
+          ({ id, subscriptionModelId }) =>
+            id === (selected.renewedSubscriptionProfileId ?? selected.id) &&
+            subscriptionModelId === selected.subscriptionModelId
+        );
+      const visibleSaved = (
+        selected: NativeChatProfileCatalog["saved"][number]
+      ) =>
+        selected.available && !inOffer(selected)
+          ? {
+              ...selected,
+              available: false,
+              renewedSubscriptionProfileId: undefined,
+              subscriptionIssue:
+                result.subscriptionIssue ?? ("unavailable" as const),
+            }
+          : selected;
+      const saved: NativeChatProfileCatalog["saved"][number][] = [];
+      if (previous && !result.choices.some(({ id }) => id === previous.id))
+        saved.push(visibleSaved(previous));
+      const currentDefault = isDeepStrictEqual(
+        defaults,
+        this.selections?.readDefaults()
+      )
+        ? defaults
+        : null;
+      const replacement = oldDefault && oldDefault.renewedSubscriptionProfileId;
+      const currentDefaultId =
+        replacement &&
+        result.choices.some(
+          ({ id, subscriptionModelId }) =>
+            id === replacement && subscriptionModelId === currentDefault?.model
+        )
+          ? replacement
+          : currentDefault?.connectionId;
+      if (
+        currentDefault &&
+        currentDefault.connectionId &&
+        !saved.some(({ id }) => id === currentDefault.connectionId) &&
+        !result.choices.some(({ id }) => id === currentDefault.connectionId)
+      ) {
+        saved.push(
+          (oldDefault && visibleSaved(oldDefault)) || {
+            id: currentDefault.connectionId,
+            connection: "Saved connection",
+            model: currentDefault.model,
+            available: false,
+          }
+        );
+      }
+      const newChatDefault = currentDefault && {
+        profileId: currentDefaultId || null,
+        modelId: currentDefault.model,
+        effort: currentDefault.effort,
+      };
       return {
         ...result,
         active: null,
-        saved: unavailable,
+        saved,
         ...(newChatDefault && { newChatDefault }),
       };
     } finally {
@@ -1158,8 +1234,8 @@ export class NativeChatIpc {
     }
   }
 
-  private newChatDefault() {
-    const selected = this.selections?.readDefaults();
+  private async newChatDefault(workspaceId?: string) {
+    const selected = await this.selections?.presentedDefaults(workspaceId);
     return selected
       ? {
           profileId: selected.connectionId,
@@ -1932,7 +2008,9 @@ export class NativeChatIpc {
   private selectedSettings({
     sender,
     senderFrame,
-  }: IpcMainInvokeEvent): NativeChatSelections.View | undefined {
+  }: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">):
+    | NativeChatSelections.View
+    | undefined {
     const shown = this.presentedSelections.get(sender);
     return shown?.frame === senderFrame && shown.href === senderFrame?.url
       ? shown.state
@@ -1959,12 +2037,18 @@ export class NativeChatIpc {
       ipc_sender.pathname(event.senderFrame?.url) === "/desktop/workspace" &&
       !this.nestedDeckFrame(event.sender, event.senderFrame) &&
       !this.documentFrame(event.sender, event.senderFrame);
+    const shown = this.selectedSettings(event);
     const creation = await this.selections!.prepareCreation(
       workspaceId,
       draftId,
       check,
       project ? (manualApproval ? "manual" : "automatic") : undefined,
-      extension.id
+      extension.id,
+      shown?.target &&
+        "draftId" in shown.target &&
+        shown.target.draftId === draftId
+        ? shown.revision
+        : undefined
     );
     check();
     const active = this.scope(event.sender, event.senderFrame);
@@ -2124,7 +2208,7 @@ export class NativeChatIpc {
     selectionRevision: unknown,
     webSearch?: unknown,
     image?: "inline" | "selected"
-  ): Promise<NativeChatAcceptance | null> {
+  ): Promise<{ prior: NativeChatAcceptance | null; revision: unknown }> {
     // A selected file's temporary custody can already be retired, independently
     // of selection revisions, model support or a side chat's inherited route.
     if (image === "selected") {
@@ -2134,10 +2218,21 @@ export class NativeChatIpc {
         inputId,
         webSearch
       );
-      if (prior) return prior;
+      if (prior) return { prior, revision: selectionRevision };
     }
-    if (attachment.sideOf) return null;
-    if (selectionRevision === undefined) {
+    if (attachment.sideOf) return { prior: null, revision: selectionRevision };
+    const shown = this.selectedSettings({
+      sender: owner.sender,
+      senderFrame: owner.frame,
+    });
+    const legacy =
+      selectionRevision === undefined &&
+      owner.active.chat.acceptsInputRoutes &&
+      shown?.available &&
+      shown.revision === 0 &&
+      "sessionId" in shown.target &&
+      shown.target.sessionId === attachment.session.id;
+    if (selectionRevision === undefined && !legacy) {
       const requested =
         this.profile(owner.sender, owner.frame, owner.active.workspaceId)?.id ??
         null;
@@ -2147,11 +2242,12 @@ export class NativeChatIpc {
           : requested) !== requested
       )
         throw new Error("native_chat_selection_route_changed");
-      return null;
+      return { prior: null, revision: selectionRevision };
     }
     if (
-      !Number.isSafeInteger(selectionRevision) ||
-      (selectionRevision as number) < 1 ||
+      (!legacy &&
+        (!Number.isSafeInteger(selectionRevision) ||
+          (selectionRevision as number) < 1)) ||
       !this.selections
     )
       throw new Error("native_chat_selection_invalid");
@@ -2163,11 +2259,14 @@ export class NativeChatIpc {
         inputId,
         webSearch
       );
-      if (prior) return prior;
+      if (prior) return { prior, revision: selectionRevision };
     }
-    const state = await this.selections.read(
+    const state = await this.selections.prepareInput(
       owner.active.workspaceId,
-      attachment.session.id
+      attachment.session.id,
+      legacy ? 0 : (selectionRevision as number),
+      () => this.revalidate(owner, attachment),
+      owner.active.chat.acceptsInputRoutes === true
     );
     this.revalidate(owner, attachment);
     const active =
@@ -2176,19 +2275,21 @@ export class NativeChatIpc {
         : (this.profile(owner.sender, owner.frame, owner.active.workspaceId)
             ?.id ?? null);
     if (
-      state.revision !== selectionRevision ||
-      !state.selection ||
-      (!owner.active.chat.acceptsInputRoutes &&
-        state.selection.profileId !== active)
+      !owner.active.chat.acceptsInputRoutes &&
+      state.selection.connectionId !== active
     )
       throw new Error("native_chat_selection_revision_changed");
-    if (!state.available) throw new Error("native_chat_selection_unavailable");
     if (image && owner.active.chat.acceptsInputRoutes) {
-      const supported = await this.modelAcceptsImage(owner, state.selection);
-      this.revalidate(owner, attachment);
+      const supported = await this.modelAcceptsImage(owner, {
+        profileId: state.selection.connectionId,
+        modelId: state.selection.model,
+        effort: state.selection.effort,
+      });
+      state.check();
       if (!supported) throw new Error("image_input_unavailable");
     }
-    return null;
+    state.check();
+    return { prior: null, revision: state.revision || undefined };
   }
 
   load(
@@ -3224,7 +3325,7 @@ export class NativeChatIpc {
       mode,
       editorToolContextId
     );
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       inputId,
@@ -3252,7 +3353,7 @@ export class NativeChatIpc {
         ...submitSelections(
           surfaces,
           selected,
-          selectionRevision,
+          revision,
           this.editorContext(owner, attachment, inputId, editorContextId),
           webSearch,
           skills
@@ -3277,7 +3378,7 @@ export class NativeChatIpc {
     if (!submit) throw new Error("native_chat_message_context_unavailable");
     // Apply the same route and provider choice checks as other submits. A
     // captured retry still reaches the host to verify its accepted context.
-    await this.selectionAdmission(
+    const { revision } = await this.selectionAdmission(
       owner,
       attachment,
       data.inputId,
@@ -3289,7 +3390,7 @@ export class NativeChatIpc {
       submit.call(
         chat,
         attachment.session,
-        input,
+        withInputRevision(input, revision),
         data.operatingRegime === "act"
           ? attachment.editorSurfaces?.selection()
           : undefined
@@ -3322,7 +3423,7 @@ export class NativeChatIpc {
       mode,
       editorToolContextId
     );
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       inputId,
@@ -3350,7 +3451,7 @@ export class NativeChatIpc {
         ...submitSelections(
           surfaces,
           selected,
-          selectionRevision,
+          revision,
           this.editorContext(owner, attachment, inputId, editorContextId),
           webSearch,
           skills
@@ -3383,7 +3484,7 @@ export class NativeChatIpc {
     skills?: unknown
   ): Promise<NativeChatAcceptance> {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       inputId,
@@ -3408,7 +3509,7 @@ export class NativeChatIpc {
         ...submitSelections(
           surfaces,
           agentEffort(effort),
-          selectionRevision,
+          revision,
           this.editorContext(owner, attachment, inputId, editorContextId),
           webSearch,
           skills
@@ -3574,7 +3675,7 @@ export class NativeChatIpc {
       !Array.isArray(input.attachments)
     )
       throw new Error("native_chat_attachments_invalid");
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       input.inputId,
@@ -3585,7 +3686,12 @@ export class NativeChatIpc {
     if (prior) return prior;
     const requireCurrent = () => this.revalidate(owner, attachment);
     const result = await this.admit(owner, attachment, () =>
-      submit.call(chat, attachment.session, input, requireCurrent)
+      submit.call(
+        chat,
+        attachment.session,
+        withInputRevision(input, revision),
+        requireCurrent
+      )
     );
     requireCurrent();
     return result;
@@ -3690,7 +3796,7 @@ export class NativeChatIpc {
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const data = record(input);
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       String(data?.inputId ?? ""),
@@ -3700,7 +3806,10 @@ export class NativeChatIpc {
     );
     if (prior) return prior;
     const result = await this.admit(owner, attachment, () =>
-      owner.active.chat.submitImage(attachment.session, input)
+      owner.active.chat.submitImage(
+        attachment.session,
+        withInputRevision(input, revision)
+      )
     );
     this.revalidate(owner, attachment);
     return result;
@@ -3717,7 +3826,7 @@ export class NativeChatIpc {
     const input = value as Record<string, unknown>;
     if (typeof input.inputId !== "string")
       throw new Error("native_chat_selected_image_unavailable");
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       input.inputId,
@@ -3727,8 +3836,7 @@ export class NativeChatIpc {
     );
     if (prior) return prior;
     const chat = owner.active.chat;
-    const routed =
-      input.selectionRevision !== undefined && chat.acceptsInputRoutes;
+    const routed = revision !== undefined && chat.acceptsInputRoutes;
     const modelAcceptsImage =
       attachment.session.sideImageInput ??
       (routed || chat.acceptsSelectedImage);
@@ -3737,7 +3845,7 @@ export class NativeChatIpc {
     if (!modelAcceptsImage || !transport || !submit)
       throw new Error("image_input_unavailable");
     const result = await this.admit(owner, attachment, () =>
-      submit.call(chat, attachment.session, input)
+      submit.call(chat, attachment.session, withInputRevision(input, revision))
     );
     this.revalidate(owner, attachment);
     return result;
@@ -3750,7 +3858,7 @@ export class NativeChatIpc {
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const data = record(input);
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       String(data?.inputId ?? ""),
@@ -3759,7 +3867,10 @@ export class NativeChatIpc {
     );
     if (prior) return prior;
     const result = await this.admit(owner, attachment, () =>
-      owner.active.chat.submitFile(attachment.session, input)
+      owner.active.chat.submitFile(
+        attachment.session,
+        withInputRevision(input, revision)
+      )
     );
     this.revalidate(owner, attachment);
     return result;
@@ -3772,7 +3883,7 @@ export class NativeChatIpc {
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
     const data = record(input);
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       String(data?.inputId ?? ""),
@@ -3781,7 +3892,10 @@ export class NativeChatIpc {
     );
     if (prior) return prior;
     const result = await this.admit(owner, attachment, () =>
-      owner.active.chat.submitFileReference(attachment.session, input)
+      owner.active.chat.submitFileReference(
+        attachment.session,
+        withInputRevision(input, revision)
+      )
     );
     this.revalidate(owner, attachment);
     return result;
@@ -4609,18 +4723,39 @@ export class NativeChatIpc {
     const steer = chat.steerFollowUp;
     if (!steer || !snapshot || attachment.sideOf)
       throw new Error("native_chat_steering_unavailable");
-    // Native checks the selection revision and provider only if it queues.
-    // An active turn keeps its existing authority and needs no fresh route.
     const requireCurrent = () => this.revalidate(owner, attachment);
-    const receipt = await this.admit(owner, attachment, () =>
-      steer.call(chat, attachment.session, snapshot, value, {
-        requireCurrent,
-        editorSurfaces:
-          value.attachments === undefined
-            ? attachment.editorSurfaces?.selection()
-            : undefined,
-      })
-    );
+    const send = (request: unknown) =>
+      this.admit(owner, attachment, () =>
+        steer.call(chat, attachment.session, snapshot, request, {
+          requireCurrent,
+          editorSurfaces:
+            value.attachments === undefined
+              ? attachment.editorSurfaces?.selection()
+              : undefined,
+        })
+      );
+    const receipt = await send(value).catch(async (error: unknown) => {
+      requireCurrent();
+      // Native resolves a provider only after steering can no longer happen
+      // and the input needs an independent queue item. Exact receipt checks
+      // precede any renewal, including on the retry of this admission.
+      if (
+        !(error instanceof Error) ||
+        error.message !== "chat_selection_route_unavailable" ||
+        typeof value.inputId !== "string"
+      )
+        throw error;
+      const { prior, revision } = await this.selectionAdmission(
+        owner,
+        attachment,
+        value.inputId,
+        value.selectionRevision,
+        value.webSearch
+      );
+      if (prior) return prior;
+      if (revision === value.selectionRevision) throw error;
+      return send(withInputRevision(value, revision));
+    });
     requireCurrent();
     return receipt;
   }
@@ -4663,7 +4798,7 @@ export class NativeChatIpc {
     request: unknown
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
-    const prior = await this.selectionAdmission(
+    const { prior, revision } = await this.selectionAdmission(
       owner,
       attachment,
       inputId,
@@ -4671,7 +4806,11 @@ export class NativeChatIpc {
     );
     if (prior) return prior;
     const accepted = await this.admit(owner, attachment, () =>
-      owner.active.chat.startGoal(attachment.session, inputId, request)
+      owner.active.chat.startGoal(
+        attachment.session,
+        inputId,
+        withInputRevision(request, revision)
+      )
     );
     this.revalidate(owner, attachment);
     return accepted;
@@ -5926,6 +6065,16 @@ function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function withInputRevision(
+  value: unknown,
+  selectionRevision: unknown
+): unknown {
+  const input = record(value);
+  return input && selectionRevision !== input.selectionRevision
+    ? { ...input, selectionRevision }
+    : value;
 }
 
 function emptyAttachment(session: NativeChatSession): Attachment {

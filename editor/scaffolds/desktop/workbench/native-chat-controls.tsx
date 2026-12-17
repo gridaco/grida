@@ -1262,9 +1262,9 @@ export function NativeModelPicker({
   const stops: readonly EffortStop[] = ultraOffered
     ? EFFORT_STOPS
     : EFFORT_STOPS.filter((value) => value !== "ultra");
+  const savedSelection = profiles?.saved.find((p) => p.id === profiles.active);
   const selected =
-    profiles?.saved.find((p) => p.id === profiles.active) ??
-    profiles?.choices.find((p) => p.id === profiles.active);
+    savedSelection ?? profiles?.choices.find((p) => p.id === profiles.active);
   const label =
     selected?.model ??
     (!defaultUnavailable &&
@@ -1273,7 +1273,16 @@ export function NativeModelPicker({
       : !profiles || !onSelect
         ? "Model"
         : "Choose model");
-  // One list of models. A previously used connection keeps its saved identity.
+  // A renewed subscription offer represents the same verified saved choice.
+  const renewedOffer = (saved: NonNullable<typeof savedSelection>) =>
+    profiles?.choices.find(
+      (offer) =>
+        offer.id === saved.renewedSubscriptionProfileId &&
+        !!offer.subscriptionModelId &&
+        offer.subscriptionModelId === saved.subscriptionModelId
+    );
+  const selectedId =
+    (savedSelection && renewedOffer(savedSelection)?.id) ?? selected?.id;
   const models = [
     ...(profiles?.choices ?? []).map((p) => ({
       ...p,
@@ -1281,7 +1290,11 @@ export function NativeModelPicker({
       available: true,
     })),
     ...(profiles?.saved ?? [])
-      .filter((saved) => !profiles?.choices.some((p) => p.id === saved.id))
+      .filter(
+        (saved) =>
+          !renewedOffer(saved) &&
+          !profiles?.choices.some((p) => p.id === saved.id)
+      )
       .map((p) => ({ ...p, saved: true })),
   ];
   // Keep the current connection close at hand; search always spans the catalogue.
@@ -1289,13 +1302,13 @@ export function NativeModelPicker({
   const nearbyModels = selected
     ? models
         .filter(
-          (p) => p.connection === selected.connection && p.id !== selected.id
+          (p) => p.connection === selected.connection && p.id !== selectedId
         )
         .slice(0, 4)
     : models;
   const compact = !!selected && !allModels && !modelSearch.trim();
   const visibleModels = compact
-    ? models.filter((p) => p.id === selected.id || nearbyModels.includes(p))
+    ? models.filter((p) => p.id === selectedId || nearbyModels.includes(p))
     : models;
   const modelGroups = Array.from(
     new Set(visibleModels.map((p) => p.connection)),
@@ -1704,7 +1717,7 @@ export function NativeModelPicker({
                                 Unavailable
                               </span>
                             )}
-                          {profiles?.active === p.id && (
+                          {(selectedId ?? profiles?.active) === p.id && (
                             <CheckIcon className="size-3.5" />
                           )}
                         </CommandItem>

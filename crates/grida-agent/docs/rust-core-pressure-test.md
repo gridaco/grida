@@ -1774,6 +1774,18 @@ explicit same-model principal and provider changes without encrypted replay.
 The Gateway scope-change case verifies new Goal funding, old exact receipts,
 retained spending and unavailable foreign-scope billing refresh. Explicit Stop
 cases settle accepted work with a changed model or credential without dispatch.
+The [Desktop subscription cases](../../../desktop/src/main/native-subscription-profiles.test.ts)
+exercise account renewal with a synthetic authenticated provider and the native
+executable. A fresh composer or terminal delivery can use a renewed sign-in for
+the same verified principal, workspace and offered model, including from a
+cold recipient. Exact delivery reads and recovery continue to use the accepted
+connection and selector. Distinct principals in the same workspace, different
+workspaces and ambiguous proof require explicit selection. Keep coverage for
+token refresh, withdrawn models and stale offers, pre-existing profiles with
+and without provable lineage, restart, forks, Home defaults and concurrent
+changes to selection, attachment or credential generation. The
+[Chromium picker cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
+check the single available model row, preserved draft and explicit replacement.
 The host's
 preparation unit cases cover pending controls, title requests and unattached
 queued sessions. Every provider response is synthetic; live provider entitlement

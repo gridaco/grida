@@ -79,10 +79,12 @@ function fixture({
   let activeAttachment: string | undefined;
   let attachmentRevision = 0;
   let reconnectCompleted = false;
+  let verifiedRenewal = false;
   let selected: NativeChatSelection = {
     profileId: original.id,
     modelId,
     effort: "high",
+    speed: "fast",
   };
   const listeners = new Set<(event: ChatGptSubscriptionChange) => void>();
   const notify = (phase: ChatGptSubscriptionChange["phase"]) => {
@@ -113,6 +115,7 @@ function fixture({
     }),
     sign_out: async () => {
       connection = undefined;
+      verifiedRenewal = false;
       issue = "disconnected";
       notify("settled");
       return status();
@@ -126,28 +129,36 @@ function fixture({
     }),
   } satisfies Subscription;
 
+  const equivalent = () =>
+    verifiedRenewal && connection && selected.profileId === original.id
+      ? { ...selected, profileId: connection.id }
+      : selected;
   const selection = (target: NativeChatSelectionTarget) => ({
     target,
     revision: selectionRevision,
-    selection: selected,
-    available: connection?.id === selected.profileId,
+    selection: equivalent(),
+    available: connection?.id === equivalent().profileId,
   });
   const profiles = (): NativeChatProfileCatalog => ({
     modelChanges: true,
+    inputRoutes: true,
     active: null,
     subscriptionIssue: issue,
-    newChatDefault: selected,
+    newChatDefault: equivalent(),
     choices: connection
       ? [connection, ...(reconnectCompleted ? [newlyOffered] : [])]
       : [],
     saved: [
       {
         ...original,
-        available: connection?.id === original.id,
-        ...(connection?.id === replacement.id && {
-          subscriptionIssue: "unverifiedAccount" as const,
-          currentSubscriptionProfileId: replacement.id,
-        }),
+        available: verifiedRenewal || connection?.id === original.id,
+        ...(connection?.id === replacement.id &&
+          (verifiedRenewal
+            ? { renewedSubscriptionProfileId: replacement.id }
+            : {
+                subscriptionIssue: "unverifiedAccount" as const,
+                currentSubscriptionProfileId: replacement.id,
+              })),
       },
       ...(connection?.id === selected.profileId && connection.id !== original.id
         ? [{ ...connection, available: true }]
@@ -155,7 +166,7 @@ function fixture({
     ],
   });
   const capabilities = (): NativeChatTurnCapabilities =>
-    connection?.id === selected.profileId
+    connection?.id === equivalent().profileId
       ? { status: "available", speeds: ["fast"], webSearch: true }
       : {
           status:
@@ -223,8 +234,25 @@ function fixture({
     detach: async () => {},
     submit: vi.fn<DesktopNativeChat["submit"]>(),
     submitInRegime: vi.fn<NonNullable<DesktopNativeChat["submitInRegime"]>>(
-      async (_action, attachmentId, inputId) => {
+      async (
+        _action,
+        attachmentId,
+        inputId,
+        _text,
+        _regime,
+        _effort,
+        _svg,
+        revision
+      ) => {
         requireAttachment(attachmentId);
+        if (connection?.id !== equivalent().profileId)
+          throw new Error("native_chat_profile_unavailable");
+        if (revision !== selectionRevision)
+          throw new Error("native_chat_selection_revision_changed");
+        if (equivalent() !== selected) {
+          selected = equivalent();
+          selectionRevision++;
+        }
         return {
           sessionId,
           inputId,
@@ -299,10 +327,11 @@ function fixture({
       if (retireAttachment) activeAttachment = undefined;
       notify("checking");
     },
-    complete(profile: NativeChatProfileChoice) {
+    complete(profile: NativeChatProfileChoice, sameAccount = false) {
       connection = profile;
       issue = undefined;
       reconnectCompleted = true;
+      verifiedRenewal = sameAccount;
       notify("settled");
       pending?.resolve(status());
       pending = undefined;
@@ -341,6 +370,7 @@ async function mountComposer(f: ReturnType<typeof fixture>, home = false) {
       ) : (
         <NativeAgentPane
           bridge={f.native}
+          draftScope={crypto.randomUUID()}
           initialSession={sessionId}
           sideChatPlacement={{ present() {}, withdraw() {} }}
         />
@@ -421,7 +451,10 @@ function expectNoWork(f: ReturnType<typeof fixture>, editor: HTMLElement) {
   expect(f.openWorkspace).not.toHaveBeenCalled();
 }
 
-async function reconnectFromSettings(profile: NativeChatProfileChoice) {
+async function reconnectFromSettings(
+  profile: NativeChatProfileChoice,
+  sameAccount = false
+) {
   const f = fixture({ retireAttachment: true });
   const editor = await mountComposer(f);
   const originalAttachment = f.attachmentId();
@@ -470,7 +503,7 @@ async function reconnectFromSettings(profile: NativeChatProfileChoice) {
       .element(page.getByText(history, { exact: true }))
       .toBeVisible();
     await expect.element(success).not.toBeInTheDocument();
-    f.complete(profile);
+    f.complete(profile, sameAccount);
 
     await expect.element(offer).toBeVisible();
     await expect.element(modelSearch).toBeVisible();
@@ -518,24 +551,63 @@ async function expectRecoveredChat({
   expectNoWork(f, editor);
 }
 
-it("recovers the original selection and the retired chat attachment while the picker stays open", async () => {
-  const recovered = await reconnectFromSettings(original);
-  await expect.element(success).toBeVisible();
-  expect(success.elements()).toHaveLength(1);
-  await click("Back to effort");
-  await expectRecoveredChat(recovered);
+it.each([
+  {
+    explanation: "an unchanged connection",
+    profile: original,
+    sameAccount: false,
+  },
+  {
+    explanation: "a renewed connection to the verified account",
+    profile: replacement,
+    sameAccount: true,
+  },
+])(
+  "keeps one available saved model and the draft for $explanation",
+  async ({ profile, sameAccount }) => {
+    const recovered = await reconnectFromSettings(profile, sameAccount);
+    await expect.element(success).toBeVisible();
+    expect(success.elements()).toHaveLength(1);
+    const sameModel = page
+      .getByRole("option")
+      .filter({ hasText: original.model });
+    await expect.element(sameModel).toBeEnabled();
+    expect(sameModel.elements()).toHaveLength(1);
+    await expect
+      .element(
+        page.getByRole("button", { name: "Use current account", exact: true })
+      )
+      .not.toBeInTheDocument();
+    await click("Back to effort");
+    await expectRecoveredChat(recovered);
 
-  // The first send remains a deliberate user action and uses the fresh attachment.
-  await send.click();
-  const submit = vi.mocked(recovered.f.native.submitInRegime!);
-  await expect.poll(() => submit.mock.calls.length).toBe(1);
-  expect(submit.mock.lastCall?.slice(0, 4)).toEqual([
-    "submit",
-    recovered.f.attachmentId(),
-    expect.any(String),
-    draft,
-  ]);
-});
+    // The first send remains a deliberate user action and uses the fresh attachment.
+    await send.click();
+    const submit = vi.mocked(recovered.f.native.submitInRegime!);
+    await expect.poll(() => submit.mock.calls.length).toBe(1);
+    expect(submit.mock.lastCall?.slice(0, 6)).toEqual([
+      "submit",
+      recovered.f.attachmentId(),
+      expect.any(String),
+      draft,
+      "act",
+      "high",
+    ]);
+    expect(submit.mock.lastCall?.[7]).toBe(1);
+    expect(recovered.f.native.updateSelection).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    await page.getByRole("combobox", { name: "Model connection" }).click();
+    await click("Reset effort");
+    await expect
+      .poll(() => vi.mocked(recovered.f.native.updateSelection!).mock.lastCall)
+      .toEqual([
+        { sessionId },
+        sameAccount ? 2 : 1,
+        expect.any(String),
+        expect.objectContaining({ profileId: profile.id, effort: "medium" }),
+      ]);
+  }
+);
 
 it("keeps the chat blocked on the unverified account until the person chooses it", async () => {
   const recovered = await reconnectFromSettings(replacement);
@@ -555,6 +627,10 @@ it("keeps the chat blocked on the unverified account until the person chooses it
     expect.objectContaining({ profileId: replacement.id })
   );
   await expectRecoveredChat(recovered);
+  await send.click();
+  await expect
+    .poll(() => vi.mocked(recovered.f.native.submitInRegime!).mock.calls.length)
+    .toBe(1);
 });
 
 it("keeps transient model discovery separate from sign-in and shows no eligible models", async () => {
@@ -640,6 +716,30 @@ it("keeps a Home draft blocked until the person chooses the current ChatGPT acco
   });
   await useCurrent.last().click();
   await expect.element(send).toBeEnabled();
+  expect(f.native.updateSelection).not.toHaveBeenCalled();
+  expectNoWork(f, editor);
+});
+
+it("keeps a Home draft and its offered default after the same account signs in again", async () => {
+  const f = fixture({ start: "ready" });
+  const editor = await mountComposer(f, true);
+  await openModels();
+  await f.subscription.sign_out();
+  await page
+    .getByRole("button", { name: "Reconnect ChatGPT", exact: true })
+    .last()
+    .click();
+  f.checking();
+  f.complete(replacement, true);
+  await expect.element(send).toBeEnabled();
+  const choice = page.getByRole("option").filter({ hasText: original.model });
+  await expect.element(choice).toBeEnabled();
+  expect(choice.elements()).toHaveLength(1);
+  await expect
+    .element(
+      page.getByRole("button", { name: "Use current account", exact: true })
+    )
+    .not.toBeInTheDocument();
   expect(f.native.updateSelection).not.toHaveBeenCalled();
   expectNoWork(f, editor);
 });

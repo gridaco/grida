@@ -25,7 +25,10 @@ export class NativeChatGptHost {
     turnPreferences?: ConstructorParameters<
       typeof ChatGptSubscriptionHost
     >[0]["turnPreferences"],
-    private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">
+    private readonly modelCatalogue?: Pick<ModelCatalogueStore, "view">,
+    beforePreferenceRetirement?: ConstructorParameters<
+      typeof ChatGptSubscriptionHost
+    >[0]["beforePreferenceRetirement"]
   ) {
     const catalogClientVersion = () =>
       codexClientVersion(modelCatalogue?.view());
@@ -34,6 +37,7 @@ export class NativeChatGptHost {
       turnPreferences,
       configuration: CHATGPT_SUBSCRIPTION_CONFIG,
       catalogClientVersion,
+      beforePreferenceRetirement,
       onCredentialRejected: () => this.onCredentialRejected?.(),
       getModels: async (target, headers, signal) => {
         const version = catalogClientVersion();
@@ -89,6 +93,10 @@ export class NativeChatGptHost {
 
   scope() {
     return this.owner.scope();
+  }
+
+  preference() {
+    return this.owner.preference();
   }
 
   async inventory() {

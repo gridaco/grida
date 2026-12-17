@@ -213,6 +213,9 @@ it("reports desired-binding image eligibility without borrowing another active m
   const select = vi.fn<NativeChatProfileOwner["select"]>(async () => {});
   const selections = {
     read: async () => state,
+    prepareInput: async (
+      ...args: Parameters<NativeChatSelections["prepareInput"]>
+    ) => preparedTestSelection(state, args[2], args[3]),
     readDefaults: () => null,
   } as unknown as NonNullable<ConstructorParameters<typeof NativeChatIpc>[11]>;
   const { ipc, first, chat } = setup(
@@ -5140,6 +5143,54 @@ describe("Welcome connection choices", () => {
     expect(ensure).not.toHaveBeenCalled();
   });
 
+  it("shows a verified prior Home choice through the admitted frame without changing it", async () => {
+    const oldProfileId = "a".repeat(64);
+    const modelId = "fixture-model";
+    const current = {
+      ...CHOICE,
+      connection: "ChatGPT Subscription",
+      subscriptionModelId: modelId,
+    };
+    const saved = {
+      ...current,
+      id: oldProfileId,
+      available: true,
+      renewedSubscriptionProfileId: current.id,
+    };
+    const welcomeSaved = vi.fn<
+      NonNullable<NativeChatProfileOwner["welcomeSaved"]>
+    >(async () => saved);
+    const select = vi.fn<NativeChatProfileOwner["select"]>();
+    const ipc = new NativeChatIpc(
+      ORIGIN,
+      () => null,
+      undefined,
+      undefined,
+      undefined,
+      {
+        list: vi.fn<NativeChatProfileOwner["list"]>(),
+        select,
+        welcome: async () => ({ choices: [current] }),
+        welcomeSaved,
+      }
+    );
+    const { event } = windowAt(WELCOME_URL);
+    const prior = { profileId: oldProfileId, modelId };
+    await expect(ipc.welcomeProfiles(event, prior)).resolves.toEqual({
+      active: null,
+      choices: [current],
+      saved: [saved],
+    });
+    await expect(
+      ipc.welcomeProfiles(event, { ...prior, accountId: "private" })
+    ).rejects.toThrow("native_chat_profiles_invalid");
+    expect(welcomeSaved).toHaveBeenCalledExactlyOnceWith({
+      connectionId: oldProfileId,
+      model: modelId,
+    });
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each([
     WORKSPACE_URL,
     `${ORIGIN}/desktop/welcome/extra`,
@@ -5997,6 +6048,14 @@ describe("saved selection IPC", () => {
   ) {
     return {
       read,
+      prepareInput: vi.fn<NativeChatSelections["prepareInput"]>(
+        async (workspaceId, sessionId, revision, check) =>
+          preparedTestSelection(
+            await read(workspaceId, sessionId),
+            revision,
+            check
+          )
+      ),
       update: vi.fn<NativeChatSelections["update"]>(async () => state()),
       readDefaults: () => null,
       prepareCreation: vi.fn<NativeChatSelections["prepareCreation"]>(),
@@ -6682,6 +6741,27 @@ describe("saved selection IPC", () => {
     }
   );
 });
+
+function preparedTestSelection(
+  state: NativeChatSelections.View,
+  revision: number | undefined,
+  check: () => void
+) {
+  check();
+  if (state.revision !== revision || !state.selection)
+    throw new Error("native_chat_selection_revision_changed");
+  if (!state.available) throw new Error("native_chat_selection_unavailable");
+  return {
+    revision,
+    selection: {
+      connectionId: state.selection.profileId,
+      model: state.selection.modelId,
+      effort: state.selection.effort,
+      speed: state.selection.speed,
+    },
+    check,
+  };
+}
 
 it("uses the verified fixed route's image capability for a default-profile subscription", async () => {
   const selections = {

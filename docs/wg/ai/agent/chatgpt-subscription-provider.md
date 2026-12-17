@@ -486,6 +486,15 @@ BYOK providers, then configured compatible endpoints. The Grida, OpenRouter,
 and Vercel AI Gateway groups may repeat catalog model ids because each tuple names a
 different cost and privacy boundary. A subscription choice requires the matching agent binding and account offer.
 
+For future messages, Desktop may restore a saved subscription choice under a
+renewed sign-in after the credential owner verifies the same principal and
+selected workspace and the current account offers the same canonical model.
+The previous lineage must have been verified while its exact credential was
+available. A different or unverified account requires a deliberate selection.
+The durable preference is scoped to the registration and Responses
+destination. Work already accepted continues with its exact captured lineage
+and selector.
+
 An auth, entitlement, rate, or quota failure MUST leave the failed turn on its
 selected provider. The app MAY offer another available provider before a new
 turn, but the user must explicitly accept any cost, privacy, and capability
@@ -504,10 +513,10 @@ SEC-008 records the implementation's actual trust posture: exact
 authorization/token/Responses destinations; a fixed public native client
 identity with a host override; one-time state and PKCE S256; renderer-safe
 status only; owner-readable credential persistence; and no credential import.
-It does not claim nonce binding or independent JWT signature/JWKS validation.
-Claims are trusted only because they come in the bounded response from the
-exact TLS-authenticated token endpoint. The active local boundary does not
-remove the external stable/legal/support release gate with OpenAI.
+The bounded response from the exact TLS-authenticated token endpoint supplies
+the trust for the claims. A saved preference also requires principal and
+workspace claim agreement and checks any supplied registration claims. The
+external stable/legal/support release gate with OpenAI still applies.
 
 ## Conformance
 

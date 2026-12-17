@@ -803,8 +803,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     }
   );
   guarded(IPC_CHANNELS.WELCOME_CHAT_PROFILES, (event, ...args: unknown[]) => {
-    if (args.length) throw new Error("native_chat_profiles_invalid");
-    return nativeChat.welcomeProfiles(event);
+    if (args.length > 1) throw new Error("native_chat_profiles_invalid");
+    return nativeChat.welcomeProfiles(event, args[0]);
   });
   guarded(
     IPC_CHANNELS.WELCOME_CHAT_TURN_CAPABILITIES,

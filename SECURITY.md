@@ -3368,12 +3368,18 @@ trusted merely because it is “local.”
    A new binding requires a current offer for that exact selector and sign-in
    scope. An account lookup failure withholds new choices. An unavailable saved
    choice remains identifiable for explicit replacement.
-   A saved subscription choice hashes the captured
-   connection scope and exact model; it contains no credential. Main recaptures
-   and compares that binding before admitting its native worker. Refresh keeps
-   the connection identity; a new sign-in invalidates earlier choices. The
-   renderer receives only a recommended choice for untouched new chats and
-   preserves explicit selections and accepted work's captured authority. The opt-in profile
+   An exact subscription profile hashes the captured connection scope and
+   canonical model. Main compares that binding before admitting its native
+   worker. Refresh keeps the connection scope and a new sign-in creates a new
+   scope. Separately, the credential owner can prove a reusable preference
+   for the same provider principal and selected workspace from agreeing
+   authenticated exchange claims. It namespaces the proof by provider,
+   registration and Responses destination and gives Main only an opaque
+   identity. Ambiguous claims, organization-list fallback, and unproven
+   previous lineages require an explicit choice. Main keeps bounded private
+   lineage associations and uses them with a current offer and revision check
+   to resolve a future selection. The renderer sees only the exact profile
+   choices and their availability or replacement. The opt-in profile
    continues to use the reviewed default model. Signing out withdraws
    workspace admission and waits for the native children and custody work
    before replacement. Grida account sign-out releases the workspace without
@@ -3419,12 +3425,12 @@ this repository.
 
 Account metadata is accepted only from the successful response of the exact
 pinned HTTPS token endpoint (or from a token payload delivered in that
-response), after state, PKCE, and code exchange. Token payload parsing checks
-shape and expiry but does **not** independently perform JOSE signature,
-issuer, audience, or nonce validation. The security claim therefore rests on
-the authenticated token-endpoint response, not on generic OIDC JWT
-verification. A future claim source outside that response must add full
-cryptographic OIDC validation before use.
+response), after state, PKCE, and code exchange. Preference evidence checks
+the shape, expiry and agreement of the subject and workspace claims, and
+checks supplied registration claims against the configured issuer and client.
+The exact TLS-authenticated token response is the source of trust.
+Cryptographic OIDC verification would be required for a future claim source
+outside that response.
 
 Long-lived OAuth material currently uses the daemon's owner-only atomic file
 store, not an operating-system keychain. This prevents renderer/network

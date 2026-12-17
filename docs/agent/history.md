@@ -15,8 +15,15 @@ Each saved chat keeps its own model connection and effort. Opening it restores
 that pair without changing the preference used by the next new chat. A fork
 starts with the source chat's selected pair and remembers later changes
 independently. Retained running or queued work keeps its accepted settings.
-If an older chat's original connection cannot be verified, choose one
-explicitly; Grida does not borrow a different chat's current composer choice.
+
+After you reconnect to the same verified ChatGPT account and workspace, your
+chat keeps its model and effort if the account still offers that model. It
+keeps your response speed when the model still offers it. Your draft and
+history stay in place, and the next new message can use the renewed
+sign-in. If Grida can’t verify the original account or workspace, review the
+saved connection and choose **Use current account** to switch. If the model is
+unavailable, choose another model. Work already accepted, including queued
+messages and Goals, keeps the sign-in and settings it started with.
 
 ## Reopen or organize a chat
 

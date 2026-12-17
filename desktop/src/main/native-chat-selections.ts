@@ -54,6 +54,11 @@ export namespace NativeChatSelections {
     selection: Selection;
   };
   export type Operation = "inspect" | "update" | "receipt" | "ack";
+  export type Equivalent = {
+    connectionId: string;
+    model: string;
+    check(): void;
+  };
   export type Options = {
     userDataPath: string;
     /** Resolve current configured identity without starting a worker. */
@@ -64,6 +69,11 @@ export namespace NativeChatSelections {
       connectionId: string | null;
       model: string;
     }>;
+    /** A current subscription offer with verified continuity to the saved choice. */
+    equivalent?(
+      workspaceId: string | undefined,
+      selected: Pick<Selection, "connectionId" | "model">
+    ): Promise<Equivalent | null>;
     initial?(
       workspaceId: string
     ): Promise<{ connectionId: string | null; model: string; fixed?: true }>;
@@ -98,6 +108,7 @@ type Draft = {
 };
 type Intent = {
   preserveDefault?: true;
+  renewal?: true;
   workspaceId: string;
   sessionId: string;
   expectedRevision: number;
@@ -166,11 +177,93 @@ export class NativeChatSelections {
     return this.confirmedDefaults && { ...this.confirmedDefaults };
   }
 
+  /** Show the current equivalent choice without editing the default. */
+  async presentedDefaults(workspaceId?: string): Promise<Selection | null> {
+    const selected = this.confirmedDefaults;
+    if (!selected) return null;
+    const current = await this.equivalent(workspaceId, selected);
+    if (selected !== this.confirmedDefaults)
+      return this.presentedDefaults(workspaceId);
+    current?.check();
+    return current ? withConnection(selected, current) : { ...selected };
+  }
+
+  /** Snapshot a default for the first acceptance of a cross-chat create. */
+  async defaultForInput(workspaceId: string, check: () => void) {
+    return this.exclusive(async () => {
+      check();
+      const selected = this.confirmedDefaults;
+      const stillDefault = () => {
+        check();
+        if (this.confirmedDefaults !== selected) throw conflict();
+      };
+      return selected
+        ? this.currentChoice(workspaceId, selected, stillDefault)
+        : { selection: null, check: stillDefault };
+    });
+  }
+
+  /** Publish a new exact route for fresh input using the existing CAS receipt. */
+  prepareInput(
+    workspaceId: string,
+    sessionId: string,
+    expectedRevision: number | undefined,
+    check: () => void,
+    allowRenewal = true
+  ): Promise<{
+    revision: number;
+    selection: Selection;
+    renewed?: true;
+    check(): void;
+  }> {
+    return this.exclusive(async () => {
+      check();
+      workspace(workspaceId);
+      sessionIdentity(sessionId);
+      const head = readSnapshot(
+        await this.options.query(workspaceId, sessionId, "inspect"),
+        sessionId
+      );
+      check();
+      if (expectedRevision !== undefined && head.revision !== expectedRevision)
+        throw conflict();
+      const saved = await this.savedSelection(workspaceId, head);
+      if (!saved) throw unavailable();
+      const current = await this.currentChoice(
+        workspaceId,
+        saved,
+        check,
+        allowRenewal
+      );
+      if (same(saved, current.selection))
+        return { ...current, revision: head.revision };
+      await this.recoverPending();
+      this.requireReceiptCapacity();
+      const pending: Intent = {
+        workspaceId,
+        sessionId,
+        expectedRevision: head.revision,
+        operationId: randomUUID(),
+        selection: current.selection,
+        preserveDefault: true,
+        renewal: true,
+      };
+      current.check();
+      await this.save({ ...this.state, pending }, current.check);
+      const committed = await this.recoverPending(current.check);
+      current.check();
+      if (!committed || committed.operationId !== pending.operationId)
+        throw new Error("native_chat_selection_retired");
+      return { ...current, revision: committed.revision, renewed: true };
+    });
+  }
+
   read(
     workspaceId: string,
     sessionId: string | null,
     draftId?: string,
-    check: () => void = () => {}
+    check: () => void = () => {},
+    allowRenewal = true
   ): Promise<NativeChatSelections.View> {
     return this.exclusive(async () => {
       check();
@@ -181,16 +274,13 @@ export class NativeChatSelections {
           await this.options.query(workspaceId, sessionId, "inspect"),
           sessionId
         );
-        const selected =
-          snapshot.selection ??
-          (snapshot.legacy && this.options.legacy
-            ? await this.options.legacy(workspaceId, snapshot.legacy)
-            : null);
+        const selected = await this.savedSelection(workspaceId, snapshot);
         return this.view(
           workspaceId,
           { sessionId },
           snapshot.revision,
-          selected
+          selected,
+          allowRenewal
         );
       }
       let id =
@@ -435,7 +525,8 @@ export class NativeChatSelections {
     draftId: string,
     check: () => void = () => {},
     initialApproval?: "automatic" | "manual",
-    extensionId?: string
+    extensionId?: string,
+    expectedRevision?: number
   ): Promise<
     Promotion & {
       selection: Selection;
@@ -447,7 +538,7 @@ export class NativeChatSelections {
       check();
       workspace(workspaceId);
       identity(draftId);
-      const draft = this.state.drafts[draftId];
+      let draft = this.state.drafts[draftId];
       if (!draft || draft.workspaceId !== workspaceId || draft.welcome)
         throw invalid();
       if (extensionId !== undefined && !BUILTIN_EXTENSION_ID.test(extensionId))
@@ -460,26 +551,31 @@ export class NativeChatSelections {
       )
         throw new Error("native_chat_extension_scope_changed");
       if (!draft.promotion) {
+        if (
+          expectedRevision !== undefined &&
+          expectedRevision !== draft.revision
+        )
+          throw conflict();
         await this.recoverPending();
         this.requireReceiptCapacity();
-        const current = await this.options.choice(
+        const current = await this.currentChoice(
           workspaceId,
-          draft.selection.connectionId
+          draft.selection,
+          check
         );
-        if (
-          current.connectionId !== draft.selection.connectionId ||
-          current.model !== draft.selection.model
-        )
-          throw new Error("native_chat_selection_unavailable");
         const promotion: Promotion = {
           ...chatCreation(draftId, initialApproval === "automatic"),
           ...(extensionId !== undefined && { extensionId }),
         };
-        check();
-        await this.save({
-          ...this.state,
-          drafts: { ...this.state.drafts, [draftId]: { ...draft, promotion } },
-        });
+        draft = { ...draft, selection: current.selection, promotion };
+        await this.save(
+          {
+            ...this.state,
+            drafts: { ...this.state.drafts, [draftId]: draft },
+          },
+          current.check
+        );
+        current.check();
       }
       const promotion = this.state.drafts[draftId].promotion!;
       // Old and Manual promotions keep their original IDs. An Auto promotion
@@ -565,7 +661,9 @@ export class NativeChatSelections {
     });
   }
 
-  private async recoverPending(): Promise<NativeChatSelections.Receipt | null> {
+  private async recoverPending(
+    admitRenewal?: () => void
+  ): Promise<NativeChatSelections.Receipt | null> {
     const pending = this.state.pending;
     if (pending) {
       const { workspaceId, sessionId, operationId } = pending;
@@ -589,6 +687,20 @@ export class NativeChatSelections {
       if (outcome.status === "committed")
         committed = readReceipt(outcome.receipt, pending);
       else if (outcome.status === "missing") {
+        if (pending.renewal) {
+          // Recovery may observe and clean up a receipt, but fresh approval
+          // from the same call is required to publish this automatic update.
+          if (!admitRenewal) {
+            await this.cancelPending(pending);
+            return null;
+          }
+          try {
+            admitRenewal();
+          } catch (error) {
+            await this.cancelPending(pending);
+            throw error;
+          }
+        }
         try {
           committed = readReceipt(
             await this.options.query(workspaceId, sessionId, "update", {
@@ -695,31 +807,82 @@ export class NativeChatSelections {
     workspaceId: string,
     target: NativeChatSelections.Target,
     revision: number,
-    selected: Selection | null
+    selected: Selection | null,
+    allowRenewal = true
   ): Promise<NativeChatSelections.View> {
-    let available = false;
-    if (selected) {
-      const current = await this.options
-        .choice(workspaceId, selected.connectionId)
-        .catch(() => null);
-      available =
-        current?.connectionId === selected.connectionId &&
-        current.model === selected.model;
-    }
+    const current =
+      selected &&
+      (await this.currentChoice(
+        workspaceId,
+        selected,
+        () => {},
+        allowRenewal
+      ).catch(() => null));
+    const shown = current?.selection ?? selected;
     return {
       target,
       revision,
-      selection: selected && {
-        profileId: selected.connectionId,
-        modelId: selected.model,
-        effort: selected.effort,
-        ...(selected.speed && { speed: selected.speed }),
+      selection: shown && {
+        profileId: shown.connectionId,
+        modelId: shown.model,
+        effort: shown.effort,
+        ...(shown.speed && { speed: shown.speed }),
       },
-      available,
+      available: !!current,
     };
   }
 
-  private async save(next: State): Promise<void> {
+  private async savedSelection(
+    workspaceId: string,
+    snapshot: NativeChatSelections.Snapshot
+  ) {
+    return (
+      snapshot.selection ??
+      (snapshot.legacy && this.options.legacy
+        ? await this.options.legacy(workspaceId, snapshot.legacy)
+        : null)
+    );
+  }
+
+  private async equivalent(
+    workspaceId: string | undefined,
+    selected: Pick<Selection, "connectionId" | "model">
+  ) {
+    const current = await this.options.equivalent?.(workspaceId, selected);
+    return current?.model === selected.model &&
+      current.connectionId !== selected.connectionId
+      ? current
+      : null;
+  }
+
+  private async currentChoice(
+    workspaceId: string,
+    selected: Selection,
+    checkCaller: () => void,
+    allowRenewal = true
+  ) {
+    const exact = await this.options
+      .choice(workspaceId, selected.connectionId)
+      .catch(() => null);
+    checkCaller();
+    if (
+      exact?.connectionId === selected.connectionId &&
+      exact.model === selected.model
+    )
+      return { selection: selected, check: checkCaller };
+    const current = allowRenewal
+      ? await this.equivalent(workspaceId, selected)
+      : null;
+    if (!current) throw unavailable();
+    const check = () => {
+      checkCaller();
+      current.check();
+    };
+    check();
+    return { selection: withConnection(selected, current), check };
+  }
+
+  private async save(next: State, check?: () => void): Promise<void> {
     parseState(next);
     const text = `${JSON.stringify(next)}\n`;
     if (Buffer.byteLength(text) > MAX_BYTES) throw invalid();
@@ -727,7 +890,10 @@ export class NativeChatSelections {
     await durableWrite(
       this.filename,
       text,
-      () => this.requireCurrent(),
+      async () => {
+        await this.requireCurrent();
+        check?.();
+      },
       () => {
         // Rename may have succeeded even if the following directory sync fails.
         // Retain the exact published state, and require its durability before
@@ -969,7 +1135,11 @@ function parseState(value: unknown): State {
     identity(p.operationId);
     advancingRevision(p.expectedRevision);
     selection(p.selection);
-    if (p.preserveDefault !== undefined && p.preserveDefault !== true)
+    if (
+      (p.preserveDefault !== undefined && p.preserveDefault !== true) ||
+      (p.renewal !== undefined &&
+        (p.renewal !== true || p.preserveDefault !== true))
+    )
       throw invalid();
     keys(
       p,
@@ -980,7 +1150,7 @@ function parseState(value: unknown): State {
         "operationId",
         "selection",
       ],
-      ["preserveDefault"]
+      ["preserveDefault", "renewal"]
     );
   }
   if (
@@ -1192,4 +1362,17 @@ function invalid(): Error {
 }
 function conflict(): Error {
   return new Error("native_chat_selection_revision_changed");
+}
+function unavailable(): Error {
+  return new Error("native_chat_selection_unavailable");
+}
+function withConnection(
+  selected: Selection,
+  current: Pick<Selection, "connectionId" | "model">
+): Selection {
+  return {
+    ...selected,
+    connectionId: current.connectionId,
+    model: current.model,
+  };
 }

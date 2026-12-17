@@ -1832,6 +1832,8 @@ it
         {
           readDefaults: () => null,
           read: vi.fn<NativeChatSelections["read"]>(),
+          defaultForInput: vi.fn<NativeChatSelections["defaultForInput"]>(),
+          prepareInput: vi.fn<NativeChatSelections["prepareInput"]>(),
         },
         () => true
       );
@@ -2058,7 +2060,12 @@ it
       const reopenedCatalog = reopenCatalog(agent, resources!)!.live;
       const lookup = agent.bindChatRoutes(
         reopenedCatalog,
-        { readDefaults: () => null, read },
+        {
+          readDefaults: () => null,
+          read,
+          defaultForInput: vi.fn<NativeChatSelections["defaultForInput"]>(),
+          prepareInput: vi.fn<NativeChatSelections["prepareInput"]>(),
+        },
         () => true
       );
       sidecar.nativeConfiguredEndpoint.mockClear();
@@ -2611,10 +2618,8 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       );
       const oauth = agent.chatgptOAuth!;
       const status = await oauth.status();
-      expect(status).toMatchObject({
-        ready: true,
-        account: { id: "fixture-account" },
-      });
+      expect(status).toMatchObject({ ready: true });
+      expect(JSON.stringify(status)).not.toContain("fixture-account");
       expect(JSON.stringify(status)).not.toContain("fixture-access");
 
       await agent.ensure(workspace.id);

@@ -101,13 +101,12 @@ describe("ChatGptCredentialManager", () => {
       signing_in: false,
       expires_at: NOW + 3_600_000,
       account: {
-        id: "account-123",
         email: "person@example.test",
         plan: "plus",
       },
     });
     expect(JSON.stringify(status)).not.toMatch(
-      /access-secret|refresh-secret|authorization-code|code_verifier/
+      /access-secret|refresh-secret|authorization-code|code_verifier|account-123/
     );
     expect(await auth.get(CHATGPT_PROVIDER_ID)).toMatchObject({
       type: "oauth",
@@ -412,6 +411,85 @@ describe("ChatGptCredentialManager", () => {
     expect(await auth.get(CHATGPT_PROVIDER_ID)).toEqual(original);
   });
 
+  it("preserves a verified preference across refresh and rejects a contradicting principal in the same workspace", async () => {
+    const accessToken = (user: string) =>
+      jwt({
+        exp: NOW / 1000 + 3600,
+        "https://api.openai.com/auth": {
+          chatgpt_user_id: user,
+          chatgpt_account_id: "account-123",
+        },
+      });
+    const responses = [
+      {
+        access_token: accessToken("person-a"),
+        id_token: accessToken("person-a"),
+      },
+      { access_token: "opaque-rotation" },
+      { access_token: accessToken("person-b") },
+    ];
+    const manager = makeManager(async () =>
+      tokenResponse({
+        ...responses.shift(),
+        refresh_token: "refresh",
+        expires_in: 3600,
+      })
+    );
+    const attempt = await manager.start(REDIRECT_URI);
+    await manager.complete({
+      attempt_id: attempt.attempt_id,
+      state: attempt.state,
+      code: "synthetic",
+    });
+    const connection = await manager.captureConnection();
+    expect(connection.preferenceIdentity).toBeDefined();
+    const rotated = await manager.refreshAfterUnauthorized(
+      await connection.access()
+    );
+    expect(rotated.access_token).toBe("opaque-rotation");
+    expect(await connection.validatePreference()).toBe(true);
+
+    await expect(
+      manager.refreshAfterUnauthorized(rotated)
+    ).rejects.toMatchObject({ code: "chatgpt_credential_changed" });
+    expect(await connection.access()).toEqual(rotated);
+    expect(await connection.validatePreference()).toBe(true);
+  });
+
+  it("keeps verifiable expired legacy identity when the same grant rotates to an opaque bearer", async () => {
+    const expires = NOW / 1000 - 1;
+    await auth.set(CHATGPT_PROVIDER_ID, {
+      type: "oauth",
+      access: jwt({
+        exp: expires,
+        iss: new URL(CONFIG.token_url).origin,
+        client_id: CONFIG.client_id,
+        "https://api.openai.com/auth": {
+          chatgpt_user_id: "person-a",
+          chatgpt_account_id: "account-123",
+        },
+      }),
+      refresh: "legacy-refresh",
+      expires,
+      account_id: "account-123",
+      metadata: { credential_id: "legacy-lineage" },
+    });
+    const manager = makeManager(async () =>
+      tokenResponse({
+        access_token: "opaque-rotation",
+        refresh_token: "new-refresh",
+        expires_in: 3600,
+      })
+    );
+    const expired = await manager.captureConnection();
+    expect(expired.preferenceIdentity).toBeUndefined();
+    expect((await expired.access()).access_token).toBe("opaque-rotation");
+    const refreshed = await manager.captureConnection();
+    expect(refreshed.scope).toBe(expired.scope);
+    expect(refreshed.preferenceIdentity).toBeDefined();
+    expect(await refreshed.validatePreference()).toBe(true);
+  });
+
   it("does not resurrect a credential when sign-out wins an in-flight refresh", async () => {
     await auth.set(CHATGPT_PROVIDER_ID, {
       type: "oauth",
@@ -634,10 +712,7 @@ describe("ChatGptCredentialManager", () => {
         state: start.state,
         code: "account-b-code",
       })
-    ).resolves.toMatchObject({
-      ready: true,
-      account: { id: "account-b" },
-    });
+    ).resolves.toMatchObject({ signed_in: true, ready: true });
     releaseRefresh();
     await expect(refresh).rejects.toMatchObject({
       code: "chatgpt_credential_changed",

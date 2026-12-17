@@ -24,6 +24,8 @@ const DEFAULT_ATTEMPT_TTL_MS = 10 * 60 * 1000;
 const REFRESH_TOKEN_REQUEST_TIMEOUT_MS = 30 * 1000;
 const MAX_TOKEN_RESPONSE_BYTES = 1024 * 1024;
 const MAX_SAFE_EPOCH_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+const PREFERENCE_METADATA = "account_preference_v1";
+const UNVERIFIED_PREFERENCE = "unverified";
 const RESERVED_AUTHORIZATION_PARAMETERS = new Set([
   "client_id",
   "redirect_uri",
@@ -57,9 +59,13 @@ export type ChatGptAccessCredentials = Readonly<{
 
 type ChatGptConnection = Readonly<{
   scope: string;
+  preferenceIdentity?: string;
   access(): Promise<ChatGptAccessCredentials>;
   validate(): Promise<void>;
+  validatePreference(): Promise<boolean>;
 }>;
+
+type CredentialPreference = Readonly<{ scope: string; identity: string }>;
 
 export type ChatGptCredentialErrorCode =
   | "chatgpt_not_signed_in"
@@ -115,6 +121,7 @@ type CredentialManagerOptions = {
   now?: () => number;
   random_bytes?: (size: number) => Buffer;
   onCredentialRejected?: () => void;
+  beforePreferenceRetirement?: (proof: CredentialPreference) => Promise<void>;
 };
 
 /**
@@ -131,6 +138,9 @@ export class ChatGptCredentialManager {
   private readonly refreshSkewMs: number;
   private readonly attemptTtlMs: number;
   private readonly onCredentialRejected?: () => void;
+  private readonly beforePreferenceRetirement?: CredentialManagerOptions["beforePreferenceRetirement"];
+  private readonly registration: string;
+  private readonly issuer: string;
   private pending: PendingAttempt | null = null;
   private readonly completing = new Map<string, CompletingAttempt>();
   private readonly selections = new WeakMap<
@@ -157,13 +167,21 @@ export class ChatGptCredentialManager {
     this.refreshSkewMs = config.refresh_skew_ms ?? DEFAULT_REFRESH_SKEW_MS;
     this.attemptTtlMs = config.attempt_ttl_ms ?? DEFAULT_ATTEMPT_TTL_MS;
     this.onCredentialRejected = options.onCredentialRejected;
+    this.beforePreferenceRetirement = options.beforePreferenceRetirement;
+    this.issuer = new URL(config.token_url).origin;
+    this.registration = hashParts([
+      CHATGPT_PROVIDER_ID,
+      config.authorize_url,
+      config.token_url,
+      config.client_id,
+    ]);
   }
 
   async start(redirectUri: string): Promise<ChatGptAuthStart> {
     // One authorization-code exchange may own the provider slot at a time.
     // Callers may retry immediately after exact cancellation, which removes
     // the old completion before its aborted request settles.
-    if (this.completing.size > 0) {
+    if (this.completing.size > 0 || this.signingOut > 0) {
       throw new ChatGptCredentialError("chatgpt_oauth_attempt_invalid");
     }
     if (!this.config.redirect_uris.includes(redirectUri)) {
@@ -256,6 +274,15 @@ export class ChatGptCredentialManager {
         attempt.attempt_id,
         "chatgpt_oauth_exchange_failed"
       );
+      const preference = this.exchangedPreference(tokens, entry.account_id);
+      entry.metadata = {
+        ...entry.metadata,
+        [PREFERENCE_METADATA]: preference ?? UNVERIFIED_PREFERENCE,
+      };
+      await this.retirePreference();
+      if (completion.cancelled || attempt.generation !== this.generation) {
+        throw new ChatGptCredentialError("chatgpt_oauth_attempt_invalid");
+      }
       completion.persisted_entry = entry;
       await this.auth.set(CHATGPT_PROVIDER_ID, entry);
       if (completion.cancelled) {
@@ -304,6 +331,7 @@ export class ChatGptCredentialManager {
     this.completing.clear();
     this.signingOut += 1;
     try {
+      await this.retirePreference();
       await this.auth.remove(CHATGPT_PROVIDER_ID);
       this.reauthenticationRequired = false;
     } finally {
@@ -346,12 +374,8 @@ export class ChatGptCredentialManager {
     const entry = await requireCurrent();
     const accountId = entry.account_id;
     const credentialId = entry.metadata?.credential_id;
-    if (
-      typeof accountId !== "string" ||
-      !accountId ||
-      typeof credentialId !== "string" ||
-      !/^[a-zA-Z0-9_-]{1,128}$/.test(credentialId)
-    )
+    const scope = this.scopeFor(entry);
+    if (!scope || typeof credentialId !== "string")
       throw new ChatGptCredentialError("chatgpt_reauthentication_required");
     const matchingEntry = async () => {
       const live = await requireCurrent();
@@ -364,29 +388,149 @@ export class ChatGptCredentialManager {
         throw new ChatGptCredentialError("chatgpt_credential_changed");
       return live;
     };
-    const scope = crypto
-      .createHash("sha256")
-      .update(
-        JSON.stringify([
-          "grida-chatgpt-oauth-connection-v1",
-          this.config.authorize_url,
-          this.config.token_url,
-          this.config.client_id,
-          this.config.redirect_uris,
-          this.config.scopes,
-          Object.entries(this.config.authorization_parameters ?? {}).sort(),
-          accountId,
-          credentialId,
-        ])
-      )
-      .digest("hex");
+    const preferenceIdentity = this.preferenceFor(entry);
     return Object.freeze({
       scope,
+      preferenceIdentity,
       access: async () => this.accessForEntry(await matchingEntry()),
       validate: async () => {
         await matchingEntry();
       },
+      validatePreference: async () => {
+        const live = await matchingEntry();
+        return Boolean(
+          preferenceIdentity && this.preferenceFor(live) === preferenceIdentity
+        );
+      },
     });
+  }
+
+  private scopeFor(entry: OAuthEntry): string | undefined {
+    const credentialId = entry.metadata?.credential_id;
+    if (
+      typeof entry.account_id !== "string" ||
+      !entry.account_id ||
+      typeof credentialId !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(credentialId)
+    )
+      return;
+    return hashParts([
+      "grida-chatgpt-oauth-connection-v1",
+      this.config.authorize_url,
+      this.config.token_url,
+      this.config.client_id,
+      this.config.redirect_uris,
+      this.config.scopes,
+      Object.entries(this.config.authorization_parameters ?? {}).sort(),
+      entry.account_id,
+      credentialId,
+    ]);
+  }
+
+  private preferenceFor(
+    entry: OAuthEntry,
+    purpose: "selection" | "retirement" = "selection"
+  ): string | undefined {
+    const persisted = entry.metadata?.[PREFERENCE_METADATA];
+    if (persisted !== undefined) {
+      return typeof persisted === "string" &&
+        persisted.startsWith(`${this.registration}:`) &&
+        /^[0-9a-f]{64}$/.test(persisted.slice(this.registration.length + 1))
+        ? persisted
+        : undefined;
+    }
+    // Older records did not retain exchange provenance or ID tokens. Only
+    // the strict owner-read bearer can prove its registration and the exact
+    // injected workspace. A first-listed organization cannot supply either.
+    // Expiry ends the bearer's authority to run a request. The old bearer
+    // can still identify its own exact lineage before custody replaces it.
+    const expiryFloor =
+      purpose === "selection" ? Math.floor(this.now() / 1000) : 0;
+    const token = jwtPayload(entry.access, expiryFloor);
+    if (
+      token?.iss !== this.issuer ||
+      token?.client_id !== this.config.client_id
+    )
+      return;
+    const claims = identityClaims(token);
+    if (
+      claims &&
+      claims.principal &&
+      claims.workspace &&
+      claims.workspace === entry.account_id
+    )
+      return this.identityFor(claims.principal, claims.workspace);
+  }
+
+  private exchangedPreference(
+    tokens: TokenResponse,
+    workspace: string | undefined
+  ): string | undefined {
+    const now = Math.floor(this.now() / 1000);
+    const id = this.issuedIdentityClaims(
+      tokens.id_token ? jwtPayload(tokens.id_token, now) : undefined,
+      "id"
+    );
+    const access = this.issuedIdentityClaims(
+      jwtPayload(tokens.access_token, now)
+    );
+    if (
+      !workspace ||
+      !id ||
+      !access ||
+      !id.principal ||
+      id.principal !== access.principal ||
+      id.workspace !== workspace ||
+      access.workspace !== workspace ||
+      (tokens.account_id !== undefined && tokens.account_id !== workspace)
+    )
+      return;
+    return this.identityFor(id.principal, workspace);
+  }
+
+  private issuedIdentityClaims(
+    token: Record<string, unknown> | undefined,
+    kind: "id" | "access" = "access"
+  ) {
+    if (
+      token &&
+      ((token.iss !== undefined && token.iss !== this.issuer) ||
+        (token.client_id !== undefined &&
+          token.client_id !== this.config.client_id))
+    )
+      return null;
+    if (
+      token &&
+      kind === "id" &&
+      !matchesIdTokenClient(token, this.config.client_id)
+    )
+      return null;
+    return identityClaims(token);
+  }
+
+  private identityFor(principal: string, workspace: string): string {
+    const digest = hashParts([
+      "grida-chatgpt-account-preference-v1",
+      this.registration,
+      principal,
+      workspace,
+    ]);
+    return `${this.registration}:${digest}`;
+  }
+
+  private async retirePreference(expected?: OAuthEntry): Promise<void> {
+    if (!this.beforePreferenceRetirement) return;
+    try {
+      const entry = await this.readEntry();
+      if (!entry || (expected && !isDeepStrictEqual(entry, expected))) return;
+      const scope = this.scopeFor(entry);
+      const identity = this.preferenceFor(entry, "retirement");
+      if (scope && identity)
+        await this.beforePreferenceRetirement({ scope, identity });
+    } catch {
+      // OAuth mutation still uses AuthStore's strict read. If the optional
+      // backfill fails, Desktop can still ask for an explicit selection.
+    }
   }
 
   private accessForEntry(entry: OAuthEntry): Promise<ChatGptAccessCredentials> {
@@ -545,6 +689,31 @@ export class ChatGptCredentialManager {
     if (entry.account_id && entry.account_id !== next.account_id) {
       throw new ChatGptCredentialError("chatgpt_credential_changed");
     }
+    const preference = this.preferenceFor(entry, "retirement");
+    const workspace = entry.account_id;
+    if (preference && workspace) {
+      const now = Math.floor(this.now() / 1000);
+      const id = this.issuedIdentityClaims(
+        tokens.id_token ? jwtPayload(tokens.id_token, now) : undefined,
+        "id"
+      );
+      const access = this.issuedIdentityClaims(
+        jwtPayload(tokens.access_token, now)
+      );
+      if (
+        [id, access].some(
+          (claims) =>
+            !claims ||
+            (claims.workspace !== undefined &&
+              claims.workspace !== workspace) ||
+            (claims.principal !== undefined &&
+              this.identityFor(claims.principal, workspace) !== preference)
+        )
+      ) {
+        throw new ChatGptCredentialError("chatgpt_credential_changed");
+      }
+      next.metadata = { ...next.metadata, [PREFERENCE_METADATA]: preference };
+    }
     // Load-bearing ordering for rotating refresh tokens: durable mutation
     // completes before callers can spend the corresponding access token. The
     // compare-and-replace also prevents a slow refresh for account A from
@@ -573,6 +742,7 @@ export class ChatGptCredentialManager {
     entry: OAuthEntry,
     generation: number
   ) {
+    if (generation === this.generation) await this.retirePreference(entry);
     const removed = await this.auth.removeIfUnchanged(
       CHATGPT_PROVIDER_ID,
       entry
@@ -828,30 +998,8 @@ function isSafeExpiryEpochSeconds(value: number): boolean {
 }
 
 function extractJwtClaims(jwt: string, nowEpochSeconds: number): JwtClaims {
-  const parts = jwt.split(".");
-  if (
-    parts.length !== 3 ||
-    parts.some((part) => part.length === 0) ||
-    !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))
-  ) {
-    return {};
-  }
-  const payload = parts[1]!;
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-  } catch {
-    return {};
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const claims = value as Record<string, unknown>;
-  if (
-    typeof claims.exp !== "number" ||
-    !Number.isFinite(claims.exp) ||
-    claims.exp <= nowEpochSeconds
-  ) {
-    return {};
-  }
+  const claims = jwtPayload(jwt, nowEpochSeconds);
+  if (!claims) return {};
   const auth = objectClaim(claims["https://api.openai.com/auth"]);
   const profile = objectClaim(claims["https://api.openai.com/profile"]);
   const organizations = Array.isArray(claims.organizations)
@@ -868,6 +1016,91 @@ function extractJwtClaims(jwt: string, nowEpochSeconds: number): JwtClaims {
       stringClaim(auth.chatgpt_plan_type) ??
       stringClaim(claims.chatgpt_plan_type),
   };
+}
+
+function jwtPayload(
+  jwt: string,
+  nowEpochSeconds: number
+): Record<string, unknown> | undefined {
+  const parts = jwt.split(".");
+  if (
+    parts.length !== 3 ||
+    parts.some((part) => part.length === 0) ||
+    !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))
+  ) {
+    return;
+  }
+  const payload = parts[1]!;
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const claims = value as Record<string, unknown>;
+  if (
+    typeof claims.exp !== "number" ||
+    !Number.isFinite(claims.exp) ||
+    claims.exp <= nowEpochSeconds
+  ) {
+    return;
+  }
+  return claims;
+}
+
+function identityClaims(
+  claims?: Record<string, unknown>
+): { principal?: string; workspace?: string } | null {
+  if (!claims) return {};
+  const auth = objectClaim(claims["https://api.openai.com/auth"]);
+  const principal = matchingIdentityClaims(auth.chatgpt_user_id, auth.user_id);
+  const workspace = matchingIdentityClaims(auth.chatgpt_account_id);
+  if (
+    principal === null ||
+    workspace === null ||
+    matchingIdentityClaims(principal, claims.chatgpt_user_id) === null ||
+    matchingIdentityClaims(workspace, claims.chatgpt_account_id) === null
+  )
+    return null;
+  return { principal, workspace };
+}
+
+function matchingIdentityClaims(
+  ...values: unknown[]
+): string | undefined | null {
+  let claim: string | undefined;
+  for (const value of values) {
+    if (value === undefined) continue;
+    if (
+      typeof value !== "string" ||
+      value !== stringClaim(value) ||
+      (claim !== undefined && value !== claim)
+    )
+      return null;
+    claim = value;
+  }
+  return claim;
+}
+
+function matchesIdTokenClient(
+  claims: Record<string, unknown>,
+  client: string
+): boolean {
+  if (claims.azp !== undefined && claims.azp !== client) return false;
+  const audience = claims.aud;
+  return (
+    audience === undefined ||
+    audience === client ||
+    (Array.isArray(audience) && audience.length === 1 && audience[0] === client)
+  );
+}
+
+function hashParts(parts: readonly unknown[]): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(parts))
+    .digest("hex");
 }
 
 function objectClaim(value: unknown): Record<string, unknown> {
@@ -923,9 +1156,8 @@ function statusFrom(
   signingIn: boolean
 ): ChatGptSubscriptionStatus {
   const account =
-    entry.account_id || entry.email || entry.plan
+    entry.email || entry.plan
       ? {
-          ...optionalStatus("id", entry.account_id),
           ...optionalStatus("email", entry.email),
           ...optionalStatus("plan", entry.plan),
         }
@@ -940,7 +1172,7 @@ function statusFrom(
   };
 }
 
-function optionalStatus<K extends "id" | "email" | "plan">(
+function optionalStatus<K extends "email" | "plan">(
   key: K,
   value: string | undefined
 ): Partial<Record<K, string>> {

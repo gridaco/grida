@@ -26,6 +26,103 @@ describe("NativeChatProfiles image eligibility", () => {
 });
 
 describe("NativeChatProfiles subscription identity", () => {
+  it.runIf(process.platform !== "win32")(
+    "records renewable account preferences separately from immutable exact receipts",
+    async () => {
+      const directory = await fs.mkdtemp(
+        path.join(
+          await fs.realpath(os.tmpdir()),
+          "grida-subscription-preference-"
+        )
+      );
+      const filename = path.join(directory, "chat-profiles.json");
+      const preferencesFile = path.join(
+        directory,
+        "chat-subscription-preferences.json"
+      );
+      const model = offered[0];
+      const exacts = Array.from({ length: 25 }, (_, index) => {
+        const scope = String(index).padStart(64, "0");
+        return {
+          scope,
+          choice: NativeChatProfiles.subscriptionChoices(scope, [model])[0],
+        };
+      });
+      const identity = "a".repeat(64);
+      const requireCurrent = () => {};
+      try {
+        for (const { scope, choice } of exacts.slice(0, 24)) {
+          await NativeChatProfiles.rememberSubscriptionPreference(
+            directory,
+            { scope, identity },
+            requireCurrent
+          );
+          await NativeChatProfiles.remember(directory, choice, requireCurrent);
+        }
+        const legacy = await fs.readFile(filename, "utf8");
+        const { scope, choice } = exacts[24];
+        await NativeChatProfiles.rememberSubscriptionPreference(
+          directory,
+          { scope, identity },
+          requireCurrent
+        );
+        await NativeChatProfiles.remember(
+          directory,
+          choice,
+          requireCurrent,
+          true
+        );
+        expect(await fs.readFile(filename, "utf8")).toBe(legacy);
+        expect(
+          (await NativeChatProfiles.read(directory)).map(({ id }) => id)
+        ).toEqual(exacts.map(({ choice }) => choice.id));
+        const preferences =
+          await NativeChatProfiles.readSubscriptionPreferences(directory);
+        expect(preferences).toEqual([
+          { identity, lineages: exacts.map(({ scope }) => scope) },
+        ]);
+        expect(
+          NativeChatProfiles.matchesSubscriptionPreference(
+            preferences,
+            identity,
+            choice.id,
+            choice.modelId
+          )
+        ).toBe(true);
+        expect(
+          NativeChatProfiles.matchesSubscriptionPreference(
+            preferences,
+            "b".repeat(64),
+            choice.id,
+            choice.modelId
+          )
+        ).toBe(false);
+        expect(
+          NativeChatProfiles.matchesSubscriptionPreference(
+            preferences,
+            identity,
+            choice.id,
+            offered[1].modelId
+          )
+        ).toBe(false);
+        await expect(
+          NativeChatProfiles.rememberSubscriptionPreference(
+            directory,
+            { scope, identity: "b".repeat(64) },
+            requireCurrent
+          )
+        ).rejects.toThrow("native_chat_profiles_invalid");
+        await fs.chmod(preferencesFile, 0o644);
+        await expect(
+          NativeChatProfiles.readSubscriptionPreferences(directory)
+        ).rejects.toThrow("native_chat_profiles_invalid");
+        expect(await fs.readFile(filename, "utf8")).toBe(legacy);
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("uses the account offer order and binds each receipt to its sign-in", () => {
     const ordered = ChatModels.list(seed, {
       provider: "chatgpt",

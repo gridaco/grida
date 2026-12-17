@@ -193,9 +193,10 @@ retrying if a settings change succeeded but the message failed.
   in the composer or picker, or sign in from **Settings → LLM Providers → ChatGPT
   Subscription**. You can cancel while the browser sign-in is pending. An open
   picker checks the available models as soon as Desktop finishes connecting.
-- If the saved choice is available again on its original connection, Desktop
-  restores it and confirms the reconnection. If Desktop can’t verify the
-  original connection, choose **Use current account** when it offers the
+- If you reconnect to the same verified ChatGPT account and workspace and
+  the model is still offered, Desktop keeps the saved choice and confirms the
+  reconnection. If Desktop can’t verify the original account and workspace,
+  choose **Use current account** when it offers the
   saved model, or choose another model. If the model list is temporarily
   unavailable, choose **Retry** to check again.
 - You can keep editing your draft while you reconnect. Your draft and history

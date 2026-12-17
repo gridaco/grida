@@ -870,8 +870,11 @@ const bridge: DesktopBridge = {
       ),
     ...(!selectedDocumentChatRoute() && {
       profiles: () => nativeChatInvoke(IPC_CHANNELS.NATIVE_CHAT_PROFILES),
-      welcomeProfiles: () =>
-        nativeChatInvoke(IPC_CHANNELS.WELCOME_CHAT_PROFILES),
+      welcomeProfiles: (priorChoice) =>
+        nativeChatInvoke(
+          IPC_CHANNELS.WELCOME_CHAT_PROFILES,
+          ...(priorChoice ? [priorChoice] : [])
+        ),
       welcomeTurnCapabilities: (workspaceId, profileId) =>
         nativeChatInvoke(
           IPC_CHANNELS.WELCOME_CHAT_TURN_CAPABILITIES,

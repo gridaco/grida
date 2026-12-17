@@ -2972,6 +2972,11 @@ export class NativeChatController {
     if (
       previous.available &&
       !notice &&
+      !profiles?.saved.some(
+        ({ id, renewedSubscriptionProfileId }) =>
+          renewedSubscriptionProfileId &&
+          (id === profileId || renewedSubscriptionProfileId === profileId)
+      ) &&
       !this.subscriptionSettling &&
       !this.view.subscriptionSelectionFailed
     )
@@ -2993,7 +2998,8 @@ export class NativeChatController {
       this.subscriptionSettling ||
       this.view.subscriptionSelectionFailed ||
       next.available !== previous.available ||
-      next.revision !== previous.revision
+      next.revision !== previous.revision ||
+      next.selection?.profileId !== profileId
     ) {
       this.presentSelection(scope, next);
       if (next.available) this.recoverSubscriptionAttachment(scope);
@@ -3046,6 +3052,32 @@ export class NativeChatController {
       if (!this.owns(scope)) return;
       if (revision === this.subscriptionRevision) return state;
     } while (revision !== this.subscriptionRevision);
+  }
+
+  private async refreshAcceptedSubscriptionSelection(scope: Scope) {
+    const previous = scope.selection;
+    const id = previous?.selection?.profileId;
+    const profiles = this.view.profiles;
+    const choice =
+      profiles?.choices.find((choice) => choice.id === id) ??
+      profiles?.saved.find((choice) => choice.id === id);
+    if (
+      !previous ||
+      !this.bridge.selection ||
+      !ChatGptSubscriptionRecovery.isSubscription(choice)
+    )
+      return;
+    const next = await this.readSelection(scope, previous.target).catch(
+      () => null
+    );
+    if (
+      next &&
+      this.owns(scope) &&
+      scope.selection === previous &&
+      !scope.selectionChange &&
+      next.revision > previous.revision
+    )
+      this.presentSelection(scope, next);
   }
 
   private presentSelection(
@@ -3210,6 +3242,8 @@ export class NativeChatController {
     await scope.selectionReady;
     await scope.selectionChange;
     await scope.draftReady;
+    await this.readProfiles();
+    if (!this.owns(scope)) throw new Error("native_chat_scope_changed");
     if (
       !this.owns(scope) ||
       !scope.selection?.selection ||
@@ -3217,8 +3251,6 @@ export class NativeChatController {
     )
       throw new Error("native_chat_selection_unavailable");
     const id = scope.selection.selection.profileId;
-    await this.readProfiles();
-    if (!this.owns(scope)) throw new Error("native_chat_scope_changed");
     if (id === this.profileId || this.view.profiles?.inputRoutes) return scope;
     if (!this.bridge.selectProfile)
       throw new Error("native_chat_selection_unavailable");
@@ -6299,6 +6331,8 @@ export class NativeChatController {
       scope.firstInputId = undefined;
       if (!this.owns(scope)) return false;
       this.readFirstTitle(scope, receipt);
+      await this.refreshAcceptedSubscriptionSelection(scope);
+      if (!this.owns(scope)) return false;
       scope.awaitingGoalId =
         this.view.goal?.goal?.goalId === receipt.inputId
           ? undefined
@@ -10232,6 +10266,7 @@ export class NativeChatController {
       this.update({});
       onAccepted();
       this.readFirstTitle(scope, accepted);
+      await this.refreshAcceptedSubscriptionSelection(scope);
       // A read already in flight can describe the chat before this receipt.
       if (scope.refreshing) await scope.refreshing;
       if (!this.owns(scope)) return;
@@ -12844,7 +12879,10 @@ export class NativeChatController {
       }
       outgoing.capturedInputAccepted?.();
       const scope = this.scope;
-      if (scope) scope.acceptedUserInput = true;
+      if (scope) {
+        scope.acceptedUserInput = true;
+        void this.refreshAcceptedSubscriptionSelection(scope);
+      }
       if (scope?.firstInputId === outgoing.pending.inputId)
         scope.firstInputId = undefined;
       if (
@@ -13715,6 +13753,11 @@ function goalObjectiveProblem(
 }
 
 export namespace NativeChatController {
+  type ReadWelcomeProfiles = (selected?: {
+    profileId: string;
+    modelId: string;
+  }) => Promise<NativeChatProfileCatalog | null>;
+
   /** Welcome's unsent model choice; catalogue refresh never replaces a choice. */
   export class ModelSelection {
     private state: Readonly<{
@@ -13735,7 +13778,7 @@ export namespace NativeChatController {
     private subscriptionRecovering = false;
     private subscriptionSettling = false;
     private request?: {
-      read: () => Promise<NativeChatProfileCatalog | null>;
+      read: ReadWelcomeProfiles;
       done: Promise<void>;
     };
     private readonly listeners = new Set<() => void>();
@@ -13767,7 +13810,7 @@ export namespace NativeChatController {
 
     observeChatGptConnection(
       bridge: DesktopBridge["chatgpt"],
-      read?: () => Promise<NativeChatProfileCatalog | null>
+      read?: ReadWelcomeProfiles
     ): () => void {
       return chatgpt.observeConnection(bridge, ({ phase }, initial) => {
         if (initial && phase === "settled" && !this.state.subscriptionProgress)
@@ -13783,9 +13826,7 @@ export namespace NativeChatController {
       });
     }
 
-    refresh(
-      read: () => Promise<NativeChatProfileCatalog | null>
-    ): Promise<void> {
+    refresh(read: ReadWelcomeProfiles): Promise<void> {
       if (
         this.state.subscriptionProgress &&
         !this.subscriptionSettling &&
@@ -13797,13 +13838,26 @@ export namespace NativeChatController {
       this.request = request;
       if (!this.state.profilesLoaded && this.state.error)
         this.update({ ...this.state, error: null });
+      const observed = this.state.profileId;
+      const observedChoice =
+        this.state.profiles?.choices.find(({ id }) => id === observed) ??
+        this.state.profiles?.saved.find(({ id }) => id === observed);
+      const requested =
+        this.explicit && observed && observedChoice?.subscriptionModelId
+          ? { profileId: observed, modelId: observedChoice.subscriptionModelId }
+          : undefined;
       request.done = (async () => {
         try {
-          let profiles = await read();
+          let profiles = await (requested ? read(requested) : read());
           if (this.request !== request) return;
           const current = this.state.profileId;
+          const renewed =
+            requested?.profileId === current
+              ? profiles?.saved.find(({ id }) => id === current)
+                  ?.renewedSubscriptionProfileId
+              : undefined;
           const profileId = this.explicit
-            ? current
+            ? (renewed ?? current)
             : profiles?.newChatDefault
               ? profiles.newChatDefault.profileId
               : NativeChatController.recommendedProfile(profiles);
@@ -13819,7 +13873,7 @@ export namespace NativeChatController {
           }
           const reconnected =
             this.subscriptionRecovering &&
-            profileId === current &&
+            (profileId === current || profileId === renewed) &&
             ChatGptSubscriptionRecovery.isSubscription(
               profiles?.choices.find(({ id }) => id === profileId)
             );

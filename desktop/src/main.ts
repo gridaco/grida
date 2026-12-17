@@ -1275,6 +1275,8 @@ app.on("ready", async () => {
         userDataPath: profile.userData,
         choice: (workspaceId, profileId) =>
           native.selectionChoice(workspaceId, profileId),
+        equivalent: (workspaceId, selected) =>
+          native.equivalentSubscriptionChoice(workspaceId, selected),
         initial: (workspaceId) => native.initialSelection(workspaceId),
         legacy: (workspaceId, value) =>
           native.legacySelection(workspaceId, value),
@@ -1565,6 +1567,8 @@ app.on("ready", async () => {
               native.selectProfile(workspaceId, selection, requireCurrent),
             fallback: () => native.fallbackProfile(),
             welcome: () => native.welcomeProfiles(),
+            welcomeSaved: (selection) =>
+              native.welcomeSavedSubscriptionChoice(selection),
           }
         : undefined,
       native_chatgpt_oauth: native.chatgptOAuth,

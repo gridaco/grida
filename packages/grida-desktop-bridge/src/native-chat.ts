@@ -421,6 +421,8 @@ export type NativeChatProfileCatalog = Readonly<{
       | "modelNotOffered";
     /** Explicit replacement on the current sign-in lineage for this exact model. */
     currentSubscriptionProfileId?: string;
+    /** Current offered profile for the same verified preference and model. */
+    renewedSubscriptionProfileId?: string;
   })[];
 }>;
 
@@ -1509,9 +1511,13 @@ export type DesktopNativeChat = Partial<NativeSubagentClient> & {
   skills?(workspaceId?: string): Promise<readonly NativeChatSkill[]>;
   /**
    * On the Welcome screen only: the connections a new chat can choose before a
-   * workspace opens, with nothing active or saved. Listing starts nothing.
+   * workspace opens. An optional prior unsent choice can be checked for a
+   * verified renewal. Listing starts nothing.
    */
-  welcomeProfiles?(): Promise<NativeChatProfileCatalog | null>;
+  welcomeProfiles?(priorChoice?: {
+    profileId: string;
+    modelId: string;
+  }): Promise<NativeChatProfileCatalog | null>;
   /** On Welcome only: inspect a new chat's selected route without opening it. */
   welcomeTurnCapabilities?(
     workspaceId: string,

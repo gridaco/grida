@@ -58,7 +58,8 @@ listener or route. Their string inputs are non-empty and total at most 32 KiB:
 These calls never appear in a renderer transport. The trusted native host
 drives the system-browser and loopback-callback ceremony through them. A
 renderer may receive only `ChatGptSubscriptionStatus`; it never receives the
-authorization code, state, PKCE verifier, access token, or refresh token.
+provider account and principal identifiers, authorization code, state, PKCE
+verifier, access token, or refresh token.
 
 The callback listener is a host concern. The package validates the exact
 redirect URI again before constructing the authorization URL, consumes a
@@ -66,11 +67,24 @@ matching attempt only once, and persists the refreshable credential before
 reporting a successful completion.
 
 The current profile does not send an OIDC nonce and does not independently
-verify JWT signature, JWKS, issuer, or audience. Bounded account/display
-claims are parsed only from the response returned by the exact configured
-TLS-authenticated token endpoint. Trust comes from that pinned endpoint and
-the platform TLS trust path; callback, renderer, project, and imported
-credential data are never accepted as claim sources.
+verify JWT signatures, JWKS, issuer, or audience with an OIDC verifier.
+Bounded account and display claims are parsed only from the response of the
+exact configured TLS-authenticated token endpoint. Trust comes from that
+pinned endpoint and the platform TLS trust path. Callback, renderer, project,
+and imported credential data are never accepted as claim sources.
+
+The public Codex registration uses the same simplified native authorization
+parameters. Its [account-save path](https://github.com/openai/codex/blob/main/codex-rs/login/src/server.rs#L894-L911)
+requires the ID token and access token to agree on the ChatGPT user and the
+selected workspace. The [provider claim parser](https://github.com/openai/codex/blob/main/codex-rs/login/src/token_data.rs#L190-L203)
+reads both from the `https://api.openai.com/auth` claim namespace. Grida
+requires that agreement and checks the selected workspace against the exact
+account used for provider requests. A first-listed organization, email,
+plan, or model offer supplies no continuity evidence. A conflict or missing
+claim leaves the new sign-in unverified for reconnect preferences. An ID
+token's audience and authorized party must agree with the configured client
+when present. The access token targets the provider resource.
+[OpenID Connect ID-token validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation)
 
 ## Credential lifecycle
 
@@ -88,6 +102,21 @@ written before the corresponding access token can be used. Sign-out advances
 a generation guard so an exchange or refresh already in flight cannot restore
 a deleted credential.
 
+The OAuth record stores versioned, opaque account-preference evidence for
+verified exchanges. A legacy record can supply evidence only through the
+owner-stored bearer for that exact line of credentials, with the expected issuer and
+OAuth client, explicit principal, and explicit workspace matching the recorded request
+account. The issuer and client fields identify the registration that issued
+the bearer. [OpenAI access-token reference](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)
+
+The credential owner can hand that opaque evidence to Main before
+replacing or removing the proven connection. Missing old evidence requires
+an explicit account choice. Rotation preserves the verified preference within
+the same connection and refuses a response that contradicts it. An expired
+legacy bearer can establish its own historical identity for backfill on
+rotation or retirement. Fresh admission still requires current credentials
+and a current model offer.
+
 Each subscription request reads credentials inside the subscription host,
 which injects:
 
@@ -103,7 +132,7 @@ provider.
 
 ## Native inference
 
-The host exposes three operations for trusted subscription routing.
+The host exposes these operations to trusted native callers.
 
 - `scope()` reads the current sign-in lineage locally so the caller can
   reject a choice captured under another account before issuing a request.
@@ -112,6 +141,11 @@ The host exposes three operations for trusted subscription routing.
   account offer, a discovery failure and a sign-in that needs attention.
   Desktop joins the selectors to one public Models V2 release to obtain the
   canonical chat IDs and supported native capabilities.
+- `preference()` reads a verified account preference and its exact sign-in
+  scope locally. The preference identity is scoped to the provider, OAuth
+  registration, and exact Responses destination. Main can test whether the
+  proof is still current before admitting fresh input. This value stays out of
+  the picker catalog, renderer status, and the native execution route.
 - `capture(modelId, binding)` binds the exact subscription wire selector to
   that account. A replaced sign-in or a selector absent from the account
   offer cannot authorize dispatch. The captured connection returns the fixed

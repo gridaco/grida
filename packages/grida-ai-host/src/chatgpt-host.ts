@@ -12,6 +12,7 @@ import {
 import {
   ChatGptProvider,
   type ChatGptModelBinding,
+  type ChatGptPreference,
   type ChatGptProviderConfig,
   type ChatGptProviderRuntime,
 } from "./providers/chatgpt";
@@ -24,6 +25,7 @@ import { ProviderHttp } from "./providers/http";
 export type {
   ChatGptModelBinding,
   ChatGptModelInventory,
+  ChatGptPreference,
   ChatGptProviderConfig,
 } from "./providers/chatgpt";
 
@@ -35,6 +37,7 @@ type HostOptions = Readonly<{
   catalogClientVersion?: () => string;
   turnPreferences?: ChatGptProviderRuntime["turnPreferences"];
   onCredentialRejected?: () => void;
+  beforePreferenceRetirement?: (proof: ChatGptPreference) => Promise<void>;
   getModels?: (
     target: string,
     headers: Headers,
@@ -64,6 +67,7 @@ export class ChatGptSubscriptionHost {
     getModels,
     turnPreferences,
     onCredentialRejected,
+    beforePreferenceRetirement,
   }: HostOptions) {
     if (
       !path.isAbsolute(userDataPath) ||
@@ -124,7 +128,15 @@ export class ChatGptSubscriptionHost {
       new AuthStore(userDataPath),
       this.http,
       config.oauth,
-      { onCredentialRejected }
+      {
+        onCredentialRejected,
+        beforePreferenceRetirement:
+          beforePreferenceRetirement &&
+          ((proof) =>
+            beforePreferenceRetirement(
+              ChatGptProvider.routePreference(config, proof)
+            )),
+      }
     );
     this.runtime = {
       config,
@@ -175,6 +187,34 @@ export class ChatGptSubscriptionHost {
     return this.ceremony([], () =>
       ChatGptProvider.inventory(this.runtime, this.http)
     );
+  }
+
+  /** Read an opaque preference locally, without discovering offers or rotating credentials. */
+  preference(): Promise<
+    (ChatGptPreference & { isCurrent(): Promise<boolean> }) | null
+  > {
+    return this.ceremony([], async () => {
+      try {
+        const connection = await this.credentials.captureConnection();
+        if (this.closed || !connection.preferenceIdentity) return null;
+        const proof = ChatGptProvider.routePreference(this.runtime.config, {
+          scope: connection.scope,
+          identity: connection.preferenceIdentity,
+        });
+        return Object.freeze({
+          ...proof,
+          isCurrent: async () => {
+            if (this.closed) return false;
+            const current = await this.track(
+              connection.validatePreference()
+            ).catch(() => false);
+            return current && !this.closed;
+          },
+        });
+      } catch {
+        return null;
+      }
+    });
   }
 
   async capture(modelId: string, binding?: ChatGptModelBinding) {

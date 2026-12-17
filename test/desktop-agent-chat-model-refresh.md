@@ -32,8 +32,9 @@ and offers a compact Retry action inside the model list.
 
 A ChatGPT Subscription sign-in started from the composer, picker, or a
 separate Settings window updates an open picker when Main settles. A verified
-connection restores its saved model when offered. A new sign-in asks for an
-explicit account or model choice and leaves the unsent draft available.
+sign-in to the saved account and workspace restores its offered model as one
+available row. A different or unverified account asks for a deliberate choice.
+The unsent draft stays available through either transition.
 
 For an explicit current connection, the list opens with up to five of that
 connection's models, including the selected model. Show all models reveals
@@ -113,3 +114,8 @@ list view. Without a known current connection, the full list appears.
     verified against the saved choice. Choose **Use current account** if the
     saved model is offered. Confirm the draft and history are still visible,
     Send is usable, and the chat has made no new request.
+21. Repeat using a verified sign-in for the same account and workspace. Expect
+    one available row for the saved model, unchanged effort and eligible speed,
+    and no account confirmation. Confirm the next deliberate send includes the
+    draft and earlier messages. Repeat from Home and confirm its default model
+    and draft are still selected.

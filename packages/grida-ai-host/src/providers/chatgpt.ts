@@ -12,6 +12,7 @@
 import { isChatModelIdentifier } from "@grida/ai/catalogue";
 import { createHash } from "node:crypto";
 import {
+  CHATGPT_PROVIDER_ID,
   CHATGPT_SUBSCRIPTION_WIRE_MODEL_BY_ID,
   isChatGptSubscriptionModelId,
   type ChatGptSubscriptionModelId,
@@ -81,6 +82,9 @@ export type ChatGptModelInventory =
       selectors: readonly [];
     }>;
 
+/** Main-only evidence for selection. The scope remains the execution authority. */
+export type ChatGptPreference = Readonly<{ scope: string; identity: string }>;
+
 export type NativeChatGptConnection = Readonly<{
   scope: string;
   target: string;
@@ -104,6 +108,41 @@ export class ChatGptProviderError extends Error {
 }
 
 export namespace ChatGptProvider {
+  export function routeScope(
+    config: ChatGptProviderConfig,
+    credentialScope: string
+  ): string {
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          "grida-chatgpt-native-responses-v1",
+          credentialScope,
+          new URL(config.responses_url).href,
+          config.originator,
+        ])
+      )
+      .digest("hex");
+  }
+
+  export function routePreference(
+    config: ChatGptProviderConfig,
+    credential: ChatGptPreference
+  ): ChatGptPreference {
+    return {
+      scope: routeScope(config, credential.scope),
+      identity: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "grida-chatgpt-responses-preference-v1",
+            CHATGPT_PROVIDER_ID,
+            credential.identity,
+            new URL(config.responses_url).href,
+          ])
+        )
+        .digest("hex"),
+    };
+  }
+
   export function modelsUrl(config: ChatGptProviderConfig): string | undefined {
     const version = config.catalog_client_version;
     if (version === undefined) return;
@@ -151,16 +190,7 @@ export namespace ChatGptProvider {
     const connection = await runtime.credentials.captureConnection();
     const target = new URL(runtime.config.responses_url).href;
     const originator = runtime.config.originator;
-    const scope = createHash("sha256")
-      .update(
-        JSON.stringify([
-          "grida-chatgpt-native-responses-v1",
-          connection.scope,
-          target,
-          originator,
-        ])
-      )
-      .digest("hex");
+    const scope = routeScope(runtime.config, connection.scope);
     const read = async (): Promise<ChatGptModelOffer> => {
       try {
         await connection.validate();
