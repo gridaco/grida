@@ -443,13 +443,22 @@ async fn invalid_automatic_review_keeps_the_manual_wait_across_restart() {
 
 #[tokio::test]
 async fn manual_decline_wins_over_a_later_automatic_allow() {
+    configured_read_manual_decision("decline", "allow").await;
+}
+
+#[tokio::test]
+async fn manual_approve_once_wins_over_a_later_automatic_deny() {
+    configured_read_manual_decision("approve_once", "deny").await;
+}
+
+async fn configured_read_manual_decision(decision: &str, automatic: &'static str) {
     let fixture = Fixture::new(false);
     profile(&fixture, true);
     let (release, wait) = tokio::sync::oneshot::channel();
     let mut endpoint = Endpoint::start(vec![
         Reply::Tool("read_file", READ),
-        Reply::Release("allow", wait),
-        Reply::Finished("Respect the declined read."),
+        Reply::Release(automatic, wait),
+        Reply::Finished("Finished."),
     ])
     .await;
     let mut owner = open(&fixture, &endpoint.url).await;
@@ -464,23 +473,39 @@ async fn manual_decline_wins_over_a_later_automatic_allow() {
             json!({"sessionId":session,"turnId":turn}),
         )
         .await;
-    let declined = owner
+    let answered = owner
         .request(
             "_co.grida/session/answer-approval",
             json!({
                 "sessionId":session,"turnId":turn,
-                "requestId":"human-decline","waitId":pending["result"]["approvals"][0]["waitId"],
+                "requestId":"human-decision","waitId":pending["result"]["approvals"][0]["waitId"],
                 "expectedSessionRevision":view["sessionRevision"],
                 "expectedControlRevision":pending["result"]["controlRevision"],
-                "decision":"decline"
+                "decision":decision
             }),
         )
         .await;
-    assert!(declined.get("error").is_none(), "{declined}");
+    assert!(answered.get("error").is_none(), "{answered}");
     release.send(()).unwrap();
-    let continued = endpoint.request().await.to_string();
-    assert!(continued.contains("permission_declined"), "{continued}");
-    assert!(!continued.contains(PRIVATE_TEXT));
+    let continued = endpoint.request().await;
+    let mut results = crate::waits::results(&continued);
+    let result = results.next().expect("the configured read's result");
+    assert!(results.next().is_none());
+    let approved = decision == "approve_once";
+    assert_eq!(
+        result["status"],
+        if approved { "succeeded" } else { "failed" }
+    );
+    assert_eq!(
+        result.to_string().contains(PRIVATE_TEXT),
+        approved,
+        "{result}"
+    );
+    assert_eq!(
+        result.to_string().contains("permission_declined"),
+        !approved,
+        "{result}"
+    );
     settle(&mut owner, &session).await;
     owner.close().await;
     endpoint.done().await;
