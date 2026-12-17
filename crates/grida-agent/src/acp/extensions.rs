@@ -776,7 +776,28 @@ pub(super) fn handlers(
     let image_intake = reviewer && host.accepts_images();
     let embedded_context = reviewer && host.accepts_files();
 
-    RequestRoutes::default()
+    let routes = RequestRoutes::default();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let routes = {
+        use crate::fx_command::{
+            AUTHORED_IMAGE_TURN, AuthoredImageTurnReply, CheckAuthoredImageTurn,
+        };
+        let host = host.clone();
+        let sessions = sessions.clone();
+        routes.on_supervised_request(
+            async move |request: CheckAuthoredImageTurn, responder, _| {
+                if let Err(error) =
+                    require(&sessions, AUTHORED_IMAGE_TURN, Some(&request.session_id))
+                {
+                    return responder.respond_with_error(error);
+                }
+                let current = host.check_authored_image_turn(&request).await;
+                responder.respond(AuthoredImageTurnReply { current })
+            },
+            on_receive_request!(),
+        )
+    };
+    routes
         .extend(lifecycle::handlers(
             host.clone(),
             sessions.clone(),

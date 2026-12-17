@@ -22,6 +22,7 @@ export function FullscreenImagePreview({
   allowTransfer = true,
   referrerPolicy,
   className,
+  disclosure,
   children,
 }: (
   | { src: string; loadImage?: never }
@@ -34,9 +35,12 @@ export function FullscreenImagePreview({
   allowTransfer?: boolean;
   referrerPolicy?: React.HTMLAttributeReferrerPolicy;
   className?: string;
+  /** Lets a nearby action open the same preview as its thumbnail. */
+  disclosure?: { open: boolean; onOpenChange: (open: boolean) => void };
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = disclosure?.open ?? localOpen;
   const [copied, setCopied] = useState(false);
   const [loaded, setLoaded] = useState<{
     loader: () => Promise<Blob>;
@@ -68,7 +72,7 @@ export function FullscreenImagePreview({
   }, [open, loadImage]);
 
   const onOpenChange = (next: boolean) => {
-    setOpen(next);
+    (disclosure?.onOpenChange ?? setLocalOpen)(next);
     if (!next) {
       setCopied(false);
       setLoaded(null);

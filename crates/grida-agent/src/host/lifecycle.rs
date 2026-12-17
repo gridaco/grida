@@ -840,6 +840,8 @@ mod tests {
             Active {
                 turn,
                 admitted,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: finishing.abort_handle(),
                 pending_stop: None,
@@ -1141,6 +1143,8 @@ mod tests {
             Active {
                 turn: TurnId::new("finishing").unwrap(),
                 admitted: true,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: finishing.abort_handle(),
                 pending_stop: None,
@@ -1584,7 +1588,9 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let admission = self.configuration_admission.lock().await;
         if let Some(accepted) = self.existing_submission(&request, &context).await? {
             return Ok(accepted);

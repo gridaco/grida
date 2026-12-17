@@ -573,6 +573,8 @@ mod tests {
             Active {
                 turn: TurnId::new("settled-turn").unwrap(),
                 admitted: true,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: cleanup.abort_handle(),
                 pending_stop: None,

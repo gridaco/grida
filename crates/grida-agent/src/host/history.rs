@@ -1014,7 +1014,7 @@ impl Host {
                 (host, None)
             };
             let host = if new_input {
-                host.for_fresh_image(&replacement, false).await
+                host.for_fresh_image(&replacement, false, true).await
             } else {
                 host
             };

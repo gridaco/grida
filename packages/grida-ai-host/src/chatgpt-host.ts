@@ -224,7 +224,7 @@ export class ChatGptSubscriptionHost {
     scope: string,
     prompt: string,
     signal: AbortSignal,
-    check?: () => void
+    check?: () => void | Promise<void>
   ): Promise<ChatGptImageResult> {
     if (this.closed || !this.prepareImage)
       return Promise.resolve({ status: "unavailable" });
@@ -235,31 +235,28 @@ export class ChatGptSubscriptionHost {
     scope: string,
     prompt: string,
     callerSignal: AbortSignal,
-    check: (() => void) | undefined
+    check: (() => void | Promise<void>) | undefined
   ): Promise<ChatGptImageResult> {
     const body = ChatGptImages.request(prompt);
     const signal = AbortSignal.any([
       callerSignal,
       AbortSignal.timeout(IMAGE_TIMEOUT_MS),
     ]);
-    const admitted = () => {
-      if (this.closed || signal.aborted) return false;
-      check?.();
-      return true;
-    };
+    const active = () => !this.closed && !signal.aborted;
     let started = false;
     try {
-      if (!body || !admitted()) return { status: "unavailable" };
+      if (!body || !active()) return { status: "unavailable" };
       const connection = await this.credentials.captureConnection();
       const { originator } = this.runtime.config;
       if (
         ChatGptImages.scope(connection.scope, originator) !== scope ||
-        !admitted()
+        !active()
       )
         return { status: "unavailable" };
       const credential = await connection.access();
       await connection.validate();
-      if (!admitted()) return { status: "unavailable" };
+      await check?.();
+      if (!active()) return { status: "unavailable" };
       const dispatch = this.prepareImage?.(
         new Headers({
           "content-type": "application/json",

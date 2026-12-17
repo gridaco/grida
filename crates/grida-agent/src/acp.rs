@@ -364,6 +364,11 @@ async fn serve_connection(
                         let command_host = hosted && offered(crate::fx_command::CAPABILITY);
                         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let command_host = false;
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let authored_image_turn =
+                            command_host && offered(crate::fx_command::AUTHORED_IMAGE_TURN);
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                        let authored_image_turn = false;
                         generation.attach(crate::host::image_generation::DesktopConnection {
                             client: connection.clone(),
                             references,
@@ -372,10 +377,17 @@ async fn serve_connection(
                             workspace_references,
                             hosted_calls: hosted,
                             command_host,
+                            authored_image_turn,
                         });
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if command_host {
                             advertised.insert(crate::fx_command::CAPABILITY.into(), 1.into());
+                            if authored_image_turn {
+                                advertised.insert(
+                                    crate::fx_command::AUTHORED_IMAGE_TURN.into(),
+                                    1.into(),
+                                );
+                            }
                         }
                         advertised.insert(image_capability.into(), 1.into());
                         if image_routes {
@@ -500,6 +512,12 @@ async fn serve_connection(
                         .into_iter()
                         .filter(|key| advertised.contains_key(*key)),
                     );
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if advertised.contains_key(crate::fx_command::AUTHORED_IMAGE_TURN) {
+                        sessions
+                            .negotiated
+                            .insert(crate::fx_command::AUTHORED_IMAGE_TURN);
+                    }
                     let text = reviewer && offered(live::CAPABILITY);
                     let lifecycle = reviewer && offered(live::LIFECYCLE);
                     let compaction_items =

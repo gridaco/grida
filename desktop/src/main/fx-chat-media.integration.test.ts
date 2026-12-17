@@ -119,7 +119,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         | "chatgpt-subscription"
         | "auto" = "openrouter",
       catalogue = bundledModelCatalogue,
-      chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"]
+      chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"],
+      reviewChatGptImages = !!chatgptImages
     ) {
       const media = await FxChatMedia.open({
         resourcesPath: resources,
@@ -149,24 +150,21 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         directory,
         chatOutputs: outputs,
         media,
-        reviewChatGptImages: !!chatgptImages,
+        reviewChatGptImages,
         request: async () => {
           throw new Error("legacy image path used");
         },
       });
     }
 
-    const subscriptionReview = {
-      authorizeSubscriptionImage: async (
-        _prompt: string,
-        signal: AbortSignal
-      ) => ({
-        kind: "approved" as const,
-        signal,
-        check: () => signal.throwIfAborted(),
-        close: () => {},
-      }),
-    };
+    const authored = { checkAuthoredImageTurn: async () => true };
+    const imageCommand = (
+      routes: NativeImageRoutes,
+      scope: Parameters<NativeImageRoutes["openCommand"]>[0],
+      hooks: Parameters<NativeImageRoutes["openCommand"]>[1] = authored
+    ) => routes.openCommand(scope, hooks, undefined, true, true);
+    const openRouter = "openai/gpt-image-2.6-sunburst@openrouter";
+    const subscriptionRoute = "gpt-image-2@chatgpt-subscription";
 
     const subscriptionCommand = [
       "call",
@@ -194,6 +192,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       const ready = await automatic.resolve(
         { sessionId: "subscription" },
         true,
+        true,
         true
       );
       const routes = await worker(
@@ -206,6 +205,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       ).toBeNull();
       const subscription = await routes.resolve(
         { sessionId: "subscription" },
+        true,
         true,
         true
       );
@@ -227,15 +227,12 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         toolCallId: "tool",
         imageBinding: subscription!.binding,
       };
-      const first = (await routes.openCommand(scope, subscriptionReview))!;
-      const second = (await routes.openCommand(
-        {
-          ...scope,
-          callId: "competing",
-          toolCallId: "competing-tool",
-        },
-        subscriptionReview
-      ))!;
+      const first = (await imageCommand(routes, scope))!;
+      const second = (await imageCommand(routes, {
+        ...scope,
+        callId: "competing",
+        toolCallId: "competing-tool",
+      }))!;
       const runs = await Promise.allSettled([
         runCommand(first, subscriptionCommand),
         runCommand(second, subscriptionCommand),
@@ -266,7 +263,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         host
       );
       expect(
-        await reopened.resolve({ sessionId: "subscription" }, true, true)
+        await reopened.resolve({ sessionId: "subscription" }, true, true, true)
       ).toBeNull();
       const [receipt] = await reopened.recoverCommand(winner, "collect");
       expect(receipt).toMatchObject({
@@ -280,7 +277,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(generateImage).toHaveBeenCalledTimes(1);
     }, 30_000);
 
-    it("declines subscription workflows and an unapproved single image before transport", async () => {
+    it("declines subscription workflows and an image without a current authored basis before transport", async () => {
       const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
       const routes = await worker(
         "chatgpt-subscription",
@@ -291,7 +288,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         })
       );
       const sessionId = "subscription";
-      const offer = await routes.resolve({ sessionId }, true, true);
+      const offer = await routes.resolve({ sessionId }, true, true, true);
       const scope = {
         sessionId,
         turnId: "turn",
@@ -299,9 +296,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         toolCallId: "tool",
         imageBinding: offer!.binding,
       };
-      const authorizeSubscriptionImage = vi
-        .fn<NonNullable<typeof subscriptionReview.authorizeSubscriptionImage>>()
-        .mockRejectedValue(new Error("unexpected image review"));
+      const checkAuthoredImageTurn = vi
+        .fn<typeof authored.checkAuthoredImageTurn>()
+        .mockResolvedValue(false);
       await fs.writeFile(
         path.join(root, "project", "poster.yaml"),
         [
@@ -317,16 +314,16 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           "",
         ].join("\n")
       );
-      const workflow = (await routes.openCommand(scope, {
-        authorizeSubscriptionImage,
+      const workflow = (await imageCommand(routes, scope, {
+        checkAuthoredImageTurn,
       }))!;
       await expect(
         runCommand(workflow, ["run", "poster.yaml", "--live", "--no-view"])
       ).rejects.toThrow(/declined|denied|authorize/i);
       await workflow.close();
-      expect(authorizeSubscriptionImage).not.toHaveBeenCalled();
-      const cancelled = (await routes.openCommand(scope, {
-        authorizeSubscriptionImage: async () => ({ kind: "declined" }),
+      expect(checkAuthoredImageTurn).not.toHaveBeenCalled();
+      const cancelled = (await imageCommand(routes, scope, {
+        checkAuthoredImageTurn,
       }))!;
       await expect(runCommand(cancelled, subscriptionCommand)).rejects.toThrow(
         "was not submitted"
@@ -352,6 +349,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         const offer = await routes.resolve(
           { sessionId: "subscription" },
           true,
+          true,
           true
         );
         const scope = {
@@ -361,7 +359,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           toolCallId: "tool",
           imageBinding: offer!.binding,
         };
-        const session = (await routes.openCommand(scope, subscriptionReview))!;
+        const session = (await imageCommand(routes, scope))!;
         await expect(runCommand(session, subscriptionCommand)).rejects.toThrow(
           /ChatGPT/
         );
@@ -369,19 +367,277 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         expect(await routes.recoverCommand(scope, "collect")).toMatchObject([
           { status: status === "uncertain" ? "uncertain" : "failed" },
         ]);
-        const repeat = (await routes.openCommand(
-          {
-            ...scope,
-            callId: "repeat",
-            toolCallId: "repeat-tool",
-          },
-          subscriptionReview
-        ))!;
+        const repeat = (await imageCommand(routes, {
+          ...scope,
+          callId: "repeat",
+          toolCallId: "repeat-tool",
+        }))!;
         await expect(runCommand(repeat, subscriptionCommand)).rejects.toThrow(
           /declined|denied|authorize/i
         );
         await repeat.close();
         expect(generateImage).toHaveBeenCalledTimes(1);
+      },
+      30_000
+    );
+
+    it("offers per-operation Automatic routes and prevents switching funding after a subscription submission", async () => {
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+        async () => ({
+          status: "uncertain",
+        })
+      );
+      const routes = await worker("auto", bundledModelCatalogue, () => ({
+        imageScope: async () => "a".repeat(64),
+        generateImage,
+      }));
+      const sessionId = "automatic";
+      const offer = await routes.resolve({ sessionId }, true, true, true);
+      expect(offer).toMatchObject({ references: true, media: { video: true } });
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      };
+      await fs.writeFile(
+        path.join(root, "project", "poster.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: poster",
+          "title: Workflow image",
+          "steps:",
+          "  draw:",
+          "    uses: fx/image.generate@1",
+          "    with: {prompt: Workflow image}",
+          "outputs:",
+          "  poster: ${{ steps.draw.outputs.image }}",
+          "",
+        ].join("\n")
+      );
+      const bare = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "Bare shell image",
+        "--live",
+        "--json",
+      ];
+      const generic = (await routes.openCommand(
+        scope,
+        authored,
+        undefined,
+        true
+      ))!;
+      try {
+        await expect(runCommand(generic, bare)).rejects.toThrow(
+          "select an admitted route"
+        );
+      } finally {
+        await generic.close();
+      }
+      const discovery = (await imageCommand(routes, scope))!;
+      try {
+        const listed = await runCommand(discovery, [
+          "nodes",
+          "fx/image.generate@2",
+        ]);
+        expect(listed).toContain(subscriptionRoute);
+        expect(listed).toContain(openRouter);
+        expect(listed).toContain("openai/gpt-image-2.6-sunburst@vercel");
+      } finally {
+        await discovery.close();
+      }
+      const first = (await imageCommand(routes, scope))!;
+      try {
+        await Promise.all([
+          expect(runCommand(first, subscriptionCommand)).rejects.toThrow(
+            /ChatGPT/
+          ),
+          expect(
+            runCommand(first, ["run", "poster.yaml", "--live", "--no-view"])
+          ).rejects.toThrow(/declined/i),
+        ]);
+      } finally {
+        await first.close();
+      }
+      expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject([
+        { provider: "chatgpt-subscription", status: "uncertain" },
+      ]);
+      const alternate = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "An amber square",
+        "--route",
+        openRouter,
+        "--live",
+        "--json",
+      ];
+      const blocked = (await imageCommand(routes, {
+        ...scope,
+        callId: "alternate",
+        toolCallId: "alternate",
+      }))!;
+      try {
+        await expect(runCommand(blocked, alternate)).rejects.toThrow(
+          /declined/i
+        );
+      } finally {
+        await blocked.close();
+      }
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      const explicitScope = { ...scope, turnId: "new-turn" };
+      const explicit = (await imageCommand(routes, explicitScope))!;
+      try {
+        expect(JSON.parse(await runCommand(explicit, alternate))).toMatchObject(
+          {
+            route: openRouter,
+            status: "ok",
+          }
+        );
+      } finally {
+        await explicit.close();
+      }
+      expect(generateImage).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(generateImage).toHaveBeenCalledWith(
+        "a".repeat(64),
+        "A blue square",
+        expect.any(AbortSignal),
+        expect.any(Function)
+      );
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      const workflow = (await routes.openCommand(
+        { ...scope, turnId: "workflow-turn" },
+        authored,
+        undefined,
+        true,
+        false,
+        true
+      ))!;
+      try {
+        await runCommand(workflow, [
+          "run",
+          "poster.yaml",
+          "--live",
+          "--no-view",
+        ]);
+      } finally {
+        await workflow.close();
+      }
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ prompt: "Workflow image" })
+      );
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(
+        await routes.recoverCommand(explicitScope, "collect")
+      ).toMatchObject([{ provider: "openrouter", status: "ok" }]);
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: GIF }] })
+      );
+      const gif = (await imageCommand(routes, {
+        ...scope,
+        turnId: "gif-turn",
+      }))!;
+      try {
+        expect(
+          JSON.parse(
+            await runCommand(gif, [...alternate, "--output-format", "gif"])
+          )
+        ).toMatchObject({ route: openRouter, status: "ok" });
+      } finally {
+        await gif.close();
+      }
+      expect(
+        routes.commandActivity(sessionId, "gif-turn", "tool")
+      ).toMatchObject([
+        { provider: "openrouter", outputs: [{ mediaType: "image/gif" }] },
+      ]);
+      expect(generateImage).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("honors a BYOK setting and an inactive preview without consulting subscription funding", async () => {
+      const imageScope = vi
+        .fn<NativeChatGptHost["imageScope"]>()
+        .mockResolvedValue("a".repeat(64));
+      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+      const host = () => ({ imageScope, generateImage });
+      for (const [index, routes] of [
+        await worker("openrouter", bundledModelCatalogue, host),
+        await worker("auto", bundledModelCatalogue, host, false),
+      ].entries()) {
+        const sessionId = `byok-${index}`;
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        const attached = (await imageCommand(routes, {
+          sessionId,
+          turnId: "turn",
+          toolCallId: "tool",
+          callId: "call",
+          imageBinding: offer!.binding,
+        }))!;
+        try {
+          const listed = await runCommand(attached, [
+            "nodes",
+            "fx/image.generate@2",
+          ]);
+          expect(listed).toContain(openRouter);
+          expect(listed).not.toContain(subscriptionRoute);
+          await expect(
+            runCommand(attached, [
+              ...subscriptionCommand,
+              "--route",
+              subscriptionRoute,
+            ])
+          ).rejects.toThrow(/route/i);
+        } finally {
+          await attached.close();
+        }
+      }
+      expect(imageScope).not.toHaveBeenCalled();
+      expect(generateImage).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it.each([null, "rotated"])(
+      "refuses a captured subscription that is %s before dispatch",
+      async (replacement) => {
+        let connected: string | null = "a".repeat(64);
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
+        const routes = await worker("auto", bundledModelCatalogue, () => ({
+          imageScope: async () => connected,
+          generateImage,
+        }));
+        const sessionId = "captured";
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        connected = replacement;
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          toolCallId: "tool",
+          callId: "call",
+          imageBinding: offer!.binding,
+        };
+        const attached = (await imageCommand(routes, scope))!;
+        try {
+          await expect(
+            runCommand(attached, subscriptionCommand)
+          ).rejects.toThrow("was not submitted");
+        } finally {
+          await attached.close();
+        }
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [{ provider: "chatgpt-subscription", status: "failed" }]
+        );
+        expect(generateImage).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
       },
       30_000
     );

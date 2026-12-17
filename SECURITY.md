@@ -3291,7 +3291,8 @@ only the exact attempt opened by Main and the credential owner. Credentials
 stay on the trusted side of the renderer bridge. Provider traffic uses fixed
 auth and inference destinations. Stored conversations keep their provider
 selection when ambient readiness changes. A source-build experiment uses
-the same credential owner for an explicitly approved subscription image.
+the same credential owner for one subscription image from a current
+human-authored workspace Act turn.
 
 **Vulnerable scenario (prevented).** A webpage or local process races a forged
 request into the fixed callback port and consumes the legitimate user's
@@ -3525,6 +3526,11 @@ platform credential store is a separate hardening step.
   [network policy](desktop/src/provider-network-policy.ts), and
   [network host](desktop/src/main/provider-network-host.ts) bind the experimental
   Images operation to the same credential owner through a distinct fixed grant.
+  The [native turn check](crates/grida-agent/src/host.rs) revalidates the command,
+  proposing inference, and latest authored input before dispatch. The
+  [Desktop FX journal](desktop/src/main/fx-chat-command.ts) reserves one
+  subscription image in the originating turn and keeps the captured funding
+  for outcome lookup and recovery.
 - [Catalogue refresh](packages/grida-ai-host/src/model-catalogue.ts) verifies
   the public Models V2 assets before updating the cache. The
   [parser](packages/grida-ai/src/catalogue/public-models.mts) validates the

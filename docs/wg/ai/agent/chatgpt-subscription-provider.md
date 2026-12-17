@@ -412,8 +412,9 @@ subscription credential has a direct, documented, host-callable
 generation surface.
 
 The Desktop source review exercises a separate Codex backend operation for one
-text-to-image request. It requires an explicit image-provider selection and
-confirmation of the exact prompt in the workspace. A subscription connection
+text-to-image request from a current, human-authored workspace Act turn.
+Automatic prefers a connected subscription for this request and retains other
+eligible routes for capabilities the subscription does not serve. A subscription connection
 can be signed in without having access to generation. General availability
 requires an OpenAI access and support decision, including how plan eligibility
 and usage limits can be communicated. The public Sign in with ChatGPT preview

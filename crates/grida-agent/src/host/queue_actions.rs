@@ -1,7 +1,9 @@
 //! GRIDA-SEC-004 — checkout and steering preserve the origin of accepted inputs.
 
 use super::*;
+use agent_kit_core::turn::{OperationInput, TurnState};
 use agent_kit_sessions::QueueAction;
+use grida_agent_master::questions::{is_answer_contribution, replies_in_context};
 
 pub(super) const STEERING_SOURCE: &str = "queued-steering";
 
@@ -16,6 +18,45 @@ pub(super) fn is_authored_input(message: &Message) -> bool {
             STEERING_SOURCE => message.id.as_str().starts_with("steer/"),
             _ => false,
         }
+}
+
+/// Require the latest meaningful user message in this turn to be visible to
+/// the inference that proposed the operation. New steering invalidates stale
+/// proposals, and peer delivery cannot borrow authority from an earlier input.
+pub(super) fn direct_request<'a>(
+    state: &'a TurnState,
+    operation: &OperationId,
+    accept_answers: bool,
+) -> Option<&'a Message> {
+    let Some(OperationInput::Inference(source)) = state
+        .operations()
+        .get(operation)
+        .and_then(|tool| tool.record.origin.as_ref())
+        .and_then(|origin| state.operations().get(origin))
+        .map(|origin| &origin.record.input)
+    else {
+        return None;
+    };
+    let messages = &source.request().messages;
+    let inputs = state
+        .history()
+        .records()
+        .iter()
+        .rev()
+        .map(|HistoryRecord::Message(m)| m)
+        .filter(|m| m.role == Role::User && !message_context::is_supplemental(m));
+    for input in inputs {
+        if !is_answer_contribution(input) {
+            return (is_authored_input(input) && messages.contains(input)).then_some(input);
+        }
+        if !accept_answers
+            || !replies_in_context(state, input, messages)
+                .is_some_and(|replies| replies.iter().all(|reply| !reply.skipped))
+        {
+            return None;
+        }
+    }
+    None
 }
 
 /// Facts scoped to one observed main chat and its active turn.
@@ -430,4 +471,178 @@ pub(super) async fn verify_raster(
     })
     .await
     .map_err(|_| images::retained_unavailable())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_kit_core::inference::{
+        InferenceRequest, InputFormat, Modality, ModelCapabilities, PreparedRequest,
+        ProviderBinding,
+    };
+    use agent_kit_core::messages::ToolArguments;
+    use agent_kit_core::tools::{
+        Invocation, InvocationContext, RecoveryKind, Tool, ToolDefinition, ToolOutcome,
+    };
+    use agent_kit_core::turn::{JournalAction, JournalChange, OperationRecord, TurnBinding};
+    use agent_kit_core::{BindingId, BoxFuture, GrantId, PrincipalId, ScopeId, ToolCallId, ToolId};
+    use serde_json::json;
+
+    struct Command(ToolDefinition);
+
+    impl Tool for Command {
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+
+        fn validate(&self, _: &ToolArguments) -> Result<()> {
+            Ok(())
+        }
+
+        fn invoke(&self, _: Invocation, _: InvocationContext) -> BoxFuture<'_, ToolOutcome> {
+            unreachable!("the fixture records the command proposal")
+        }
+    }
+
+    #[test]
+    fn paid_command_proposal_cannot_borrow_authority_from_a_later_steer_or_from_history() {
+        let authored = steering_message(
+            &ChangeId::new("first").unwrap(),
+            &[PromptPart::Text {
+                text: "Create a square.".into(),
+            }],
+        )
+        .unwrap();
+        let later = steering_message(
+            &ChangeId::new("later").unwrap(),
+            &[PromptPart::Text {
+                text: "Create a circle.".into(),
+            }],
+        )
+        .unwrap();
+        let mut peer = later.clone();
+        peer.provenance.kind = ProvenanceKind::Observed;
+        peer.provenance.source = "peer-delivery".into();
+
+        let mut state = TurnState::new(TurnBinding {
+            session: SessionId::new("chat").unwrap(),
+            turn: TurnId::new("turn").unwrap(),
+            epoch: 1,
+        })
+        .unwrap();
+        let grants = GrantSelection {
+            authority: AuthorityBinding {
+                principal: PrincipalId::new("principal").unwrap(),
+                binding: BindingId::new("binding").unwrap(),
+                scope: ScopeId::new("scope").unwrap(),
+            },
+            grants: vec![GrantId::new("grant").unwrap()],
+        };
+        let provider = ProviderId::new("fixture").unwrap();
+        let inference = PreparedRequest::from_validated(
+            InferenceRequest {
+                model: ModelId::new("fixture").unwrap(),
+                messages: vec![authored.clone()],
+                tools: vec![],
+                max_output_tokens: None,
+                extension: None,
+                reasoning: None,
+            },
+            ProviderBinding {
+                provider,
+                authority: grants.authority.clone(),
+            },
+            ModelCapabilities {
+                revision: BindingId::new("capabilities").unwrap(),
+                input_modalities: [Modality::Text].into(),
+                json_tools: true,
+                text_tools: false,
+                max_output_tokens: None,
+                reasoning: Default::default(),
+            },
+        )
+        .unwrap();
+        let command = OperationId::new("command").unwrap();
+        let tool = ToolId::new(crate::processes::EXEC_COMMAND).unwrap();
+        let mut inventory = Inventory::new();
+        inventory
+            .insert(Arc::new(Command(ToolDefinition {
+                id: tool.clone(),
+                version: 1,
+                description: "FX command".into(),
+                input: InputFormat::Json(json!({"type":"object"})),
+                max_input_bytes: 1024,
+                max_output_bytes: 1024,
+                recovery: RecoveryKind::Reconcile,
+            })))
+            .unwrap();
+        let invocation = inventory
+            .snapshot(std::slice::from_ref(&tool))
+            .unwrap()
+            .prepare(
+                command.clone(),
+                &tool,
+                agent_kit_core::messages::ToolArguments::Json(json!({})),
+            )
+            .unwrap()
+            .invocation()
+            .clone();
+        let origin = OperationId::new("inference").unwrap();
+        apply(
+            &mut state,
+            "proposal",
+            vec![
+                JournalAction::prepare(OperationRecord {
+                    id: origin.clone(),
+                    input: OperationInput::Inference(inference),
+                    origin: None,
+                    source_call: None,
+                    grants: grants.clone(),
+                }),
+                JournalAction::prepare(OperationRecord {
+                    id: command.clone(),
+                    input: OperationInput::Tool(invocation),
+                    origin: Some(origin),
+                    source_call: Some(ToolCallId::new("call").unwrap()),
+                    grants,
+                }),
+            ],
+        );
+        assert!(direct_request(&state, &command, true).is_none());
+        apply(
+            &mut state,
+            "authored",
+            vec![JournalAction::AppendHistory(vec![HistoryRecord::Message(
+                authored.clone(),
+            )])],
+        );
+        assert_eq!(direct_request(&state, &command, true), Some(&authored));
+
+        for message in [later, peer] {
+            let mut newer = state.clone();
+            apply(
+                &mut newer,
+                "new-input",
+                vec![JournalAction::AppendHistory(vec![HistoryRecord::Message(
+                    message,
+                )])],
+            );
+            assert!(direct_request(&newer, &command, true).is_none());
+        }
+    }
+
+    fn apply(state: &mut TurnState, name: &str, actions: Vec<JournalAction>) {
+        state
+            .apply(
+                JournalChange::new(
+                    ChangeId::new(name).unwrap(),
+                    state.binding().clone(),
+                    state.position(),
+                    state.controls().revision,
+                    actions,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
 }

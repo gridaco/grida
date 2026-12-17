@@ -822,7 +822,7 @@ impl Host {
                     "chat_reasoning_unsupported",
                 ));
             }
-            let target = target.for_fresh_image(&request, false).await;
+            let target = target.for_fresh_image(&request, false, false).await;
             let lock = self.configuration_admission.lock().await;
             if self.delivered(mutation, space).await?.is_some() {
                 return Ok(());

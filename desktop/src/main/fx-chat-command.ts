@@ -18,7 +18,6 @@ import { noAcl } from "./native-agent-files";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageGenerationProvider } from "./native-image-generation";
-import type { WorkspaceReviewReceipt } from "./native-workspace-review";
 
 export type FxCommandScope = Readonly<{
   sessionId: string;
@@ -44,16 +43,14 @@ export type FxCommandActivity = Readonly<{
   kind: "call" | "workflow";
   status: FxHostOperationStatus | "authorized" | "accepted";
   capability?: HostedCapability;
+  provider?: FxFunding["provider"];
   prompt?: string;
   placement?: "pending" | "unavailable";
   outputs?: readonly FxCommandOutput[];
 }>;
 export type FxCommandHooks = Readonly<{
   onActivity?: () => void;
-  authorizeSubscriptionImage?: (
-    prompt: string,
-    signal: AbortSignal
-  ) => Promise<WorkspaceReviewReceipt>;
+  checkAuthoredImageTurn?: () => Promise<boolean>;
   authorizeFiles?: (
     transfer: FxHostFileTransfer,
     route: { provider: ImageGenerationProvider; model: string }
@@ -66,7 +63,11 @@ export type FxCommandHooks = Readonly<{
 }>;
 export type FxCommandPolicy = FxFunding &
   Readonly<{
-    routes: readonly { entry: HostedRouteEntry; maxUsd: number }[];
+    routes: readonly {
+      entry: HostedRouteEntry;
+      maxUsd: number;
+      funding?: FxFunding;
+    }[];
     defaults: Readonly<Record<string, HostedRouteEntry["route"]>>;
   }>;
 type Entry = Readonly<{
@@ -74,6 +75,7 @@ type Entry = Readonly<{
   planId: string;
   maxUsd: number;
   capability?: HostedCapability;
+  provider?: FxFunding["provider"];
 }>;
 const OPERATION = /^[a-f0-9]{32}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -181,6 +183,10 @@ export class FxChatJournal {
           id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
           capability TEXT NOT NULL, prompt TEXT
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS media_call_providers (
+          id TEXT PRIMARY KEY REFERENCES media_calls(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS subscription_images (
           session TEXT NOT NULL, turn TEXT NOT NULL,
           id TEXT NOT NULL UNIQUE REFERENCES operations(id) ON DELETE CASCADE,
@@ -231,8 +237,10 @@ export class FxChatJournal {
   ): FxCommandActivity[] {
     return this.db
       .prepare(`
-      SELECT o.id,o.kind,o.status,o.outputs,m.capability,m.prompt
+      SELECT o.id,o.kind,o.status,o.outputs,m.capability,m.prompt,
+        coalesce(p.provider, json_extract(c.policy,'$.provider')) AS provider
       FROM commands c JOIN operations o USING(authority) LEFT JOIN media_calls m ON m.id=o.id
+      LEFT JOIN media_call_providers p ON p.id=m.id
       WHERE c.session=$session AND c.turn=$turn AND c.tool=$tool
       AND ($id IS NULL OR (c.authority=$authority AND o.id=$id)) ORDER BY o.rowid`)
       .all({
@@ -255,6 +263,11 @@ export class FxChatJournal {
         ...((row.capability === "image.generate" ||
           row.capability === "video.generate") && {
           capability: row.capability,
+          ...((row.provider === "chatgpt-subscription" ||
+            row.provider === "openrouter" ||
+            row.provider === "vercel") && {
+            provider: row.provider,
+          }),
         }),
         ...(typeof row.prompt === "string" && { prompt: row.prompt }),
         ...(typeof row.outputs === "string" && {
@@ -303,6 +316,26 @@ export class FxChatCommand {
     const { db } = this.journal;
     db.exec("BEGIN IMMEDIATE");
     try {
+      const subscription = entry.provider === "chatgpt-subscription";
+      const imagesBlocked = subscription
+        ? db
+            .prepare(`
+          SELECT 1 FROM commands c JOIN operations o USING(authority)
+          LEFT JOIN media_calls m ON m.id=o.id
+          WHERE c.session=? AND c.turn=? AND (m.capability='image.generate' OR o.kind='workflow')
+          LIMIT 1`)
+            .get(sessionId, turnId)
+        : (entry.capability === "image.generate" ||
+            entry.kind === "workflow") &&
+          db
+            .prepare(
+              "SELECT 1 FROM subscription_images WHERE session=? AND turn=?"
+            )
+            .get(sessionId, turnId);
+      if (imagesBlocked) {
+        db.exec("ROLLBACK");
+        return false;
+      }
       const admitted = db
         .prepare(
           "INSERT INTO commands VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(authority) DO UPDATE SET owner=excluded.owner WHERE commands.owner=excluded.owner"
@@ -326,17 +359,14 @@ export class FxChatCommand {
           id,
           entry.capability
         );
-      if (
-        policy.provider === "chatgpt-subscription" &&
-        !db
-          .prepare(
-            "INSERT OR IGNORE INTO subscription_images(session,turn,id) VALUES(?,?,?)"
-          )
-          .run(sessionId, turnId, id).changes
-      ) {
-        db.exec("ROLLBACK");
-        return false;
-      }
+      if (entry.capability && entry.provider)
+        db.prepare(
+          "INSERT INTO media_call_providers(id,provider) VALUES(?,?)"
+        ).run(id, entry.provider);
+      if (subscription)
+        db.prepare(
+          "INSERT INTO subscription_images(session,turn,id) VALUES(?,?,?)"
+        ).run(sessionId, turnId, id);
       db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -387,7 +417,7 @@ export class FxChatCommand {
   private entry(id: string) {
     const row = this.journal.db
       .prepare(
-        "SELECT kind,plan,ceiling,delivered,dispatch_started FROM operations LEFT JOIN subscription_images USING(id) WHERE authority=? AND id=?"
+        "SELECT kind,plan,ceiling,delivered,dispatch_started,provider FROM operations LEFT JOIN subscription_images USING(id) LEFT JOIN media_call_providers USING(id) WHERE authority=? AND id=?"
       )
       .get(this.authority, id);
     return (
@@ -397,6 +427,7 @@ export class FxChatCommand {
         maxUsd: Number(row.ceiling),
         delivered: row.delivered === 1,
         subscriptionDispatched: row.dispatch_started === 1,
+        provider: row.provider as FxFunding["provider"] | undefined,
       }
     );
   }
@@ -426,11 +457,15 @@ export class FxChatCommand {
             entry.route === operation.route &&
             entry.capability === operation.capability
         );
-        const subscription = policy.provider === "chatgpt-subscription";
+        const provider = route && (route.funding ?? policy).provider;
+        const subscription = provider === "chatgpt-subscription";
         if (
-          subscription &&
-          (operation.kind !== "call" ||
-            route?.entry.capability !== "image.generate")
+          (subscription && !hooks.checkAuthoredImageTurn) ||
+          (operation.kind === "workflow" &&
+            policy.routes.some(
+              (route) =>
+                (route.funding ?? policy).provider === "chatgpt-subscription"
+            ))
         )
           return null;
         let maximum =
@@ -468,6 +503,7 @@ export class FxChatCommand {
               maxUsd: high,
               capability:
                 operation.kind === "call" ? route?.entry.capability : undefined,
+              provider,
             },
             policy
           )
@@ -481,17 +517,19 @@ export class FxChatCommand {
           ({ entry }) =>
             entry.route === transfer.route &&
             entry.capability === transfer.capability
-        )?.entry;
+        );
+        const provider = route && (route.funding ?? policy).provider;
         return (
-          policy.provider !== "chatgpt-subscription" &&
+          !!provider &&
+          provider !== "chatgpt-subscription" &&
           mode === "launch" &&
           !signal.aborted &&
-          !!route?.model_id &&
+          !!route?.entry.model_id &&
           !!hooks.authorizeFiles &&
           !!this.entry(transfer.id) &&
           (await hooks.authorizeFiles(transfer, {
-            provider: policy.provider,
-            model: route.model_id,
+            provider,
+            model: route.entry.model_id,
           })) &&
           !signal.aborted
         );
@@ -597,7 +635,8 @@ export class FxChatCommand {
     mode: "status" | "collect",
     hooks: FxCommandHooks,
     signal: AbortSignal,
-    canCollect = true,
+    canCollect: (provider: FxFunding["provider"] | undefined) => boolean = () =>
+      true,
     operationId?: string
   ) {
     const { sessionId, turnId, toolCallId } = this.scope;
@@ -623,7 +662,7 @@ export class FxChatCommand {
           throw new Error("fx_chat_receipt_invalid");
         if (
           mode === "collect" &&
-          canCollect &&
+          canCollect(entry.provider) &&
           entry.kind === "call" &&
           result.status === "recoverable"
         )

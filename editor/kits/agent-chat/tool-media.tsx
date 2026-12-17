@@ -5,8 +5,7 @@
  * splat a multi-MB base64 string into the transcript):
  *
  *   - view_image      → the viewed path, then the image.
- *   - generate_image  → WHILE GENERATING (it's slow): the shimmering prompt
- *     plus optional references. DONE: the image first, then the prompt below.
+ *   - generate_image  → a compact status row, image preview and actions.
  *
  * Native viewed images carry opaque retained-result references and a host
  * loader. Legacy inline results carry base64 `data`. Kept in the editor kit, which
@@ -17,6 +16,26 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES } from "@grida/desktop-bridge";
 import { getToolName } from "ai";
+import {
+  CopyIcon,
+  EllipsisIcon,
+  FolderOpenIcon,
+  ImageIcon,
+} from "lucide-react";
+import { Button } from "@app/ui/components/button";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@app/ui/components/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@app/ui/components/dropdown-menu";
+import { toast } from "sonner";
 import { chat_vocabulary } from "@/lib/agent-chat/chat-vocabulary";
 import { FullscreenImagePreview } from "@/kits/image-preview";
 import {
@@ -81,15 +100,22 @@ export function mediaImageSrc(entry: ToolCallEntry): string | undefined {
 /** The refusal message for an error result (`ok: false`), if any. */
 export function mediaError(entry: ToolCallEntry): string | undefined {
   const video = isGenerateVideoEntry(entry);
+  const image = isGenerateImageEntry(entry);
   if (entry.state === "output-error")
     return (
       entry.errorText ||
-      (video ? "Couldn't generate this video." : "Couldn't view this image.")
+      (video
+        ? "Couldn't generate this video."
+        : image
+          ? "Couldn't generate this image."
+          : "Couldn't view this image.")
     );
   if (entry.state === "output-denied")
     return video
       ? "Video generation was declined."
-      : "Image viewing was declined.";
+      : image
+        ? "Image generation was declined."
+        : "Image viewing was declined.";
   const out = asRecord("output" in entry ? entry.output : undefined);
   return out.ok === false ? str(out.message) : undefined;
 }
@@ -195,13 +221,7 @@ function ViewImageBody({
   );
 }
 
-/**
- * Media generation takes a while.
- *  - pending → the shimmering prompt, then optional references;
- *  - done    → the image as the default view, then the muted prompt below;
- *  - failed / no bytes → prompt + path + the refusal message.
- */
-function GenerateMediaBody({
+function GenerateVideoBody({
   entry,
   loadGeneratedMedia,
 }: {
@@ -210,22 +230,14 @@ function GenerateMediaBody({
 }): ReactNode {
   const prompt = mediaPrompt(entry);
   const path = mediaPath(entry);
-  const video = isGenerateVideoEntry(entry);
-  const src = video ? undefined : mediaImageSrc(entry);
   const error = mediaError(entry);
-  const references = mediaReferences(entry);
   const output = asRecord("output" in entry ? entry.output : undefined);
-  const previewId = str(
-    asRecord(video ? output.generatedVideo : output.generatedImage).previewId
-  );
+  const previewId = str(asRecord(output.generatedVideo).previewId);
 
   if (isMediaPending(entry)) {
     return (
       <div className="max-w-full space-y-2 py-1 text-left">
-        <PendingPrompt
-          prompt={prompt ?? (video ? "Generating video" : "Generating image")}
-        />
-        <ReferenceStrip references={references} />
+        <PendingPrompt prompt={prompt ?? "Generating video"} />
       </div>
     );
   }
@@ -233,45 +245,11 @@ function GenerateMediaBody({
   if (entry.state === "output-available" && previewId && loadGeneratedMedia) {
     return (
       <div className="space-y-2">
-        {video ? (
-          <GeneratedVideoPreview
-            previewId={previewId}
-            loader={loadGeneratedMedia}
-          />
-        ) : (
-          <AttachmentImagePreview.View
-            previewId={previewId}
-            loader={loadGeneratedMedia}
-            name="Generated image"
-            maxBytes={NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES}
-          />
-        )}
+        <GeneratedVideoPreview
+          previewId={previewId}
+          loader={loadGeneratedMedia}
+        />
         {prompt && <GenerationPrompt prompt={prompt} />}
-        <ReferenceStrip references={references} />
-      </div>
-    );
-  }
-
-  if (src) {
-    return (
-      <div className="space-y-2">
-        <FullscreenImagePreview
-          src={src}
-          alt={prompt ?? "generated image"}
-          title={prompt}
-          downloadName={path}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={src}
-            alt={prompt ?? "generated image"}
-            loading="lazy"
-            decoding="async"
-            className={imageClass}
-          />
-        </FullscreenImagePreview>
-        {prompt && <GenerationPrompt prompt={prompt} />}
-        <ReferenceStrip references={references} />
       </div>
     );
   }
@@ -279,14 +257,9 @@ function GenerateMediaBody({
   return (
     <div className="space-y-2 p-4">
       {entry.state === "output-available" && output.status === "retained" && (
-        <div className="text-xs text-muted-foreground">
-          {video || path
-            ? "Preview unavailable"
-            : "Image saved in Tools → Recents."}
-        </div>
+        <div className="text-xs text-muted-foreground">Preview unavailable</div>
       )}
       {prompt && <div className="text-foreground text-xs">{prompt}</div>}
-      <ReferenceStrip references={references} />
       {path && (
         <div
           className="truncate font-mono text-muted-foreground text-xs"
@@ -327,12 +300,27 @@ function GenerationPrompt({ prompt }: { prompt: string }): ReactNode {
 
 type FxOperation = NonNullable<ToolCallEntry["fxOperations"]>[number];
 
+export function isFxGeneratedImage(operation: FxOperation): boolean {
+  return (
+    operation.kind === "call" &&
+    (operation.capability === "image.generate" ||
+      (!operation.capability &&
+        !!operation.outputs?.length &&
+        operation.outputs.every((file) => file.mediaType.startsWith("image/"))))
+  );
+}
+
 export function fxGenerationTitle(
   operation: FxOperation,
   turnFinished: boolean
 ): string | undefined {
-  if (operation.kind !== "call" || !operation.capability) return;
-  const media = operation.capability === "video.generate" ? "video" : "image";
+  if (operation.kind !== "call") return;
+  const media = isFxGeneratedImage(operation)
+    ? "image"
+    : operation.capability === "video.generate"
+      ? "video"
+      : undefined;
+  if (!media) return;
   if (operation.outputs?.length) return `Generated ${media}`;
   switch (operation.status) {
     case "ok":
@@ -352,6 +340,17 @@ export function fxGenerationTitle(
     default:
       return `Pending ${media} generation`;
   }
+}
+
+export function fxGenerationPending(
+  operation: FxOperation,
+  turnFinished: boolean
+): boolean {
+  const { status } = operation;
+  return (
+    !turnFinished &&
+    (status === "authorized" || status === "accepted" || status === "pending")
+  );
 }
 
 /** The verified operations belonging to an ordinary shell command. */
@@ -379,14 +378,59 @@ export function FxOperationContent({
   const [collecting, setCollecting] = useState(false);
   const { id, kind, status, outputs, prompt } = operation;
   const title = fxGenerationTitle(operation, turnFinished);
-  const generating =
-    !turnFinished &&
-    (status === "authorized" || status === "accepted" || status === "pending");
+  const generating = fxGenerationPending(operation, turnFinished);
   const collectible =
     kind === "call" &&
     operation.placement !== "unavailable" &&
     (status === "recoverable" ||
       (turnFinished && (status === "accepted" || status === "pending")));
+  const recovery = (
+    <>
+      {operation.placement && (
+        <p className="text-xs text-muted-foreground">
+          {operation.placement === "unavailable"
+            ? "Saved in this chat. Workspace placement is unavailable here."
+            : "Saved in this chat. The workspace copy is pending."}
+        </p>
+      )}
+      {collectible && collectFxResult && (
+        <button
+          type="button"
+          className="text-xs underline"
+          disabled={collecting}
+          onClick={async () => {
+            setCollecting(true);
+            try {
+              await collectFxResult(commandId, id);
+            } finally {
+              setCollecting(false);
+            }
+          }}
+        >
+          {collecting
+            ? "Collecting…"
+            : operation.placement === "pending"
+              ? "Retry workspace copy"
+              : "Collect result"}
+        </button>
+      )}
+    </>
+  );
+  if (isFxGeneratedImage(operation)) {
+    return (
+      <GeneratedImageBody
+        prompt={prompt}
+        images={outputs?.map(({ name, previewId }) => ({
+          name,
+          previewId,
+          reveal: openFxResult && (() => openFxResult(commandId, id, name)),
+        }))}
+        loader={loadGeneratedMedia}
+      >
+        {recovery}
+      </GeneratedImageBody>
+    );
+  }
   return (
     <div className="space-y-2">
       {showTitle && (title || !outputs?.length) && (
@@ -447,36 +491,210 @@ export function FxOperationContent({
         ) : (
           <GenerationPrompt prompt={prompt} />
         ))}
-      {operation.placement && (
-        <p className="text-xs text-muted-foreground">
-          {operation.placement === "unavailable"
-            ? "Saved in this chat. Workspace placement is unavailable here."
-            : "Saved in this chat. The workspace copy is pending."}
-        </p>
-      )}
-      {collectible && collectFxResult && (
-        <button
-          type="button"
-          className="text-xs underline"
-          disabled={collecting}
-          onClick={async () => {
-            setCollecting(true);
-            try {
-              await collectFxResult(commandId, id);
-            } finally {
-              setCollecting(false);
-            }
-          }}
-        >
-          {collecting
-            ? "Collecting…"
-            : operation.placement === "pending"
-              ? "Retry workspace copy"
-              : "Collect result"}
-        </button>
-      )}
+      {recovery}
     </div>
   );
+}
+
+const IMAGE_PROVIDERS: Record<NonNullable<FxOperation["provider"]>, string> = {
+  "chatgpt-subscription": "ChatGPT Subscription",
+  openrouter: "OpenRouter",
+  vercel: "Vercel AI Gateway",
+};
+
+export function fxGenerationProvider(
+  operation: FxOperation
+): string | undefined {
+  return operation.provider && IMAGE_PROVIDERS[operation.provider];
+}
+
+type ActivityImage = {
+  name: string;
+  previewId?: string;
+  src?: string;
+  reveal?: () => void;
+};
+
+function GeneratedImageBody({
+  prompt,
+  images = [],
+  loader,
+  children,
+}: {
+  prompt?: string;
+  images?: readonly ActivityImage[];
+  loader?: AttachmentImagePreview.Loader;
+  children?: ReactNode;
+}) {
+  const [opened, setOpened] = useState<string>();
+  const oneImage = images.length === 1;
+  const actions = [
+    ...images.flatMap(({ name, src, previewId }) =>
+      src || (previewId && loader)
+        ? [
+            {
+              label: oneImage ? "Open image" : `Open ${name}`,
+              Icon: ImageIcon,
+              select: () => setOpened(name),
+            },
+          ]
+        : []
+    ),
+    ...(prompt
+      ? [
+          {
+            label: "Copy prompt",
+            Icon: CopyIcon,
+            select: async () => {
+              try {
+                await navigator.clipboard.writeText(prompt);
+                toast.success("Prompt copied");
+              } catch {
+                toast.error("Couldn't copy the prompt.");
+              }
+            },
+          },
+        ]
+      : []),
+    ...images.flatMap(({ name, reveal }) =>
+      reveal
+        ? [
+            {
+              label: oneImage
+                ? "Show in file manager"
+                : `Show ${name} in file manager`,
+              Icon: FolderOpenIcon,
+              select: reveal,
+            },
+          ]
+        : []
+    ),
+  ];
+  const onMenuClose = (event: Event) => {
+    if (opened) event.preventDefault();
+  };
+  const body = (
+    <div data-testid="generated-image-activity" className="space-y-2">
+      <div className="flex min-w-0 items-start gap-2">
+        {!!images.length && (
+          <div className="min-w-0 space-y-2">
+            {images.map(({ name, src, previewId }) => {
+              const disclosure = {
+                open: opened === name,
+                onOpenChange: (open: boolean) =>
+                  setOpened(open ? name : undefined),
+              };
+              if (previewId && loader)
+                return (
+                  <AttachmentImagePreview.View
+                    key={name}
+                    name={name}
+                    previewId={previewId}
+                    loader={loader}
+                    maxBytes={NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES}
+                    disclosure={disclosure}
+                  />
+                );
+              if (src)
+                return (
+                  <AttachmentImagePreview.Image
+                    key={name}
+                    source={src}
+                    name={name}
+                    disclosure={disclosure}
+                  />
+                );
+              return (
+                <div key={name} className="text-xs text-muted-foreground">
+                  Preview unavailable
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!!actions.length && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Image actions"
+              >
+                <EllipsisIcon aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onCloseAutoFocus={onMenuClose}>
+              {actions.map(({ label, Icon, select }) => (
+                <DropdownMenuItem key={label} onSelect={select}>
+                  <Icon />
+                  {label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      {children}
+    </div>
+  );
+  return actions.length ? (
+    <ContextMenu modal={false}>
+      <ContextMenuTrigger asChild>{body}</ContextMenuTrigger>
+      <ContextMenuContent onCloseAutoFocus={onMenuClose}>
+        {actions.map(({ label, Icon, select }) => (
+          <ContextMenuItem key={label} onSelect={select}>
+            <Icon />
+            {label}
+          </ContextMenuItem>
+        ))}
+      </ContextMenuContent>
+    </ContextMenu>
+  ) : (
+    body
+  );
+}
+
+export function GeneratedImageToolContent({
+  entry,
+  loadGeneratedMedia,
+}: {
+  entry: ToolCallEntry;
+  loadGeneratedMedia?: AttachmentImagePreview.Loader;
+}) {
+  const output = asRecord("output" in entry ? entry.output : undefined);
+  const previewId = str(asRecord(output.generatedImage).previewId);
+  const src = mediaImageSrc(entry);
+  const error = mediaError(entry);
+  const references = mediaReferences(entry).filter(renderableReferenceSrc);
+  return (
+    <GeneratedImageBody
+      prompt={mediaPrompt(entry)}
+      images={
+        previewId || src ? [{ name: "Generated image", previewId, src }] : []
+      }
+      loader={loadGeneratedMedia}
+    >
+      {!previewId && !src && output.status === "retained" && (
+        <div className="text-xs text-muted-foreground">
+          {mediaPath(entry)
+            ? "Preview unavailable"
+            : "Image saved in Tools → Recents."}
+        </div>
+      )}
+      <ReferenceStrip references={references} />
+      {error && <div className="text-xs text-muted-foreground">{error}</div>}
+    </GeneratedImageBody>
+  );
+}
+
+export function ImageGenerationElapsed() {
+  const elapsed = useElapsedSeconds();
+  return elapsed * 1000 >= ELAPSED_REVEAL_AFTER_MS ? (
+    <span className="shrink-0 tabular-nums text-[10px]">
+      {formatElapsed(elapsed)}
+    </span>
+  ) : null;
 }
 
 function PendingPrompt({ prompt }: { prompt: string }): ReactNode {
@@ -571,8 +789,8 @@ export function MediaToolContent({
   loadToolImage?: AttachmentImagePreview.Loader;
   loadGeneratedMedia?: AttachmentImagePreview.Loader;
 }): ReactNode {
-  return isGenerationEntry(entry) ? (
-    <GenerateMediaBody entry={entry} loadGeneratedMedia={loadGeneratedMedia} />
+  return isGenerateVideoEntry(entry) ? (
+    <GenerateVideoBody entry={entry} loadGeneratedMedia={loadGeneratedMedia} />
   ) : (
     <ViewImageBody entry={entry} loadToolImage={loadToolImage} />
   );

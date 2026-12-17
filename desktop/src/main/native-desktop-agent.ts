@@ -269,10 +269,10 @@ export class NativeDesktopAgent {
               connectionScope,
               prompt,
               signal,
-              () => {
+              async () => {
+                await check?.();
                 if (!current())
                   throw new Error("native_chatgpt_connection_unavailable");
-                check?.();
               }
             );
             if (result.status !== "complete") return result;

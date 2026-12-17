@@ -94,14 +94,19 @@ available. You can choose a provider or turn this off in **Settings → Media
 Providers → Chat image generation**. The agent generates one image and can
 honor an explicit background where the image provider supports it.
 
-In a source build with the subscription image preview enabled, choose
-**ChatGPT Subscription** under **Chat image generation**. In a Desktop
-workspace chat, ask for one image from text and confirm the prompt Desktop
-shows. The request uses your ChatGPT plan. The chat shows elapsed time while
-the request is pending and saves the verified PNG with the conversation.
-If Desktop cannot confirm the result after sending, check the original command
-before requesting another image. Choose another provider explicitly if your
-connection is unavailable.
+In a source build with the subscription image preview enabled, **Automatic**
+prefers a connected ChatGPT subscription when you ask for one opaque PNG from
+text in a Desktop workspace chat. You can choose **ChatGPT Subscription**
+explicitly under **Chat image generation**. The request uses your ChatGPT plan,
+independently of your chat model. For GIFs, transparency, references or video,
+Automatic can use a configured provider that supports the request. You can
+also name an available provider or model in the chat.
+
+The collapsible image row shows the provider and elapsed time while it runs.
+Desktop saves the verified image with the conversation. Expand the row to
+preview the image, then open **Image actions** to view it full size or copy
+the prompt. If a submission is unconfirmed, check the original request before
+asking for another image.
 
 Ask the agent to find Library references. When it pauses to ask you to choose,
 open the picker, refine the suggested search, and select the items you want to
@@ -124,8 +129,8 @@ of at most 256 KiB. Desktop shows the source path before sending it. If the file
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
-The generation activity shows the submitted prompt when available. The image
-is saved with the chat and appears inline when you reopen it.
+**Copy prompt** in the image actions menu is available when Desktop retained
+the prompt. The image is saved with the chat and appears inline when you reopen it.
 Click it to view, copy, or download the original. The agent can use the saved
 path to work with the image. Tools saves its own generations in **Recents**.
 If Desktop could not save the chat image, the turn explains what happened.

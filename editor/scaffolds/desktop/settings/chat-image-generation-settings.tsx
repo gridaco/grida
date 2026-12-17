@@ -95,12 +95,13 @@ export function ChatImageGenerationSettings({
       : "ChatGPT Subscription is unavailable. Check your connection in LLM Providers.";
   else if (selectedUnavailable)
     description = "The selected provider is unavailable.";
+  else if (settings.provider === "auto" && subscription?.ready)
+    description =
+      "Automatic prefers your ChatGPT plan for text-to-image PNGs in eligible project chats. Other requests use a compatible saved provider.";
   else if (selectedLabel)
     description = `Chat images are billed to ${selectedLabel}.`;
   else if (settings.provider === "auto")
-    description = subscription?.ready
-      ? "Save a provider key for Automatic, or choose ChatGPT Subscription."
-      : "Save a provider key to enable chat images.";
+    description = "Save a provider key to enable chat images.";
 
   return (
     <SettingsGroup className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">

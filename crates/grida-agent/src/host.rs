@@ -412,6 +412,8 @@ impl Work {
 struct Active {
     turn: TurnId,
     admitted: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    authored_image_turn: Option<Arc<image_generation::AuthoredImageTurn>>,
     queued_steer: Option<queue_actions::QueueSteerTarget>,
     handle: AbortHandle,
     pending_stop: Option<TurnId>,
@@ -1543,7 +1545,10 @@ impl Host {
         initial_title: Option<String>,
         mode: PromptAdmission,
     ) -> Result<AcceptedRun> {
-        let host = self.clone().for_fresh_image(&request, false).await;
+        let host = self
+            .clone()
+            .for_fresh_image(&request, false, mode != PromptAdmission::Headless)
+            .await;
         let policy = host.submission_policy(&request, false)?;
         let mut ticket = host
             .register_prompt(request, mode, policy, initial_title)
@@ -1903,6 +1908,8 @@ impl Host {
             Active {
                 turn,
                 admitted: false,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                authored_image_turn: None,
                 queued_steer: None,
                 handle: handle.abort_handle(),
                 pending_stop: None,
@@ -2554,15 +2561,15 @@ impl Host {
             }
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if prepared.operating_regime.is_act()
+        let fx_command_host = if prepared.operating_regime.is_act()
             && !prepared.subagent
             && !cancellation_only
             && let Some(permissions) = &permission_scope
             && let Some(generation) = prepared.image_generation.as_mut()
             && permissions.allows_fx_commands()?
-            && let Some((owner, requests)) = generation.command_host(claim.lease.binding())?
+            && let Some((owner, requests, authored_image_turn)) =
+                generation.command_host(claim.lease.binding())?
         {
-            permissions.attach_fx_commands(owner)?;
             generation.use_command = true;
             if prepared.skills.as_ref().is_some_and(|listing| {
                 listing
@@ -2573,7 +2580,10 @@ impl Host {
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
             }
-        }
+            Some((permissions.clone(), owner, authored_image_turn))
+        } else {
+            None
+        };
         let command = match &permission_scope {
             Some(permissions) if prepared.shell_exploration => permissions.insert_workspace_tools(
                 &mut inventory,
@@ -2821,6 +2831,22 @@ impl Host {
             )
             .await?;
         let operations = opened.turn.operations();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some((permissions, mut owner, authored_image_turn)) = fx_command_host {
+            if authored_image_turn
+                && fresh
+                && !closing
+                && !prepared.worker
+                && !prepared.allow_wakeups
+                && prepared.goal.is_none()
+            {
+                let authority = owner.bind_authored_image_turn(&operations);
+                if let Some(active) = self.work.lock().await.active.get_mut(session) {
+                    active.authored_image_turn = Some(authority);
+                }
+            }
+            permissions.attach_fx_commands(owner)?;
+        }
         if !closing {
             approval_review::withdraw_orphaned_network_waits(&operations).await?;
         }
@@ -3104,6 +3130,47 @@ impl Host {
 
     pub(crate) fn set_run_deadline(&mut self, deadline: std::time::Instant) {
         self.run_deadline = Some(deadline);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) async fn check_authored_image_turn(
+        &self,
+        request: &crate::fx_command::CheckAuthoredImageTurn,
+    ) -> bool {
+        let authority = {
+            let work = self.work.lock().await;
+            if work.closed {
+                return false;
+            }
+            work.active
+                .get(&request.session_id)
+                .filter(|active| {
+                    active.admitted
+                        && active.turn == request.turn_id
+                        && active.pending_stop.is_none()
+                })
+                .and_then(|active| active.authored_image_turn.clone())
+        };
+        let Some(authority) = authority.filter(|turn| turn.image_binding == request.image_binding)
+        else {
+            return false;
+        };
+        let operation = request.call_id.clone();
+        let tool_call = request.tool_call_id.clone();
+        let turn = request.turn_id.clone();
+        // A steering input can commit before the operation owner's view
+        // advances. Read the current journal for the final dispatch check.
+        self.store
+            .inspect_with_current(request.session_id.clone(), move |state| {
+                Ok(state.is_some_and(|state| {
+                    state.binding().turn == turn
+                        && image_generation::AuthoredImageTurn::admits_state(
+                            state, &operation, &tool_call,
+                        )
+                }))
+            })
+            .await
+            .is_ok_and(|(_, current)| current && authority.operations.upgrade().is_some())
     }
 
     async fn open_owned_turn_with_runtime(
@@ -4404,7 +4471,9 @@ impl Host {
             return Ok(accepted);
         }
         let (host, options) = self.for_foreground(&request.session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let mut policy = host.submission_policy(&request, context.allow_wakeups)?;
         policy.selection_revision = context.selection_revision;
         policy.request_options = options;

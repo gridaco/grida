@@ -13,6 +13,9 @@ type Lease = { abort: AbortController; close?: () => Promise<void> };
 
 export class NativeFxCommandHost {
   static readonly capability = CAPABILITY;
+  static readonly authoredImageCapability = "co.grida/fx/authored-image-turn";
+  static readonly checkAuthoredImageTurn =
+    "_co.grida/fx/check-authored-image-turn";
   static readonly open = "_co.grida/fx/open-command";
   static readonly close = "_co.grida/fx/close-command";
   static readonly recover = "_co.grida/fx/recover-command";
@@ -29,8 +32,13 @@ export class NativeFxCommandHost {
     private readonly hooks: (
       scope: FxCommandScope,
       signal: AbortSignal
-    ) => FxCommandHooks
+    ) => FxCommandHooks,
+    private readonly checkAuthored?: (scope: FxCommandScope) => Promise<boolean>
   ) {}
+
+  get authoredImageEnabled() {
+    return !!this.checkAuthored;
+  }
 
   async request(id: number | string, method: string, params: unknown) {
     const input = params as Partial<FxCommandScope> & {
@@ -38,6 +46,9 @@ export class NativeFxCommandHost {
       token?: string;
       action?: string;
       operationId?: string;
+      authored?: unknown;
+      imageCall?: unknown;
+      imageWorkflow?: unknown;
     };
     const scope = commandScope(input);
     if (!scope || this.pending.has(id) || this.pending.size >= MAX_COMMANDS)
@@ -104,10 +115,22 @@ export class NativeFxCommandHost {
       const lease: Lease = { abort };
       this.leases.set(key, lease);
       try {
+        const authored = this.authoredImageEnabled && input.authored === true;
         const session = await this.routes.openCommand(
           scope,
-          hooks,
-          abort.signal
+          authored
+            ? {
+                ...hooks,
+                checkAuthoredImageTurn: async () =>
+                  !abort.signal.aborted &&
+                  (await this.checkAuthored!(scope).catch(() => false)) &&
+                  !abort.signal.aborted,
+              }
+            : hooks,
+          abort.signal,
+          authored,
+          authored && input.imageCall === true,
+          authored && input.imageWorkflow === true
         );
         if (!session) throw unavailable();
         lease.close = () => session.close();

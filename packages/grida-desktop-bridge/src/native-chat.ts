@@ -788,6 +788,8 @@ export type NativeChatActivity = Readonly<{
     id: string;
     kind: "call" | "workflow";
     capability?: "image.generate" | "video.generate";
+    /** Funding provider captured for this operation, when the receipt records it. */
+    provider?: "chatgpt-subscription" | "openrouter" | "vercel";
     /** Chat-owned files are ready. An explicit workspace copy still needs placement. */
     placement?: "pending" | "unavailable";
     /** The validated provider prompt when attributable to this operation. */

@@ -106,7 +106,7 @@ export class NativeChatGptHost {
     scope: string,
     prompt: string,
     signal: AbortSignal,
-    check?: () => void
+    check?: () => void | Promise<void>
   ): Promise<ChatGptImageResult> {
     return this.owner.generateImage(scope, prompt, signal, check);
   }

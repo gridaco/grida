@@ -57,7 +57,7 @@ it("omits subscription on older hosts while keeping Automatic and BYOK selection
   expect(set).toHaveBeenCalledExactlyOnceWith("openrouter");
 });
 
-it("requires explicit subscription selection and keeps it visible when the connection is lost", async () => {
+it("shows the Automatic subscription preference and retains an explicit choice when the connection is lost", async () => {
   let ready = true;
   let listener: ((change: ChatGptSubscriptionChange) => void) | undefined;
   vi.stubGlobal("grida", {
@@ -93,6 +93,9 @@ it("requires explicit subscription selection and keeps it visible when the conne
   await mount({ get, set });
   await expect.element(picker).toHaveValue("auto");
   await expect.element(subscription).toBeEnabled();
+  await expect
+    .element(page.getByText(/Automatic prefers your ChatGPT plan/))
+    .toHaveTextContent("Other requests use a compatible saved provider.");
   expect(set).not.toHaveBeenCalled();
   await act(() => picker.selectOptions("chatgpt-subscription"));
   await expect.element(picker).toHaveValue("chatgpt-subscription");

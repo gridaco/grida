@@ -1664,10 +1664,12 @@ sources. The [native skill cases](../src/skills/extension_tests.rs) and
 these claims. The [FX process cases](../tests/process/desktop_fx_discovery.rs)
 inspect the submitted model requests.
 
-In the Desktop source review of subscription image generation, the person
-selects the funding explicitly and confirms one prompt in a workspace Act turn.
-Parallel FX commands in the same turn cannot submit a second image. Declined
-work and unconfirmed submissions have distinct outcomes. A verified image
+In the Desktop source review, Automatic selects the connected subscription
+for a plain image request in a current human-authored workspace Act turn.
+Explicit compatible routes remain available for individual calls. A tool
+proposal based on stale or peer input cannot spend the subscription, and
+parallel FX commands cannot switch image funding after a subscription claim.
+Declined work and unconfirmed submissions have distinct outcomes. A verified image
 remains attached to its chat after subscription sign-out. The
 [Desktop FX integration cases](../../../desktop/src/main/fx-chat-media.integration.test.ts)
 exercise the pinned FX binary with synthetic provider replies. The

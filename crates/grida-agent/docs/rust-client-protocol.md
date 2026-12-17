@@ -2370,6 +2370,21 @@ Cancellation aborts the matching request and preserves uncertainty about any
 completed provider work. Confirmed generation without retention ends the turn
 with a factual summary before another inference can repeat the request.
 
+A private Desktop supervisor with the FX command host can also negotiate
+`co.grida/fx/authored-image-turn` version 1. A fresh foreground Act input can
+include `authored: true` when resolving an image route. The native worker
+includes that marker on an FX command open only if the proposing inference saw
+the latest direct human request in its current turn. The optional
+`imageCall` and `imageWorkflow` fields guide routing defaults. The FX broker
+validates the planned operation separately.
+
+Main asks `_co.grida/fx/check-authored-image-turn` just before it uses
+subscription authority, with the original `sessionId`, `turnId`, `callId`,
+`toolCallId`, and `imageBinding`. The reply is `{current}`. A settled,
+interrupted, or resumed turn cannot mint a subscription dispatch. A new
+human steer must be present in the inference that proposed the command.
+Existing receipts remain available through the FX recovery protocol.
+
 The reviewed OpenRouter PNG profile can also negotiate
 `co.grida/media/image-reference` version 1 with both Library operations.
 An identified Act input with Library selection enabled can offer

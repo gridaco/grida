@@ -4763,28 +4763,40 @@ function commandOperations(
   const sessionId = previews.sessionId;
   return previews
     .fxActivity?.(sessionId, turnId, callId)
-    .map(({ id, kind, status, capability, prompt, placement, outputs }) => ({
-      id,
-      kind,
-      status,
-      ...(placement && { placement }),
-      ...(capability && { capability }),
-      ...(prompt && { prompt }),
-      ...(outputs?.length && {
-        outputs: outputs.map((file) => ({
-          name: file.name,
-          path: file.path,
-          mediaType: file.mediaType,
-          ...previews.generated.projectFile(
-            sessionId,
-            turnId,
-            callId,
-            id,
-            file
-          ),
-        })),
-      }),
-    }));
+    .map(
+      ({
+        id,
+        kind,
+        status,
+        capability,
+        provider,
+        prompt,
+        placement,
+        outputs,
+      }) => ({
+        id,
+        kind,
+        status,
+        ...(placement && { placement }),
+        ...(capability && { capability }),
+        ...(provider && { provider }),
+        ...(prompt && { prompt }),
+        ...(outputs?.length && {
+          outputs: outputs.map((file) => ({
+            name: file.name,
+            path: file.path,
+            mediaType: file.mediaType,
+            ...previews.generated.projectFile(
+              sessionId,
+              turnId,
+              callId,
+              id,
+              file
+            ),
+          })),
+        }),
+      })
+    );
 }
 
 /** Validate one projected tool call. Unknown host values are refused. */

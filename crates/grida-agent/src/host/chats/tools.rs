@@ -7,10 +7,9 @@ use agent_kit_core::tools::{
     InventorySnapshot, Invocation, InvocationContext, InvocationRecovery, Tool, ToolDefinition,
     ToolOutcome,
 };
-use agent_kit_core::turn::{OperationInput, TurnState};
+use agent_kit_core::turn::TurnState;
 use agent_kit_core::{GrantId, ToolId};
 use agent_kit_runtime::TurnOperations;
-use grida_agent_master::questions::{is_answer_contribution, replies_in_context};
 use grida_agent_master::threads::Surface;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,35 +213,8 @@ impl Access {
     /// clarification. A steer appended while it was running cannot authorize
     /// its response. Never reach past a peer message or into a previous turn.
     pub(super) fn has_direct_request(&self, state: &TurnState, operation: &OperationId) -> bool {
-        let inputs = state
-            .history()
-            .records()
-            .iter()
-            .rev()
-            .map(|HistoryRecord::Message(m)| m)
-            .filter(|m| m.role == Role::User && !message_context::is_supplemental(m));
-        let Some(OperationInput::Inference(source)) = state
-            .operations()
-            .get(operation)
-            .and_then(|tool| tool.record.origin.as_ref())
-            .and_then(|origin| state.operations().get(origin))
-            .map(|origin| &origin.record.input)
-        else {
-            return false;
-        };
-        let messages = &source.request().messages;
-        for input in inputs {
-            if !is_answer_contribution(input) {
-                return queue_actions::is_authored_input(input) && messages.contains(input);
-            }
-            if self.surface == Surface::LegacyManual
-                || !replies_in_context(state, input, messages)
-                    .is_some_and(|replies| replies.iter().all(|reply| !reply.skipped))
-            {
-                return false;
-            }
-        }
-        false
+        queue_actions::direct_request(state, operation, self.surface != Surface::LegacyManual)
+            .is_some()
     }
 
     async fn destination(&self, write: &mut Write) -> Result<PathBuf> {

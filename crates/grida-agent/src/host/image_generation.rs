@@ -290,6 +290,51 @@ pub(crate) struct DesktopConnection {
     pub(crate) workspace_references: bool,
     pub(crate) hosted_calls: bool,
     pub(crate) command_host: bool,
+    pub(crate) authored_image_turn: bool,
+}
+
+/// This authority lives only with an admitted foreground turn. A shell can
+/// outlive its turn, so Main rechecks the exact command before spending.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) struct AuthoredImageTurn {
+    pub(crate) image_binding: BindingId,
+    pub(crate) operations: agent_kit_runtime::WeakTurnOperations,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl AuthoredImageTurn {
+    pub(crate) fn admits(
+        &self,
+        operation: &OperationId,
+        tool_call: &agent_kit_core::ToolCallId,
+    ) -> bool {
+        let Some(operations) = self.operations.upgrade() else {
+            return false;
+        };
+        Self::admits_state(&operations.view().state, operation, tool_call)
+    }
+
+    pub(super) fn admits_state(
+        state: &TurnState,
+        operation: &OperationId,
+        tool_call: &agent_kit_core::ToolCallId,
+    ) -> bool {
+        state.binding().epoch == 1
+            && state.controls().admits_work()
+            && !state.is_suspended()
+            && state.outcome().is_none()
+            && state.operations().get(operation).is_some_and(|op| {
+                !op.attempts.is_empty()
+                    && op.record.source_call.as_ref() == Some(tool_call)
+                    && matches!(&op.record.input, OperationInput::Tool(invocation)
+                        if invocation.definition().id.as_str() == crate::processes::EXEC_COMMAND)
+            })
+            && super::queue_actions::direct_request(state, operation, true).is_some_and(|input| {
+                input.content.iter().any(|part| {
+                    matches!(part, agent_kit_core::messages::Content::Text(text) if !text.trim().is_empty())
+                })
+            })
+    }
 }
 
 pub(super) struct Prepared {
@@ -307,7 +352,7 @@ impl Prepared {
     pub(super) fn command_host(
         &self,
         turn: &TurnBinding,
-    ) -> Result<Option<(crate::fx_command::CommandHost, &'static str)>> {
+    ) -> Result<Option<(crate::fx_command::CommandHost, &'static str, bool)>> {
         let Some(media) = self
             .owner
             .hosted_media()
@@ -334,6 +379,7 @@ impl Prepared {
                 turn.turn.clone(),
             ),
             requests,
+            desktop.authored_image_turn,
         )))
     }
 
@@ -483,6 +529,7 @@ impl Host {
         mut self,
         request: &super::PromptRequest,
         allow_wakeups: bool,
+        authored: bool,
     ) -> Self {
         self.active_image_generation = None;
         if self.has_image_routes()
@@ -494,7 +541,12 @@ impl Host {
                 .is_act()
             && let Some(connection) = self.image_connection()
         {
-            self.active_image_generation = connection.resolve(&request.session, None).await;
+            let authored = authored
+                && request.parts.iter().any(
+                    |part| matches!(part, PromptPart::Text { text } if !text.trim().is_empty()),
+                );
+            self.active_image_generation =
+                connection.resolve(&request.session, None, authored).await;
         }
         self
     }
@@ -519,7 +571,9 @@ impl Host {
             {
                 self.active_image_generation = match capture {
                     Capture::Hosted(capture) => connection.restore(capture),
-                    Capture::Legacy(binding) => connection.resolve(session, Some(&binding)).await,
+                    Capture::Legacy(binding) => {
+                        connection.resolve(session, Some(&binding), false).await
+                    }
                 };
             }
         }
@@ -571,14 +625,16 @@ impl ImageConnection {
         &self,
         session: &SessionId,
         binding: Option<&BindingId>,
+        authored: bool,
     ) -> Option<DesktopImageGeneration> {
-        let (client, hosted_calls, command_host) = {
+        let (client, hosted_calls, command_host, authored_image_turn) = {
             let guard = self.0.lock().unwrap();
             let connection = guard.as_ref()?;
             (
                 connection.client.clone(),
                 connection.hosted_calls,
                 connection.command_host,
+                connection.authored_image_turn,
             )
         };
         let reply = tokio::time::timeout(
@@ -587,6 +643,7 @@ impl ImageConnection {
                 .send_request(ResolveImageRoute {
                     session_id: session.clone(),
                     binding: binding.cloned(),
+                    authored: authored && authored_image_turn && binding.is_none(),
                 })
                 .block_task(),
         )
@@ -1045,6 +1102,8 @@ struct ResolveImageRoute {
     session_id: SessionId,
     #[serde(skip_serializing_if = "Option::is_none")]
     binding: Option<BindingId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    authored: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonRpcResponse)]
@@ -1695,6 +1754,7 @@ mod tests {
                     workspace_references: false,
                     hosted_calls: false,
                     command_host: false,
+                    authored_image_turn: false,
                 });
                 host.desktop_image_generation = Some(owner);
                 let session = host.new_session(cwd.clone()).await.unwrap();

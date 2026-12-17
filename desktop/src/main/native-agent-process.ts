@@ -464,12 +464,6 @@ export class NativeAgentProcess {
       onActivity: () =>
         this.onFxActivity?.(scope.sessionId, scope.turnId, scope.toolCallId),
       ...(review && {
-        authorizeSubscriptionImage: (prompt, requestSignal) =>
-          review(AbortSignal.any([signal, requestSignal]), {
-            message: "Generate one image with your ChatGPT plan?",
-            detail: prompt,
-            accept: "Generate image",
-          }),
         authorizeSpend: async (operation) => {
           const maximum = operation.forecast.highUsd;
           if (
@@ -1230,6 +1224,10 @@ export class NativeAgentProcess {
                 }),
                 ...(imageRoutes && { [NativeImageRoutes.capability]: 1 }),
                 ...(offerFxHost && { [NativeFxCommandHost.capability]: 1 }),
+                ...(offerFxHost &&
+                  options.imageRouteSettings?.reviewChatGptImages && {
+                    [NativeFxCommandHost.authoredImageCapability]: 1,
+                  }),
                 ...(imageRoutes &&
                   options.imageRouteSettings?.media && {
                     [FxChatMedia.capability]: 1,
@@ -1404,7 +1402,18 @@ export class NativeAgentProcess {
           imageRoutes!,
           executable,
           processOwner.child.pid!,
-          (scope, signal) => processOwner.fxCommandHooks(scope, signal)
+          (scope, signal) => processOwner.fxCommandHooks(scope, signal),
+          options.imageRouteSettings?.reviewChatGptImages &&
+            advertised?.[NativeFxCommandHost.authoredImageCapability] === 1
+            ? async (scope) =>
+                object(
+                  await processOwner.request(
+                    NativeFxCommandHost.checkAuthoredImageTurn,
+                    scope,
+                    5000
+                  )
+                )?.current === true
+            : undefined
         );
       }
       const independentImage = processOwner.imageRouteSupport;
@@ -2113,15 +2122,19 @@ export class NativeAgentProcess {
           message.method === NativeImageRoutes.method
         ) {
           const id = message.id;
-          if (
-            this.chatOutputs === null &&
-            object(message.params)?.binding === undefined
-          ) {
+          const { authored, ...route } = object(message.params) ?? {};
+          if (this.chatOutputs === null && route.binding === undefined) {
             this.write({ jsonrpc: "2.0", id, result: null });
             return;
           }
           void this.imageRoutes
-            .resolve(message.params, this.hostedMediaSupport, !!this.fxCommands)
+            .resolve(
+              route,
+              this.hostedMediaSupport,
+              !!this.fxCommands,
+              this.fxCommands?.authoredImageEnabled === true &&
+                authored === true
+            )
             .catch(() => null)
             .then((result) => {
               if (this.connected) this.write({ jsonrpc: "2.0", id, result });

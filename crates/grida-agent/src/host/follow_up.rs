@@ -168,7 +168,9 @@ impl Host {
         // Provider resolution belongs only to the independent run. An intervening
         // selection change must fail capture rather than reroute the input.
         let (host, options) = self.for_foreground(session, &context).await?;
-        let host = host.for_fresh_image(&request, context.allow_wakeups).await;
+        let host = host
+            .for_fresh_image(&request, context.allow_wakeups, true)
+            .await;
         let _admission = self.configuration_admission.lock().await;
         if let Some(receipt) = intent.replay(self, session, &request.id).await? {
             return Ok(receipt);

@@ -117,6 +117,84 @@ it("retains each broker connection until its own native command ends", async () 
   for (const session of sessions) expect(session.close).toHaveBeenCalledOnce();
 });
 
+it("checks the exact authored command on the negotiated worker while its lease is active", async () => {
+  const socket = new Socket();
+  type Check = (command: typeof scope) => Promise<boolean>;
+  const nativeCheck = vi.fn<Check>(async () => false);
+  nativeCheck.mockResolvedValueOnce(true);
+  const openCommand = vi.fn<NativeImageRoutes["openCommand"]>(async () => ({
+    connection: {
+      socket,
+      env: { GRIDA_FX_HOST: "broker:3" },
+      close: () => socket.destroy(),
+    },
+    close: async () => {
+      socket.destroy();
+    },
+  }));
+  const host = new NativeFxCommandHost(
+    { openCommand, recoverCommand: async () => [] },
+    "/unused",
+    1,
+    () => ({}),
+    nativeCheck
+  );
+  await expect(
+    host.request(1, NativeFxCommandHost.open, {
+      ...request,
+      authored: true,
+      imageCall: true,
+    })
+  ).resolves.toEqual({ attached: true });
+  const [, hooks, , authored, imageCall] = openCommand.mock.calls[0]!;
+  expect([authored, imageCall]).toEqual([true, true]);
+  const check = hooks!.checkAuthoredImageTurn!;
+  await expect(check()).resolves.toBe(true);
+  await expect(check()).resolves.toBe(false);
+  expect(nativeCheck.mock.calls).toEqual([[scope], [scope]]);
+  host.closeCommand(request);
+  await expect(check()).resolves.toBe(false);
+  expect(nativeCheck).toHaveBeenCalledTimes(2);
+});
+
+it("ignores authored image claims on legacy workers and on receipt recovery", async () => {
+  const openCommand = vi.fn<NativeImageRoutes["openCommand"]>(
+    async () => undefined
+  );
+  const recoverCommand = vi.fn<NativeImageRoutes["recoverCommand"]>(
+    async () => []
+  );
+  const legacyHost = new NativeFxCommandHost(
+    { openCommand, recoverCommand },
+    "/unused",
+    1,
+    () => ({})
+  );
+  const input = { ...request, authored: true, imageCall: true };
+  await expect(
+    legacyHost.request(1, NativeFxCommandHost.open, input)
+  ).rejects.toThrow("unavailable");
+  const [, hooks, , authored, imageCall] = openCommand.mock.calls[0]!;
+  expect([authored, imageCall]).toEqual([false, false]);
+  expect(hooks!.checkAuthoredImageTurn).toBeUndefined();
+  const negotiatedHost = new NativeFxCommandHost(
+    { openCommand, recoverCommand },
+    "/unused",
+    1,
+    () => ({}),
+    async () => true
+  );
+  await expect(
+    negotiatedHost.request(2, NativeFxCommandHost.recover, {
+      ...input,
+      action: "collect",
+    })
+  ).resolves.toEqual({ operations: [] });
+  expect(
+    recoverCommand.mock.calls[0]?.[2]?.checkAuthoredImageTurn
+  ).toBeUndefined();
+});
+
 it("refuses a captured host that lost funding and rejects malformed recovery requests", async () => {
   const recoverCommand = vi.fn<NativeImageRoutes["recoverCommand"]>(
     async () => []

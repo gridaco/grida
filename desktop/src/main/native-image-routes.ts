@@ -8,6 +8,7 @@ import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import type {
+  FxByokFunding,
   FxCommandHooks,
   FxCommandScope,
   FxFunding,
@@ -26,7 +27,8 @@ const PROVIDERS = ["openrouter", "vercel"] as const;
 const MAX_ROUTES = 256;
 type ImageRoute = {
   sessionId: string;
-  funding: FxFunding;
+  funding?: FxByokFunding;
+  commandFunding?: readonly FxFunding[];
   image?: NativeImageGeneration;
   media?: { video: boolean; image?: false };
 };
@@ -93,7 +95,8 @@ export class NativeImageRoutes {
   async resolve(
     value: unknown,
     hosted = false,
-    commandHost = false
+    commandHost = false,
+    authored = false
   ): Promise<{
     binding: string;
     references: boolean;
@@ -117,34 +120,66 @@ export class NativeImageRoutes {
       return null;
 
     const selected = this.settings.provider();
+    const snapshot = this.settings.catalogue();
     if (
       commandHost &&
+      hosted &&
+      authored &&
       this.settings.reviewChatGptImages &&
-      (binding || selected === "chatgpt-subscription")
+      (selected === "auto" || selected === "chatgpt-subscription")
     ) {
-      const funding = await this.settings.media?.subscriptionFunding();
-      if (funding) {
-        const id = createHash("sha256")
-          .update(
-            JSON.stringify([
-              "desktop-chatgpt-subscription-image-v1",
-              sessionId,
-              funding.fundingId,
-            ])
-          )
-          .digest("hex");
-        if (!binding || id === binding) {
-          if (
-            this.closed ||
-            (!binding && this.settings.provider() !== selected)
-          )
-            return null;
-          const media = { video: false };
-          return this.retain(id, { sessionId, funding, media })
-            ? { binding: id, references: false, media }
-            : null;
-        }
+      const subscription = await this.settings.media?.subscriptionFunding();
+      const alternatives =
+        selected === "auto"
+          ? (
+              await Promise.all(
+                PROVIDERS.map((provider) =>
+                  this.captureByok(
+                    sessionId,
+                    provider,
+                    snapshot,
+                    hosted,
+                    commandHost
+                  )
+                )
+              )
+            ).filter((route) => route !== undefined)
+          : [];
+      const primary = alternatives[0];
+      const commandFunding = [
+        ...(subscription ? [subscription] : []),
+        ...alternatives.map(({ route }) => route.funding),
+      ];
+      if (this.closed || this.settings.provider() !== selected) return null;
+      const id = createHash("sha256")
+        .update(
+          JSON.stringify([
+            "desktop-fx-media-choice-v1",
+            sessionId,
+            commandFunding,
+          ])
+        )
+        .digest("hex");
+      if (commandFunding.length && (!binding || binding === id)) {
+        const media = {
+          video: alternatives.some(({ route }) => route.media?.video),
+          ...(!subscription &&
+            !alternatives.some(
+              ({ route }) => route.media && route.media.image !== false
+            ) && { image: false as const }),
+        };
+        const reference = alternatives.find((item) => item.references);
+        return this.retain(id, {
+          ...primary?.route,
+          image: reference?.route.image ?? primary?.route.image,
+          sessionId,
+          commandFunding,
+          media,
+        })
+          ? { binding: id, references: !!reference, media }
+          : null;
       }
+      if (!binding) return null;
     }
     const candidates =
       binding || selected === "auto"
@@ -152,98 +187,118 @@ export class NativeImageRoutes {
         : selected === "openrouter" || selected === "vercel"
           ? [selected]
           : [];
-    const snapshot = this.settings.catalogue();
     for (const provider of candidates) {
-      const media =
-        hosted || commandHost
-          ? this.settings.media?.offer(provider, commandHost)
-          : undefined;
-      if (
-        !media &&
-        !VisualModels.image(
-          snapshot,
-          catalog.image.desktop_chat_default_id,
-          provider
-        )
-      )
-        continue;
-      const key = (await this.store.read(provider).catch(() => null))?.trim();
-      if (!key) continue;
-      const salt = await (this.salt ??= imageFundingSalt(
-        this.settings.directory
-      ).catch((error) => {
-        this.salt = undefined;
-        throw error;
-      }));
-      const identify = (key: string) =>
-        FxChatProvider.fundingId(salt, provider, key);
-      const fundingId = identify(key);
-      const owner = NativeImageGeneration.forByok(
+      const captured = await this.captureByok(
+        sessionId,
         provider,
-        undefined,
-        this.settings.request,
         snapshot,
-        {
-          sessionId,
-          fundingId,
-          prove: async () => {
-            const current = (
-              await this.store.read(provider).catch(() => null)
-            )?.trim();
-            if (!current || identify(current) !== fundingId) return;
-            const nonce = randomBytes(16).toString("hex");
-            return {
-              nonce,
-              proof: createHash("sha256")
-                .update(`grida-desktop-image-key-v1\0${nonce}\0${current}`)
-                .digest("hex"),
-            };
-          },
-        }
+        hosted,
+        commandHost,
+        binding
       );
-      // A command can be funded when only a different image model or video is available.
-      const commandBinding =
-        (commandHost || media?.image === false) && media
-          ? createHash("sha256")
-              .update(
-                JSON.stringify([
-                  "desktop-fx-command-funding-v1",
-                  sessionId,
-                  provider,
-                  fundingId,
-                ])
-              )
-              .digest("hex")
-          : undefined;
-      const commandOnly: boolean =
-        commandBinding !== undefined &&
-        (media?.image === false || binding === commandBinding);
-      const id: string | undefined = commandOnly
-        ? commandBinding
-        : owner?.binding;
-      if (!id || (binding && id !== binding)) continue;
+      if (!captured || (binding && captured.id !== binding)) continue;
       if (this.closed || (!binding && this.settings.provider() !== selected))
         return null;
-      const admitted =
-        commandOnly && media
-          ? { video: media.video, image: false as const }
-          : media;
-      if (
-        !this.retain(id, {
-          sessionId,
-          funding: { provider, fundingId },
-          image: commandOnly ? undefined : owner,
-          media: admitted,
-        })
-      )
-        return null;
+      if (!this.retain(captured.id, captured.route)) return null;
       return {
-        binding: id,
-        references: !commandOnly && owner?.supportsReference === true,
-        ...(admitted && { media: admitted }),
+        binding: captured.id,
+        references: captured.references,
+        ...(captured.route.media && { media: captured.route.media }),
       };
     }
     return null;
+  }
+
+  private async captureByok(
+    sessionId: string,
+    provider: ImageGenerationProvider,
+    snapshot: ModelCatalogueSnapshot,
+    hosted: boolean,
+    commandHost: boolean,
+    binding?: string
+  ) {
+    const media =
+      hosted || commandHost
+        ? this.settings.media?.offer(provider, commandHost)
+        : undefined;
+    if (
+      !media &&
+      !VisualModels.image(
+        snapshot,
+        catalog.image.desktop_chat_default_id,
+        provider
+      )
+    )
+      return;
+    const key = (await this.store.read(provider).catch(() => null))?.trim();
+    if (!key) return;
+    const salt = await (this.salt ??= imageFundingSalt(
+      this.settings.directory
+    ).catch((error) => {
+      this.salt = undefined;
+      throw error;
+    }));
+    const identify = (key: string) =>
+      FxChatProvider.fundingId(salt, provider, key);
+    const fundingId = identify(key);
+    const owner = NativeImageGeneration.forByok(
+      provider,
+      undefined,
+      this.settings.request,
+      snapshot,
+      {
+        sessionId,
+        fundingId,
+        prove: async () => {
+          const current = (
+            await this.store.read(provider).catch(() => null)
+          )?.trim();
+          if (!current || identify(current) !== fundingId) return;
+          const nonce = randomBytes(16).toString("hex");
+          return {
+            nonce,
+            proof: createHash("sha256")
+              .update(`grida-desktop-image-key-v1\0${nonce}\0${current}`)
+              .digest("hex"),
+          };
+        },
+      }
+    );
+    // A command can be funded when only a different image model or video is available.
+    const commandBinding =
+      (commandHost || media?.image === false) && media
+        ? createHash("sha256")
+            .update(
+              JSON.stringify([
+                "desktop-fx-command-funding-v1",
+                sessionId,
+                provider,
+                fundingId,
+              ])
+            )
+            .digest("hex")
+        : undefined;
+    const commandOnly: boolean =
+      commandBinding !== undefined &&
+      (media?.image === false || binding === commandBinding);
+    const id: string | undefined = commandOnly
+      ? commandBinding
+      : owner?.binding;
+    if (!id) return;
+    const admitted =
+      commandOnly && media
+        ? { video: media.video, image: false as const }
+        : media;
+    return {
+      id,
+      references: !commandOnly && owner?.supportsReference === true,
+      route: {
+        sessionId,
+        funding: { provider, fundingId },
+        image: commandOnly ? undefined : owner,
+        media: admitted,
+      },
+    };
   }
 
   private retain(id: string, route: ImageRoute) {
@@ -271,7 +326,10 @@ export class NativeImageRoutes {
   async openCommand(
     scope: FxCommandScope,
     hooks: FxCommandHooks = {},
-    signal = new AbortController().signal
+    signal = new AbortController().signal,
+    authored = false,
+    imageCall = false,
+    imageWorkflow = false
   ) {
     if (!this.commandAvailable || signal.aborted) return;
     let captured = this.routes.get(scope.imageBinding);
@@ -279,7 +337,8 @@ export class NativeImageRoutes {
       await this.resolve(
         { sessionId: scope.sessionId, binding: scope.imageBinding },
         true,
-        true
+        true,
+        authored
       );
       captured = this.routes.get(scope.imageBinding);
     }
@@ -291,9 +350,11 @@ export class NativeImageRoutes {
       return;
     return await this.settings.media?.openCommand(
       scope,
-      captured?.funding,
+      captured?.commandFunding ?? (captured?.funding ? [captured.funding] : []),
       hooks,
-      signal
+      signal,
+      authored && imageCall,
+      authored && imageWorkflow
     );
   }
 
@@ -390,7 +451,7 @@ export class NativeImageRoutes {
       }
       if (
         !captured?.media ||
-        captured.funding.provider === "chatgpt-subscription" ||
+        !captured.funding ||
         captured.sessionId !== sessionId ||
         signal.aborted
       )
