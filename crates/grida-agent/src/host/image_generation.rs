@@ -408,6 +408,7 @@ impl Prepared {
         self.workspace_reference
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) fn offers_edit(&self) -> bool {
         self.output_directory.is_some() && self.owner.hosted_media().is_some_and(|media| media.edit)
     }
