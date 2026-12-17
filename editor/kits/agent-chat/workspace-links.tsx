@@ -1,6 +1,11 @@
 "use client";
 
-import { createContext, useContext, type ComponentProps } from "react";
+import {
+  createContext,
+  useContext,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { defaultRehypePlugins, type StreamdownProps } from "streamdown";
 import { chatWebLinkIcon } from "@/components/chat-web-link";
 import {
@@ -26,6 +31,9 @@ import "@/components/chat-web-link.css";
 export namespace workspace_links {
   /** A reserved origin (`.invalid` never resolves) for marked links. */
   const ORIGIN = "https://workspace.invalid/";
+  const THREAD_ORIGIN = "https://threads.invalid/";
+  const THREAD_PREFIX = "grida://threads/";
+  const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
   /** The workspace path a reply's link names, or null for other links. */
@@ -71,22 +79,44 @@ export namespace workspace_links {
     children?: Element[];
   };
 
-  function mark(node: Element) {
+  function rewriteLinks(
+    node: Element,
+    rewrite: (href: string) => string | null
+  ) {
     if (node.type === "element" && node.tagName === "a") {
       const href = node.properties?.href;
-      const target = typeof href === "string" ? path(href) : null;
+      const target = typeof href === "string" ? rewrite(href) : null;
       if (target !== null)
         node.properties = {
           ...node.properties,
-          href: ORIGIN + encodeURIComponent(target),
+          href: target,
         };
     }
-    node.children?.forEach(mark);
+    node.children?.forEach((child) => rewriteLinks(child, rewrite));
   }
 
   /** Marks workspace links; runs before sanitizing and hardening. */
   function markWorkspaceLinks() {
-    return (tree: Element) => mark(tree);
+    return (tree: Element) =>
+      rewriteLinks(tree, (href) => {
+        const target = path(href);
+        return target === null ? null : ORIGIN + encodeURIComponent(target);
+      });
+  }
+
+  function threadId(href: string | undefined, prefix: string): string | null {
+    if (!href?.startsWith(prefix)) return null;
+    const id = href.slice(prefix.length);
+    return id.length === 36 && UUID.test(id) ? id : null;
+  }
+
+  /** Preserve exact thread references for the assistant renderer to resolve. */
+  export function markThreadLinks() {
+    return (tree: Element) =>
+      rewriteLinks(tree, (href) => {
+        const id = threadId(href, THREAD_PREFIX);
+        return id ? THREAD_ORIGIN + id : null;
+      });
   }
 
   /** The renderer's own plugins, with workspace links marked first. */
@@ -99,6 +129,21 @@ export namespace workspace_links {
 
   /** Opens a workspace path, when the host has a workspace. */
   export const Opener = createContext<((path: string) => void) | null>(null);
+  /** Lets the surface render a thread ID from its verified activity. */
+  export const ThreadReference = createContext<
+    ((id: string, label: ReactNode) => ReactNode) | null
+  >(null);
+
+  /** Assistant-only renderer for marked thread references and normal links. */
+  export function AssistantLink(
+    props: ComponentProps<"a"> & { node?: unknown }
+  ) {
+    const renderThreadReference = useContext(ThreadReference);
+    const id = threadId(props.href, THREAD_ORIGIN);
+    if (id && renderThreadReference)
+      return renderThreadReference(id, props.children);
+    return <Link {...props} />;
+  }
 
   /** The link renderer for agent replies. */
   export function Link({

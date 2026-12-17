@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { MessageCircleIcon } from "lucide-react";
 import { GridaMarkInset } from "@grida/react-icons/logos";
 import type {
   NativeChatDelivery,
@@ -18,10 +19,12 @@ export function ChatReference({
   reference,
   references,
   fallback,
+  inline = false,
 }: {
   reference: NativeChatReference;
   references?: NativeChatReferences;
   fallback: string;
+  inline?: boolean;
 }) {
   const { workspace, owner, session } = reference;
   return (
@@ -30,6 +33,7 @@ export function ChatReference({
       reference={reference}
       references={references}
       fallback={fallback}
+      inline={inline}
     />
   );
 }
@@ -38,10 +42,12 @@ function VerifiedChatLink({
   reference: { workspace, owner, session },
   references,
   fallback,
+  inline,
 }: {
   reference: NativeChatReference;
   references?: NativeChatReferences;
   fallback: string;
+  inline: boolean;
 }) {
   const [resolved, setResolved] = useState<{
     by: NativeChatReferences;
@@ -72,7 +78,12 @@ function VerifiedChatLink({
   return (
     <button
       type="button"
-      className={linkStyle}
+      className={
+        inline
+          ? linkStyle +
+            " inline-flex max-w-full items-center gap-1 align-baseline"
+          : linkStyle
+      }
       title={label + "\n" + workspace + "\n" + session}
       disabled={opening}
       onClick={async () => {
@@ -82,6 +93,9 @@ function VerifiedChatLink({
         if (!opened) setFailed(true);
       }}
     >
+      {inline && (
+        <MessageCircleIcon aria-hidden size="1em" className="shrink-0" />
+      )}
       <bdi>{label}</bdi>
     </button>
   );

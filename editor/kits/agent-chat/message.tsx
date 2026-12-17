@@ -540,12 +540,25 @@ export function ChatMessageView({
 function AssistantMessageText({ text }: { text: string }) {
   const resolve = useContext(reply_images.Workspace);
   const sources = useContext(reply_images.WebSources);
+  const threadReference = useContext(workspace_links.ThreadReference);
   const options = resolve || sources ? reply_images.markdown : markdown;
   return (
     <MessageResponse
       {...markdown}
-      rehypePlugins={options.rehypePlugins}
-      components={{ ...options.components, table: TranscriptTable }}
+      rehypePlugins={
+        threadReference
+          ? [
+              ...options.rehypePlugins.slice(0, 1),
+              workspace_links.markThreadLinks,
+              ...options.rehypePlugins.slice(1),
+            ]
+          : options.rehypePlugins
+      }
+      components={{
+        ...options.components,
+        table: TranscriptTable,
+        ...(threadReference && { a: workspace_links.AssistantLink }),
+      }}
       lineNumbers={false}
     >
       {text}

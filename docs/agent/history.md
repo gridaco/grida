@@ -137,6 +137,9 @@ before applying the change.
   in the confirmation. The calling chat stays open and neither archive nor
   permanent delete can target it through its own tools.
 
+In Desktop, click a chat name with a chat icon in Grida's reply to open the
+saved chat.
+
 ## Work with another chat
 
 In a Desktop project chat, ask Grida to find another saved chat and check

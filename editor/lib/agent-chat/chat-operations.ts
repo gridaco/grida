@@ -65,6 +65,30 @@ export namespace ChatOperations {
     message?: string;
   };
 
+  /** Resolve an inline ID only when the observed owner and workspace agree. */
+  export function referenceFor(
+    calls: Iterable<NativeChatActivity>,
+    id: string
+  ) {
+    let match: { reference: NativeChatReference; name: string } | undefined;
+    for (const call of calls) {
+      if (!is(call) || call.outcome !== "succeeded") continue;
+      const { target, rows } = describe(call);
+      for (const item of [target, ...rows]) {
+        const reference = item?.reference;
+        if (!reference || reference.session !== id) continue;
+        if (
+          match &&
+          (match.reference.workspace !== reference.workspace ||
+            match.reference.owner !== reference.owner)
+        )
+          return undefined;
+        match = { reference, name: item.name };
+      }
+    }
+    return match;
+  }
+
   type Row = Record<string, unknown>;
   function row(value: unknown): Row {
     return value && typeof value === "object" && !Array.isArray(value)

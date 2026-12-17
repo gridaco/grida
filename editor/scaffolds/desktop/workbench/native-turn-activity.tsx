@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { BoxIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { differenceInCalendarDays } from "date-fns";
 import { models } from "@grida/ai/catalogue";
@@ -16,11 +16,13 @@ import {
   ChatMessageView,
   CompactionNotice,
   ToolCallGroupView,
+  workspace_links,
 } from "@/kits/agent-chat";
 import { native_tool_parts } from "@/lib/agent-chat/native-tool-parts";
 import { ChatOperations } from "@/lib/agent-chat/chat-operations";
 import type { NativeChatReferences } from "@/lib/agent-chat/native-chat-references";
 import { NativeChatOperation } from "./native-chat-operation";
+import { ChatReference } from "./native-chat-reference";
 import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { reviewText } from "../shared/agent-approval";
@@ -145,7 +147,28 @@ export function NativeTurnActivity({
       timeline.unplaced.length > 0 ||
       !!visibleReviews?.length) &&
     !stopped;
-  return (
+  const renderThreadReference = useCallback(
+    (id: string, label: ReactNode) => {
+      const target = ChatOperations.referenceFor(
+        block.work.flatMap((item) =>
+          item.kind === "activity" ? item.calls : []
+        ),
+        id
+      );
+      return target ? (
+        <ChatReference
+          reference={target.reference}
+          references={references}
+          fallback={target.name}
+          inline
+        />
+      ) : (
+        label
+      );
+    },
+    [block.work, references]
+  );
+  const content = (
     <div
       data-testid="native-turn-activity"
       data-turn-id={block.turnId}
@@ -329,6 +352,13 @@ export function NativeTurnActivity({
         )
       )}
     </div>
+  );
+  return (
+    <workspace_links.ThreadReference.Provider
+      value={references ? renderThreadReference : null}
+    >
+      {content}
+    </workspace_links.ThreadReference.Provider>
   );
 }
 
