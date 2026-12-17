@@ -189,6 +189,9 @@ enum Reply {
     #[cfg(unix)]
     OversizedEvent,
     Hold(&'static str),
+    /// Keep the HTTP request open without sending a response and require cancellation.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    AwaitDisconnect(tokio::sync::oneshot::Sender<()>),
     Stop(&'static str),
     #[cfg(unix)]
     Question(&'static str),
@@ -518,6 +521,19 @@ async fn fixture_request(
         }
         reply => reply,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Reply::AwaitDisconnect(disconnected) = reply {
+        let mut remaining = [0; 1];
+        assert_eq!(
+            timeout(wait, stream.read(&mut remaining))
+                .await
+                .expect("the host did not close the outstanding request")
+                .unwrap(),
+            0
+        );
+        disconnected.send(()).unwrap();
+        return;
+    }
     #[cfg(unix)]
     if let Reply::RawHttp(response) = reply {
         assert!(response.len() <= 16 * 1024, "oversized fixture response");
@@ -633,6 +649,8 @@ fn fixture_body(reply: Reply, protocol: ProviderProtocol) -> String {
         }
         Reply::Finished(text) => (text, Some("stop")),
         Reply::Hold(text) => (text, None),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Reply::AwaitDisconnect(_) => unreachable!("fixture sends no response while awaiting EOF"),
         Reply::Stop(reason) => ("", Some(reason)),
         Reply::InputCount(_) => {
             unreachable!("count responses use the JSON endpoint")

@@ -762,10 +762,10 @@ async fn archive_stops_an_active_owned_child_and_restore_preserves_its_outcome()
     let state = temporary.path().join("state");
     let workspace = TempDir::new().unwrap();
     let cwd = workspace.path();
-    let (release, wait) = tokio::sync::oneshot::channel();
+    let (disconnect, disconnected) = tokio::sync::oneshot::channel();
     let mut endpoint = Endpoint::start(vec![
         Reply::Finished("Saved source."),
-        Reply::Release("Unfinished child reply.", wait),
+        Reply::AwaitDisconnect(disconnect),
     ])
     .await;
     let mut client = start(&state, &endpoint.url).await;
@@ -800,6 +800,7 @@ async fn archive_stops_an_active_owned_child_and_restore_preserves_its_outcome()
         observed["result"]["latest"]["status"], "cancelled",
         "{observed}"
     );
+    timeout(WAIT, disconnected).await.unwrap().unwrap();
     assert!(inspect_child(&mut client, &parent, &unopened).await["result"]["current"].is_null());
     assert_eq!(
         client
@@ -807,8 +808,6 @@ async fn archive_stops_an_active_owned_child_and_restore_preserves_its_outcome()
             .await["result"]["archived"],
         false
     );
-    let _ = release.send(());
-
     let restored = client.request("_co.grida/session/organize", json!({
         "sessionId":parent,"revision":archived["result"]["revision"],"title":"Source","archived":false
     })).await;

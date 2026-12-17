@@ -334,7 +334,7 @@ it("carries multiple prepared images without changing 64 KiB upload frames", asy
       httpStatus: 200,
     });
     expect(dispatch).toHaveBeenCalledOnce();
-    expect(dispatch.mock.calls[0][0]).toEqual(body);
+    expect(dispatch.mock.calls[0][0].equals(body)).toBe(true);
   } finally {
     egress.close();
   }

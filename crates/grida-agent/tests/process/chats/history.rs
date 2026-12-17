@@ -26,12 +26,8 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
     let root = TempDir::new().unwrap();
     let cwd = root.path().canonicalize().unwrap();
     let state = cwd.join("state");
-    let (release, held) = tokio::sync::oneshot::channel();
-    let mut provider = Endpoint::start(vec![Reply::After(
-        held,
-        Box::new(Reply::Finished("Original work complete.")),
-    )])
-    .await;
+    let (disconnect, disconnected) = tokio::sync::oneshot::channel();
+    let mut provider = Endpoint::start(vec![Reply::AwaitDisconnect(disconnect)]).await;
     let mut client = start(&state, &provider.url, std::slice::from_ref(&cwd), true).await;
     let first = settings::peer(
         &cwd,
@@ -58,6 +54,7 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
     let before = settled(&mut client, id).await;
     assert_eq!(before["latest"]["turnId"], receipt["turnId"]);
     assert_eq!(before["latest"]["status"], "cancelled", "{before}");
+    timeout(WAIT, disconnected).await.unwrap().unwrap();
     for (next, settings) in [(&correction, "applied"), (&queued, "unchanged")] {
         for method in [PREPARE, COMMIT] {
             let rejected = call(&mut client, method, next.clone()).await;
@@ -80,7 +77,6 @@ async fn archiving_during_delivery_keeps_the_receipt_but_blocks_a_new_or_prepare
             .is_some()
     );
     assert_eq!(snapshot(&mut client, id).await, before);
-    let _ = release.send(());
     client.close().await;
 
     let mut client = start(&state, &provider.url, std::slice::from_ref(&cwd), true).await;
