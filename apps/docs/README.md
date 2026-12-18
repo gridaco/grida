@@ -62,7 +62,8 @@ use `/docs/_assets`. The search API uses `/docs/api/search`. Exercise those
 paths through the editor preview along with [the public dependencies](./DEPENDENCY.md).
 
 `DOCS_SEARCH_PROVIDER=algolia` selects the current Algolia index.
-`DOCS_SEARCH_PROVIDER=local` selects Fumadocs search. Vercel production deployments
-default to Algolia, and previews and local runs default to Fumadocs search.
-Verify the chosen provider through the mounted editor preview before switching
-the public origin.
+`DOCS_SEARCH_PROVIDER=local` searches the generated page titles, descriptions,
+keywords, and tags. Vercel production deployments default to Algolia for full-text
+search and use the catalog when Algolia is unavailable or returns no usable hits.
+Previews and local runs default to catalog search. Exercise search through the
+mounted editor preview before switching the public origin.

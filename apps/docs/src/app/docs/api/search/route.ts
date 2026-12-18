@@ -1,12 +1,24 @@
-import { createFromSource } from "fumadocs-core/search/server";
+import { defineI18n } from "fumadocs-core/i18n";
+import { createI18nSearchAPI } from "fumadocs-core/search/server";
+import catalog from "@/docs/.catalog.json";
 import { algolia, usesAlgoliaSearch } from "@/src/lib/legacy-config";
-import { discoverableSource } from "@/src/lib/source";
-import { origin } from "@/src/lib/routing";
+import { locales, origin } from "@/src/lib/routing";
 
-const localSearch = createFromSource(discoverableSource);
-const published = new Set(
-  discoverableSource.getPages().map((page) => page.url)
-);
+const publicPages = catalog.pages.filter((page) => !page.unlisted);
+const published = new Set(publicPages.map((page) => page.url));
+
+// Use the generated catalog so cold search requests never have to load MDX.
+const localSearch = createI18nSearchAPI("simple", {
+  i18n: defineI18n({ defaultLanguage: "en", languages: [...locales] }),
+  indexes: publicPages.map((page) => ({
+    title: page.title,
+    description: page.description,
+    content: "",
+    keywords: [...(page.keywords ?? []), ...page.tags].join(" "),
+    url: page.url,
+    locale: page.locale,
+  })),
+});
 
 interface Hit {
   url?: string;
@@ -15,10 +27,10 @@ interface Hit {
 }
 
 export async function GET(request: Request) {
-  if (!usesAlgoliaSearch()) return localSearch.GET(request);
-
   const query = new URL(request.url).searchParams.get("query")?.trim();
   if (!query) return Response.json([]);
+  if (!usesAlgoliaSearch()) return localSearch.GET(request);
+
   const response = await fetch(
     `https://${algolia.appId}-dsn.algolia.net/1/indexes/${algolia.indexName}/query`,
     {

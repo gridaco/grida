@@ -11,6 +11,8 @@ const DOCS_NEXT_ORIGIN = process.env.GRIDA_DOCS_NEXT_ORIGIN?.replace(
   /\/+$/,
   ""
 );
+const DOCS_LEGACY_ASSET_ORIGIN =
+  process.env.GRIDA_DOCS_LEGACY_ASSET_ORIGIN?.replace(/\/+$/, "");
 // Blog deployment origin, without /blog; the standalone app owns that base path.
 const BLOG_URL = process.env.NEXT_PUBLIC_BLOG_URL || "https://blog.grida.co";
 const USE_TELEMETRY =
@@ -174,6 +176,19 @@ const nextConfig: NextConfig = {
         source: "/_/:path*",
         destination: "/universal/:path*",
       },
+      // Cached Docusaurus pages still request these assets after the cutover.
+      ...(DOCS_NEXT_ORIGIN && DOCS_LEGACY_ASSET_ORIGIN
+        ? [
+            {
+              source: "/docs/assets/:path*",
+              destination: `${DOCS_LEGACY_ASSET_ORIGIN}/assets/:path*`,
+            },
+            {
+              source: "/docs/img/:path*",
+              destination: `${DOCS_LEGACY_ASSET_ORIGIN}/img/:path*`,
+            },
+          ]
+        : []),
       ...(DOCS_NEXT_ORIGIN
         ? [
             { source: "/docs", destination: `${DOCS_NEXT_ORIGIN}/docs` },
