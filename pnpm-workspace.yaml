@@ -53,3 +53,6 @@ minimumReleaseAgeExclude:
   - "@grida/fx-linux-x64-gnu@0.15.0"
   - "@grida/fx@0.15.0"
   - "@grida/ai-models@2.20261214.0"
+  - fumadocs-core@17.0.2
+  - fumadocs-mdx@16.1.5
+  - fumadocs-ui@17.0.2

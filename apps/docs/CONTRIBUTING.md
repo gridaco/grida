@@ -9,7 +9,7 @@
 
 - Edit docs in `/docs/**`.
 - Do not edit generated files in `/apps/docs/docs/**`.
-- Translations live next to their source docs under a sibling `translations/` directory and are copied into Docusaurus i18n output during `pnpm content:setup`.
+- Store translations beside their English source files with a locale suffix before the file extension.
 
 ## Documentation taxonomy
 
@@ -29,7 +29,6 @@ description: One-line summary.
 doc_tasks:
   - enhance
   - translate
-format: md
 ---
 ```
 
@@ -44,9 +43,8 @@ format: md
 - Treat the main English doc in `/docs/**` as the source of truth. Translations flow from `en` to locale docs such as `ko`, `ja`, and `fr`; do not reverse-sync changes from a locale doc back into the English source by default.
 - Keep the source doc publishable even before translations exist.
 - Add `doc_tasks: [translate]` on the source doc when translation is still pending.
-- For a page like `docs/platform/index.md`, place the Korean translation at `docs/platform/translations/ko/index.md`.
-- Add `translations/meta.json` in that directory if it does not already exist.
-- Locale docs are copied into Docusaurus i18n output with the `translations/<locale>/` segment removed. Keep internal relative doc links aligned with the English source doc unless a translation intentionally changes the document structure.
+- For `docs/platform/index.md`, write the Korean translation as `docs/platform/index.ko.md`. Use `.ko.mdx` for an MDX source.
+- The English page serves `/docs/<path>`. A locale serves `/docs/<locale>/<path>` and uses the English body when a translation is missing. Keep relative links aligned with the English source doc unless a translation intentionally changes the document structure.
 
 ## Docs from other repos (docs sources)
 
@@ -107,32 +105,21 @@ pnpm sources:verify          # what CI runs on PRs here
   otherwise).
 - **Adding a source.** Declare it in `sources.json`, run
   `pnpm sources:sync <id>`, add it to [`sidebars.js`](./sidebars.js) if it
-  needs a sidebar entry (guarded with `from_source`), add its repo to the App
+  needs a sidebar entry, add its repo to the App
   token's `repositories` in
   [`docs-sources.yml`](../../.github/workflows/docs-sources.yml), add the
   reusable check to the source repo's CI, and add the source to the table in
   [gridaco/docs](https://github.com/gridaco/docs#topology).
   Its pages may not take a path a page in `/docs` already has.
-- **Local clones.** `DOCS_SOURCES_LOCAL="gridaco/fx=../fx" pnpm content:setup`
-  (paths from the repo root) previews a source from a local clone instead of
-  GitHub; `--local gridaco/fx=<dir>` does the same for the CLI.
+- **Local clones.** Run `DOCS_SOURCES_LOCAL="gridaco/fx=/absolute/path/to/fx" node scripts/postinstall.js`
+  from `apps/docs` to stage a local clone that contains the pinned commits.
+  The source CLI also accepts `--local gridaco/fx=<dir>`.
 - **Offline.** `pnpm install` fetches sources best-effort and skips them
   offline; `pnpm build` requires them.
 
 ## Validation
 
-Before finishing docs work, run the docs site setup/build from `/apps/docs`:
-
-```sh
-pnpm content:setup
-pnpm build
-```
-
-## Note for Insiders
-
-Beaware of two configurations, next.config.js (web : root) and docusaurus.config.js (docs-site : /docs).
-Deploying docs-site individually will break the web app. This is normal.
-
-The configuration will only work for grida.co/docs and it will break on docs.grida.co/
-
-If the docs site works fine on local build, then you can assume that it works fine also on production (only on grida.co/docs)
+Run the [local build](./README.md#run-locally) to stage and render your changes.
+For route, navigation, or translation changes, follow the
+[parity checks](./README.md#validate-a-candidate) and exercise the affected
+pages through the [editor preview](./README.md#shadow-deployment-and-search).

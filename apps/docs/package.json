@@ -3,59 +3,56 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "build": "pnpm content:setup && docusaurus build",
-    "clear": "docusaurus clear",
+    "build": "node scripts/postinstall.js && next build",
+    "build:legacy": "node scripts/postinstall.js --legacy && docusaurus build",
     "content:setup": "node ./scripts/postinstall.js",
     "content:watch": "node ./scripts/watch-docs.js",
-    "deploy": "docusaurus deploy",
-    "dev": "content:watch & pnpm start",
-    "docusaurus": "docusaurus",
+    "dev": "node scripts/dev.mjs",
     "postinstall": "node ./scripts/postinstall.js --sources=optional",
-    "serve": "docusaurus serve --port 3001",
+    "serve": "next start --port 3001",
     "sources:check": "node ./scripts/sources/cli.js check",
     "sources:status": "node ./scripts/sources/cli.js status",
     "sources:sync": "node ./scripts/sources/cli.js sync",
     "sources:verify": "node ./scripts/sources/cli.js verify",
-    "start": "docusaurus start --port 3001",
-    "swizzle": "docusaurus swizzle",
-    "test": "node --test 'scripts/sources/*.test.js'",
-    "write-heading-ids": "docusaurus write-heading-ids",
-    "write-translations": "docusaurus write-translations"
+    "start": "node scripts/dev.mjs",
+    "test": "node --test 'scripts/sources/*.test.js' 'scripts/docs-site-gen/*.test.cjs'",
+    "typecheck": "node scripts/postinstall.js && next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@next/third-parties": "^16.2.6",
+    "fumadocs-core": "17.0.2",
+    "fumadocs-mdx": "16.1.5",
+    "fumadocs-ui": "17.0.2",
+    "katex": "^0.19.1",
+    "next": "^16.2.6",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "rehype-katex": "^7.0.1",
+    "remark-math": "^6.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
     "@docusaurus/core": "3.10.0",
+    "@docusaurus/module-type-aliases": "3.10.0",
     "@docusaurus/plugin-client-redirects": "3.10.0",
     "@docusaurus/plugin-google-gtag": "3.10.0",
     "@docusaurus/plugin-sitemap": "3.10.0",
     "@docusaurus/preset-classic": "3.10.0",
-    "@mdx-js/react": "^3.1.0",
-    "clsx": "^2.1.1",
-    "katex": "^0.16.11",
-    "prism-react-renderer": "^2.4.1",
-    "react": "^19",
-    "react-dom": "^19",
-    "rehype-katex": "^7.0.0",
-    "remark-math": "^6.0.0"
-  },
-  "devDependencies": {
-    "@docusaurus/module-type-aliases": "3.10.0",
     "@docusaurus/tsconfig": "3.10.0",
     "@docusaurus/types": "3.10.0",
+    "@mdx-js/react": "^3.1.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/mdx": "^2.0.14",
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "clsx": "^2.1.1",
     "fs-extra": "^10.0.0",
-    "marked": "^4.0.10",
-    "typescript": "^6"
-  },
-  "browserslist": {
-    "production": [
-      ">0.5%",
-      "not dead",
-      "not op_mini all"
-    ],
-    "development": [
-      "last 1 chrome version",
-      "last 1 firefox version",
-      "last 1 safari version"
-    ]
+    "postcss": "^8.5.34",
+    "prism-react-renderer": "^2.4.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6",
+    "yaml": "^2.8.1"
   },
   "engines": {
     "node": ">=24.0.0"

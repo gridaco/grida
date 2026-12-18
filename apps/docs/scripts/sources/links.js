@@ -90,14 +90,16 @@ function rewrite_links(text, ctx) {
 }
 
 /** Applies `fn` to prose only: fenced blocks and inline code stay verbatim. */
-function map_prose(text, fn) {
+function map_prose(text, fn, { protectInlineCode = true } = {}) {
   const parts = text.split(
     /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[^\n]*$|(?![\s\S])))/m
   );
   let out = "";
   // split() with two capture groups yields [prose, fence, marker, prose, …]
   for (let i = 0; i < parts.length; i += 3) {
-    out += map_outside_code_spans(parts[i], fn);
+    out += protectInlineCode
+      ? map_outside_code_spans(parts[i], fn)
+      : fn(parts[i]);
     if (i + 1 < parts.length) out += parts[i + 1];
   }
   return out;
@@ -138,4 +140,4 @@ function safe_decode(s) {
   }
 }
 
-module.exports = { rewrite_links };
+module.exports = { rewrite_links, map_prose };

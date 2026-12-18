@@ -1,7 +1,7 @@
 const setup_docs = require("./setup-docs");
 
-// `--sources=optional` (postinstall): docs sources are best-effort, so an
-// install never fails on fetching them. `content:setup` (the build) is strict.
+// Installs may skip unavailable pinned sources. Site builds require them.
 setup_docs({
   sources_optional: process.argv.includes("--sources=optional"),
+  legacy: process.argv.includes("--legacy"),
 });

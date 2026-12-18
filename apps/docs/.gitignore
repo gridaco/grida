@@ -24,3 +24,10 @@ yarn-debug.log*
 yarn-error.log*
 
 .vercel
+
+/.next
+/next-env.d.ts
+/*.tsbuildinfo
+
+# Track App Router sitemap source directories.
+!/src/app/docs/**/sitemap.xml/
