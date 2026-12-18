@@ -54,7 +54,7 @@ const IMAGE_MODEL = catalog.image.desktop_chat_default_id;
 const SUNBURST = "openai/gpt-image-2.6-sunburst";
 const FLARE = "openai/gpt-image-2.6-flare";
 const VEO = "google/veo-3.1";
-const VIDEO_MODEL = catalog.video.default_id ?? VEO;
+const VIDEO_MODEL = catalog.video.desktop_chat_default_id;
 // Preserve the existing Sunburst per-image ceiling. GIF requests use four frames.
 const STILL_IMAGE_MAX_USD = 0.76;
 const GIF_IMAGE_MAX_USD = STILL_IMAGE_MAX_USD * 4;
@@ -1446,7 +1446,8 @@ export class FxChatMedia {
         },
         snapshot
       );
-      if ("kind" in selection) return;
+      if ("kind" in selection)
+        return { outcome: "refused", reason: selection.reason };
       if (selection.request.capability === "video.generate") {
         if (
           call.files.size ||
@@ -1512,7 +1513,7 @@ export class FxChatMedia {
             signal,
             request: async (call) => {
               const inputs = await request(call);
-              if (inputs)
+              if (inputs && "request" in inputs)
                 command.notePrompt(
                   inputs.request.capability,
                   inputs.request.inputs.prompt,
@@ -1936,7 +1937,7 @@ export class FxChatMedia {
         perSecond: 0.2,
       },
     ] as const;
-    return candidates.flatMap(
+    const routes: FxChatRoute[] = candidates.flatMap(
       ({ model, label, min, max, duration, perSecond }) => {
         const candidate = VisualModels.video(snapshot, model, provider);
         if (!candidate || candidate.binding_id !== model) return [];
@@ -1958,6 +1959,67 @@ export class FxChatMedia {
         ];
       }
     );
+    if (routes.some(({ model }) => model === VIDEO_MODEL)) return routes;
+
+    const model = snapshot.visual?.video[VIDEO_MODEL];
+    const binding = VisualModels.video(snapshot, VIDEO_MODEL, provider);
+    const rate = model?.bindings[provider]?.videoUsdPerSecond;
+    const min = model?.options?.min_duration;
+    const max = model?.options?.max_duration;
+    const { duration, resolution } = catalog.video.request_defaults;
+    if (
+      !model ||
+      !binding ||
+      binding.binding_id !== model.id ||
+      !rate ||
+      min === undefined ||
+      max === undefined ||
+      duration < min ||
+      duration > max ||
+      (resolution !== "720p" && resolution !== "1080p")
+    )
+      return routes;
+    const tiers = (["720p", "1080p"] as const).flatMap((tier) => {
+      const amounts = [rate[tier]?.audio, rate[tier]?.silent].filter(
+        (amount): amount is number => amount !== undefined
+      );
+      if (
+        !amounts.length ||
+        amounts.some((amount) => Number(amount.toFixed(6)) !== amount)
+      )
+        return [];
+      return [
+        [
+          tier,
+          { low_usd: Math.min(...amounts), high_usd: Math.max(...amounts) },
+        ] as const,
+      ];
+    });
+    if (tiers.length !== 2) return routes;
+    const low = Math.min(...tiers.map(([, tier]) => tier.low_usd));
+    const high = Math.max(...tiers.map(([, tier]) => tier.high_usd));
+    routes.push({
+      entry: {
+        capability,
+        route: `${binding.binding_id}@${provider}`,
+        model_id: model.id,
+        features: ["text_to_video"],
+        price: {
+          low_usd: low,
+          high_usd: high,
+          unit: "second",
+          max_units: max,
+          by: "resolution",
+          tiers: Object.fromEntries(tiers),
+        },
+      },
+      model: model.id,
+      label: model.label,
+      maxUsd: Number((max * high).toFixed(6)),
+      formats: ["mp4"],
+      video: { min, max, duration, resolution },
+    });
+    return routes;
   }
 
   private select(
@@ -2038,11 +2100,17 @@ export class FxChatMedia {
         typeof seconds !== "number" ||
         !Number.isSafeInteger(seconds) ||
         seconds < route.video.min ||
-        seconds > route.video.max ||
-        (route.model === VEO && seconds % 2 !== 0) ||
-        (size !== "720p" && size !== "1080p")
+        seconds > route.video.max
       )
-        return failure("Choose a supported duration and either 720p or 1080p.");
+        return failure(
+          `${route.label} supports durations from ${route.video.min} to ${route.video.max} seconds.`
+        );
+      if (route.model === VEO && seconds % 2 !== 0)
+        return failure(`${route.label} requires an even number of seconds.`);
+      if (size !== "720p" && size !== "1080p")
+        return failure(
+          `${route.label} supports 720p or 1080p in Desktop chat.`
+        );
       request = {
         capability,
         route: route.entry.route,

@@ -2520,7 +2520,7 @@ setInterval(()=>{},1000);`,
       second.close();
     }, 20_000);
 
-    it("prefers Vercel for images and lets explicit OpenRouter routes override it", async () => {
+    it("prefers Vercel for images and defaults to Omni for OpenRouter video", async () => {
       let preference: DesktopChatImageGenerationPreference = "vercel";
       const routes = await worker(() => preference);
       const sessionId = "preferred-media";
@@ -2537,6 +2537,7 @@ setInterval(()=>{},1000);`,
       const flare = "openai/gpt-image-2.6-flare@openrouter";
       const wan = "alibaba/wan-3.0@openrouter";
       const veo = "google/veo-3.1@openrouter";
+      const omni = "google/gemini-omni-1.2-flash@openrouter";
       submit
         .mockResolvedValueOnce(Response.json({ images: [PNG] }))
         .mockResolvedValueOnce(Response.json({ data: [{ b64_json: PNG }] }))
@@ -2545,6 +2546,9 @@ setInterval(()=>{},1000);`,
         )
         .mockResolvedValueOnce(
           Response.json({ id: "preferred-media-veo" }, { status: 202 })
+        )
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-omni" }, { status: 202 })
         );
       get.mockImplementation(async (url) =>
         url.endsWith("/content?index=0")
@@ -2582,6 +2586,8 @@ setInterval(()=>{},1000);`,
           "fx/video.generate@1",
         ]);
         expect(videoRoutes).toContain(wan);
+        expect(videoRoutes).toContain(veo);
+        expect(videoRoutes).toContain(omni);
         expect(JSON.parse(await runCommand(command, image))).toMatchObject({
           status: "ok",
           route: vercel,
@@ -2602,9 +2608,19 @@ setInterval(()=>{},1000);`,
         ).toMatchObject({ status: "ok", route: wan });
         expect(
           JSON.parse(
-            await runCommand(command, [...videoCall, "--duration", "4"])
+            await runCommand(command, [
+              ...videoCall,
+              "--route",
+              veo,
+              "--duration",
+              "4",
+            ])
           )
         ).toMatchObject({ status: "ok", route: veo });
+        expect(JSON.parse(await runCommand(command, videoCall))).toMatchObject({
+          status: "ok",
+          route: omni,
+        });
         preference = null;
         await expect(
           runCommand(command, [
@@ -2624,9 +2640,79 @@ setInterval(()=>{},1000);`,
         "https://openrouter.ai/api/v1/images",
         OPENROUTER_VIDEOS,
         OPENROUTER_VIDEOS,
+        OPENROUTER_VIDEOS,
       ]);
+      expect(submit).toHaveBeenLastCalledWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({
+          model: "google/gemini-omni-1.2-flash",
+          duration: 5,
+          resolution: "720p",
+        })
+      );
       expect(await routes.resolve({ sessionId }, true, true, true)).toBeNull();
     }, 20_000);
+
+    it.each([
+      {
+        request: "a one-second video using the default model",
+        options: ["--duration", "1"],
+        route: "google/gemini-omni-1.2-flash@openrouter",
+        reason:
+          /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/,
+      },
+      {
+        request: "a 480p video using an explicit Wan route",
+        options: [
+          "--route",
+          "alibaba/wan-3.0@openrouter",
+          "--resolution",
+          "480p",
+        ],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /Wan 3\.0 supports 720p or 1080p/,
+      },
+    ])(
+      "explains why it refused $request without submitting",
+      async ({ options, route, reason }) => {
+        const routes = await worker();
+        const sessionId = "invalid-video-options";
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        const command = (await routes.openCommand({
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        }))!;
+        try {
+          const result = await runCommand(command, [
+            "call",
+            "video.generate",
+            "--prompt",
+            "A yellow ball makes one quick bounce",
+            ...options,
+            "--live",
+            "--json",
+          ]).catch((error: Error) => JSON.parse(error.message));
+          expect(result).toMatchObject({
+            status: "failed",
+            artifact: null,
+            charged_usd: 0,
+            route,
+            error: {
+              code: "capability_refused",
+              message: expect.stringMatching(reason),
+            },
+          });
+          expect(submit).not.toHaveBeenCalled();
+          expect(get).not.toHaveBeenCalled();
+        } finally {
+          await command.close();
+        }
+      },
+      20_000
+    );
 
     it("keeps the workflow spending review threshold when another provider is available", async () => {
       const routes = await worker("vercel");

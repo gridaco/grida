@@ -34,6 +34,9 @@ export interface CatalogueVisualBinding {
   readonly references?: Readonly<{ id: string; max: number }>;
   readonly transparentBackground?: boolean;
   readonly pricingType?: string;
+  readonly videoUsdPerSecond?: Readonly<
+    Record<string, Readonly<{ audio?: number; silent?: number }>>
+  >;
   readonly scalarTokenPricing: boolean;
   readonly deprecated: boolean;
 }
@@ -98,6 +101,33 @@ function limit(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? value
     : undefined;
+}
+
+function videoRates(
+  pricing: Record<string, unknown>
+): CatalogueVisualBinding["videoUsdPerSecond"] {
+  const tiers = pricing.usd_per_second;
+  if (
+    pricing.type !== "per_second" ||
+    !tiers ||
+    typeof tiers !== "object" ||
+    Array.isArray(tiers)
+  )
+    return;
+  const positiveRate = (rate: unknown) =>
+    typeof rate === "number" && Number.isFinite(rate) && rate > 0
+      ? rate
+      : undefined;
+  const rates = Object.entries(tiers).flatMap(([resolution, value]) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const tier = record(value);
+    const audio = positiveRate(tier.audio);
+    const silent = positiveRate(tier.silent);
+    return audio || silent
+      ? [[resolution, Object.freeze({ audio, silent })] as const]
+      : [];
+  });
+  return rates.length ? Object.freeze(Object.fromEntries(rates)) : undefined;
 }
 
 function textModel(id: string, value: unknown): CatalogueTextModel {
@@ -232,6 +262,7 @@ function visualModels(
           references: Object.freeze({ id: token(references.id), max: count }),
         }),
         pricingType: optionalText(pricing.type),
+        videoUsdPerSecond: videoRates(pricing),
         scalarTokenPricing:
           typeof pricing.input === "number" &&
           typeof pricing.output === "number",

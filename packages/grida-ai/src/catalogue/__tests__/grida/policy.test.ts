@@ -1,5 +1,9 @@
 import { catalog } from "../../grida";
-import { models as facts } from "../../index";
+import {
+  bundledModelCatalogue,
+  models as facts,
+  VisualModels,
+} from "../../index";
 
 const cards = {
   c: { id: "c", label: "Alpha", cost: { usd: 3 } },
@@ -159,6 +163,30 @@ describe("schema-1 recommendations", () => {
     expect(catalog.audio.text_to_speech.ordered_models()).toHaveLength(1);
     expect(catalog.image.ordered_models()[1].id).toBe(
       "openai/gpt-image-2.5-sunburst"
+    );
+  });
+
+  it("uses a Models V2 default for Desktop chat video without changing the installed video preset", () => {
+    const id = catalog.video.desktop_chat_default_id;
+    const snapshot = bundledModelCatalogue();
+    expect(id).toBe("google/gemini-omni-1.2-flash");
+    expect(VisualModels.video(snapshot, id, "openrouter")).toMatchObject({
+      binding_id: id,
+    });
+    expect(
+      snapshot.visual?.video[id]?.bindings.openrouter?.videoUsdPerSecond
+    ).toMatchObject({
+      "720p": { audio: 0.069504 },
+      "1080p": { audio: 0.104256 },
+    });
+    expect(catalog.video.request_defaults).toEqual({
+      resolution: "720p",
+      aspect_ratio: "16:9",
+      duration: 5,
+      audio: true,
+    });
+    expect(catalog.snapshot.seed().preferences?.video?.default_id).toBe(
+      "google/veo-3.1"
     );
   });
   it("round trips preferences and resolves the default from the same snapshot as membership", () => {

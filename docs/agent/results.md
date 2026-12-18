@@ -163,7 +163,9 @@ in its editor to see it.
 
 In a compatible Desktop build with an OpenRouter key saved, describe the clip.
 Desktop can choose OpenRouter when your preferred provider has no video route.
-You can also ask for OpenRouter or name a video model such as Wan 3.0.
+With OpenRouter, Desktop defaults to Gemini Omni 1.2 Flash when that route is
+available. You can also name a video model such as Wan 3.0. An unsupported
+duration or resolution is reported before the request reaches the provider.
 Play the saved MP4 inline when it finishes. If the turn ends with a pending
 job, choose **Collect result** on its command to retrieve the same job, even
 after reopening the chat.

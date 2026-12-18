@@ -29,8 +29,9 @@ otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
 
 ## Why some IDs remain
 
-- `tiers` and `preferences` choose recommendations and ordering. The Desktop
-  chat image preference can name a newer model than the installed SDK.
+- `tiers` and `preferences` choose recommendations and ordering.
+  `desktop_chat.image` and `desktop_chat.video` set the Desktop chat defaults
+  and can name newer models than the installed SDK.
 - `image` and `video` hold common request settings and model-specific
   overrides for installed operations. Price and capability facts stay in Models.
 - `features` preserves finite SDK contracts. Music keeps its existing SDK

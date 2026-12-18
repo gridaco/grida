@@ -3322,6 +3322,17 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.05
+              },
+              "720p": {
+                "audio": 0.1
+              },
+              "1080p": {
+                "audio": 0.2
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3339,6 +3350,17 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.05
+              },
+              "720p": {
+                "audio": 0.1
+              },
+              "1080p": {
+                "audio": 0.2
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3418,6 +3440,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.17
+              },
+              "1080p": {
+                "audio": 0.29
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3491,6 +3521,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.3034
+              },
+              "1080p": {
+                "audio": 0.682
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3566,6 +3604,17 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.2205
+              },
+              "720p": {
+                "audio": 0.473
+              },
+              "1080p": {
+                "audio": 1.164
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3639,6 +3688,17 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480P": {
+                "audio": 0.05
+              },
+              "768P": {
+                "audio": 0.08
+              },
+              "1080P": {
+                "audio": 0.16
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3652,6 +3712,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480P": {
+                "audio": 0.05
+              },
+              "768P": {
+                "audio": 0.08
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3665,6 +3733,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.05
+              },
+              "768p": {
+                "audio": 0.08
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -3705,6 +3781,20 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "360p": {
+                "audio": 0.03
+              },
+              "720p": {
+                "audio": 0.1
+              },
+              "1080p": {
+                "audio": 0.15
+              },
+              "4k": {
+                "audio": 0.3
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3760,6 +3850,20 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "360p": {
+                "audio": 0.0273
+              },
+              "720p": {
+                "audio": 0.0819
+              },
+              "1080p": {
+                "audio": 0.1229
+              },
+              "4k": {
+                "audio": 0.2457
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3768,6 +3872,20 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "360p": {
+                "audio": 0.023172
+              },
+              "720p": {
+                "audio": 0.069504
+              },
+              "1080p": {
+                "audio": 0.104256
+              },
+              "4K": {
+                "audio": 0.208512
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3814,6 +3932,20 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.4,
+                "silent": 0.2
+              },
+              "1080p": {
+                "audio": 0.4,
+                "silent": 0.2
+              },
+              "4k": {
+                "audio": 0.6,
+                "silent": 0.4
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3831,6 +3963,20 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.4,
+                "silent": 0.2
+              },
+              "1080p": {
+                "audio": 0.4,
+                "silent": 0.2
+              },
+              "4k": {
+                "audio": 0.6,
+                "silent": 0.4
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3839,6 +3985,14 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.4
+              },
+              "1080p": {
+                "audio": 0.4
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3846,6 +4000,17 @@
             "id": "veo-3.1-generate-preview",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.4
+              },
+              "1080p": {
+                "audio": 0.4
+              },
+              "4k": {
+                "audio": 0.6
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3885,6 +4050,20 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.15,
+                "silent": 0.1
+              },
+              "1080p": {
+                "audio": 0.15,
+                "silent": 0.1
+              },
+              "4k": {
+                "audio": 0.35,
+                "silent": 0.3
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3902,6 +4081,20 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.15,
+                "silent": 0.1
+              },
+              "1080p": {
+                "audio": 0.15,
+                "silent": 0.1
+              },
+              "4k": {
+                "audio": 0.35,
+                "silent": 0.3
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3909,6 +4102,17 @@
             "id": "veo-3.1-fast-generate-preview",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.1
+              },
+              "1080p": {
+                "audio": 0.12
+              },
+              "4k": {
+                "audio": 0.3
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3960,6 +4164,16 @@
             "input": "text-or-image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.05,
+                "silent": 0.03
+              },
+              "1080p": {
+                "audio": 0.08,
+                "silent": 0.05
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3977,6 +4191,16 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.05,
+                "silent": 0.03
+              },
+              "1080p": {
+                "audio": 0.08,
+                "silent": 0.05
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3984,6 +4208,14 @@
             "id": "veo-3.1-lite-generate-preview",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "720p": {
+                "audio": 0.05
+              },
+              "1080p": {
+                "audio": 0.08
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -4039,6 +4271,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "768P": {
+                "audio": 0.08
+              },
+              "2K": {
+                "audio": 0.13
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -4056,6 +4296,20 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480P": {
+                "audio": 0.05
+              },
+              "768P": {
+                "audio": 0.06
+              },
+              "2K": {
+                "audio": 0.13
+              },
+              "4K": {
+                "audio": 0.16
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -4069,6 +4323,14 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "2k": {
+                "audio": 0.13
+              },
+              "768p": {
+                "audio": 0.08
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -4108,6 +4370,17 @@
             "input": "image",
             "endpoints": [],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.08
+              },
+              "720p": {
+                "audio": 0.14
+              },
+              "1080p": {
+                "audio": 0.25
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -4125,6 +4398,17 @@
               }
             ],
             "pricingType": "per_second",
+            "videoUsdPerSecond": {
+              "480p": {
+                "audio": 0.08
+              },
+              "720p": {
+                "audio": 0.14
+              },
+              "1080p": {
+                "audio": 0.25
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },

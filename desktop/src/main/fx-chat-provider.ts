@@ -49,6 +49,7 @@ export namespace FxChatProvider {
     call: Call
   ) => Promise<
     | { request: HostedCapabilityRequest; references?: readonly string[] }
+    | { outcome: "refused"; reason: string }
     | undefined
   >;
 
@@ -77,7 +78,9 @@ export namespace FxChatProvider {
         version: 1,
         jobs: ["video.generate"],
         async submit(call) {
-          const request = (await inputs(call))?.request;
+          const input = await inputs(call);
+          if (input && "outcome" in input) return input;
+          const request = input?.request;
           if (
             request?.capability !== "video.generate" ||
             call.route.id !== request.route ||
@@ -127,7 +130,9 @@ export namespace FxChatProvider {
       version: 1,
       requests: ["image.generate"],
       async send(call) {
-        const { request, references } = (await inputs(call)) ?? {};
+        const input = await inputs(call);
+        if (input && "outcome" in input) return input;
+        const { request, references } = input ?? {};
         if (
           request?.capability !== "image.generate" ||
           call.route.id !== request.route ||

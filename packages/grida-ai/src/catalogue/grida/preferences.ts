@@ -8,6 +8,17 @@ export const excludedTextIds: readonly string[] = Object.freeze(
   [] /* generated:service:excluded_text_ids:end */
 );
 
+export const videoRequestDefaults: Readonly<catalog.video.RequestDefaults> =
+  Object.freeze(
+    /* generated:service:video.request_defaults:start */
+    {
+      resolution: "720p",
+      aspect_ratio: "16:9",
+      duration: 5,
+      audio: true,
+    } /* generated:service:video.request_defaults:end */
+  );
+
 /** Independent service recommendations. Omit a default to make no recommendation. */
 export const preferences =
   /* generated:service:preferences:start */
@@ -21,6 +32,9 @@ export const preferences =
     },
     "desktop_chat.image": {
       default_id: "openai/gpt-image-2.6-sunburst",
+    },
+    "desktop_chat.video": {
+      default_id: "google/gemini-omni-1.2-flash",
     },
     video: {
       default_id: "google/veo-3.1",
@@ -51,6 +65,7 @@ export const preferences =
     text: catalog.policy.Preferences<models.text.CatalogId>;
     image: catalog.policy.Preferences<models.image.ImageModelId>;
     "desktop_chat.image": { readonly default_id: string };
+    "desktop_chat.video": { readonly default_id: string };
     video: catalog.policy.Preferences<models.video.VideoModelId>;
     "audio.music": catalog.policy.Preferences<models.audio.music.ModelId>;
     "audio.sound_effects": catalog.policy.Preferences<models.audio.sound_effects.ModelId>;
