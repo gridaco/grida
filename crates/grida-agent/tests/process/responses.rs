@@ -272,6 +272,18 @@ mod subscription_history {
     const ENDPOINT: &str = "https://chatgpt.com/backend-api/codex";
     const LAUNCH_ROUTE: &str = "419bdebf-c5bd-4bc9-aa5b-371e578a984f";
     const ALTERNATE_ENDPOINT: &str = "http://127.0.0.1:2/v1";
+    const RETAINED_FX_IMAGE: &str = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
+    const FX_REFERENCE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQiFoARAwQCgAd5gSJoVLBMgAAAABJRU5ErkJggg==";
+    const FX_REFERENCE_CAPABILITIES: [&str; 8] = [
+        "media/generate-image",
+        "media/image-route",
+        "media/hosted-calls",
+        "fx/command-host",
+        "media/attachment-reference",
+        "media/edit-image",
+        "media/reference-workflow",
+        "session/input-image",
+    ];
 
     struct Exchange {
         body: Vec<u8>,
@@ -309,6 +321,7 @@ mod subscription_history {
     #[derive(Default)]
     struct MediaFixture {
         offer: Option<Value>,
+        image_output_root: Option<std::path::PathBuf>,
         command_opens: Vec<Value>,
         starts: Vec<Value>,
         start_reply: Option<Value>,
@@ -398,7 +411,12 @@ mod subscription_history {
                 image_requests: Vec::new(),
                 hosted_media: capabilities
                     .contains(&"media/hosted-calls")
-                    .then(MediaFixture::default),
+                    .then(|| MediaFixture {
+                        image_output_root: capabilities
+                            .contains(&"media/reference-workflow")
+                            .then(|| fixture.state.with_file_name("chat-outputs")),
+                        ..MediaFixture::default()
+                    }),
             };
             let mut initialize = extension_initialize();
             for capability in [
@@ -490,14 +508,16 @@ mod subscription_history {
                     let params = &frame["params"];
                     self.image_resolutions.push(params.clone());
                     let binding = match params["binding"].as_str() {
-                        Some(binding) => self
-                            .retained_image_binding
-                            .filter(|saved| *saved == binding),
+                        Some(binding) => [self.retained_image_binding, self.image_offer]
+                            .into_iter()
+                            .flatten()
+                            .find(|saved| *saved == binding),
                         None => self.image_offer,
                     };
                     let answer = binding.map_or(Value::Null, |binding| {
                         let mut route = json!({"binding":binding,"references":false});
                         if let Some(media) = &self.hosted_media {
+                            route["references"] = json!(media.image_output_root.is_some());
                             route["media"] =
                                 media.offer.clone().unwrap_or_else(|| json!({"video":true}));
                         }
@@ -531,12 +551,35 @@ mod subscription_history {
                         )
                         .await;
                 }
-                Some("_co.grida/media/generate-image") => {
+                Some("_co.grida/media/edit-image") => {
+                    use sha2::{Digest, Sha256};
+
+                    let root = self
+                        .hosted_media
+                        .as_ref()
+                        .unwrap()
+                        .image_output_root
+                        .as_ref()
+                        .unwrap();
+                    let session = frame["params"]["sessionId"].as_str().unwrap();
+                    let output_directory = root.join(
+                        agent_kit_core::Fingerprint::from_bytes(
+                            Sha256::digest(session.as_bytes()).into(),
+                        )
+                        .to_hex(),
+                    );
+                    let image = output_directory.join(format!("{RETAINED_FX_IMAGE}.png"));
+                    let png = STANDARD.decode(FX_REFERENCE_PNG).unwrap();
+                    let sha = agent_kit_core::Fingerprint::from_bytes(Sha256::digest(&png).into())
+                        .to_hex();
+                    assert_eq!(frame["params"]["reference"]["kind"], "attachment");
+                    assert_eq!(frame["params"]["reference"]["png"], FX_REFERENCE_PNG);
+                    assert_eq!(frame["params"]["reference"]["sha256"], sha);
                     self.image_requests.push(frame["params"].clone());
                     self.client
                         .respond(
                             &frame["id"],
-                            json!({"kind":"retained","id":"d365c5fb-5833-48e9-a081-ae6d52c9b49c","mediaType":"image/png","bytes":128}),
+                            json!({"kind":"retained","id":RETAINED_FX_IMAGE,"mediaType":"image/png","bytes":png.len(),"sha256":sha,"path":image}),
                         )
                         .await;
                 }
@@ -905,16 +948,15 @@ mod subscription_history {
                             assert!(hint.starts_with(&format!("{ready} For {requests}, read desktop-fx/generate-media directly with read_skill")), "image {image}, video {video}: {hint}");
                             assert!(tools.iter().any(|tool| tool["name"] == "read_skill"));
                         }
-                        for name in ["generate_image", "generate_video", "list_media_routes"] {
-                            let offered = tools.iter().any(|tool| tool["name"] == name);
-                            assert_eq!(
-                                offered,
-                                regime == "act"
-                                    && !network
-                                    && (name != "generate_image" || image)
-                                    && (name != "generate_video" || video),
-                                "{name} on {regime}, network {network}"
-                            );
+                        let direct = regime == "act" && !network;
+                        for (name, expected) in [
+                            ("generate_image", false),
+                            ("generate_image_from_workspace_reference", false),
+                            ("generate_video", direct && video),
+                            ("list_media_routes", direct),
+                        ] {
+                            assert_eq!(tools.iter().any(|tool| tool["name"] == name), expected,
+                                "{name} on {regime}, network {network}");
                         }
                         Reply::Tool("exec_command", args)
                     })),
@@ -978,46 +1020,44 @@ mod subscription_history {
     }
 
     #[tokio::test]
-    async fn subscription_chat_runs_a_queued_image_tool_with_its_accepted_media_binding() {
+    async fn subscription_chat_runs_a_queued_fx_edit_with_its_accepted_media_binding() {
         use super::super::lifecycle::prompt_request;
 
         const ORIGINAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const REPLACEMENT: &str =
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let fixture = Fixture::new(false);
-        let has_image_tool = |request: &Value| {
-            request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["name"] == "generate_image")
-        };
+        let fixture = hosted_fx_reference_fixture();
         let mut worker = Worker::start(
             &fixture,
             FIRST,
             Some('c'),
             vec![
-                Reply::Choose(Box::new(move |request| {
-                    assert!(!has_image_tool(request), "{request}");
+                Reply::Choose(Box::new(|request| {
+                    assert_fx_attachment_offer(request, false);
                     Reply::Finished("No image provider configured.")
                 })),
-                Reply::Choose(Box::new(move |request| {
-                    assert!(has_image_tool(request), "{request}");
-                    Reply::Tool("generate_image", r#"{"prompt":"A blue square"}"#)
+                Reply::Choose(Box::new(|request| {
+                    assert_fx_attachment_offer(request, true);
+                    Reply::Tool(
+                        "exec_command",
+                        r#"{"fx":{"workflow":"image-reference","prompt":"A blue square","attached_image":true}}"#,
+                    )
                 })),
                 Reply::Choose(Box::new(|request| {
                     assert!(
                         request["input"]
                             .to_string()
-                            .contains("d365c5fb-5833-48e9-a081-ae6d52c9b49c"),
+                            .contains(RETAINED_FX_IMAGE),
                         "{request}"
                     );
                     Reply::Finished("Image retained.")
                 })),
             ],
-            &["media/generate-image", "media/image-route"],
+            &FX_REFERENCE_CAPABILITIES,
         )
         .await;
+        worker.hosted_media.as_mut().unwrap().offer =
+            Some(json!({"video":false,"referenceWorkflow":true}));
         let session = worker.new_session(&fixture).await;
         let input = |id, text| {
             let mut input = prompt_request(&session, id, text);
@@ -1045,36 +1085,40 @@ mod subscription_history {
         }
         worker.image_offer = Some(ORIGINAL);
         worker.retained_image_binding = Some(ORIGINAL);
-        let queued = worker
-            .request(
-                "_co.grida/session/enqueue",
-                input("image", "Generate a blue square."),
-            )
-            .await;
+        let mut image = input("image", "Make the attached square blue.");
+        add_fx_reference(&mut image);
+        let queued = worker.request("_co.grida/session/enqueue", image).await;
         assert_eq!(queued["result"]["disposition"], "queued", "{queued}");
         assert_eq!(
             worker.image_resolutions,
             vec![json!({"sessionId":session}); 2]
         );
         worker.image_offer = Some(REPLACEMENT);
-        worker.on_frame(held_read.unwrap()).await;
-        let retained = loop {
-            let frame = worker.client.read_frame().await;
-            if frame["method"] == "_co.grida/media/image-route" {
-                break frame;
-            }
-            worker.on_frame(frame).await;
-        };
-        assert_eq!(
-            retained["params"],
-            json!({"sessionId":session,"binding":ORIGINAL})
-        );
-        // Observation must settle while the worker is waiting for media authority.
+        // The settings change while the accepted edit is still queued.
         let view = worker
             .request("_co.grida/session/snapshot", json!({"sessionId":session}))
             .await;
         assert_eq!(view["result"]["queuedInputs"], 1, "{view}");
-        worker.on_frame(retained).await;
+        worker.on_frame(held_read.unwrap()).await;
+        let edit = timeout(WAIT, async {
+            loop {
+                let frame = worker.client.read_frame().await;
+                if frame["method"] == "_co.grida/media/edit-image" {
+                    break frame;
+                }
+                worker.on_frame(frame).await;
+            }
+        })
+        .await
+        .unwrap();
+        let view = worker
+            .request("_co.grida/session/snapshot", json!({"sessionId":session}))
+            .await;
+        assert_eq!(
+            view["result"]["current"]["turnId"],
+            edit["params"]["turnId"]
+        );
+        worker.on_frame(edit).await;
         let running_turn = running_turn.unwrap();
         let settled = worker
             .wait_for_snapshot(&session, |view| {
@@ -1085,13 +1129,10 @@ mod subscription_history {
             })
             .await;
         assert_eq!(settled["latest"]["status"], "succeeded");
+        assert_eq!(worker.image_offer, Some(REPLACEMENT));
         assert_eq!(
             worker.image_resolutions,
-            [
-                json!({"sessionId":session}),
-                json!({"sessionId":session}),
-                json!({"sessionId":session,"binding":ORIGINAL}),
-            ]
+            vec![json!({"sessionId":session}); 2]
         );
         let [request] = worker.image_requests.as_slice() else {
             panic!("expected exactly one image request");
@@ -1153,6 +1194,53 @@ mod subscription_history {
         (fixture, launch_profile)
     }
 
+    fn hosted_fx_reference_fixture() -> Fixture {
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (mut fixture, launch_profile) = hosted_media_fixture();
+        let base = launch_profile("image-reference inventory");
+        let mut profile: Value = serde_json::from_slice(&fs::read(base).unwrap()).unwrap();
+        profile["directories"][0]["commandReadWrite"] = json!("allow");
+        profile["allowCommandNetwork"] = json!(true);
+        let bytes = serde_json::to_vec(&profile).unwrap();
+        let digest = agent_kit_core::Fingerprint::from_bytes(Sha256::digest(&bytes).into());
+        fixture.profile = fixture
+            .state
+            .join(format!("permissions-{}.json", digest.to_hex()));
+        fs::write(&fixture.profile, bytes).unwrap();
+        fs::set_permissions(&fixture.profile, fs::Permissions::from_mode(0o600)).unwrap();
+        fixture
+    }
+
+    fn assert_fx_attachment_offer(request: &Value, expected: bool) {
+        let tools = request["tools"].as_array().unwrap();
+        assert!(tools.iter().all(|tool| {
+            tool["name"] != "generate_image"
+                && tool["name"] != "generate_image_from_workspace_reference"
+        }));
+        assert_eq!(
+            tools.iter().any(|tool| {
+                tool["name"] == "exec_command"
+                    && tool
+                        .pointer("/parameters/properties/fx/properties/workflow/const")
+                        .is_some_and(|workflow| workflow == "image-reference")
+                    && tool
+                        .pointer("/parameters/properties/fx/properties/attached_image/const")
+                        .is_some_and(|attached| attached == true)
+            }),
+            expected,
+            "{tools:?}"
+        );
+    }
+
+    fn add_fx_reference(prompt: &mut Value) {
+        prompt["prompt"].as_array_mut().unwrap().push(json!({
+            "type":"image", "mimeType":"image/png", "data":FX_REFERENCE_PNG
+        }));
+    }
+
     #[tokio::test]
     async fn hosted_video_without_a_broker_reports_no_dispatch_when_chat_storage_is_unavailable() {
         use super::super::lifecycle::prompt_request;
@@ -1169,6 +1257,7 @@ mod subscription_history {
                         ("generate_video", true),
                         ("list_media_routes", true),
                         ("generate_image", false),
+                        ("generate_image_from_workspace_reference", false),
                     ] {
                         assert_eq!(
                             tools.iter().any(|tool| tool["name"] == name),
@@ -1237,8 +1326,13 @@ mod subscription_history {
         initial_capabilities.push("fx/command-host");
         let mut first = Worker::start(&fixture, FIRST, Some('c'), vec![Reply::Choose(Box::new(|request| {
             let offers = request["tools"].as_array().unwrap();
-            for name in ["list_media_routes", "generate_image", "generate_video"] {
-                assert!(offers.iter().any(|tool| tool["name"] == name), "{offers:?}");
+            for (name, expected) in [
+                ("list_media_routes", true),
+                ("generate_video", true),
+                ("generate_image", false),
+                ("generate_image_from_workspace_reference", false),
+            ] {
+                assert_eq!(offers.iter().any(|tool| tool["name"] == name), expected, "{offers:?}");
             }
             Reply::Tool("generate_video", r#"{"prompt":"A turning lantern","model":"WAN","duration":5,"resolution":"720p"}"#)
         }))], &initial_capabilities).await;
@@ -2576,9 +2670,13 @@ mod subscription_history {
         use agent_kit_core::{SessionId, TurnId};
 
         const MODEL: &str = "openai/gpt-6.2-sol";
-        const IMAGE: &str = "d365c5fb-5833-48e9-a081-ae6d52c9b49c";
-        let fixture = Fixture::new(false);
+        const EDIT_ARGUMENTS: &str = r#"{"fx":{"workflow":"image-reference","prompt":"Edit the square","attached_image":true}}"#;
         let after_image = !matches!(case, ReconciliationCase::OmittedAnswer);
+        let fixture = if after_image {
+            hosted_fx_reference_fixture()
+        } else {
+            Fixture::new(false)
+        };
         let conflict = matches!(case, ReconciliationCase::ConflictingCall);
         let first = if after_image {
             json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"})
@@ -2607,11 +2705,13 @@ mod subscription_history {
             ReconciliationCase::ConflictingCall => {
                 events.remove(0);
                 let mut pending = json!({"type":"function_call","id":"fc_second","call_id":"call_second",
-                    "name":"generate_image","status":"completed","arguments":r#"{"prompt":"Repeat edit"}"#});
+                    "name":"exec_command","status":"completed","arguments":r#"{"fx":{"workflow":"image-reference","prompt":"Repeat edit","attached_image":true}}"#});
                 events.push(
                     json!({"type":"response.output_item.done","output_index":2,"item":pending}),
                 );
-                pending["arguments"] = json!(r#"{"prompt":"Different edit"}"#);
+                pending["arguments"] = json!(
+                    r#"{"fx":{"workflow":"image-reference","prompt":"Different edit","attached_image":true}}"#
+                );
                 json!([
                     {"type":"web_search_call","id":"ws_unverified","status":"completed"},
                     final_answer, pending
@@ -2621,30 +2721,24 @@ mod subscription_history {
         events.push(json!({"type":"response.completed","response":{"status":"completed","output":terminal_output}}));
         let mut replies = Vec::new();
         if after_image {
-            replies.push(Reply::Tool(
-                "generate_image",
-                r#"{"prompt":"Edit the square"}"#,
-            ));
+            replies.push(Reply::Tool("exec_command", EDIT_ARGUMENTS));
         }
         replies.push(Reply::ResponsesEvents(events));
-        let mut worker = Worker::start(
-            &fixture,
-            MODEL,
-            Some('a'),
-            replies,
-            &[
-                "provider/routes",
-                "provider/turn-capabilities",
-                "session/selection",
-                "session/updates",
-                "media/generate-image",
-                "media/image-route",
-            ],
-        )
-        .await;
+        let mut capabilities = vec![
+            "provider/routes",
+            "provider/turn-capabilities",
+            "session/selection",
+            "session/updates",
+        ];
+        if after_image {
+            capabilities.extend(FX_REFERENCE_CAPABILITIES);
+        }
+        let mut worker = Worker::start(&fixture, MODEL, Some('a'), replies, &capabilities).await;
         if after_image {
             worker.image_offer =
                 Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            worker.hosted_media.as_mut().unwrap().offer =
+                Some(json!({"video":false,"referenceWorkflow":true}));
         }
         let session = "reconcile-subscription";
         let created = worker
@@ -2658,10 +2752,19 @@ mod subscription_history {
             .await;
         assert_eq!(created["result"]["revision"], 1, "{created}");
         worker.load(&fixture, session).await;
-        let mut input = prompt_request(session, "input", "Report the result.");
+        let mut input = prompt_request(
+            session,
+            "input",
+            if after_image {
+                "Edit the attached square and report the result."
+            } else {
+                "Report the result."
+            },
+        );
         input["_meta"] = json!({"co.grida/selectionRevision":1,"co.grida/webSearch":true});
         if after_image {
             input["operatingRegime"] = json!("act");
+            add_fx_reference(&mut input);
         }
         let accepted = worker.request("_co.grida/session/submit", input).await;
         let turn = accepted["result"]["turnId"]
@@ -2681,14 +2784,24 @@ mod subscription_history {
                 .any(|tool| tool["type"] == "web_search")
         }));
         if after_image {
-            let outputs: Vec<_> = worker.requests[1]["input"]
-                .as_array()
-                .unwrap()
+            assert_fx_attachment_offer(&worker.requests[0], true);
+            let continuation = worker.requests[1]["input"].as_array().unwrap();
+            let original = continuation
+                .iter()
+                .find(|item| item["type"] == "function_call")
+                .unwrap();
+            assert_eq!(original["name"], "exec_command");
+            assert_eq!(
+                serde_json::from_str::<Value>(original["arguments"].as_str().unwrap()).unwrap(),
+                serde_json::from_str::<Value>(EDIT_ARGUMENTS).unwrap()
+            );
+            let outputs: Vec<_> = continuation
                 .iter()
                 .filter(|item| item["type"] == "function_call_output")
                 .collect();
             assert_eq!(outputs.len(), 1);
-            assert!(outputs[0]["output"].to_string().contains(IMAGE));
+            assert_eq!(outputs[0]["call_id"], original["call_id"]);
+            assert!(outputs[0]["output"].to_string().contains(RETAINED_FX_IMAGE));
         }
         if conflict {
             let summary = worker
@@ -2741,7 +2854,11 @@ mod subscription_history {
         assert_eq!(tools.len(), usize::from(after_image));
         if after_image {
             assert_eq!(tools[0].status, OutcomeStatus::Succeeded);
-            assert!(serde_json::to_string(&tools[0]).unwrap().contains(IMAGE));
+            assert!(
+                serde_json::to_string(&tools[0])
+                    .unwrap()
+                    .contains(RETAINED_FX_IMAGE)
+            );
         }
         if conflict {
             let mut rejected = inferences

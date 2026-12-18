@@ -5,10 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
-import {
-  createMediaDaemon,
-  RetainedImageOperation,
-} from "@grida/ai-host/media-server";
+import { createMediaDaemon } from "@grida/ai-host/media-server";
 import { MediaTransport } from "@grida/ai-host/media-transport";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { AuthStore, MediaStore, SecretsStore } from "@grida/daemon/server";
@@ -17,6 +14,7 @@ import { ggContractFixture } from "../../../packages/grida-ai/src/testing/gg-con
 import { ServicesSidecarNetwork } from "../services-sidecar-network";
 import { binary, version as fxVersion } from "@grida/fx";
 import { FxByokImage } from "./fx-byok-image";
+import { FxChatMedia } from "./fx-chat-media";
 import { FxImageCall } from "./fx-image-call";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
@@ -69,6 +67,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
     let daemon: ReturnType<typeof createMediaDaemon> | undefined;
     let host: ProviderNetworkHost | undefined;
     let chat: NativeAgentChat | undefined;
+    let chatMedia: FxChatMedia | undefined;
     try {
       await Promise.all(
         [
@@ -258,15 +257,35 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         `${panelModel}@openrouter`
       );
 
+      for (const input of [
+        { background: "transparent" },
+        { background: "opaque" },
+        { prompt: "\u0001".repeat(4096) },
+        { prompt: "\ud800" },
+        { prompt: "\u0085" },
+      ] as const) {
+        await expect(
+          fx!.generate({
+            ...panelRequest!,
+            operationId: "16b66b62d0d9411f953b6de08cd21be6",
+            modelId: chatModel,
+            bindingId: chatModel,
+            chat: true,
+            quality: undefined,
+            size: undefined,
+            signal: AbortSignal.timeout(1000),
+            ...input,
+          })
+        ).resolves.toEqual({ kind: "unsupported" });
+      }
+      expect(upstream).toHaveBeenCalledOnce();
+
+      const panelExecutionAttempts = execute.mock.calls.length;
       for (const provider of ["openrouter", "vercel"] as const) {
         const inference = providers.vercel;
-        const chatOwned = provider === "openrouter";
-        const transcript: string[] = [];
+        const transcript: Record<string, unknown>[] = [];
         const prompt = `Blue square from ${provider} chat`;
         const dispatches = upstream.mock.calls.length;
-        let operation: string | null = null;
-        let original: RequestInit | undefined;
-        let response: Response | undefined;
         const launch = await NativeProviderSelection.builtInByok(
           "vercel",
           "openai/gpt-5.6-terra",
@@ -280,63 +299,80 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
                   `Bearer ${inference.key}`
                 );
                 return async (body) => {
-                  transcript.push(body.toString());
-                  return transcript.length === 1
-                    ? completion(
+                  transcript.push(JSON.parse(body.toString()));
+                  if (transcript.length > 1)
+                    return completion({ content: "Finished." }, "stop");
+                  return completion(
+                    {
+                      tool_calls: [
                         {
-                          tool_calls: [
-                            {
-                              id: "inject-image-tool",
-                              index: 0,
-                              type: "function",
-                              function: {
-                                name: "generate_image",
-                                arguments: JSON.stringify({ prompt }),
-                              },
-                            },
-                          ],
+                          id: "fixture-fx-image",
+                          index: 0,
+                          type: "function",
+                          function: {
+                            name: "exec_command",
+                            arguments: JSON.stringify({
+                              cmd: `grida-fx call image.generate --prompt '${prompt}' --live --json`,
+                              access: "read_write",
+                              yield_time_ms: 30_000,
+                            }),
+                          },
                         },
-                        "tool_calls"
-                      )
-                    : completion({ content: "Finished." }, "stop");
+                      ],
+                    },
+                    "tool_calls"
+                  );
                 };
               },
             }),
           }
         );
-        const protectedPaths = [credentialHome, directory];
-        const options = {
-          ...launch,
-          imageRouteSettings: {
-            provider: () => provider,
-            catalogue: bundledModelCatalogue,
-            providerHome: credentialHome,
+        const protectedPaths = [credentialHome, directory, resources!];
+        const legacyImage = vi.fn<(init: RequestInit) => Promise<Response>>(
+          async () => {
+            throw new Error("the retained legacy image executor was used");
+          }
+        );
+        const start = async () => {
+          chatMedia = await FxChatMedia.open({
+            resourcesPath: fxResources,
             directory,
-            ...(chatOwned && { chatOutputs }),
-            request: async (init: RequestInit) => {
-              original = init;
-              operation = new Headers(init.headers).get(
-                RetainedImageOperation.header
-              );
-              response = await transport.fetch("/images/generate", init);
-              return response;
+            providerHome: credentialHome,
+            catalogue: bundledModelCatalogue,
+            outputs: chatOutputs,
+            network: async () => ({
+              prepare: (target, headers) => (body) =>
+                upstream(target, headers, body),
+            }),
+          });
+          expect(chatMedia).toBeDefined();
+          return NativeAgentChat.start({
+            ...launch,
+            imageRouteSettings: {
+              provider: () => provider,
+              catalogue: bundledModelCatalogue,
+              providerHome: credentialHome,
+              directory,
+              chatOutputs,
+              reviewChatGptImages: false,
+              request: legacyImage,
+              media: chatMedia,
             },
-          },
-          resourcesPath: resources!,
-          stateDirectory: path.join(root, `chat-${provider}`),
-          cwd: workspace,
-          workspace: {
-            id: `fx-image-workspace-${provider}`,
-            primary: { id: "primary", name: "Workspace", path: workspace },
-            additionalReadRoots: [],
-            protectedPaths: chatOwned
-              ? [...protectedPaths, chatOutputs.root]
-              : protectedPaths,
-            launchProtectedPaths: protectedPaths,
-            ...(chatOwned && { generatedOutputRoot: chatOutputs.root }),
-          },
+            resourcesPath: resources!,
+            stateDirectory: path.join(root, `chat-${provider}`),
+            cwd: workspace,
+            workspace: {
+              id: `fx-image-workspace-${provider}`,
+              primary: { id: "primary", name: "Workspace", path: workspace },
+              additionalReadRoots: [],
+              allowScopedAccess: true,
+              protectedPaths: [...protectedPaths, chatOutputs.root],
+              launchProtectedPaths: protectedPaths,
+              generatedOutputRoot: chatOutputs.root,
+            },
+          });
         };
-        chat = await NativeAgentChat.start(options);
+        chat = await start();
         const session = await chat.create();
         const accepted = await chat.submit(
           session,
@@ -344,98 +380,77 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           "Generate an image",
           "act"
         );
-        const latest = await vi.waitFor(
+        await vi.waitFor(
           async () => {
             const observed = await chat!.observe(session);
-            expect(observed.latest?.turnId).toBe(accepted.turnId);
-            expect(["succeeded", "failed"]).toContain(observed.latest?.status);
-            return observed.latest;
+            expect(observed.latest).toMatchObject({
+              turnId: accepted.turnId,
+              status: "succeeded",
+            });
           },
           { timeout: 10_000 }
         );
-        expect({ provider, latest }).toMatchObject({
-          latest: { status: "succeeded" },
-        });
-        expect(operation).toEqual(expect.stringMatching(/^[a-f0-9]{32}$/));
-        expect(response?.status).toBe(200);
-        const request = execute.mock.calls.find(
-          ([request]) => request.operationId === operation
-        )?.[0];
-        expect(request).toMatchObject({
-          chat: true,
-          provider,
-          prompt,
-          modelId: chatModel,
-          bindingId: chatModel,
-        });
-        expect(request?.quality).toBeUndefined();
-        expect(request?.size).toBeUndefined();
-        expect(request?.background).toBeUndefined();
-        for (const input of [
-          { background: "transparent" },
-          { background: "opaque" },
-          { prompt: "\u0001".repeat(4096) },
-          { prompt: "\ud800" },
-          { prompt: "\u0085" },
-        ] as const) {
-          await expect(
-            fx!.generate({
-              ...request!,
-              operationId: "16b66b62d0d9411f953b6de08cd21be6",
-              signal: AbortSignal.timeout(1000),
-              ...input,
-            })
-          ).resolves.toEqual({ kind: "unsupported" });
+        expect(transcript).toHaveLength(2);
+        const offered = transcript[0].tools as { function: { name: string } }[];
+        const names = offered.map(({ function: tool }) => tool.name);
+        expect(names).toContain("exec_command");
+        expect(names).not.toContain("generate_image");
+        expect(names).not.toContain("generate_image_from_workspace_reference");
+
+        async function readOutput(
+          worker: NativeAgentChat,
+          attached: typeof session
+        ) {
+          const { messages } = await worker.transcriptPage(attached);
+          const row = messages
+            .flatMap(({ activity }) => activity ?? [])
+            .find(({ title }) => title === "exec_command");
+          expect(row).toMatchObject({
+            outcome: "succeeded",
+            fxOperations: [
+              {
+                kind: "call",
+                status: "ok",
+                capability: "image.generate",
+                provider,
+                prompt,
+              },
+            ],
+          });
+          const [operation] = row!.fxOperations!;
+          const [output] = operation.outputs!;
+          expect(output).toMatchObject({ mediaType: "image/png" });
+          const receipt = worker.requireGeneratedImage(
+            attached,
+            output.previewId!
+          );
+          if (!receipt.sha256) throw new Error("chat output digest missing");
+          const saved = await chatOutputs.read(attached.id, {
+            id: receipt.id,
+            mediaType: receipt.mimeType,
+            bytes: receipt.bytes,
+            sha256: receipt.sha256,
+          });
+          return { operationId: operation.id, saved };
         }
-        expect(String(original?.body)).not.toContain(providers[provider].key);
-        expect(transcript[1]).toContain("image/png");
-        const verifyReopenedFile = async (first: NativeAgentChat) => {
-          const readOutput = async (
-            worker: NativeAgentChat,
-            attached: typeof session
-          ) => {
-            const { messages } = await worker.transcriptPage(attached);
-            const preview = messages
-              .flatMap(({ activity }) => activity ?? [])
-              .find(({ title }) => title === "generate_image")?.output
-              ?.generatedImage?.previewId;
-            if (!preview) throw new Error("generated image preview missing");
-            const receipt = worker.requireGeneratedImage(attached, preview);
-            if (!receipt.sha256) throw new Error("chat output digest missing");
-            return await chatOutputs.read(attached.id, {
-              id: receipt.id,
-              mediaType: receipt.mimeType,
-              bytes: receipt.bytes,
-              sha256: receipt.sha256,
-            });
-          };
-          const saved = await readOutput(first, session);
-          expect(saved.bytes).toEqual(Buffer.from(png, "base64"));
-          expect(transcript[1]).toContain(saved.path);
-          await first.close();
-          const reopened = await NativeAgentChat.start(options);
-          chat = reopened;
-          const restored = await reopened.load(session.id);
-          expect(await readOutput(reopened, restored)).toEqual(saved);
-          expect(await fs.readdir(chatOutputs.directory(session.id))).toEqual([
-            saved.fileName,
-          ]);
-        };
-        const verifyRecents = async () => {
-          const receipt = await transport.fetch("/images/generate", {
-            ...original,
-            signal: AbortSignal.timeout(10_000),
-          });
-          const saved = await receipt.json();
-          expect(saved).toMatchObject({
-            model_id: chatModel,
-            provider_id: provider,
-            stored_media: { media_type: "image/png" },
-          });
-          expect(transcript[1]).toContain(saved.stored_media.id);
-        };
-        if (chatOwned) await verifyReopenedFile(chat);
-        else await verifyRecents();
+        const first = await readOutput(chat, session);
+        expect(first.saved.bytes).toEqual(Buffer.from(png, "base64"));
+        expect(JSON.stringify(transcript[1].messages)).toContain(
+          first.saved.path
+        );
+        await chat.close();
+        chat = undefined;
+        await chatMedia!.close();
+        chatMedia = undefined;
+        chat = await start();
+        const restored = await chat.load(session.id);
+        expect(await readOutput(chat, restored)).toEqual(first);
+        expect(await fs.readdir(chatOutputs.directory(session.id))).toEqual([
+          first.saved.fileName,
+        ]);
+        expect(transcript).toHaveLength(2);
+        expect(legacyImage).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledTimes(panelExecutionAttempts);
         expect(upstream).toHaveBeenCalledTimes(dispatches + 1);
         const [target, , bodyBytes] = upstream.mock.calls[dispatches];
         expect(target).toBe(providers[provider].imageUrl);
@@ -448,21 +463,20 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         expect(chatBody).not.toHaveProperty("quality");
         expect(chatBody).not.toHaveProperty("size");
         expect(chatBody).not.toHaveProperty("providerOptions.openai.quality");
-        await expectCompletedFx(
-          directory,
-          operation!,
-          `${chatModel}@${provider}`
-        );
+
         await chat.close();
         chat = undefined;
+        await chatMedia!.close();
+        chatMedia = undefined;
       }
       for (const { imageUrl } of Object.values(providers)) {
         expect(legacy.mock.calls.flat()).not.toContain(imageUrl);
       }
-      expect(await media.list()).toHaveLength(2);
+      expect((await media.list()).map((item) => item.id)).toEqual([id]);
       expect(hostFailures).toEqual([]);
     } finally {
       await chat?.close();
+      await chatMedia?.close();
       await daemon?.stop();
       host?.close();
       sidecar.close();
