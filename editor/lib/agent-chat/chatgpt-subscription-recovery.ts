@@ -15,10 +15,7 @@ export namespace ChatGptSubscriptionRecovery {
   }>;
 
   export function isSubscription(choice?: NativeChatProfileChoice): boolean {
-    return (
-      !!choice?.subscriptionModelId ||
-      choice?.connection === "ChatGPT Subscription"
-    );
+    return !!choice?.subscriptionModelId;
   }
 
   export function forChoice(

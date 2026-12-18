@@ -3023,6 +3023,23 @@ export class NativeChatController {
     if (!state || !this.owns(scope)) return;
     this.presentSelection(scope, state);
     this.save();
+
+    const profileId = state.selection?.profileId;
+    if (state.available || !profileId) return;
+    // A catalog read can finish before Main knows the saved choice. Read it
+    // again when that choice is missing so the picker can explain how to recover.
+    void (this.profileRead?.done ?? Promise.resolve()).then(() => {
+      const profiles = this.view.profiles;
+      if (
+        this.owns(scope) &&
+        scope.selection === state &&
+        profiles &&
+        !profiles.choices.some(({ id }) => id === profileId) &&
+        !profiles.saved.some(({ id }) => id === profileId)
+      ) {
+        void this.readProfiles();
+      }
+    });
   }
 
   private async readSelection(scope: Scope, target: NativeChatSelectionTarget) {

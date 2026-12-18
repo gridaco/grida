@@ -1179,19 +1179,28 @@ export class NativeChatIpc {
         throw new Error("native_chat_scope_changed");
       const saved: NativeChatProfileCatalog["saved"][number][] = [];
       if (previous && !result.choices.some(({ id }) => id === previous.id)) {
+        const { subscriptionPreferenceId, ...choice } = previous;
         const offered = result.choices.some(
-          ({ id }) => id === previous.subscriptionPreferenceId
+          ({ id }) => id === subscriptionPreferenceId
         );
-        saved.push({
-          ...previous,
+        const savedChoice = {
+          ...choice,
           available: offered,
           ...(!offered && {
             subscriptionIssue:
               result.subscriptionIssue ??
               previous.subscriptionIssue ??
-              "unavailable",
+              ("unavailable" as const),
           }),
+        };
+        saved.push({
+          ...savedChoice,
+          ...(subscriptionPreferenceId && { subscriptionPreferenceId }),
         });
+        // Home can switch its saved ID as soon as Main verifies the old choice,
+        // even if a live offer is unavailable.
+        if (!offered && subscriptionPreferenceId)
+          saved.push({ ...savedChoice, id: subscriptionPreferenceId });
       }
       const currentDefault = isDeepStrictEqual(
         defaults,

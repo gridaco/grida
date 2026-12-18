@@ -408,9 +408,9 @@ async function click(name: string) {
   await page.getByRole("button", { name, exact: true }).click();
 }
 
-async function openModels() {
+async function openModels(model = sol.model) {
   await page.getByRole("combobox", { name: "Model connection" }).click();
-  await click(sol.model);
+  await click(model);
   await expect.element(modelSearch).toBeVisible();
 }
 
@@ -671,6 +671,107 @@ it("keeps transient model discovery separate from sign-in and shows no eligible 
     .toBeVisible();
   await expect.element(reconnect.first()).not.toBeInTheDocument();
   await expect.element(success).not.toBeInTheDocument();
+  expectNoWork(f, editor);
+});
+
+async function customEndpointFixture(available: boolean) {
+  const f = fixture({ start: available ? "ready" : "disconnected" });
+  const profiles = vi.mocked(f.native.profiles!);
+  const catalog = (await profiles())!;
+  const endpoint: NativeChatProfileChoice = {
+    id: "d".repeat(64),
+    connection: "ChatGPT Subscription",
+    model: "Custom endpoint model",
+  };
+  profiles.mockResolvedValue({
+    ...catalog,
+    choices: available ? [...catalog.choices, endpoint] : catalog.choices,
+    saved: [...catalog.saved, { ...endpoint, available }],
+  });
+  vi.spyOn(f.native, "selection").mockImplementation(async (target) => ({
+    target,
+    revision: 1,
+    selection: {
+      profileId: endpoint.id,
+      modelId: "custom-endpoint-model",
+      effort: "medium",
+    },
+    available,
+  }));
+  return { f, endpoint };
+}
+
+it("keeps an unavailable custom endpoint with the ChatGPT label out of subscription recovery", async () => {
+  const { f, endpoint } = await customEndpointFixture(false);
+  const editor = await mountComposer(f);
+  await openModels(endpoint.model);
+  await expect
+    .element(page.getByRole("option").filter({ hasText: endpoint.model }))
+    .toBeDisabled();
+  await expect.element(send).toBeDisabled();
+  await expect
+    .element(
+      page
+        .getByRole("button", { name: "Reconnect ChatGPT", exact: true })
+        .first()
+    )
+    .not.toBeInTheDocument();
+  expect(f.subscription.connect).not.toHaveBeenCalled();
+  expectNoWork(f, editor);
+});
+
+it("keeps a healthy custom endpoint with the ChatGPT label enabled during subscription sign-in", async () => {
+  const { f, endpoint } = await customEndpointFixture(true);
+  const editor = await mountComposer(f);
+  await openModels(endpoint.model);
+  const custom = page.getByRole("option").filter({ hasText: endpoint.model });
+  const subscription = page.getByRole("option", { name: sol.model });
+  await expect.element(custom).toBeEnabled();
+  await expect.element(subscription).toBeEnabled();
+
+  const signingIn = f.subscription.connect();
+  try {
+    await expect.element(subscription).toBeDisabled();
+    await expect.element(custom).toBeEnabled();
+    await expect.element(send).toBeEnabled();
+    expectNoWork(f, editor);
+  } finally {
+    await f.subscription.cancel();
+    await signingIn;
+  }
+});
+
+it("offers reconnect when the catalog loads before a saved subscription selection", async () => {
+  const f = fixture();
+  const list = vi.mocked(f.native.profiles!);
+  const catalog = (await list())!;
+  list.mockClear();
+  let selected = false;
+  list.mockImplementation(async () =>
+    selected ? catalog : { ...catalog, saved: [] }
+  );
+  const allowSelection = Promise.withResolvers<void>();
+  const selection = f.native.selection!;
+  vi.spyOn(f.native, "selection").mockImplementation(async (target) => {
+    await allowSelection.promise;
+    const view = await selection(target);
+    selected = true;
+    return view;
+  });
+
+  const mounting = mountComposer(f);
+  try {
+    await expect.poll(() => list.mock.calls.length).toBeGreaterThan(0);
+  } finally {
+    allowSelection.resolve();
+  }
+  const editor = await mounting;
+  await expect
+    .element(
+      page.getByRole("button", { name: "Reconnect ChatGPT", exact: true })
+    )
+    .toBeVisible();
+  await expect.element(send).toBeDisabled();
   expectNoWork(f, editor);
 });
 

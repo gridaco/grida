@@ -5312,6 +5312,51 @@ describe("Welcome connection choices", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it("keeps the normalized Home choice visible while signed out", async () => {
+    const oldProfileId = "a".repeat(64);
+    const modelId = "fixture-model";
+    const preferred = {
+      ...CHOICE,
+      connection: "ChatGPT Subscription",
+      subscriptionModelId: modelId,
+      available: false,
+      subscriptionIssue: "disconnected" as const,
+    };
+    const prior = {
+      ...preferred,
+      id: oldProfileId,
+      subscriptionPreferenceId: preferred.id,
+    };
+    const select = vi.fn<NativeChatProfileOwner["select"]>();
+    const ipc = new NativeChatIpc(
+      ORIGIN,
+      () => null,
+      undefined,
+      undefined,
+      undefined,
+      {
+        list: vi.fn<NativeChatProfileOwner["list"]>(),
+        select,
+        welcome: async () => ({
+          choices: [],
+          subscriptionIssue: "disconnected" as const,
+        }),
+        welcomeSaved: async () => prior,
+      }
+    );
+
+    await expect(
+      ipc.welcomeProfiles(windowAt(WELCOME_URL).event, {
+        profileId: oldProfileId,
+        modelId,
+      })
+    ).resolves.toMatchObject({
+      choices: [],
+      saved: expect.arrayContaining([prior, preferred]),
+    });
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each([
     WORKSPACE_URL,
     `${ORIGIN}/desktop/welcome/extra`,
