@@ -182,6 +182,28 @@ available to retry. Keep independent forks and authored files. The archived
 chat retains its identity and history. If a writer holds a lease the host
 does not own, archive refuses before cancellation.
 
+After an explicit archive leaves a saved child active, repeat the original
+request and verify it returns the exact partial receipt and leaves the child
+active. A fresh idle-only request at the parent's current revision refuses a
+busy or unverifiable child. When the family is idle, a fresh request archives
+the remaining child and preserves the already archived parent's revision.
+
+Archive and restore a chat with more retained named children than deletion
+can review. Verify all eligible children move, an idle-only archive refuses
+while a child beyond the first batch is busy, and deletion still enforces its
+preflight limit. Compare the complete changed and failed lists on exact retry,
+including after reopen. Independent forks remain in their original bucket.
+An archive request that would exceed the supported receipt size refuses before
+stopping work or changing placement. A large partial outcome still reports
+the full failure count when its model-facing result can show only a preview.
+
+When a legacy request renames and archives a chat together, fail the catalog
+transaction during child placement. The parent title and the placement of the
+parent and children stay unchanged. Remove the fault and repeat the request at
+the same revision. The parent title and eligible family placements take effect
+together. A recoverable child failure still reports a partial result, and an
+ordinary rename leaves placement alone.
+
 When another client archives the terminal's current chat while a send is
 unconfirmed, the terminal keeps the original request in memory. **F9** offers
 restoration of that chat, and **F7** becomes available after restoration. Verify
@@ -211,7 +233,12 @@ and [delivery race](../tests/process/chats/history.rs) exercise tool routing
 and intent against a synthetic provider. The [native retirement tests](../tests/process/deletion.rs)
 cover scoped child shutdown, subtree preflight, and stable deletion
 receipts. The [store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs)
-cover partial outcomes and retry after a newer edit. Desktop and terminal
+cover partial outcomes and retry after a newer edit. The native host fixtures
+exercise [conditional retry after partial archive](../src/host/lifecycle.rs),
+[large families](../src/host/catalog/organization/large_family.rs), and
+[legacy combined edits](../src/host/catalog/organization.rs). The
+[Desktop activity formatter test](../../../editor/lib/agent-chat/chat-operations.test.ts)
+checks the failure count with a shortened list of details. Desktop and terminal
 interaction checks must separately observe draft and focus preservation,
 exact confirmation, archived discovery, and failure recovery.
 

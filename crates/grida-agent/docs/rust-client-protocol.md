@@ -455,9 +455,13 @@ generation finishes between the client's read and its rename request.
 revision. Send a null title to clear it. On a revision conflict, read the
 current entry before asking the user to reapply the edit. An explicit
 archive closes writer admission and stops the saved chat's owned work before
-moving catalog placement. The saved spawn family follows it. Restore moves
-archived members back and starts no model work. Placement preserves history,
-identity, and the current title. Mutation receipts omit activity and read state.
+moving catalog placement. The saved spawn family follows it. When a request
+renames and archives a chat, the title and the successful family placements
+commit together. If the transaction commits with a child failure, the response
+includes that failure when `co.grida/chat/lifecycle` is also negotiated.
+Restore moves archived members back and starts no model work. Placement
+preserves history, identity, and the current title. Mutation receipts omit
+activity and read state.
 Clients retain their last observed values until the next catalog read.
 
 Settings clients can negotiate `co.grida/settings/archive-catalog` version 1.
@@ -489,7 +493,13 @@ exact retry of a committed result. They return the owner and entry with
 `sessionId` and error `code`. A detached action starts no session attachment.
 The idle check covers the writer's admission gate, saved and live work,
 pending decisions and Goals, the spawn family, transient sides and
-unverifiable cleanup. Already archived entries remain archived.
+unverifiable cleanup. A new idle-only archive checks the whole family even
+when its target is already archived. If the family is idle, any remaining
+active members move to the archive. Archive and restore include retained
+owned children beyond one catalog page. A family with more than 1,023 retained
+owned children is refused before placement or shutdown with
+`session_organization_family_limit`, so compatible clients can receive the
+complete `changed` and `failed` lists.
 
 `fork` takes `catalogRevision` and a stable `requestId`, then returns
 `forkedThreadId`. Its portable seed uses completed turns and inherited

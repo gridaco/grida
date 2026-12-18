@@ -495,10 +495,33 @@ fn organization_reference(
         result["status"] = json!("partial");
         result["targetStatus"] = json!(status);
         result["failedCount"] = json!(outcome.failed.len());
-        let failures = outcome.failed.iter().map(|failure| {
-                json!({"threadId":failure.session_id,"url":thread_url(&failure.session_id),"error":failure.code})
-            }).collect::<Vec<_>>();
-        result["failures"] = json!(failures);
+        result["failures"] = json!([]);
+        let mut bytes = reader::size(&result);
+        result["truncated"] = json!(true);
+        let marker_bytes = reader::size(&result) - bytes;
+        let mut failures = Vec::new();
+        for (index, failure) in outcome.failed.iter().enumerate() {
+            let detail = json!({
+                "threadId": failure.session_id,
+                "url": thread_url(&failure.session_id),
+                "error": failure.code,
+            });
+            let detail_bytes = reader::size(&detail) + usize::from(index != 0);
+            let marker = if index + 1 == outcome.failed.len() {
+                0
+            } else {
+                marker_bytes
+            };
+            if bytes + detail_bytes + marker > LIFECYCLE_OUTPUT_BYTES {
+                break;
+            }
+            bytes += detail_bytes;
+            failures.push(detail);
+        }
+        if failures.len() == outcome.failed.len() {
+            result.as_object_mut().unwrap().remove("truncated");
+        }
+        result["failures"] = Value::Array(failures);
     }
     result
 }
@@ -531,6 +554,8 @@ fn reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::SavedChatOrganizationFailure;
+    use agent_kit_store_sqlite::catalog::{CatalogEntry, CatalogRecord, ConversationReadState};
 
     #[test]
     fn requires_exact_arguments_and_bounds_rename_bytes() {
@@ -540,5 +565,54 @@ mod tests {
         assert!(Intent::parse(ARCHIVE, &json!({"threadId":"id"})).is_err());
         assert!(Intent::parse(DELETE, &json!({"title":"Duplicate"})).is_err());
         assert!(Intent::parse(DELETE, &json!({"threadId":"id","approved":true})).is_err());
+    }
+
+    #[test]
+    fn partial_tool_projection_bounds_failure_details() {
+        let parent = SessionId::new("parent").unwrap();
+        let mut outcome = SavedChatOrganizationOutcome {
+            record: CatalogRecord {
+                entry: CatalogEntry {
+                    session: parent.clone(),
+                    bucket: 1,
+                    label: None,
+                    revision: 1,
+                },
+                read_state: ConversationReadState::default(),
+                latest_turn_activity_ms: None,
+                last_message_ms: None,
+                current_turn_disposition: None,
+                pending_request_schemas: BTreeSet::new(),
+            },
+            changed: vec![parent],
+            failed: (0..129)
+                .map(|index| SavedChatOrganizationFailure {
+                    session_id: SessionId::new(format!("child-{index:03}-{}", "x".repeat(246)))
+                        .unwrap(),
+                    code: "sqlite_operation_failed".into(),
+                })
+                .collect(),
+        };
+        let cwd = Path::new("/workspace");
+        let owner = ConversationOwnerId::new("workspace-owner").unwrap();
+        let result = organization_reference(cwd, &owner, "archived", &outcome);
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["targetStatus"], "archived");
+        assert_eq!(result["changedCount"], 1);
+        assert_eq!(result["failedCount"], 129);
+        assert_eq!(result["truncated"], true);
+        assert!(reader::size(&result) <= output_bytes(ARCHIVE));
+        let details = result["failures"].as_array().unwrap();
+        assert!(!details.is_empty() && details.len() < outcome.failed.len());
+        for (detail, failure) in details.iter().zip(&outcome.failed) {
+            assert_eq!(detail["threadId"], failure.session_id.as_str());
+            assert_eq!(detail["error"], failure.code);
+        }
+
+        outcome.failed.truncate(1);
+        let result = organization_reference(cwd, &owner, "archived", &outcome);
+        assert_eq!(result["failedCount"], 1);
+        assert_eq!(result["failures"].as_array().unwrap().len(), 1);
+        assert!(result.get("truncated").is_none());
     }
 }

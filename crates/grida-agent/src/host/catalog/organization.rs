@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod large_family;
+
 #[derive(Serialize)]
 pub(crate) enum SavedChatOrganization {
     Rename(Option<String>),
@@ -10,6 +13,10 @@ pub(crate) enum SavedChatOrganization {
 
 pub use agent_kit_store_sqlite::catalog::CatalogEditFailure as SavedChatOrganizationFailure;
 use agent_kit_store_sqlite::catalog::{CatalogEdit, CatalogEditReceipt};
+
+// Exact placement outcomes must fit the Desktop lifecycle decoder's 1024 IDs.
+// Reserve one slot for the parent before admitting the family operation.
+const MAX_ORGANIZED_CHILDREN: usize = 1023;
 
 pub struct SavedChatOrganizationOutcome {
     pub record: CatalogRecord,
@@ -188,7 +195,8 @@ impl Host {
             if current.revision != revision {
                 // Legacy clients have no operation identity. Permit only the
                 // represented no-op of a move whose reply may have been lost.
-                if request.is_none()
+                if !idle_only
+                    && request.is_none()
                     && current.bucket == target
                     && revision.checked_add(1) == Some(current.revision)
                 {
@@ -205,22 +213,6 @@ impl Host {
                     "session_catalog_revision_changed",
                 ));
             }
-            if current.bucket == target && idle_only {
-                let receipt = host
-                    .store
-                    .edit_catalog(
-                        scope,
-                        id,
-                        request,
-                        CatalogEdit::Place {
-                            bucket: target,
-                            children: Vec::new(),
-                            unavailable: Vec::new(),
-                        },
-                    )
-                    .await?;
-                return Ok(SavedChatOrganizationOutcome::from_receipt(receipt));
-            }
             let (children, mut failed) = host.saved_spawn_children(&cwd, &id, idle_only).await?;
             let sides = if target == ARCHIVED {
                 host.side_chat_ids_of(&id).await?
@@ -233,12 +225,12 @@ impl Host {
                 .collect::<Vec<_>>();
             host.fence_organization(&family, idle_only, target == ARCHIVED)
                 .await?;
-            // Worker claims and settlement may need admission. Keep the family
-            // fenced while letting those workers release their leases.
-            drop(admission);
             let result = async {
                 let mut eligible = Vec::new();
-                if target == ARCHIVED && !idle_only {
+                let _admission = if target == ARCHIVED && !idle_only {
+                    // Workers can need admission to release their leases. Keep
+                    // the family fenced while waiting for shutdown.
+                    drop(admission);
                     host.stop_for_archive(&id).await?;
                     for side in sides {
                         host.stop_for_archive(&side).await?;
@@ -249,32 +241,22 @@ impl Host {
                             Err(error) => failed.push(failure(child, error)),
                         }
                     }
+                    host.configuration_admission.lock().await
                 } else {
                     eligible = children;
-                }
-                let _admission = host.configuration_admission.lock().await;
-                let legacy_title = !intent && title != current.label;
-                if legacy_title {
-                    // The original organizer supported a combined title and
-                    // placement edit. Separate intents preserve generated titles.
-                    let latest = host.store.catalog_entry(id.clone()).await?;
-                    host.store
-                        .replace_catalog_entry(CatalogEntry {
-                            bucket: target,
-                            label: title,
-                            ..latest
-                        })
-                        .await?;
-                }
+                    admission
+                };
+                let replacement_label = (!intent && title != current.label).then_some(title);
                 let child_scope = child_scope(&id)?;
-                let mut receipt = host
+                let receipt = host
                     .store
                     .edit_catalog(
                         scope,
-                        id.clone(),
+                        id,
                         request,
                         CatalogEdit::Place {
                             bucket: target,
+                            replacement_label,
                             children: eligible
                                 .into_iter()
                                 .map(|child| (child_scope, child))
@@ -283,9 +265,6 @@ impl Host {
                         },
                     )
                     .await?;
-                if legacy_title {
-                    receipt.changed.insert(0, id);
-                }
                 Ok(SavedChatOrganizationOutcome::from_receipt(receipt))
             }
             .await;
@@ -309,11 +288,26 @@ impl Host {
         id: &SessionId,
         idle_only: bool,
     ) -> Result<(Vec<SessionId>, Vec<SavedChatOrganizationFailure>)> {
-        let children = self
-            .store
-            .retirement_dependencies(child_scope(id)?)
-            .await?
-            .sessions;
+        let scope = child_scope(id)?;
+        let mut children = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.store.list_scoped_session_ids(scope, after).await?;
+            if children.len() + page.entries.len() > MAX_ORGANIZED_CHILDREN {
+                return Err(problem(
+                    ErrorKind::LimitExceeded,
+                    "session_organization_family_limit",
+                ));
+            }
+            children.extend(page.entries);
+            let Some(next) = page.next_after else {
+                break;
+            };
+            after = Some(next);
+        }
+        // The receipt has always reported children in identity order. The
+        // bounded scan uses placement order to seek through the catalog index.
+        children.sort_unstable();
         let mut admitted = Vec::new();
         let mut failed = Vec::new();
         for child in children {
@@ -481,5 +475,115 @@ fn failure(session_id: SessionId, error: Error) -> SavedChatOrganizationFailure 
     SavedChatOrganizationFailure {
         session_id,
         code: error.code,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_rename_and_archive_commits_placement_with_the_title() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        let host = Host::open(
+            &state,
+            Some(ProviderOptions {
+                endpoint: "http://127.0.0.1:9/v1".into(),
+                protocol: ProviderProtocol::OpenAiCompatible,
+                model: ModelId::new("unused-fixture-model").unwrap(),
+                credential_env: None,
+                credential_home: None,
+                max_output_tokens: 128,
+                compatible_output_limit_field: None,
+                llama_cpp_input_count: false,
+                reasoning: Default::default(),
+            }),
+        )
+        .unwrap()
+        .with_subagents();
+        let parent = host.new_session(directory.path().into()).await.unwrap();
+        let create_child = |name: &str| {
+            host.create_subagent(parent.clone(), ChangeId::new(name).unwrap(), name.into(), 1)
+        };
+        let mut children = [
+            create_child("first").await.unwrap(),
+            create_child("second").await.unwrap(),
+        ];
+        children.sort_unstable();
+        let [eligible, unavailable] = children;
+        let organize = |revision, title: &str, archived| {
+            host.organize_session(parent.clone(), revision, Some(title.into()), archived)
+        };
+        let current = organize(0, "Before", false).await.unwrap().record.entry;
+        assert_eq!(current.label.as_deref(), Some("Before"));
+        let entry = |id: &SessionId| host.store.catalog_entry(id.clone());
+        let eligible_before = entry(&eligible).await.unwrap();
+        let unavailable_before = entry(&unavailable).await.unwrap();
+
+        let connection = rusqlite::Connection::open(state.join(DATABASE_FILE)).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_family_placement BEFORE UPDATE OF bucket ON sessions
+                 WHEN OLD.id = '{unavailable}'
+                 BEGIN SELECT RAISE(ROLLBACK, 'family placement failed'); END;"
+            ))
+            .unwrap();
+        let archive = || organize(current.revision, "After", true);
+        assert_eq!(
+            archive().await.err().unwrap().code,
+            "sqlite_operation_failed"
+        );
+        assert_eq!(entry(&parent).await.unwrap(), current);
+        assert_eq!(entry(&eligible).await.unwrap(), eligible_before);
+        assert_eq!(entry(&unavailable).await.unwrap(), unavailable_before);
+
+        connection
+            .execute_batch(&format!(
+                "DROP TRIGGER fail_family_placement;
+                 CREATE TRIGGER fail_child_placement BEFORE UPDATE OF bucket ON sessions
+                 WHEN OLD.id = '{unavailable}'
+                 BEGIN SELECT RAISE(ABORT, 'child placement failed'); END;"
+            ))
+            .unwrap();
+        let archived = archive().await.unwrap();
+        assert_eq!(archived.record.entry.label.as_deref(), Some("After"));
+        assert!(is_archived(&archived.record.entry));
+        assert_eq!(archived.record.entry.revision, current.revision + 1);
+        assert_eq!(archived.changed, [parent.clone(), eligible.clone()]);
+        assert_eq!(archived.failed.len(), 1);
+        assert_eq!(archived.failed[0].session_id, unavailable);
+        assert_eq!(archived.failed[0].code, "sqlite_operation_failed");
+        assert!(is_archived(&entry(&eligible).await.unwrap()));
+        assert_eq!(entry(&unavailable).await.unwrap(), unavailable_before);
+
+        connection
+            .execute_batch("DROP TRIGGER fail_child_placement;")
+            .unwrap();
+        let replayed = archive().await.unwrap();
+        assert_eq!(replayed.record.entry, archived.record.entry);
+        assert!(replayed.changed.is_empty());
+        assert_eq!(entry(&unavailable).await.unwrap(), unavailable_before);
+        assert_eq!(
+            organize(current.revision, "Stale", true)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "session_catalog_revision_changed"
+        );
+        let restored = organize(archived.record.entry.revision, "After", false)
+            .await
+            .unwrap();
+        assert_eq!(restored.changed, [parent.clone(), eligible.clone()]);
+        assert!(restored.failed.is_empty());
+        assert_eq!(restored.record.entry.label.as_deref(), Some("After"));
+        for id in [&parent, &eligible, &unavailable] {
+            assert!(!is_archived(&entry(id).await.unwrap()));
+            let view = host.store.inspect(id.clone()).await.unwrap();
+            assert!(view.latest.is_none());
+            assert!(view.queued.is_empty());
+        }
+        host.shutdown().await.unwrap();
     }
 }

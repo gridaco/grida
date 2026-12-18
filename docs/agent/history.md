@@ -96,8 +96,9 @@ to cancel. Your saved title takes precedence even if the agent is still
 generating one.
 
 **Archive** moves a chat out of the active list and stops work in the saved
-chat and its spawned subagents. Its history stays available. If the chat is
-still selected when archiving finishes, Desktop opens a new-chat draft. Choose
+chat and its spawned subagents. Its history stays available. If a subagent
+cannot be archived, the successful changes stay in place. If the chat is still
+selected when archiving finishes, Desktop opens a new-chat draft. Choose
 **View** to open the archived chat or **Undo** to restore it. Undo reopens it
 only while you're still on the empty draft that archiving opened.
 
@@ -106,6 +107,8 @@ workspaces. **Unarchive** restores the selected chat and its archived spawned
 subagents without starting model work. If one subagent fails to restore, the
 successful changes stay in place. Choose **View** to open the restored chat
 when that action is available.
+
+Archive and restore support up to 1,023 saved subagents in one chat family.
 
 In the terminal, press **F9** to open the session picker. Switch to archived
 chats with **A** and use **O** on a saved chat to see its actions. You can rename, archive,
@@ -128,6 +131,8 @@ before applying the change.
 - “Rename the old lighting chat to Lighting study.”
 - “Archive Lighting study if it's no longer used.” This leaves it alone if
   Grida finds running, waiting, queued, or unverifiable work in its owned family.
+  If the chat is already archived after a partial result, a new request checks
+  the family again and archives any remaining active members if all are idle.
 - “Restore Lighting study.” This restores the catalog placement without opening it.
 - “Fork Lighting study.” This creates an independent chat with the completed
   history while the source keeps working.

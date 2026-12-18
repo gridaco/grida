@@ -16,11 +16,11 @@ pub(super) const MAX_TARGETS: usize = 8;
 pub(super) const MAX_READ_ITEMS: usize = 100;
 pub(crate) const OUTPUT_BYTES: usize = 8_000;
 pub(crate) const MAX_MESSAGE_BYTES: usize = 32 * 1024;
+pub(super) const LIFECYCLE_OUTPUT_BYTES: usize = 32 * 1024;
 
 pub(crate) fn output_bytes(name: &str) -> usize {
     if LIFECYCLE_TOOLS.contains(&name) {
-        // An organizer can report failures across the entire bounded spawn tree.
-        32 * 1024
+        LIFECYCLE_OUTPUT_BYTES
     } else {
         OUTPUT_BYTES
     }

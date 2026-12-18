@@ -189,6 +189,8 @@ pub enum CatalogEdit {
     Replace(CatalogEntry),
     Place {
         bucket: u8,
+        /// Replace or clear the parent's label. `None` keeps the current label.
+        replacement_label: Option<Option<String>>,
         children: Vec<(Fingerprint, SessionId)>,
         unavailable: Vec<CatalogEditFailure>,
     },
@@ -222,7 +224,7 @@ pub struct CatalogRecord {
     pub pending_request_schemas: BTreeSet<agent_kit_core::SchemaId>,
 }
 
-/// One page of a scoped catalog listing in reverse creation order.
+/// A bounded page in the listing's specified order.
 pub struct CatalogPage<T = CatalogEntry> {
     pub entries: Vec<T>,
     /// The anchor for the next page, absent after the last page.
@@ -370,6 +372,57 @@ impl SqliteStore {
         .await
     }
 
+    /// Page identities in ascending bucket and creation order within one scope
+    /// without loading configuration. The owner must serialize catalog changes
+    /// across pages.
+    pub async fn list_scoped_session_ids(
+        &self,
+        scope: Fingerprint,
+        after: Option<SessionId>,
+    ) -> Result<CatalogPage<SessionId>> {
+        execute(Arc::clone(&self.inner), move |_, connection| {
+            let scope = scope.bytes().as_slice();
+            let (bucket, ordinal): (i64, i64) = match after {
+                Some(after) => connection
+                    .query_row(
+                        "SELECT bucket,ordinal FROM sessions WHERE scope=?1 AND id=?2",
+                        params![scope, after.as_str()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(database_error)?
+                    .ok_or_else(|| error(ErrorKind::InvalidInput, "invalid_session_cursor"))?,
+                None => (-1, 0),
+            };
+            // Split the range at the cursor's bucket so both branches can seek
+            // through the catalog index, including the ordinal of a large bucket.
+            let mut query = connection
+                .prepare_cached(
+                    "SELECT id,bucket,ordinal FROM sessions WHERE scope=?1 AND bucket=?2 AND ordinal>?3
+                     UNION ALL
+                     SELECT id,bucket,ordinal FROM sessions WHERE scope=?1 AND bucket>?2
+                     ORDER BY bucket,ordinal LIMIT ?4",
+                )
+                .map_err(database_error)?;
+            let mut entries = query
+                .query_map(
+                    params![scope, bucket, ordinal, (PAGE_SIZE + 1) as i64],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(database_error)?
+                .map(|id| SessionId::new(id.map_err(database_error)?))
+                .collect::<Result<Vec<_>>>()?;
+            let next_after = if entries.len() > PAGE_SIZE {
+                entries.pop();
+                entries.last().cloned()
+            } else {
+                None
+            };
+            Ok(CatalogPage { entries, next_after })
+        })
+        .await
+    }
+
     /// Read the same bounded catalog page with the latest retained local
     /// turn's timing and the current turn's disposition. Indexed reads visit
     /// the current turn head when present, without loading queues or transcripts.
@@ -473,8 +526,9 @@ impl SqliteStore {
         .await
     }
 
-    /// Apply one revisioned title change or a family placement with its original
-    /// outcome. Each failed child rolls back only its own catalog update.
+    /// Apply a revisioned title change or place a family and optionally rename
+    /// its parent in the same transaction. Each failed child rolls back only
+    /// its own catalog update if the transaction remains active.
     pub async fn edit_catalog(
         &self,
         scope: Fingerprint,
@@ -513,10 +567,24 @@ impl SqliteStore {
                 }
                 CatalogEdit::Place {
                     bucket,
+                    replacement_label,
                     children,
                     mut unavailable,
                 } => {
-                    let entry = place_entry(&tx, &current, bucket)?;
+                    let entry = match replacement_label {
+                        Some(label) => {
+                            validate_label(label.as_deref())?;
+                            replace_entry(
+                                &tx,
+                                &CatalogEntry {
+                                    bucket,
+                                    label,
+                                    ..current.clone()
+                                },
+                            )?
+                        }
+                        None => place_entry(&tx, &current, bucket)?,
+                    };
                     for (scope, child) in children {
                         let savepoint = tx.savepoint().map_err(database_error)?;
                         let update = scoped_lookup(&savepoint, scope, &child).and_then(|before| {
