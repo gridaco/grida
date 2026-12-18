@@ -182,10 +182,18 @@ available to retry. Keep independent forks and authored files. The archived
 chat retains its identity and history. If a writer holds a lease the host
 does not own, archive refuses before cancellation.
 
+When another client archives the terminal's current chat while a send is
+unconfirmed, the terminal keeps the original request in memory. **F9** offers
+restoration of that chat, and **F7** becomes available after restoration. Verify
+the terminal stays in the same chat and the retry retains the original request
+identity and draft.
+
 The completed-history fork keeps the source live while excluding its
 unsettled turn, pending inputs, and streamed output. Its destination starts
-with no execution. A committed operation is recoverable after restart. The
-historical message-anchor fork keeps its separate cut semantics.
+with no execution. A committed operation is recoverable after restart.
+Recovering a fork receipt serializes with selection edits so an acknowledged
+choice and receipt survive recovery. The historical message-anchor fork
+keeps its separate cut semantics.
 
 Deletion requires exact target confirmation in both clients. A cancellation,
 automatic suggestion, stale review, unresolved work or foreign ownership

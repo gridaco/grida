@@ -1967,6 +1967,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fork_receipt_recovery_waits_for_selection_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host(&root.path().join("state"));
+        let cwd = root.path().canonicalize().unwrap();
+        let source = host.new_session(cwd.clone()).await.unwrap();
+        let selection = pair("fixture", SelectionEffort::Low);
+        host.update_chat_selection(update(&cwd, &source, 0, "source", selection.clone()))
+            .await
+            .unwrap();
+        let operation = ChangeId::new("fork").unwrap();
+        let destination = host
+            .fork_latest(source.clone(), operation.clone())
+            .await
+            .unwrap();
+        let store = SelectionStore::new(&host).unwrap();
+        let mut intent = store.fork(&destination).unwrap().unwrap();
+        // Recreate a stop after the destination committed but before inheritance.
+        intent.published = false;
+        store.write_fork(&intent).unwrap();
+        store.remove(&destination).unwrap();
+
+        let admission = host.configuration_admission.lock().await;
+        let mut recovery = std::pin::pin!(host.fork_latest_receipt(&source, &operation));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), recovery.as_mut())
+                .await
+                .is_err()
+        );
+        assert!(store.read(&destination).unwrap().is_none());
+        drop(admission);
+
+        assert_eq!(recovery.await.unwrap(), Some(destination.clone()));
+        assert!(store.fork(&destination).unwrap().unwrap().published);
+        assert_eq!(
+            host.chat_selection(cwd, destination)
+                .await
+                .unwrap()
+                .selection,
+            Some(selection)
+        );
+    }
+
+    #[tokio::test]
     async fn fork_inheritance_is_frozen_before_creation_and_does_not_overwrite_later_edits() {
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("state");

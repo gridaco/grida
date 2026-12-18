@@ -274,6 +274,8 @@ pub(super) fn render_with_links(
         "↑/↓ Select · Tab/Enter Insert · Esc Dismiss"
     } else if app.acting || app.awaiting_compaction_snapshot {
         "F8 Refresh · Ctrl+C Quit"
+    } else if app.pending.is_some() && app.archived {
+        "F9 Restore this chat · Ctrl+C Quit"
     } else if app.pending.is_some() {
         "F7 Retry · F8 Refresh · Ctrl+C Quit"
     } else if state.question_focused {

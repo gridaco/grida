@@ -253,7 +253,10 @@ deterministic fixture without model credentials.
   local to the running terminal. The launch provider is the harness default.
   It cannot substitute for a saved named connection.
 - **F7** checks an unconfirmed request and retries with the original identity
-  and target if needed. If a refusal arrives while you type a new draft,
+  and target if needed. If another client archives this chat while a request
+  is unconfirmed, press **F9**, then **U** to restore this chat. Return to the
+  composer and press **F7** to recover the original request. If a refusal
+  arrives while you type a new draft,
   **F7** switches between the two drafts. On reopen, `--receipt ID` looks up
   a queue control.
 

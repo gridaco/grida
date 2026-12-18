@@ -235,6 +235,10 @@ expiry. Concurrent turns SHOULD share one refresh operation instead of
 starting multiple token refreshes. A fatal auth failure SHOULD clear the
 credential and require the user to sign in again.
 
+The shared refresh deadline covers the response body. If a stalled body
+reaches that deadline, the host reports a retryable refresh failure and
+releases the shared refresh so a later request can retry.
+
 On an inference `401`, the provider SHOULD first reload newer persisted
 same-account state, then perform one serialized forced refresh if needed, and
 replay the request at most once. A rotated refresh credential MUST be

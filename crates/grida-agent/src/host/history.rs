@@ -436,6 +436,8 @@ impl Host {
         request: &ChangeId,
     ) -> Result<Option<SessionId>> {
         let destination = latest_fork_identity(source, request)?;
+        // Looking up an incomplete fork can finish writing its saved selection.
+        let _admission = self.configuration_admission.lock().await;
         self.completed_fork_selection_receipt(source, &destination, request, None)
             .await
             .map(|exists| exists.then_some(destination))

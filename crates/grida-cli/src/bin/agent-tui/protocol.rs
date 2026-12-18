@@ -359,7 +359,7 @@ impl Session {
         })
     }
 
-    async fn saved_metadata(&self, cwd: &Path, id: &str, owner: Option<&str>) -> Result<Value> {
+    pub async fn saved_metadata(&self, cwd: &Path, id: &str, owner: Option<&str>) -> Result<Value> {
         let row = self
             .query(
                 cwd,
