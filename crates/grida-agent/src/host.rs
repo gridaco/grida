@@ -619,6 +619,8 @@ struct StoredPrompt {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fx_reference_command: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retire_image_tools: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_image_placement: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor_endpoint: Option<BindingId>,
@@ -2546,15 +2548,6 @@ impl Host {
             .map(|images| {
                 images.workspace_image_capture(claim.lease.binding().session.clone(), cwd.clone())
             });
-        let capture_reference = prepared
-            .image_generation
-            .as_ref()
-            .filter(|image| image.workspace_reference())
-            .and(execution.retained_inputs.as_ref())
-            .map(|images| {
-                images
-                    .workspace_reference_capture(claim.lease.binding().session.clone(), cwd.clone())
-            });
         if permission_scope.is_some()
             && prepared.operating_regime.is_act()
             && (!prepared.subagent || prepared.worker)
@@ -2587,7 +2580,10 @@ impl Host {
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
             }
-            if generation.offers_edit() && !generation.use_reference_command {
+            if generation.offers_edit()
+                && !generation.use_reference_command
+                && !generation.retire_image_tools
+            {
                 prepared.config.instructions.push_str(
                     "\n\nFor an image edit, use the available reference image tool with the exact attached, Library-selected, or captured workspace PNG. Use the text-only FX command for new artwork without a reference.",
                 );
@@ -2599,8 +2595,17 @@ impl Host {
         let command_tools = prepared.shell_exploration
             || (prepared.operating_regime.is_act() && (!prepared.subagent || prepared.worker));
         if let Some(image) = &mut prepared.image_generation {
-            image.use_reference_command &= image.use_command;
+            image.select_reference_command();
         }
+        let capture_reference = prepared
+            .image_generation
+            .as_ref()
+            .filter(|image| image.workspace_reference())
+            .and(execution.retained_inputs.as_ref())
+            .map(|images| {
+                images
+                    .workspace_reference_capture(claim.lease.binding().session.clone(), cwd.clone())
+            });
         if let Some(permissions) = &permission_scope {
             if command_tools {
                 let include_discovery = if prepared.shell_exploration {
@@ -2933,8 +2938,11 @@ impl Host {
                 chats.surface,
             );
         }
+        let mut retired_inventory = Inventory::new();
+        let mut retired_tools = Vec::new();
         for host_tools in host_tools {
             host_tools.insert(&mut inventory, &mut authority.tools)?;
+            host_tools.insert_for_recovery(&mut retired_inventory, &mut retired_tools)?;
         }
         if let Some(goal) = goal_authority {
             goal.insert(&mut inventory, &mut authority.tools)?;
@@ -2976,7 +2984,8 @@ impl Host {
             chats.reconcile(&operations, &tools).await?;
         }
         if !closing && !cancellation_only {
-            image_generation::reconcile(&operations, &tools).await?;
+            let retired = retired_inventory.snapshot(&retired_tools)?;
+            image_generation::reconcile(&operations, &tools, &retired).await?;
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !fresh
@@ -2997,6 +3006,12 @@ impl Host {
         let mut prior = history.messages;
         prior.extend(prepared.guidance);
         let mut master = Master::new(prepared.config, provider.clone(), tools, authority)?
+            .with_retired_tools(
+                image_generation::RETIRED_TOOLS
+                    .into_iter()
+                    .map(agent_kit_core::ToolId::new)
+                    .collect::<Result<_>>()?,
+            )
             .with_history(prior)
             .with_auto_compaction(
                 prepared
@@ -3568,6 +3583,7 @@ impl Host {
             && desktop_image_generation
                 .as_ref()
                 .is_some_and(image_generation::Capture::supports_reference_command);
+        let retire_image_tools = desktop_image_generation.is_some();
         let lifecycle_hooks = if permission_capture.is_some() {
             self.capture_lifecycle_hooks()?
         } else {
@@ -3649,6 +3665,7 @@ impl Host {
                 allow_attachment_reference,
                 allow_workspace_reference,
                 fx_reference_command,
+                retire_image_tools,
                 allow_image_placement,
                 editor_endpoint,
                 editor_tool_catalog,
@@ -4090,6 +4107,7 @@ impl Host {
                         output_directory,
                     )?;
                     image.use_reference_command = stored.fx_reference_command;
+                    image.retire_image_tools = stored.retire_image_tools;
                     image_generation = Some(image);
                     if stored.allow_workspace_reference
                         && (stored.permission_capture.is_none() || !owner.supports_workspace(self))

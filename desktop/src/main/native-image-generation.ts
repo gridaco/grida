@@ -39,6 +39,7 @@ export type GenerationAuthority = {
   reviewWorkspace?: ImageReferenceReview;
   signal?: AbortSignal;
   checkReference?: () => Promise<boolean>;
+  checkUserAuthorizedReference?: () => Promise<boolean>;
 };
 export type NativeImageReply =
   | {

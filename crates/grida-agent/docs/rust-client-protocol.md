@@ -2372,14 +2372,14 @@ The private Desktop supervisor can negotiate `co.grida/media/generate-image`
 and `co.grida/media/image-route` version 1. For ordinary Act work, admission
 resolves the selected image route with `{sessionId}`. The supervisor returns
 `{binding, references}` or `null`. Eligible Desktop turns send prompt-only
-generation through the bundled FX command. The legacy generation protocol
-accepts a bounded text prompt and optional background intent. The accepted input
-retains the image binding. Queued or resumed work asks for that exact binding
+generation through the bundled FX command. Historical generation records
+retain the bounded text prompt and optional background intent. The accepted
+input retains the image binding. Queued or resumed work asks for that exact binding
 with `{sessionId, binding}`. The generation request carries `imageBinding` with the
 session and call identities. Main uses the captured provider, model, and
 catalog binding. The retained media service verifies the exact key it will use.
-Existing input captured through the inference route can still use its original
-generation request and ephemeral credential proof.
+Recovery of work dispatched through the legacy inference route uses the
+original operation and matching credential proof when available.
 When the accepted input captures a command-readable chat output scope, the
 generation request sends `chatOutput: true`. Main returns a receipt for the
 published image, including its absolute path and digest. The native host
@@ -2413,9 +2413,10 @@ structured `fx` input of `exec_command` for the bundled `image-reference`
 workflow. It takes a prompt and one admitted attachment, Library, or workspace
 reference. It is mutually exclusive with shell arguments. The native host
 uses the original execution journal and Desktop dispatches FX with the verified
-reference in private storage. The accepted turn retains its tool contract, so
-earlier `generate_image` and `generate_image_from_workspace_reference` operations
-can still reconcile their original receipts.
+reference in private storage. The legacy generation tools are available to
+the host for receipt recovery with their captured definitions and grants.
+New model requests omit both legacy tool names. Route discovery and video
+retain their own eligibility.
 
 The initial `_co.grida/media/edit-image` request carries the captured session,
 turn, invocation and tool-call IDs, the image binding, a private witness,
@@ -2423,14 +2424,19 @@ the edit prompt, and a bounded reference. The reference records its source kind,
 opaque ID, SHA-256 and PNG bytes. A workspace reference also carries the original
 relative path for the transfer dialog. The witness distinguishes an exact PNG
 from a normalized Library raster. Main verifies the bytes and captures the route
-before transfer. Attachment and workspace transfer still require the person's
-approval. An accepted native Library selection grants the transfer of its
-selected raster through the scoped reader.
+before transfer. An accepted Library selection grants transfer of the exact
+raster through the scoped reader.
 
 For reference dispatch, Main asks `_co.grida/media/check-image-edit` with the
 original scope and witness metadata. The `referenceCurrent` result verifies the
-exact running operation, its scope, and the active turn. Subscription dispatch
-also requires `current`, which verifies the committed human-authored basis.
+exact running operation, its scope, and the active turn. The optional
+`userAuthorizedReference` result verifies a directly supplied attachment or
+workspace file named as the source of a direct authored edit request visible to
+the proposing inference. When the provider matches the saved preference or
+Automatic, this proof replaces the transfer dialog and is checked again before
+submission. Agent-selected files and other destinations use the existing
+confirmation. Subscription dispatch also requires `current`, which verifies
+the committed human-authored basis.
 The verified same-turn Library picker receipt can carry its exact selection
 across the picker's wait. The witness is valid while the initial request
 remains active. `_co.grida/media/recover-image-edit` accepts
@@ -2461,8 +2467,7 @@ The same reviewed profile can negotiate
 Act input with one retained PNG offers `attached_image: true` as an
 alternative to a Library reference. The worker resolves the exact
 submission's retained PNG. Legacy reverse requests supply
-`referenceOrigin: "attachment"`. Main obtains a fresh workbench confirmation
-before the image provider receives the PNG. A declined request returns a
+`referenceOrigin: "attachment"`. A declined manual confirmation returns a
 known failure and keeps the attachment in its original chat. Prior turns,
 generic file attachments and other sessions supply no authority to use a
 PNG for generation.
@@ -2479,7 +2484,8 @@ operation from the current active turn. The host checks its grant and
 receipt and verifies the retained bytes. Legacy reverse requests supply
 `referenceOrigin: "workspace"`, the captured source's `referencePath`, and
 the retained `referencePng`. Main includes the original path in its transfer
-review. The image provider receives the captured PNG bytes as the reference.
+review when confirmation is required. The image provider receives the captured
+PNG bytes as the reference.
 The captured version remains available after a source edit. A previous
 turn's capture is refused.
 

@@ -829,24 +829,33 @@ must say so. [Generated-media persistence](../../../packages/grida-ai-host/src/h
 
 Desktop reference generation keeps the selected raster or captured PNG tied
 to the accepting turn and the captured provider. Library selection grants one
-selected raster. Attachment and workspace transfers require approval for the
-source and destination. A change to the workspace source after capture leaves
-the original snapshot available for that operation. Bytes that fail retained
-identity checks supply no transfer authority. A declined or stale operation
-must produce zero provider submissions.
+selected raster. A directly supplied attachment or a workspace PNG named as
+the source of a direct edit authorizes transfer through the configured
+provider. Agent-selected files and other destinations require review. A change
+to the workspace source after capture leaves the original snapshot available
+for that operation. Bytes that fail retained identity checks supply no transfer
+authority. A declined or stale operation must produce zero provider submissions.
 
 The [Desktop native media fixture](../../../desktop/src/main/native-media-generation.integration.test.ts)
 sends an accepted attachment through the bundled FX engine with a synthetic
 OpenRouter provider and the subscription preview disabled. New Act turns use
 the reference workflow on `exec_command` without either legacy generation
-tool. The fixture checks the explicit model on the approval and provider call, interrupts
-publication, reopens the chat, and verifies one provider submission and one
+tool. The fixture verifies the exact model and bytes on one direct submission
+without a dialog, interrupts publication, reopens the chat, and checks one
 artifact with its original attribution. It also opens selected Library rasters
 from both the picker and composer through the scoped reader and exercises
 their FX results and saved cards. The
 [workspace fixture](../../../desktop/src/main/native-workspace-image-reference.integration.test.ts)
 replaces the workspace source during a paused turn, reopens it, approves the
-captured path, and verifies the provider received the original pixels.
+captured path, and verifies the provider received the original pixels. A
+directly named workspace file reaches the same FX path without the dialog.
+
+Fresh turns omit both legacy image tools even when the FX command is absent.
+A resumed turn can reconcile an accepted legacy invocation under its original
+grant and return its recorded result. A proposal that never reached dispatch
+is retired. Retired tools are absent from replacement model requests. Desktop
+coverage also exercises hosted route discovery and video with the FX command
+unavailable.
 
 The model view distinguishes a retained descriptor from evidence that its
 content can still be resolved. A scratch path is insufficient reason to discard

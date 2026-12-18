@@ -38,12 +38,12 @@ workflow and retains its result in chat.
 - `workspace_reference_id` uses the ID returned by `capture_image_reference`
   for the explicitly requested workspace PNG in this turn.
 
-Omit `model` unless the user requests a provider or model. If the user declines
-the transfer, ask before trying again or generating without it. On an earlier
-turn that still offers a dedicated reference tool, use that offered tool.
+Omit `model` unless the user requests a provider or model. For a directly selected
+reference on the configured provider, use the workflow as requested. If the user
+declines a transfer review, ask before trying again or generating without it.
 
-Outside a turn that advertises Desktop media generation as ready, use an
-offered Desktop generation tool or report that it is unavailable.
+If Desktop offers no image-generation command, report that image generation
+is unavailable. Use an offered video tool for video where available.
 
 The returned path is ready to use and Desktop previews the result in the chat.
 If the command yields, poll its existing session. Report a failure or

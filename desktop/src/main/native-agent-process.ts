@@ -2195,7 +2195,12 @@ export class NativeAgentProcess {
               try {
                 if (!edit)
                   return await routes.recoverEdit(scope, hooks, signal);
-                const witness = async (key: "current" | "referenceCurrent") =>
+                const witness = async (
+                  key:
+                    | "current"
+                    | "referenceCurrent"
+                    | "userAuthorizedReference"
+                ) =>
                   !signal.aborted &&
                   object(
                     await this.request(
@@ -2211,6 +2216,8 @@ export class NativeAgentProcess {
                     chatOutputs: this.chatOutputs ?? undefined,
                     libraryReference: this.imageReference,
                     checkReference: () => witness("referenceCurrent"),
+                    checkUserAuthorizedReference: () =>
+                      witness("userAuthorizedReference"),
                     reviewAttachment: this.imageAttachmentEnabled
                       ? this.reviewImageReference
                       : undefined,

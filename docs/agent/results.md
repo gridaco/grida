@@ -104,10 +104,8 @@ also name an available provider or model in the chat.
 
 To edit one image with ChatGPT Subscription in this preview, attach a PNG of
 at most 256 KiB to your Act message and describe the change. You can also use
-an original PNG selected from the Library or ask the agent to capture a PNG
-in your workspace. Approve the transfer for an attachment or workspace PNG
-after checking the source and provider. For Library, your selection authorizes
-that exact PNG. The edited result is one opaque PNG saved in the chat.
+an original PNG selected from the Library or directly request an edit to a PNG
+in your workspace. The edited result is one opaque PNG saved in the chat.
 
 The collapsible image row shows the provider and elapsed time while it runs.
 Desktop saves the verified image with the conversation. Expand the row to
@@ -127,15 +125,18 @@ authorize a raster reference for generation.
 With OpenRouter as the image provider and a chat model that accepts images, you
 can also attach one unchanged PNG of at most 256 KiB and ask the agent to
 generate an image using it. Resized, converted or animated inputs do not
-automatically become generator references. Desktop asks before sending the
-attachment to OpenRouter for generation. If you cancel, nothing is sent to the
-image provider. Attach the PNG again to use it in a later turn.
+automatically become generator references. That request sends the exact PNG
+through the configured provider without a second prompt. Desktop asks before
+sending a reference that the agent selected or before sending it to a different
+provider. Attach the PNG again to use it in a later turn.
 
 With OpenRouter as the image provider, ask the agent to use a workspace PNG,
 for example “Generate an image using `assets/reference.png`.” Use a regular PNG
-of at most 256 KiB. Desktop shows the source path before sending it. If the file
-changes while the task is paused, continuing uses the version captured
-earlier; ask again to use the updated file.
+of at most 256 KiB. A direct request naming the file can send the captured PNG
+through the configured provider without a second prompt. If the agent picks
+the file, Desktop shows the source path and provider for confirmation. If the
+file changes while the task is paused, continuing uses the version captured
+earlier. Ask again to use the updated file.
 
 In eligible Desktop chats, these OpenRouter reference requests run through
 the bundled FX image workflow. The image row shows the provider and retained

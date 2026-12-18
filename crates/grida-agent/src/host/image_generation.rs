@@ -50,6 +50,7 @@ pub(crate) const HOSTED_CALLS_CAPABILITY: &str = "co.grida/media/hosted-calls";
 pub(crate) const REFERENCE_CAPABILITY: &str = "co.grida/media/image-reference";
 pub(crate) const ATTACHMENT_CAPABILITY: &str = "co.grida/media/attachment-reference";
 pub(super) const TOOL: &str = "generate_image";
+pub(super) const RETIRED_TOOLS: [&str; 2] = [TOOL, WORKSPACE_TOOL];
 pub(super) const PRINCIPAL: &str = "desktop-image-generation";
 const MAX_PROMPT_BYTES: usize = 8 * 1024;
 const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
@@ -250,6 +251,7 @@ pub(super) fn summary_note(state: &TurnState) -> Option<&'static str> {
 pub(super) async fn reconcile(
     operations: &TurnOperations,
     tools: &InventorySnapshot,
+    retired: &InventorySnapshot,
 ) -> Result<()> {
     let view = operations.view();
     if !view.state.controls().admits_work() {
@@ -264,6 +266,18 @@ pub(super) async fn reconcile(
                 invocation.definition().id.as_str(),
                 TOOL | WORKSPACE_TOOL | VIDEO_TOOL
             );
+        let tools = if legacy && is_retired_tool(&invocation.definition().id) {
+            if operation.outcome().is_none() && operation.attempts.is_empty() {
+                // Never start a retired proposal that had not reached dispatch.
+                operations
+                    .cancel_prepared(operation.record.id.clone())
+                    .await?;
+                continue;
+            }
+            retired
+        } else {
+            tools
+        };
         if (!legacy && reference_command::operation(invocation, &operation.record.grants).is_none())
             || invocation.definition().recovery != RecoveryKind::Reconcile
             || !(operation.is_running() || operation.is_uncertain())
@@ -282,6 +296,10 @@ pub(super) async fn reconcile(
         }
     }
     Ok(())
+}
+
+pub(super) fn is_retired_tool(id: &ToolId) -> bool {
+    RETIRED_TOOLS.contains(&id.as_str())
 }
 
 #[derive(Clone)]
@@ -384,6 +402,7 @@ impl AuthoredImageTurn {
 pub(super) struct Prepared {
     pub(super) use_command: bool,
     pub(super) use_reference_command: bool,
+    pub(super) retire_image_tools: bool,
     owner: DesktopImageGeneration,
     references: bool,
     placement: bool,
@@ -435,6 +454,13 @@ impl Prepared {
 
     pub(super) fn workspace_reference(&self) -> bool {
         self.workspace_reference
+    }
+
+    pub(super) fn select_reference_command(&mut self) {
+        self.use_reference_command &= self.use_command;
+        if self.retire_image_tools && !self.use_reference_command {
+            self.workspace_reference = false;
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -510,11 +536,7 @@ impl Prepared {
             None
         };
         Ok((
-            Arc::new(HostTools::image_generation(
-                tool,
-                self.owner.binding,
-                workflow.is_none(),
-            )?),
+            Arc::new(HostTools::image_generation(tool, self.owner.binding)?),
             workflow,
         ))
     }
@@ -544,6 +566,7 @@ impl StoredPrompt {
         self.allow_attachment_reference = false;
         self.allow_workspace_reference = false;
         self.fx_reference_command = false;
+        self.retire_image_tools = false;
         self.allow_image_placement = false;
     }
 }
@@ -917,6 +940,7 @@ impl DesktopImageGeneration {
         Ok(Prepared {
             use_command: false,
             use_reference_command: false,
+            retire_image_tools: true,
             owner: self.clone(),
             references,
             placement,

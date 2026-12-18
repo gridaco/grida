@@ -18,6 +18,7 @@ import {
 } from "vitest";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
+import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import { stageDevBundledPrograms } from "../../scripts/bundled-programs.mjs";
 import {
   FxChatCommand,
@@ -118,10 +119,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
 
     async function worker(
       provider:
-        | "openrouter"
-        | "vercel"
-        | "chatgpt-subscription"
-        | "auto" = "openrouter",
+        | DesktopChatImageGenerationPreference
+        | (() => DesktopChatImageGenerationPreference) = "openrouter",
       catalogue = bundledModelCatalogue,
       chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"],
       reviewChatGptImages = !!chatgptImages
@@ -148,7 +147,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(media).toBeDefined();
       mediaServices.push(media!);
       return new NativeImageRoutes({
-        provider: () => provider,
+        provider: typeof provider === "function" ? provider : () => provider,
         catalogue,
         providerHome,
         directory,
@@ -1070,6 +1069,61 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         expect.objectContaining({ provider: "openrouter" })
       );
       expect(checkReference).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a directly supplied reference if the media preference changes before submission", async () => {
+      let preference: DesktopChatImageGenerationPreference = "openrouter";
+      const routes = await worker(() => preference);
+      const sessionId = "direct-reference-preference-change";
+      const { binding } = (await routes.resolve(
+        { sessionId },
+        true,
+        true,
+        false,
+        true,
+        true
+      ))!;
+      const signal = new AbortController().signal;
+      const reviewAttachment = vi.fn<
+        NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+      >(async () => ({ kind: "declined" }));
+      const checkUserAuthorizedReference = vi
+        .fn<() => Promise<boolean>>(async () => {
+          preference = "vercel";
+          return true;
+        })
+        .mockResolvedValueOnce(true);
+      const result = await routes.edit(
+        {
+          scope: {
+            sessionId,
+            turnId: "turn",
+            callId: "attachment",
+            toolCallId: "tool",
+            imageBinding: binding,
+          },
+          prompt: "Recolor the attached PNG",
+          reference: {
+            kind: "attachment",
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256")
+              .update(Buffer.from(PNG, "base64"))
+              .digest("hex"),
+          },
+        },
+        {
+          checkReference: async () => true,
+          checkUserAuthorizedReference,
+          reviewAttachment,
+        },
+        {},
+        signal
+      );
+      expect(result).toEqual({ kind: "unavailable" });
+      expect(checkUserAuthorizedReference).toHaveBeenCalledTimes(2);
+      expect(reviewAttachment).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
     });
 
     it("refuses a declined or stale scoped edit and preserves uncertainty after dispatch", async () => {

@@ -30,7 +30,7 @@ pub(super) fn direct_request<'a>(
 ) -> Option<&'a Message> {
     direct_request_with(
         state,
-        operation,
+        proposing_messages(state, operation)?,
         accept_answers,
         |messages, input| messages.contains(input),
         |_| false,
@@ -39,10 +39,14 @@ pub(super) fn direct_request<'a>(
 
 /// The model request can prepend a native description to each attached image.
 /// Verify the authored text in that exact message through its projection.
-pub(super) fn direct_image_request(state: &TurnState, operation: &OperationId) -> bool {
-    direct_request_with(
+pub(super) fn direct_image_request<'a>(
+    state: &'a TurnState,
+    operation: &OperationId,
+) -> Option<(&'a Message, &'a Message)> {
+    let messages = proposing_messages(state, operation)?;
+    let input = direct_request_with(
         state,
-        operation,
+        messages,
         true,
         |messages, input| {
             messages
@@ -50,8 +54,11 @@ pub(super) fn direct_image_request(state: &TurnState, operation: &OperationId) -
                 .any(|message| projected_image_request(input, message))
         },
         editor_observation::is_observation,
-    )
-    .is_some()
+    )?;
+    let projected = messages
+        .iter()
+        .find(|message| projected_image_request(input, message))?;
+    Some((input, projected))
 }
 
 fn projected_image_request(input: &Message, projected: &Message) -> bool {
@@ -70,13 +77,7 @@ fn projected_image_request(input: &Message, projected: &Message) -> bool {
     text.peek().is_some() && text.all(|part| projected.any(|value| value == part))
 }
 
-fn direct_request_with<'a>(
-    state: &'a TurnState,
-    operation: &OperationId,
-    accept_answers: bool,
-    visible: impl Fn(&[Message], &Message) -> bool,
-    additional_context: impl Fn(&Message) -> bool,
-) -> Option<&'a Message> {
+fn proposing_messages<'a>(state: &'a TurnState, operation: &OperationId) -> Option<&'a [Message]> {
     let Some(OperationInput::Inference(source)) = state
         .operations()
         .get(operation)
@@ -86,7 +87,16 @@ fn direct_request_with<'a>(
     else {
         return None;
     };
-    let messages = &source.request().messages;
+    Some(&source.request().messages)
+}
+
+fn direct_request_with<'a>(
+    state: &'a TurnState,
+    messages: &[Message],
+    accept_answers: bool,
+    visible: impl Fn(&[Message], &Message) -> bool,
+    additional_context: impl Fn(&Message) -> bool,
+) -> Option<&'a Message> {
     let inputs = state
         .history()
         .records()

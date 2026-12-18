@@ -636,20 +636,34 @@ export class NativeImageRoutes {
         : source?.kind === "workspace"
           ? authority.reviewWorkspace
           : undefined;
-    if (
-      reference.kind === "library"
-        ? !authority.libraryReference
-        : !review || !source
-    )
-      return { kind: "unavailable" };
-    if (!media.reserveEditIntent(scope, selected.workflow !== undefined))
-      return { kind: "unavailable" };
-
+    const preference = this.settings.provider();
+    const preferenceStillCurrent = () =>
+      !this.closed &&
+      !signal.aborted &&
+      this.settings.provider() === preference;
+    const checkUserAuthorization = async () =>
+      preferenceStillCurrent() &&
+      (await authority.checkUserAuthorizedReference?.()) === true &&
+      preferenceStillCurrent();
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
       | undefined;
     try {
-      if (review && source) {
+      const userAuthorized =
+        source !== undefined &&
+        (preference === "auto" || preference === selected.funding.provider) &&
+        (await checkUserAuthorization());
+      if (
+        this.closed ||
+        signal.aborted ||
+        (reference.kind === "library"
+          ? !authority.libraryReference
+          : !source || (!userAuthorized && !review)) ||
+        !media.reserveEditIntent(scope, selected.workflow !== undefined)
+      )
+        return { kind: "unavailable" };
+
+      if (review && source && !userAuthorized) {
         const receipt = await review({
           model: selected.model,
           provider: selected.funding.provider,
@@ -664,6 +678,24 @@ export class NativeImageRoutes {
         approval = receipt;
         signal = AbortSignal.any([signal, receipt.signal]);
       }
+      const checkApproval = () => {
+        approval?.check();
+        // The dispatch claim checks again after the asynchronous witness.
+        if (userAuthorized && !preferenceStillCurrent())
+          throw new Error("fx_image_reference_preference_changed");
+      };
+      const checkTransfer = async (
+        check: () => Promise<boolean> | undefined
+      ) => {
+        if (
+          signal.aborted ||
+          !(await check()) ||
+          (userAuthorized && !(await checkUserAuthorization()))
+        )
+          return false;
+        checkApproval();
+        return !signal.aborted;
+      };
       const input = {
         prompt,
         reference: Buffer.from(reference.png, "base64"),
@@ -677,27 +709,21 @@ export class NativeImageRoutes {
           selected.workflow,
           {
             ...hooks,
-            checkReference: async () => {
-              if (!(await checkReference())) return false;
-              approval?.check();
-              return !signal.aborted;
-            },
-            checkApproval: () => approval?.check(),
+            checkReference: () => checkTransfer(checkReference),
+            checkApproval,
           },
           signal
         );
 
-      const checkAuthoredImageTurn = async () => {
-        if (signal.aborted || !(await hooks.checkAuthoredImageTurn?.()))
-          return false;
-        approval?.check();
-        return !signal.aborted;
-      };
       return await media.startEdit(
         scope,
         selected.funding,
         input,
-        { ...hooks, checkAuthoredImageTurn },
+        {
+          ...hooks,
+          checkAuthoredImageTurn: () =>
+            checkTransfer(() => hooks.checkAuthoredImageTurn?.()),
+        },
         signal
       );
     } catch {

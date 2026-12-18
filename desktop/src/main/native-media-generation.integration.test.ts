@@ -5,11 +5,13 @@ import type { NativeChatActivityUpdate } from "@grida/desktop-bridge";
 import { version as installedFxVersion } from "@grida/fx";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { FxChatMedia } from "./fx-chat-media";
+import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { FxExtension } from "./fx-extension";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
@@ -21,7 +23,6 @@ vi.mock("electron", () => ({ app: {}, net: {}, session: {} }));
 const resources = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
 const model = "openai/gpt-5.6-terra";
 const credential = "retained-image-fixture-key";
-const mediaId = "cf1e741a-cddd-4c14-b5f4-bf6a44b5ed28";
 const libraryId = "c04cacb3-70ba-4181-89cf-27079ea97ca2";
 const referencePng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPg/88AAAIvAQ+3s0AMAAAAAElFTkSuQmCC";
@@ -31,7 +32,7 @@ const prompt = "A blue circle on a clear background";
 const poll = { timeout: 7000 };
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "runs a retained image tool on the captured BYOK connection and restores it without generation",
+  "keeps legacy image tools out of new Act and Plan turns even with a BYOK image connection",
   async () => {
     const root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-native-media-proof-")
@@ -39,46 +40,13 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const credentialHome = path.join(root, "credentials");
     const cwd = path.join(root, "workspace");
     const stateDirectory = path.join(root, "state");
-    const media = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async (init) => {
-        const body = JSON.parse(String(init.body));
-        expect(body).toMatchObject({
-          provider: "openrouter",
-          prompt,
-          background: "transparent",
-          n: 1,
-        });
-        expect(body.model_id).toEqual(expect.any(String));
-        expect(body.binding_id).toEqual(expect.any(String));
-        expect(body.reference_png).toBe(
-          media.mock.calls.length === 4 ? referencePng : undefined
-        );
-        const { nonce, proof } = body.credential;
-        expect(nonce).toMatch(/^[a-f0-9]{32}$/);
-        expect(proof).toBe(
-          createHash("sha256")
-            .update(`grida-desktop-image-key-v1\0${nonce}\0${credential}`)
-            .digest("hex")
-        );
-        expect(String(init.body)).not.toContain(credential);
-        expect(new Headers(init.headers).get("accept")).toBe(
-          "application/vnd.grida.retained-image+json"
-        );
-        return Response.json({
-          model_id: body.model_id,
-          provider_id: body.provider,
-          stored_media: {
-            id: mediaId,
-            file_name: "image-1.png",
-            media_type: "image/png",
-            byte_size: 120,
-            created_at: 1,
-          },
-        });
+    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async () => {
+        throw new Error("the retained legacy image executor was used");
       }
     );
-    const chatRequests: Record<string, unknown>[] = [];
-    let owner: NativeAgentChat | undefined;
+    const requests: Record<string, unknown>[] = [];
+    let chat: NativeAgentChat | undefined;
     try {
       await Promise.all(
         [credentialHome, cwd].map((directory) =>
@@ -87,44 +55,38 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       );
       const secrets = new SecretsStore(new AuthStore(root), credentialHome);
       await secrets.set("openrouter", credential);
-      const select = (chatModel: string) =>
-        NativeProviderSelection.builtInByok("openrouter", chatModel, {
-          credentialHome,
-          hasKey: (id) => secrets.has(id),
-          imageRequest: media,
-          network: async () => ({
-            prepare: (target, headers) => {
-              expect(target).toBe(
-                "https://openrouter.ai/api/v1/chat/completions"
-              );
-              expect(headers.get("authorization")).toBe(`Bearer ${credential}`);
-              return async (body) => {
-                chatRequests.push(JSON.parse(body.toString()));
-                const step = chatRequests.length;
-                if (step === 6)
-                  return toolCompletion("design_search", {
-                    initial_search_query: "blue circles",
-                  });
-                if ([1, 4, 5, 7, 9, 11].includes(step))
-                  return toolCompletion("generate_image", {
-                    prompt,
-                    background: "transparent",
-                    ...([7, 9].includes(step) && {
-                      library_reference_id: libraryId,
-                    }),
-                  });
-                return completion({ content: "Finished." }, "stop");
-              };
-            },
-          }),
-        });
-      const start = async (chatModel = model, state = stateDirectory) => {
-        const launch = await select(chatModel);
+      const start = async () => {
+        const launch = await NativeProviderSelection.builtInByok(
+          "openrouter",
+          model,
+          {
+            credentialHome,
+            hasKey: (id) => secrets.has(id),
+            imageRequest: legacyRequest,
+            network: async () => ({
+              prepare: (target, headers) => {
+                expect(target).toBe(
+                  "https://openrouter.ai/api/v1/chat/completions"
+                );
+                expect(headers.get("authorization")).toBe(
+                  `Bearer ${credential}`
+                );
+                return async (body) => {
+                  requests.push(JSON.parse(body.toString()));
+                  return completion(
+                    { content: "I can describe the image." },
+                    "stop"
+                  );
+                };
+              },
+            }),
+          }
+        );
         expect(launch.imageGeneration).toBeDefined();
         return NativeAgentChat.start({
           ...launch,
           resourcesPath: resources!,
-          stateDirectory: state,
+          stateDirectory,
           cwd,
           workspace: {
             id: "media-workspace",
@@ -134,354 +96,41 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           },
         });
       };
-      const chat = await start();
-      owner = chat;
+
+      chat = await start();
       const session = await chat.create();
-      const accepted = await chat.submit(
+      const acted = await chat.submit(session, "image-act", prompt, "act");
+      await settled(chat, session, acted.turnId);
+      const planned = await chat.submit(
         session,
-        "generate-once",
-        prompt,
-        "act"
-      );
-      const finished = await vi.waitFor(async () => {
-        const observed = await chat.observe(session);
-        expect(observed.latest).toMatchObject({
-          turnId: accepted.turnId,
-          status: "succeeded",
-        });
-        return observed;
-      }, poll);
-      expect((await chat.turnSummary(session, finished)).text).toMatch(
-        /generated image.*Recents/i
-      );
-      expect(media).toHaveBeenCalledOnce();
-      expect(chatRequests).toHaveLength(2);
-      expect(chatRequests[0].tools).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            function: expect.objectContaining({ name: "generate_image" }),
-          }),
-        ])
-      );
-      const continuation = JSON.stringify(chatRequests[1]);
-      expect(continuation).toContain(mediaId);
-      expect(continuation).toContain("image/png");
-      expect(continuation).not.toContain(credential);
-      expect(continuation).not.toContain(credentialHome);
-      expect(continuation).not.toContain(
-        JSON.parse(String(media.mock.calls[0][0].body)).credential.proof
-      );
-
-      await chat.close();
-      owner = undefined;
-      const reopened = await start();
-      owner = reopened;
-      const attached = await reopened.load(session.id);
-      const restored = await reopened.observe(attached);
-      expect(restored.latest).toMatchObject({
-        turnId: accepted.turnId,
-        status: "succeeded",
-      });
-      expect((await reopened.turnSummary(attached, restored)).text).toMatch(
-        /generated image.*Recents/i
-      );
-      expect(media).toHaveBeenCalledOnce();
-      expect(chatRequests).toHaveLength(2);
-
-      const planned = await reopened.submit(
-        attached,
-        "plan-only",
+        "image-plan",
         "Plan a new image.",
         "plan"
       );
-      await vi.waitFor(async () => {
-        expect((await reopened.observe(attached)).latest).toMatchObject({
-          turnId: planned.turnId,
-          status: "succeeded",
-        });
-      }, poll);
-      expect(chatRequests).toHaveLength(3);
-      expect(JSON.stringify(chatRequests[2].tools ?? [])).not.toContain(
-        "generate_image"
-      );
-      expect(media).toHaveBeenCalledOnce();
+      await settled(chat, session, planned.turnId);
+      expect(requests).toHaveLength(2);
+      expect(requests[0].tools).toEqual(expect.any(Array));
+      for (const request of requests) {
+        expectNoLegacyImageTools(request.tools);
+        expect(JSON.stringify(request.tools ?? [])).not.toContain(
+          "image-reference"
+        );
+        const messages = JSON.stringify(request.messages);
+        expect(messages).not.toContain(credential);
+        expect(messages).not.toContain(credentialHome);
+      }
 
-      media.mockImplementationOnce(({ signal }) => {
-        if (!signal) throw new Error("media fixture missing abort signal");
-        return new Promise<Response>((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          });
-        });
-      });
-      const interrupted = await reopened.submit(
-        attached,
-        "stop-once",
-        prompt,
-        "act"
-      );
-      await vi.waitFor(() => expect(media).toHaveBeenCalledTimes(2), poll);
-      const active = await reopened.observe(attached);
-      expect(active.current?.turnId).toBe(interrupted.turnId);
-      await reopened.stop(attached, active, "stop-dispatch");
-      await vi.waitFor(
-        () => expect(media.mock.calls[1][0].signal?.aborted).toBe(true),
-        poll
-      );
-      await vi.waitFor(async () => {
-        expect((await reopened.observe(attached)).latest).toMatchObject({
-          turnId: interrupted.turnId,
-          disposition: "settled",
-        });
-      }, poll);
-      expect(media).toHaveBeenCalledTimes(2);
-
-      media.mockImplementationOnce(async (init) => {
-        const body = JSON.parse(String(init.body));
-        return Response.json({
-          model_id: body.model_id,
-          provider_id: body.provider,
-          stored_media: null,
-        });
-      });
-      const separate = await reopened.create();
-      const unretained = await reopened.submit(
-        separate,
-        "generated-without-retention",
-        prompt,
-        "act"
-      );
-      const noCopy = await vi.waitFor(async () => {
-        const observed = await reopened.observe(separate);
-        expect(observed.latest).toMatchObject({
-          turnId: unretained.turnId,
-          status: "uncertain",
-        });
-        return observed;
-      }, poll);
-      expect((await reopened.turnSummary(separate, noCopy)).text).toMatch(
-        /generated.*could not retain/i
-      );
-      expect(media).toHaveBeenCalledTimes(3);
-      expect(chatRequests).toHaveLength(5);
-
-      const referenceChat = await reopened.create();
-      const referenced = await reopened.submitWithLibrarySelection(
-        referenceChat,
-        "select-and-generate",
-        "Select a Library reference, then generate an image with it.",
-        "act"
-      );
-      const waiting = await vi.waitFor(async () => {
-        const snapshot = await reopened.observe(referenceChat);
-        expect(snapshot.current).toMatchObject({
-          turnId: referenced.turnId,
-          disposition: "suspended",
-        });
-        return snapshot;
-      }, poll);
-      await reopened.pause(referenceChat, waiting, "hold-library-selection");
-      const paused = await reopened.observe(referenceChat);
-      expect(paused.current?.paused).toBe(true);
-      const reviews = await reopened.librarySelections(referenceChat, paused);
-      expect(reviews).toHaveLength(1);
-      expect(reviews[0].initialSearchQuery).toBe("blue circles");
-      await reopened.answerLibrarySelection(referenceChat, reviews[0], {
-        kind: "selected",
-        id: libraryId,
-        png: Uint8Array.from(Buffer.from(referencePng, "base64")),
-      });
-      expect(media).toHaveBeenCalledTimes(3);
-      expect(chatRequests).toHaveLength(6);
-      await reopened.close();
-      owner = undefined;
-
-      const resumed = await start();
-      owner = resumed;
-      const referenceSession = await resumed.load(referenceChat.id);
-      const held = await resumed.observe(referenceSession);
-      expect(held.current).toMatchObject({
-        turnId: referenced.turnId,
-        disposition: "suspended",
-        paused: true,
-      });
-      expect(chatRequests).toHaveLength(6);
-      await resumed.resume(referenceSession, held, "resume-with-reference");
-      await vi.waitFor(async () => {
-        expect((await resumed.observe(referenceSession)).latest).toMatchObject({
-          turnId: referenced.turnId,
-          status: "succeeded",
-        });
-      }, poll);
-      expect(media).toHaveBeenCalledTimes(4);
-      expect(chatRequests).toHaveLength(8);
-      expect(JSON.stringify(chatRequests[5].tools)).toContain(
-        "library_reference_id"
-      );
-      expect(JSON.stringify(chatRequests[6])).toContain(
-        `data:image/png;base64,${referencePng}`
-      );
-
-      const stale = await resumed.submitWithLibrarySelection(
-        referenceSession,
-        "prior-reference",
-        "Try to generate with the prior turn's reference.",
-        "act"
-      );
-      await vi.waitFor(async () => {
-        expect((await resumed.observe(referenceSession)).latest).toMatchObject({
-          turnId: stale.turnId,
-          status: "succeeded",
-        });
-      }, poll);
-      expect(media).toHaveBeenCalledTimes(4);
-      expect(chatRequests).toHaveLength(10);
-      expect(JSON.stringify(chatRequests[8])).not.toContain(referencePng);
-      const messages = chatRequests[9].messages as {
-        role: string;
-        content: string;
-      }[];
-      const refusal = messages.findLast((message) => message.role === "tool");
-      expect(JSON.parse(refusal!.content)).toMatchObject({ status: "failed" });
-
-      // Every listed OpenRouter model with tools reads images, so a
-      // connection without Library selection is covered by the agent's own
-      // process tests rather than through this catalogue.
+      await chat.close();
+      chat = await start();
+      const restored = await chat.load(session.id);
+      await settled(chat, restored, planned.turnId);
+      const { messages } = await chat.transcriptPage(restored);
+      expect(JSON.stringify(messages)).toContain("I can describe the image.");
+      expect(requests).toHaveLength(2);
+      expect(legacyRequest).not.toHaveBeenCalled();
     } finally {
       try {
-        await owner?.close();
-      } finally {
-        await fs.rm(root, { recursive: true, force: true });
-      }
-    }
-  },
-  75_000
-);
-
-it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "sends only a reviewed PNG attached to the active generation turn",
-  async () => {
-    const root = await fs.mkdtemp(
-      path.join(await fs.realpath(os.tmpdir()), "grida-image-attachment-proof-")
-    );
-    const credentialHome = path.join(root, "credentials");
-    const cwd = path.join(root, "workspace");
-    const requests: Record<string, unknown>[] = [];
-    const media = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async (init) => {
-        const body = JSON.parse(String(init.body));
-        expect(body.reference_png).toBe(referencePng);
-        return Response.json({
-          model_id: body.model_id,
-          provider_id: body.provider,
-          stored_media: {
-            id: mediaId,
-            file_name: "image-1.png",
-            media_type: "image/png",
-            byte_size: 120,
-            created_at: 1,
-          },
-        });
-      }
-    );
-    let reviews = 0;
-    let owner: NativeAgentChat | undefined;
-    try {
-      await Promise.all(
-        [credentialHome, cwd].map((directory) =>
-          fs.mkdir(directory, { mode: 0o700 })
-        )
-      );
-      const secrets = new SecretsStore(new AuthStore(root), credentialHome);
-      await secrets.set("openrouter", credential);
-      const start = async () =>
-        NativeAgentChat.start({
-          ...(await NativeProviderSelection.builtInByok("openrouter", model, {
-            credentialHome,
-            hasKey: (id) => secrets.has(id),
-            imageRequest: media,
-            network: async () => ({
-              prepare: () => async (body) => {
-                requests.push(JSON.parse(body.toString()));
-                if ([1, 3, 5].includes(requests.length))
-                  return toolCompletion("generate_image", {
-                    prompt,
-                    attached_image: true,
-                  });
-                return completion({ content: "Finished." }, "stop");
-              },
-            }),
-          })),
-          resourcesPath: resources!,
-          stateDirectory: path.join(root, "state"),
-          cwd,
-          workspace: {
-            id: "attachment-reference-workspace",
-            primary: { id: "primary", name: "Workspace", path: cwd },
-            additionalReadRoots: [],
-            protectedPaths: [credentialHome],
-          },
-          async reviewImageReference({ signal }) {
-            if (++reviews === 1) return { kind: "declined" };
-            return {
-              kind: "approved",
-              signal,
-              check: () => signal.throwIfAborted(),
-              close: () => {},
-            };
-          },
-        });
-      const attached = {
-        action: "submit",
-        text: "Generate an image based on the attached PNG.",
-        operatingRegime: "act",
-        png: Uint8Array.from(Buffer.from(referencePng, "base64")).buffer,
-      };
-
-      const first = await start();
-      owner = first;
-      const deniedChat = await first.create();
-      const denied = await first.submitImage(deniedChat, {
-        ...attached,
-        inputId: "deny-transfer",
-      });
-      await settled(first, deniedChat, denied.turnId);
-      expect(reviews).toBe(1);
-      expect(media).not.toHaveBeenCalled();
-      expect(JSON.stringify(requests[0].tools)).toContain("attached_image");
-      expect(JSON.stringify(requests[1].messages)).toContain(
-        "reference_declined"
-      );
-
-      const acceptedChat = await first.create();
-      const accepted = await first.submitImage(acceptedChat, {
-        ...attached,
-        inputId: "approve-transfer",
-      });
-      await settled(first, acceptedChat, accepted.turnId);
-      expect(reviews).toBe(2);
-      expect(media).toHaveBeenCalledOnce();
-
-      await first.close();
-      owner = undefined;
-      const reopened = await start();
-      owner = reopened;
-      const restored = await reopened.load(acceptedChat.id);
-      await settled(reopened, restored, accepted.turnId);
-      expect(requests).toHaveLength(4);
-      const stale = await reopened.submit(
-        restored,
-        "stale-attachment",
-        "Try to use the PNG from the last turn.",
-        "act"
-      );
-      await settled(reopened, restored, stale.turnId);
-      expect(JSON.stringify(requests[4].tools)).not.toContain("attached_image");
-      expect(reviews).toBe(2);
-      expect(media).toHaveBeenCalledOnce();
-    } finally {
-      try {
-        await owner?.close();
+        await chat?.close();
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }
@@ -491,7 +140,215 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "runs an approved current attachment on pinned OpenRouter FX and reopens its interrupted publication",
+  "discovers and generates hosted video without the FX command host or legacy image tools",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-hosted-media-proof-")
+    );
+    const credentialHome = path.join(root, "credentials");
+    const cwd = path.join(root, "workspace");
+    const directory = path.join(root, "fx");
+    const agentResources = path.join(root, "agent-resources");
+    const agentDirectory = path.join(agentResources, "native-agent");
+    const outputs = new NativeChatOutputs(path.join(root, "outputs"));
+    const videoModel = "alibaba/wan-3.0";
+    const videoPrompt = "A rotating paper kite";
+    const job = "synthetic-hosted-job";
+    const requests: Record<string, unknown>[] = [];
+    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async () => {
+        throw new Error("the retained legacy image executor was used");
+      }
+    );
+    const postVideo = vi.fn<(data: Buffer) => Promise<Response>>(
+      async (body) => {
+        expect(JSON.parse(body.toString())).toMatchObject({
+          model: videoModel,
+          prompt: videoPrompt,
+          duration: 5,
+          resolution: "720p",
+        });
+        expect(body.toString()).not.toContain(referencePng);
+        return Response.json({ id: job }, { status: 202 });
+      }
+    );
+    const reviewReference = vi.fn<() => Promise<{ kind: "declined" }>>(
+      async () => ({ kind: "declined" })
+    );
+    let chat: NativeAgentChat | undefined;
+    let media: FxChatMedia | undefined;
+    try {
+      await Promise.all(
+        [credentialHome, cwd, agentDirectory].map((parent) =>
+          fs.mkdir(parent, { mode: 0o700, recursive: true })
+        )
+      );
+      // Stage only the worker and helper for chat. Main still has the packaged
+      // FX program for discovering hosted routes.
+      await Promise.all(
+        ["grida-agent", "agent-kit-sandbox-helper"].map((name) =>
+          fs.copyFile(
+            path.join(resources!, "native-agent", name),
+            path.join(agentDirectory, name),
+            constants.COPYFILE_FICLONE
+          )
+        )
+      );
+      expect(await FxExtension.command(agentResources)).toBeUndefined();
+      await outputs.prepareRoot();
+      const secrets = new SecretsStore(new AuthStore(root), credentialHome);
+      await secrets.set("openrouter", credential);
+      const video = new Uint8Array(
+        await fs.readFile(
+          new URL(
+            "../../../editor/public/dummy/video/mp4/mp4-30s-5mb.mp4",
+            import.meta.url
+          )
+        )
+      );
+      const readVideo = vi.fn<(url: string) => Promise<Response>>(
+        async (url) => {
+          if (url === `${OPENROUTER_VIDEOS}/${job}`)
+            return Response.json({ id: job, status: "completed" });
+          expect(url).toBe(`${OPENROUTER_VIDEOS}/${job}/content?index=0`);
+          return new Response(video, {
+            headers: { "content-type": "video/mp4" },
+          });
+        }
+      );
+      media = await FxChatMedia.open({
+        resourcesPath: resources!,
+        directory,
+        providerHome: credentialHome,
+        catalogue: bundledModelCatalogue,
+        outputs,
+        chatgptImages: () => undefined,
+        network: async () => ({
+          prepare(url, headers) {
+            expect(url).toBe(OPENROUTER_VIDEOS);
+            expect(headers.get("authorization")).toBe(`Bearer ${credential}`);
+            return postVideo;
+          },
+          getOpenRouterVideo(url, headers) {
+            expect(headers.get("authorization")).toBe(`Bearer ${credential}`);
+            return readVideo(url);
+          },
+        }),
+      });
+      expect(media).toBeDefined();
+      chat = await NativeAgentChat.start({
+        ...(await NativeProviderSelection.builtInByok("openrouter", model, {
+          credentialHome,
+          hasKey: (id) => secrets.has(id),
+          imageRequest: legacyRequest,
+          network: async () => ({
+            prepare: () => async (body) => {
+              requests.push(JSON.parse(body.toString()));
+              if (requests.length === 1)
+                return toolCompletion("list_media_routes", {
+                  capability: "video.generate",
+                });
+              if (requests.length === 2) {
+                return toolCompletion("generate_video", {
+                  model: `${videoModel}@openrouter`,
+                  prompt: videoPrompt,
+                  duration: 5,
+                  resolution: "720p",
+                });
+              }
+              return completion({ content: "The video is ready." }, "stop");
+            },
+          }),
+        })),
+        resourcesPath: agentResources,
+        stateDirectory: path.join(root, "state"),
+        cwd,
+        workspace: {
+          id: "hosted-video-workspace",
+          primary: { id: "primary", name: "Workspace", path: cwd },
+          additionalReadRoots: [],
+          allowScopedAccess: true,
+          protectedPaths: [credentialHome, directory, outputs.root],
+          launchProtectedPaths: [credentialHome, directory],
+          generatedOutputRoot: outputs.root,
+        },
+        imageRouteSettings: {
+          provider: () => "openrouter",
+          catalogue: bundledModelCatalogue,
+          providerHome: credentialHome,
+          directory,
+          chatOutputs: outputs,
+          reviewChatGptImages: false,
+          request: legacyRequest,
+          media,
+        },
+        reviewImageReference: reviewReference,
+      });
+
+      const session = await chat.create();
+      const submission = await chat.submitImage(session, {
+        action: "submit",
+        text: "List the available video models, then generate a video of a paper kite.",
+        inputId: "discover-hosted-video",
+        operatingRegime: "act",
+        png: Uint8Array.from(Buffer.from(referencePng, "base64")).buffer,
+      });
+      await settled(chat, session, submission.turnId);
+      expect(requests).toHaveLength(3);
+      expect(JSON.stringify(requests[0].messages)).toContain(
+        `data:image/png;base64,${referencePng}`
+      );
+      expect(lastToolResult(requests[1])).toMatchObject({
+        status: "succeeded",
+        structured: {
+          routes: expect.arrayContaining([
+            expect.objectContaining({
+              capability: "video.generate",
+              route: `${videoModel}@openrouter`,
+            }),
+          ]),
+        },
+      });
+      const generated = lastToolResult(requests[2]);
+      expect(generated).toMatchObject({
+        status: "succeeded",
+        structured: {
+          status: "retained",
+          media_type: "video/mp4",
+          bytes: video.byteLength,
+          sha256: createHash("sha256").update(video).digest("hex"),
+        },
+      });
+      expect(await fs.readdir(outputs.directory(session.id))).toEqual([
+        `${generated.structured.id}.mp4`,
+      ]);
+      expect(reviewReference).not.toHaveBeenCalled();
+      expect(legacyRequest).not.toHaveBeenCalled();
+      expect(postVideo).toHaveBeenCalledOnce();
+      expect(readVideo).toHaveBeenCalledTimes(2);
+      for (const request of requests) {
+        expectNoLegacyImageTools(request.tools);
+        const names = toolNames(request.tools);
+        expect(names).toEqual(
+          expect.arrayContaining(["list_media_routes", "generate_video"])
+        );
+        expect(names).not.toContain("capture_image_reference");
+        expect(JSON.stringify(request.tools)).not.toContain("image-reference");
+      }
+    } finally {
+      try {
+        await chat?.close();
+        await media?.close();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  },
+  60_000
+);
+
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "uses a directly requested attachment without a second review and recovers its original FX receipt",
   async () => {
     const root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-fx-attachment-proof-")
@@ -515,10 +372,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       ) => Promise<Response>
     >(async () => Response.json({ data: [{ b64_json: secondPng }] }));
     const requests: Record<string, unknown>[] = [];
-    const decisions = ["decline", "rotate", "approve"] as const;
+    const decisions = ["decline", "rotate"] as const;
     const attach = {
       action: "submit",
-      text: "Generate an image based on this exact attached PNG.",
+      text: "Generate an image using this exact attached PNG with GPT Image 2.6 Flare on OpenRouter.",
       operatingRegime: "act",
       png: Uint8Array.from(Buffer.from(referencePng, "base64")).buffer,
     } as const;
@@ -527,6 +384,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const publishFile = outputs.publishFile.bind(outputs);
     let interruptPublication = false;
     let requestImage = false;
+    let waitForSteering = false;
     const publication = vi
       .spyOn(outputs, "publishFile")
       .mockImplementation(async (...args) => {
@@ -580,6 +438,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
               expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
               return async (body) => {
                 requests.push(JSON.parse(body.toString()));
+                if (waitForSteering) {
+                  waitForSteering = false;
+                  return toolCompletion("clock_sleep", { duration_ms: 60_000 });
+                }
                 if (!requestImage)
                   return completion({ content: "Finished." }, "stop");
                 requestImage = false;
@@ -636,30 +498,58 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 
       const reviewWorker = await start();
       chat = reviewWorker;
-      for (const decision of ["decline", "rotate"] as const) {
+      const correction =
+        "Use a different reference. Ask me before sending the original attachment.";
+      for (const [index, decision] of decisions.entries()) {
         const session = await reviewWorker.create();
         const requestIndex = requests.length;
         requestImage = true;
-        const accepted = await reviewWorker.submitImage(session, {
-          ...attach,
-          inputId: decision,
+        waitForSteering = true;
+        let waiting = false;
+        const unsubscribe = reviewWorker.subscribe(session, (update) => {
+          if (
+            update.kind === "activity" &&
+            update.activity.title === "clock_sleep" &&
+            update.activity.outcome === "running"
+          )
+            waiting = true;
         });
-        await vi.waitFor(async () => {
-          const snapshot = await reviewWorker.observe(session);
-          expect(snapshot.latest).toMatchObject({
-            turnId: accepted.turnId,
-            disposition: "settled",
+        try {
+          const accepted = await reviewWorker.submitImage(session, {
+            ...attach,
+            inputId: decision,
           });
-          expect(["failed", "succeeded"]).toContain(snapshot.latest?.status);
-        }, poll);
+          // The original PNG remains in the turn's inventory. The inference
+          // that proposes transferring it sees a newer text-only instruction.
+          await vi.waitFor(() => expect(waiting).toBe(true), poll);
+          const snapshot = await reviewWorker.observe(session);
+          expect(snapshot.current?.turnId).toBe(accepted.turnId);
+          await reviewWorker.steer(session, snapshot, {
+            requestId: `change-of-direction-${decision}`,
+            text: correction,
+          });
+          await vi.waitFor(async () => {
+            const finished = await reviewWorker.observe(session);
+            expect(finished.latest).toMatchObject({
+              turnId: accepted.turnId,
+              disposition: "settled",
+            });
+            expect(["failed", "succeeded"]).toContain(finished.latest?.status);
+          }, poll);
+        } finally {
+          unsubscribe();
+        }
         expectFxReferenceTools(requests[requestIndex]?.tools, "attached_image");
-        expect(review).toHaveBeenCalledTimes(decisions.indexOf(decision) + 1);
+        expect(JSON.stringify(requests[requestIndex + 1]?.messages)).toContain(
+          correction
+        );
+        expect(review).toHaveBeenCalledTimes(index + 1);
         expect(providerPost).not.toHaveBeenCalled();
         expect(legacyRequest).not.toHaveBeenCalled();
       }
-      expect(JSON.stringify(requests[1].messages)).toContain(
-        "reference_declined"
-      );
+      expect(
+        JSON.stringify(requests.map(({ messages }) => messages))
+      ).toContain("reference_declined");
       await reviewWorker.close();
       chat = undefined;
       await media!.close();
@@ -670,6 +560,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const first = await start();
       chat = first;
       const session = await first.create();
+      const earlierReviewCount = review.mock.calls.length;
       let activity: NativeChatActivityUpdate | undefined;
       const unsubscribe = first.subscribe(session, (update) => {
         if (
@@ -681,7 +572,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       requestImage = true;
       const accepted = await first.submitImage(session, {
         ...attach,
-        inputId: "approve",
+        inputId: "use-user-attachment",
       });
       if (!accepted.turnId)
         throw new Error("the attachment did not start a turn");
@@ -698,14 +589,14 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           }).toMatchObject({
             publicationAttempted: true,
             turn: { turnId, paused: true, disposition: "suspended" },
-            reviews: 3,
+            reviews: earlierReviewCount,
             posts: 1,
             legacy: 0,
           });
         },
         { timeout: 15_000 }
       );
-      expect(review).toHaveBeenCalledTimes(3);
+      expect(review).toHaveBeenCalledTimes(earlierReviewCount);
       expectFxReferenceTools(requests.at(-1)?.tools, "attached_image");
       expect(JSON.stringify(requests.at(-1)?.messages)).toContain(
         "Desktop media generation is ready through exec_command."
@@ -804,7 +695,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(JSON.stringify(requests.at(-1)?.tools)).not.toContain(
         "attached_image"
       );
-      expect(review).toHaveBeenCalledTimes(3);
+      expect(review).toHaveBeenCalledTimes(earlierReviewCount);
       expect(providerPost).toHaveBeenCalledOnce();
       expect(legacyRequest).not.toHaveBeenCalled();
       expect(subscription).not.toHaveBeenCalled();
@@ -883,9 +774,23 @@ function expectFxReferenceTools(
       },
     },
   });
-  const names = offered?.map(({ function: tool }) => tool.name);
+  expectNoLegacyImageTools(tools);
+}
+
+function toolNames(tools: unknown) {
+  const offered = tools as { function: { name: string } }[] | undefined;
+  return (offered ?? []).map(({ function: tool }) => tool.name);
+}
+
+function expectNoLegacyImageTools(tools: unknown) {
+  const names = toolNames(tools);
   expect(names).not.toContain("generate_image");
   expect(names).not.toContain("generate_image_from_workspace_reference");
+}
+
+function lastToolResult(request: Record<string, unknown>) {
+  const messages = request.messages as { role: string; content: string }[];
+  return JSON.parse(messages.findLast(({ role }) => role === "tool")!.content);
 }
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
