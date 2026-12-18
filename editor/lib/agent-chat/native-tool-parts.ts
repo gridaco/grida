@@ -22,22 +22,39 @@ export namespace native_tool_parts {
     return (NAMES[title] ?? title) === "generate_image";
   }
 
-  export function isMediaGeneration(title: string): boolean {
-    return isImageGeneration(title) || title === "generate_video";
+  function isReferenceCommand(call: NativeChatActivity): boolean {
+    return (
+      call.title === "exec_command" &&
+      call.kind === "generate" &&
+      call.source === undefined
+    );
+  }
+
+  export function isMediaGeneration(call: NativeChatActivity): boolean {
+    return (
+      isImageGeneration(call.title) ||
+      call.title === "generate_video" ||
+      isReferenceCommand(call)
+    );
   }
 
   export function entry(call: NativeChatActivity): ToolCallEntry {
+    const reference = isReferenceCommand(call);
+    const tool = reference ? "generate_image" : call.title;
     const name =
       call.source === "provider" && call.kind === "search"
         ? "web_search"
-        : (NAMES[call.title] ?? call.title);
-    const input = normalizeInput(call.title, record(call.input));
+        : (NAMES[tool] ?? tool);
+    const args = record(call.input);
+    const input = reference
+      ? { prompt: record(args.fx).prompt }
+      : normalizeInput(tool, args);
     const base = {
       type: `tool-${name}`,
       toolCallId: call.callId,
       ...(call.fxOperations?.length && { fxOperations: call.fxOperations }),
       input,
-      ...(call.title === "exec_command" &&
+      ...(tool === "exec_command" &&
         call.commandActions?.length && {
           commandActivity: {
             actions: call.commandActions,
@@ -51,7 +68,7 @@ export namespace native_tool_parts {
       return {
         ...base,
         state: "output-available",
-        output: normalizeOutput(call.title, call.output),
+        output: normalizeOutput(tool, call.output),
       } as ToolCallEntry;
     return {
       ...base,

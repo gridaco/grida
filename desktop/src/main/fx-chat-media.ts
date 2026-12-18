@@ -62,6 +62,11 @@ const GIF_IMAGE_MAX_USD = STILL_IMAGE_MAX_USD * 4;
 type SessionBinding = Readonly<{ sessionId: string; binding: string }>;
 type Funding = FxByokFunding;
 type ReferenceInput = { prompt: string; reference: Buffer; digest: string };
+type ReferenceSelection = {
+  route: FxChatRoute;
+  request: HostedCapabilityRequest;
+  snapshot: ModelCatalogueSnapshot;
+};
 type ReferenceTransfer = Pick<
   FxHostFileTransfer,
   "files" | "callKey" | "route"
@@ -436,10 +441,33 @@ export class FxChatMedia {
     }
   }
 
+  selectReferenceWorkflow(input: {
+    prompt: string;
+    model?: string;
+    background?: "auto" | "opaque" | "transparent";
+  }): ReferenceSelection | undefined {
+    const provider = "openrouter";
+    const snapshot = this.options.catalogue();
+    const selection = this.select(
+      provider,
+      "image.generate",
+      { ...input, model: input.model === provider ? undefined : input.model },
+      snapshot
+    );
+    if (
+      "kind" in selection ||
+      VisualModels.image(snapshot, selection.route.model, provider, true)
+        ?.binding_id !== selection.route.model
+    )
+      return;
+    return { ...selection, snapshot };
+  }
+
   async startReferenceWorkflow(
     scope: FxCommandScope,
     funding: FxByokFunding,
     input: ReferenceInput & { background?: "auto" | "opaque" | "transparent" },
+    { route, request, snapshot }: ReferenceSelection,
     hooks: FxCommandHooks & {
       checkReference: () => Promise<boolean>;
       checkApproval: () => void;
@@ -457,27 +485,12 @@ export class FxChatMedia {
     let stage: string | undefined;
     try {
       const { prompt, reference, digest, background } = input;
-      const snapshot = this.options.catalogue();
       const capability = "image.generate";
-      const selection = this.select(
-        funding.provider,
-        capability,
-        { prompt, background },
-        snapshot
-      );
       if (
         funding.provider !== "openrouter" ||
-        "kind" in selection ||
-        VisualModels.image(
-          snapshot,
-          selection.route.model,
-          funding.provider,
-          true
-        )?.binding_id !== selection.route.model ||
         createHash("sha256").update(reference).digest("hex") !== digest
       )
         return UNAVAILABLE;
-      const { route, request } = selection;
       const entry: HostedRouteEntry = {
         ...route.entry,
         price: { usd: STILL_IMAGE_MAX_USD },

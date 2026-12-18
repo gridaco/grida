@@ -55,11 +55,14 @@ export class NativeGeneratedMedia {
     turnId: string,
     callId: string,
     tool: string,
-    value: unknown
+    value: unknown,
+    referenceCommand = false
   ): { previewId: string } | undefined {
     const video = tool === "generate_video";
+    const fxReference = tool === "exec_command" && referenceCommand;
     if (
       (!video &&
+        !fxReference &&
         tool !== "generate_image" &&
         tool !== "generate_image_from_workspace_reference") ||
       !value ||
@@ -78,7 +81,8 @@ export class NativeGeneratedMedia {
     } = value as Record<string, unknown>;
     const chatOutput = typeof path === "string" || source === "chat";
     if (
-      video ? mimeType !== "video/mp4" || !chatOutput : !isImageMime(mimeType)
+      (fxReference && !chatOutput) ||
+      (video ? mimeType !== "video/mp4" || !chatOutput : !isImageMime(mimeType))
     )
       return;
     if (

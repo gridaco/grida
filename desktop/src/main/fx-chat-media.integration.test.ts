@@ -746,12 +746,17 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     }, 35_000);
 
     it.each([
-      { background: "auto", uncertain: false },
-      { background: "transparent", uncertain: false },
-      { background: "auto", uncertain: true },
+      { model: undefined, background: "auto", uncertain: false },
+      { model: "openrouter", background: "transparent", uncertain: false },
+      { model: undefined, background: "auto", uncertain: true },
+      {
+        model: "openai/gpt-image-2.6-flare@openrouter",
+        background: "auto",
+        uncertain: false,
+      },
     ] as const)(
-      "runs the exact reviewed BYOK attachment with $background background and uncertain=$uncertain",
-      async ({ background, uncertain }) => {
+      "runs the exact reviewed BYOK attachment with model=$model, $background background and uncertain=$uncertain",
+      async ({ model, background, uncertain }) => {
         const routes = await worker();
         const sessionId = "byok-attachment";
         const offer = await routes.resolve(
@@ -775,6 +780,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         const request = {
           scope,
           prompt: "Recolor this attachment",
+          model,
           background,
           reference: {
             kind: "attachment" as const,
@@ -791,6 +797,20 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           check: () => {},
           close: () => {},
         }));
+        const authority = {
+          checkReference: async () => true,
+          reviewAttachment,
+        };
+        await expect(
+          routes.edit(
+            { ...request, model: "openai/gpt-image-2.6-flare@vercel" },
+            authority,
+            {},
+            signal
+          )
+        ).resolves.toEqual({ kind: "unavailable" });
+        expect(reviewAttachment).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
         submit.mockResolvedValue(
           uncertain
             ? new Response(null, { status: 503 })
@@ -803,12 +823,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
                 ],
               })
         );
-        const result = await routes.edit(
-          request,
-          { checkReference: async () => true, reviewAttachment },
-          {},
-          signal
-        );
+        const result = await routes.edit(request, authority, {}, signal);
         expect(result).toMatchObject(
           uncertain
             ? { kind: "uncertain" }
@@ -825,11 +840,19 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         ).toEqual({ kind: "unavailable" });
         expect(await reopened.recoverEdit(scope, {}, signal)).toEqual(result);
         expect(await reopened.edit(request, {}, {}, signal)).toEqual(result);
-        expect(reviewAttachment).toHaveBeenCalledOnce();
+        const providerModel = model?.endsWith("@openrouter")
+          ? model.split("@")[0]
+          : "openai/gpt-image-2.6-sunburst";
+        expect(reviewAttachment).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            model: providerModel,
+            provider: "openrouter",
+          })
+        );
         expect(submit).toHaveBeenCalledExactlyOnceWith(
           "https://openrouter.ai/api/v1/images",
           expect.objectContaining({
-            model: "openai/gpt-image-2.6-sunburst",
+            model: providerModel,
             prompt: request.prompt,
             ...(background === "transparent" && { background }),
             input_references: [

@@ -837,7 +837,9 @@ must produce zero provider submissions.
 
 The [Desktop native media fixture](../../../desktop/src/main/native-media-generation.integration.test.ts)
 sends an accepted attachment through the bundled FX engine with a synthetic
-OpenRouter provider and the subscription preview disabled. It interrupts
+OpenRouter provider and the subscription preview disabled. New Act turns use
+the reference workflow on `exec_command` without either legacy generation
+tool. The fixture checks the explicit model on the approval and provider call, interrupts
 publication, reopens the chat, and verifies one provider submission and one
 artifact with its original attribution. It also opens selected Library rasters
 from both the picker and composer through the scoped reader and exercises

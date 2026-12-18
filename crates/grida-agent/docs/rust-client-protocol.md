@@ -2371,8 +2371,9 @@ contains only display parts.
 The private Desktop supervisor can negotiate `co.grida/media/generate-image`
 and `co.grida/media/image-route` version 1. For ordinary Act work, admission
 resolves the selected image route with `{sessionId}`. The supervisor returns
-`{binding, references}` or `null`. An available route enables `generate_image`
-with a bounded text prompt and optional background intent. The accepted input
+`{binding, references}` or `null`. Eligible Desktop turns send prompt-only
+generation through the bundled FX command. The legacy generation protocol
+accepts a bounded text prompt and optional background intent. The accepted input
 retains the image binding. Queued or resumed work asks for that exact binding
 with `{sessionId, binding}`. The generation request carries `imageBinding` with the
 session and call identities. Main uses the captured provider, model, and
@@ -2407,10 +2408,14 @@ Desktop can negotiate `co.grida/media/edit-image` version 1 for host-owned
 reference requests and `co.grida/media/reference-workflow` version 1 for
 OpenRouter reference workflows through bundled FX. The selected media binding
 advertises eligibility independently of text generation. The source preview
-can also offer ChatGPT Subscription editing. The corresponding definitions of
-`generate_image` and `generate_image_from_workspace_reference` reuse the
-native attachment, Library selection, or workspace capture. Historical
-definitions keep their original recovery policy.
+can also offer ChatGPT Subscription editing. New eligible Act turns offer the
+structured `fx` input of `exec_command` for the bundled `image-reference`
+workflow. It takes a prompt and one admitted attachment, Library, or workspace
+reference. It is mutually exclusive with shell arguments. The native host
+uses the original execution journal and Desktop dispatches FX with the verified
+reference in private storage. The accepted turn retains its tool contract, so
+earlier `generate_image` and `generate_image_from_workspace_reference` operations
+can still reconcile their original receipts.
 
 The initial `_co.grida/media/edit-image` request carries the captured session,
 turn, invocation and tool-call IDs, the image binding, a private witness,
@@ -2439,7 +2444,7 @@ replacement provider submission.
 The reviewed OpenRouter PNG profile can also negotiate
 `co.grida/media/image-reference` version 1 with both Library operations.
 An identified Act input with Library selection enabled can offer
-`library_reference_id` on `generate_image`. It resolves one verified selection
+`library_reference_id` in the image workflow. It resolves one verified selection
 from that turn's successful Library tool receipt. A missing or stale
 selection fails before generation. Historical generation requests send a
 bounded `referencePng` to Main. The retained media service verifies the
@@ -2469,7 +2474,7 @@ and returns an operation identity and relative path. The private receipt
 holds the retained media identity. The chat model receives no image bytes
 from capture.
 
-`generate_image_from_workspace_reference` requires the exact capture
+The workflow's `workspace_reference_id` requires the exact capture
 operation from the current active turn. The host checks its grant and
 receipt and verifies the retained bytes. Legacy reverse requests supply
 `referenceOrigin: "workspace"`, the captured source's `referencePath`, and

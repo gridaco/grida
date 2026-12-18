@@ -615,6 +615,9 @@ struct StoredPrompt {
     allow_attachment_reference: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_workspace_reference: bool,
+    /// Preserve the accepted inventory on resume, including turns using the earlier tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fx_reference_command: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_image_placement: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2584,7 +2587,7 @@ impl Host {
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
             }
-            if generation.offers_edit() {
+            if generation.offers_edit() && !generation.use_reference_command {
                 prepared.config.instructions.push_str(
                     "\n\nFor an image edit, use the available reference image tool with the exact attached, Library-selected, or captured workspace PNG. Use the text-only FX command for new artwork without a reference.",
                 );
@@ -2593,32 +2596,32 @@ impl Host {
         } else {
             None
         };
-        let command = match &permission_scope {
-            Some(permissions) if prepared.shell_exploration => permissions.insert_workspace_tools(
-                &mut inventory,
-                &mut authority.tools,
-                &self.processes,
-                capture_image,
-                capture_reference,
-                prepared.image_view,
-                prepared.operating_regime,
-            )?,
-            Some(permissions)
-                if prepared.operating_regime.is_act()
-                    && (!prepared.subagent || prepared.worker) =>
-            {
-                permissions.insert_with_images(
+        let command_tools = prepared.shell_exploration
+            || (prepared.operating_regime.is_act() && (!prepared.subagent || prepared.worker));
+        if let Some(image) = &mut prepared.image_generation {
+            image.use_reference_command &= image.use_command;
+        }
+        if let Some(permissions) = &permission_scope {
+            if command_tools {
+                let include_discovery = if prepared.shell_exploration {
+                    permissions.workspace_tool_discovery(prepared.operating_regime)?
+                } else {
+                    true
+                };
+                permissions.insert_file_tools_with_images(
                     &mut inventory,
                     &mut authority.tools,
-                    &self.processes,
                     capture_image,
                     capture_reference,
                     prepared.image_view,
-                )?
-            }
-            Some(permissions) => {
-                // Plan withholds changes: a write-capable profile still
-                // offers only the read tools outside Act.
+                    include_discovery,
+                    prepared
+                        .image_generation
+                        .as_ref()
+                        .is_some_and(|image| image.use_reference_command),
+                )?;
+            } else {
+                // Plan without shell exploration uses only the bounded read tools.
                 permissions.insert_file_tools(
                     &mut inventory,
                     &mut authority.tools,
@@ -2626,10 +2629,57 @@ impl Host {
                     prepared.operating_regime.is_act(),
                     prepared.image_view,
                 )?;
-                None
             }
-            None => None,
-        };
+        }
+        let library_scope = (!cancellation_only
+            && (prepared.library_references || !prepared.composer_references.is_empty()))
+        .then(|| {
+            Ok::<_, Error>(library::Scope::new(
+                self.library_reader.clone(),
+                self.store.clone(),
+                claim.lease.binding().clone(),
+                self.state_dir
+                    .clone()
+                    .ok_or_else(images::retained_unavailable)?,
+                std::mem::take(&mut prepared.composer_references),
+                execution.questions.clone(),
+            ))
+        })
+        .transpose()?;
+        let mut reference_workflow = None;
+        if let Some(image_generation) = prepared.image_generation.take() {
+            let workspace_capture = authority.tools.get(&agent_kit_core::ToolId::new(
+                crate::file_tools::CAPTURE_IMAGE_REFERENCE,
+            )?);
+            let (image_tools, workflow) = image_generation.bind(
+                self,
+                execution,
+                claim.lease.binding(),
+                workspace_capture,
+                library_scope.clone(),
+            )?;
+            if workflow.is_some() {
+                prepared.config.instructions.push_str(
+                    "\n\nFor a reference image, use the bundled image-reference workflow on exec_command. Read desktop-fx/generate-media for the source arguments.",
+                );
+            }
+            reference_workflow = workflow;
+            prepared.host_tools.push(image_tools);
+        }
+        let command = permission_scope
+            .as_ref()
+            .filter(|_| command_tools)
+            .map(|permissions| {
+                permissions.insert_command_tools(
+                    &mut inventory,
+                    &mut authority.tools,
+                    &self.processes,
+                    reference_workflow,
+                )
+            })
+            .transpose()?
+            .flatten();
+
         let command = match command {
             Some(command) => Some(command),
             None => permission_scope
@@ -2672,33 +2722,6 @@ impl Host {
         } else {
             None
         };
-        let library_scope = (!cancellation_only
-            && (prepared.library_references || !prepared.composer_references.is_empty()))
-        .then(|| {
-            Ok::<_, Error>(library::Scope::new(
-                self.library_reader.clone(),
-                self.store.clone(),
-                claim.lease.binding().clone(),
-                self.state_dir
-                    .clone()
-                    .ok_or_else(images::retained_unavailable)?,
-                std::mem::take(&mut prepared.composer_references),
-                execution.questions.clone(),
-            ))
-        })
-        .transpose()?;
-        if let Some(image_generation) = prepared.image_generation.take() {
-            let workspace_capture = authority.tools.get(&agent_kit_core::ToolId::new(
-                crate::file_tools::CAPTURE_IMAGE_REFERENCE,
-            )?);
-            prepared.host_tools.push(image_generation.bind(
-                self,
-                execution,
-                claim.lease.binding(),
-                workspace_capture,
-                library_scope.clone(),
-            )?);
-        }
         let mut host_tools = prepared
             .host_tools
             .into_iter()
@@ -3541,6 +3564,10 @@ impl Host {
             && image_owner.is_some_and(|owner| {
                 owner.supports_workspace(self) && owner.workspace_references()
             });
+        let fx_reference_command = chat_image_output
+            && desktop_image_generation
+                .as_ref()
+                .is_some_and(image_generation::Capture::supports_reference_command);
         let lifecycle_hooks = if permission_capture.is_some() {
             self.capture_lifecycle_hooks()?
         } else {
@@ -3621,6 +3648,7 @@ impl Host {
                 allow_image_reference,
                 allow_attachment_reference,
                 allow_workspace_reference,
+                fx_reference_command,
                 allow_image_placement,
                 editor_endpoint,
                 editor_tool_catalog,
@@ -4054,13 +4082,15 @@ impl Host {
                                 })
                         })
                         .transpose()?;
-                    image_generation = Some(owner.prepare(
+                    let mut image = owner.prepare(
                         stored.allow_image_reference,
                         stored.allow_image_placement,
                         attachment,
                         stored.allow_workspace_reference,
                         output_directory,
-                    )?);
+                    )?;
+                    image.use_reference_command = stored.fx_reference_command;
+                    image_generation = Some(image);
                     if stored.allow_workspace_reference
                         && (stored.permission_capture.is_none() || !owner.supports_workspace(self))
                     {

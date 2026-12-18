@@ -565,8 +565,8 @@ export namespace turn_activity {
         !ChatOperations.is(item.call) &&
         !last.calls.some((call) => call.fxOperations?.length) &&
         !item.call.fxOperations?.length &&
-        !native_tool_parts.isMediaGeneration(last.calls[0].title) &&
-        !native_tool_parts.isMediaGeneration(item.call.title)
+        !native_tool_parts.isMediaGeneration(last.calls[0]) &&
+        !native_tool_parts.isMediaGeneration(item.call)
       )
         result[result.length - 1] = {
           ...last,

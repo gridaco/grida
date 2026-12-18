@@ -234,10 +234,10 @@ fn eligible(
     };
     let name = invocation.definition().id.as_str();
     let version = invocation.definition().version;
-    if !matches!((name, version), (TOOL, 49..=64) | (WORKSPACE_TOOL, 11..=14))
-        || operation.record.grants.authority.binding != *image_binding
-        || generation_operation(state, operation).is_none()
-    {
+    let legacy = matches!((name, version), (TOOL, 49..=64) | (WORKSPACE_TOOL, 11..=14))
+        && operation.record.grants.authority.binding == *image_binding;
+    let fx = reference_command::operation(invocation, &operation.record.grants).is_some();
+    if (!legacy && !fx) || generation_operation(state, operation).is_none() {
         return None;
     }
     operation.record.source_call.clone()

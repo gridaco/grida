@@ -170,7 +170,7 @@ pub(super) fn tool(
         "background": {"enum": ["auto", "opaque", "transparent"]},
         "workspace_reference_id": {"type": "string", "minLength": 1, "maxLength": 256}
     });
-    if edit {
+    if dispatch.selects_reference_model() {
         properties["model"] = json!({
             "type": "string", "minLength": 1, "maxLength": 256,
             "description": "A requested edit provider or exact model route. Omit to use the captured Desktop preference."
@@ -224,7 +224,7 @@ pub(super) fn tool(
 
 impl CapabilityExecutor for Generate {
     fn validate(&self, arguments: &Value) -> Result<()> {
-        Arguments::parse(arguments, self.dispatch.edit_enabled()).map(|_| ())
+        Arguments::parse(arguments, self.dispatch.selects_reference_model()).map(|_| ())
     }
 
     fn recovery_kind(&self) -> RecoveryKind {
@@ -250,33 +250,34 @@ impl CapabilityExecutor for Generate {
 
     fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
         Box::pin(async move {
-            let outcome = match Arguments::parse(&call.arguments, self.dispatch.edit_enabled()) {
-                Ok(arguments) => {
-                    let resolved = tokio::select! {
-                        biased;
-                        () = call.cancellation.cancelled() => Err(unavailable()),
-                        result = self.source.read(arguments.workspace_reference_id) => result,
-                    };
-                    match resolved {
-                        Ok(reference) => {
-                            self.dispatch
-                                .generate(
-                                    &call,
-                                    arguments.prompt,
-                                    arguments.background,
-                                    Some(reference),
-                                    ImageOverrides {
-                                        model: arguments.model,
-                                        format: None,
-                                    },
-                                )
-                                .await
+            let outcome =
+                match Arguments::parse(&call.arguments, self.dispatch.selects_reference_model()) {
+                    Ok(arguments) => {
+                        let resolved = tokio::select! {
+                            biased;
+                            () = call.cancellation.cancelled() => Err(unavailable()),
+                            result = self.source.read(arguments.workspace_reference_id) => result,
+                        };
+                        match resolved {
+                            Ok(reference) => {
+                                self.dispatch
+                                    .generate(
+                                        &call,
+                                        arguments.prompt,
+                                        arguments.background,
+                                        Some(reference),
+                                        ImageOverrides {
+                                            model: arguments.model,
+                                            format: None,
+                                        },
+                                    )
+                                    .await
+                            }
+                            Err(_) => ToolOutcome::failed(&unavailable().code),
                         }
-                        Err(_) => ToolOutcome::failed(&unavailable().code),
                     }
-                }
-                Err(error) => ToolOutcome::failed(&error.code),
-            };
+                    Err(error) => ToolOutcome::failed(&error.code),
+                };
             CapabilityReply {
                 binding: call.binding,
                 outcome,

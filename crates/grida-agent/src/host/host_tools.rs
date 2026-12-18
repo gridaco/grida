@@ -184,9 +184,19 @@ impl HostTools {
         Self::with_local(None, Some(host), ids, lease, principal)
     }
 
-    pub(super) fn image_generation(host: ToolHost, lease: BindingId) -> Result<Self> {
+    pub(super) fn image_generation(host: ToolHost, lease: BindingId, legacy: bool) -> Result<Self> {
         let ids = host.offered_ids();
-        let names = ids.iter().map(ToolId::as_str).collect::<Vec<_>>();
+        let names = ids
+            .iter()
+            .map(ToolId::as_str)
+            .filter(|name| {
+                legacy
+                    || !matches!(
+                        *name,
+                        super::image_generation::TOOL | super::image_generation::WORKSPACE_TOOL
+                    )
+            })
+            .collect::<Vec<_>>();
         Self::local(host, lease, super::image_generation::PRINCIPAL, &names)
     }
 

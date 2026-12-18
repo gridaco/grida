@@ -500,7 +500,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const providerHome = path.join(root, "credentials");
     const directory = path.join(root, "fx");
     const outputs = new NativeChatOutputs(path.join(root, "outputs"));
-    const imageModel = "openai/gpt-image-2.6-sunburst";
+    const imageModel = "openai/gpt-image-2.6-flare";
     const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
       async () => {
         throw new Error("the legacy image executor was used");
@@ -583,9 +583,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
                 if (!requestImage)
                   return completion({ content: "Finished." }, "stop");
                 requestImage = false;
-                return toolCompletion("generate_image", {
+                return fxReferenceCompletion({
                   prompt,
                   attached_image: true,
+                  model: `${imageModel}@openrouter`,
                 });
               };
             },
@@ -637,6 +638,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       chat = reviewWorker;
       for (const decision of ["decline", "rotate"] as const) {
         const session = await reviewWorker.create();
+        const requestIndex = requests.length;
         requestImage = true;
         const accepted = await reviewWorker.submitImage(session, {
           ...attach,
@@ -650,6 +652,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           });
           expect(["failed", "succeeded"]).toContain(snapshot.latest?.status);
         }, poll);
+        expectFxReferenceTools(requests[requestIndex]?.tools, "attached_image");
         expect(review).toHaveBeenCalledTimes(decisions.indexOf(decision) + 1);
         expect(providerPost).not.toHaveBeenCalled();
         expect(legacyRequest).not.toHaveBeenCalled();
@@ -671,7 +674,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const unsubscribe = first.subscribe(session, (update) => {
         if (
           update.kind === "activity" &&
-          update.activity.title === "generate_image"
+          update.activity.title === "exec_command"
         )
           activity = update;
       });
@@ -703,9 +706,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         { timeout: 15_000 }
       );
       expect(review).toHaveBeenCalledTimes(3);
-      expect(JSON.stringify(requests.at(-1)?.tools)).toContain(
-        "attached_image"
-      );
+      expectFxReferenceTools(requests.at(-1)?.tools, "attached_image");
       expect(JSON.stringify(requests.at(-1)?.messages)).toContain(
         "Desktop media generation is ready through exec_command."
       );
@@ -754,10 +755,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const { messages } = await reopened.transcriptPage(restored);
       const [row, ...extra] = messages
         .flatMap((message) => message.activity ?? [])
-        .filter((entry) => entry.title === "generate_image");
+        .filter((entry) => entry.title === "exec_command");
       expect(extra).toEqual([]);
       expect(row).toMatchObject({
         callId: call.callId,
+        kind: "generate",
         outcome: "succeeded",
         fxOperations: [
           {
@@ -847,6 +849,43 @@ function toolCompletion(name: string, args: object): Response {
     },
     "tool_calls"
   );
+}
+
+function fxReferenceCompletion(
+  options: { prompt: string; model?: string } & (
+    | { attached_image: true }
+    | { library_reference_id: string }
+  )
+) {
+  return toolCompletion("exec_command", {
+    fx: { workflow: "image-reference", ...options },
+  });
+}
+
+function expectFxReferenceTools(
+  tools: unknown,
+  source: "attached_image" | "library_reference_id"
+) {
+  const offered = tools as
+    | { function: { name: string; parameters: unknown } }[]
+    | undefined;
+  const command = offered?.find(
+    ({ function: tool }) => tool.name === "exec_command"
+  );
+  expect(command?.function.parameters).toMatchObject({
+    properties: {
+      fx: {
+        properties: {
+          workflow: { const: "image-reference" },
+          [source]: expect.any(Object),
+          model: { type: "string" },
+        },
+      },
+    },
+  });
+  const names = offered?.map(({ function: tool }) => tool.name);
+  expect(names).not.toContain("generate_image");
+  expect(names).not.toContain("generate_image_from_workspace_reference");
 }
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
@@ -947,17 +986,17 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
                   initial_search_query: "circles",
                 });
               if (requests.length === 2)
-                return toolCompletion("generate_image", {
+                return fxReferenceCompletion({
                   prompt,
                   library_reference_id: libraryId,
                 });
               if (requests.length === 4)
-                return toolCompletion("generate_image", {
+                return fxReferenceCompletion({
                   prompt: "Make a variant of the composer reference",
                   library_reference_id: composerId,
                 });
               if (requests.length === 6)
-                return toolCompletion("generate_image", {
+                return fxReferenceCompletion({
                   prompt: "Try an earlier Library reference",
                   library_reference_id: libraryId,
                 });
@@ -993,6 +1032,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             id: "library-workspace",
             primary: { id: "primary", name: "Workspace", path: cwd },
             additionalReadRoots: [],
+            allowScopedAccess: true,
             protectedPaths: [credentialHome, directory, outputs.root],
             launchProtectedPaths: [credentialHome, directory],
             generatedOutputRoot: outputs.root,
@@ -1068,6 +1108,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         [libraryId, svgId],
         expect.any(AbortSignal)
       );
+      expectFxReferenceTools(
+        JSON.parse(requests[1]).tools,
+        "library_reference_id"
+      );
       expect(openLibraryReference).toHaveBeenCalledExactlyOnceWith(
         libraryId,
         expect.any(AbortSignal),
@@ -1076,11 +1120,8 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(requests[1]).toContain(references[0].href);
       expect(requests[1]).toContain(references[1].href);
       expect(requests[1]).not.toContain(referencePng);
-      expect(requests[1]).not.toContain(
+      expect(requests[1]).toContain(
         "Desktop media generation is ready through exec_command."
-      );
-      expect(JSON.stringify(JSON.parse(requests[1]).tools)).toContain(
-        "output_format"
       );
       expect(providerPost).toHaveBeenCalledOnce();
 
@@ -1098,6 +1139,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(requests).toHaveLength(5);
       expect(requests[3]).toContain(references[1].href);
       expect(requests[3]).toContain(composerReference.href);
+      expectFxReferenceTools(
+        JSON.parse(requests[3]).tools,
+        "library_reference_id"
+      );
       expect(openLibraryReference.mock.calls).toEqual([
         [libraryId, expect.any(AbortSignal), sha256],
         [composerId, expect.any(AbortSignal), composerReference.sha256],
@@ -1151,8 +1196,15 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         attached: Awaited<ReturnType<NativeAgentChat["create"]>>
       ) => {
         const { messages } = await worker.transcriptPage(attached);
-        const operations = messages.flatMap(({ activity }) =>
-          (activity ?? []).flatMap(({ fxOperations }) => fxOperations ?? [])
+        const generationRows = messages
+          .flatMap(({ activity }) => activity ?? [])
+          .filter(({ fxOperations }) => fxOperations?.length);
+        expect(generationRows).toMatchObject([
+          { kind: "generate", title: "exec_command" },
+          { kind: "generate", title: "exec_command" },
+        ]);
+        const operations = generationRows.flatMap(
+          ({ fxOperations }) => fxOperations ?? []
         );
         return {
           tool: messages

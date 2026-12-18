@@ -87,6 +87,23 @@ it("requires the digest on a chat-owned receipt and keeps it in the preview capa
   });
 });
 
+it("issues a chat-owned preview for a trusted FX reference activity only", () => {
+  const media = new NativeGeneratedMedia();
+  const location = ["chat", "turn", "call", "exec_command"] as const;
+  const sha256 = "a".repeat(64);
+  const chatReceipt = { ...receipt, source: "chat", sha256 };
+  expect(media.project(...location, chatReceipt)).toBeUndefined();
+  expect(media.project(...location, receipt, true)).toBeUndefined();
+  const projected = media.project(...location, chatReceipt, true)!;
+  expect(media.requireImage("chat", projected.previewId)).toMatchObject({
+    id,
+    sha256,
+  });
+  expect(() => media.requireImage("another-chat", projected.previewId)).toThrow(
+    "unavailable"
+  );
+});
+
 it("issues video preview grants only for verified video owned by the chat", () => {
   const media = new NativeGeneratedMedia();
   const location = ["chat", "turn", "call", "generate_video"] as const;

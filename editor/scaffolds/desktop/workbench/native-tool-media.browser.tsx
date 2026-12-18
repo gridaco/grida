@@ -594,6 +594,60 @@ it("presents a private edit receipt as a collapsible image with its captured pro
     .not.toBeInTheDocument();
 });
 
+it("reopens a reference FX command in the image row with its provider and prompt", async () => {
+  const prompt = "Keep the composition and change the sky";
+  const load = vi.fn<LoadMedia>(
+    async () => new Blob([PNG], { type: "image/png" })
+  );
+  const { container } = await setup(
+    {
+      callId: "reference-command",
+      title: "exec_command",
+      kind: "generate",
+      outcome: "succeeded",
+      input: {
+        fx: { workflow: "image-reference", prompt, attached_image: true },
+      },
+      fxOperations: [
+        {
+          id: "reference-operation",
+          kind: "call",
+          capability: "image.generate",
+          provider: "openrouter",
+          status: "ok",
+          prompt,
+          outputs: [
+            {
+              name: "edited",
+              path: "/chat/edited.png",
+              mediaType: "image/png",
+              previewId: "reference-preview",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    true,
+    load
+  );
+  const row = page.getByRole("button", {
+    name: "Generated image · OpenRouter",
+  });
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  expect((await imageIn(container)).alt).toBe("edited");
+  expect(load).toHaveBeenCalledExactlyOnceWith("reference-preview");
+  expect(container.textContent).not.toContain("Open workflow");
+  expect(container.textContent).not.toContain("/chat/edited.png");
+  expect(container.textContent).not.toContain(prompt);
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await act(() => page.getByRole("button", { name: "Image actions" }).click());
+  await act(() => page.getByRole("menuitem", { name: "Copy prompt" }).click());
+  expect(copy).toHaveBeenCalledExactlyOnceWith(prompt);
+  await act(() => row.click());
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+});
+
 it.each(["recoverable", "accepted"] as const)(
   "collects the original %s job from a reopened, finished turn without resuming its chat",
   async (status) => {

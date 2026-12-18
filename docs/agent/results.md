@@ -138,8 +138,9 @@ changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
 
 In eligible Desktop chats, these OpenRouter reference requests run through
-bundled FX. If the turn pauses while saving a completed result, reopen the
-chat and resume the turn to recover that result.
+the bundled FX image workflow. The image row shows the provider and retained
+result. If the turn pauses while saving a completed result, reopen the chat and
+resume the turn to recover that result.
 
 **Copy prompt** in the image actions menu is available when Desktop retained
 the prompt. The image is saved with the chat and appears inline when you reopen it.

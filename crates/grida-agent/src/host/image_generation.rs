@@ -35,8 +35,10 @@ use uuid::Uuid;
 pub(crate) mod edit;
 mod hosted;
 mod placement;
+mod reference_command;
 mod workspace_reference;
 pub(crate) use placement::CAPABILITY as PLACE_CAPABILITY;
+pub(crate) use reference_command::{ReferenceWorkflow, has_fx_input, is_reference_command_input};
 pub(crate) use workspace_reference::CAPABILITY as WORKSPACE_CAPABILITY;
 pub(super) use workspace_reference::{
     TOOL as WORKSPACE_TOOL, unavailable as workspace_reference_unavailable,
@@ -72,6 +74,12 @@ use hosted::VIDEO_TOOL;
 pub(super) enum Capture {
     Legacy(BindingId),
     Hosted(HostedCapture),
+}
+
+impl Capture {
+    pub(super) fn supports_reference_command(&self) -> bool {
+        matches!(self, Self::Hosted(media) if media.command_host && (media.reference_workflow || media.edit))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -133,11 +141,16 @@ fn generation_operation(
         return None;
     };
     let grants = &operation.record.grants;
+    if operation.attempts.is_empty() {
+        return None;
+    }
+    if let Some(receipt) = reference_command::operation(invocation, grants) {
+        return Some(receipt);
+    }
     let tool = invocation.definition().id.as_str();
     if grants.authority.principal.as_str() != PRINCIPAL
         || grants.authority.scope.as_str() != state.binding().turn.as_str()
         || !matches!(grants.grants.as_slice(), [grant] if grant.as_str() == tool)
-        || operation.attempts.is_empty()
     {
         return None;
     }
@@ -246,11 +259,12 @@ pub(super) async fn reconcile(
         let OperationInput::Tool(invocation) = &operation.record.input else {
             continue;
         };
-        if operation.record.grants.authority.principal.as_str() != PRINCIPAL
-            || !matches!(
+        let legacy = operation.record.grants.authority.principal.as_str() == PRINCIPAL
+            && matches!(
                 invocation.definition().id.as_str(),
                 TOOL | WORKSPACE_TOOL | VIDEO_TOOL
-            )
+            );
+        if (!legacy && reference_command::operation(invocation, &operation.record.grants).is_none())
             || invocation.definition().recovery != RecoveryKind::Reconcile
             || !(operation.is_running() || operation.is_uncertain())
             || tools.restore(invocation.clone()).is_err()
@@ -369,6 +383,7 @@ impl AuthoredImageTurn {
 
 pub(super) struct Prepared {
     pub(super) use_command: bool,
+    pub(super) use_reference_command: bool,
     owner: DesktopImageGeneration,
     references: bool,
     placement: bool,
@@ -434,7 +449,7 @@ impl Prepared {
         turn: &TurnBinding,
         workspace_capture: Option<&GrantSelection>,
         library_scope: Option<super::library::Scope>,
-    ) -> Result<Arc<HostTools>> {
+    ) -> Result<(Arc<HostTools>, Option<Arc<ReferenceWorkflow>>)> {
         let store = host.store.clone();
         let dispatch = self.dispatch(host, turn);
         let reference = if self.references {
@@ -489,16 +504,26 @@ impl Prepared {
             self.placement.then_some(store),
             dispatch,
         )?;
-        Ok(Arc::new(HostTools::image_generation(
-            tool,
-            self.owner.binding,
-        )?))
+        let workflow = if self.use_reference_command {
+            ReferenceWorkflow::from_host(&tool, self.placement)?
+        } else {
+            None
+        };
+        Ok((
+            Arc::new(HostTools::image_generation(
+                tool,
+                self.owner.binding,
+                workflow.is_none(),
+            )?),
+            workflow,
+        ))
     }
 
     fn dispatch(&self, host: &Host, turn: &TurnBinding) -> DispatchImage {
         let hosted = self.owner.hosted_media().is_some() && self.output_directory.is_some();
         DispatchImage {
-            use_command: self.use_command,
+            use_command: self.use_command || self.use_reference_command,
+            use_reference_command: self.use_reference_command,
             session: turn.session.clone(),
             owner: self.owner.clone(),
             placement_turn: self.placement.then(|| turn.turn.clone()),
@@ -518,6 +543,7 @@ impl StoredPrompt {
         self.allow_image_reference = false;
         self.allow_attachment_reference = false;
         self.allow_workspace_reference = false;
+        self.fx_reference_command = false;
         self.allow_image_placement = false;
     }
 }
@@ -890,6 +916,7 @@ impl DesktopImageGeneration {
         }
         Ok(Prepared {
             use_command: false,
+            use_reference_command: false,
             owner: self.clone(),
             references,
             placement,
@@ -930,7 +957,7 @@ impl DesktopImageGeneration {
             properties["output_format"] = json!({"enum":["png", "gif"], "description":"Requested image format for this call. Choose GIF only on a route that supports it."});
             description.push_str(" When asked for a specific model or GIF, use list_media_routes to check the authorized routes. Model and format apply only to this request.");
         }
-        if edit {
+        if dispatch.selects_reference_model() {
             properties["model"] = json!({
                 "type":"string", "minLength":1, "maxLength":256,
                 "description":"Select a requested provider or exact edit model route. Omit to use the captured Desktop preference."
@@ -1416,6 +1443,7 @@ struct GenerateImage {
 #[derive(Clone)]
 struct DispatchImage {
     use_command: bool,
+    use_reference_command: bool,
     session: SessionId,
     owner: DesktopImageGeneration,
     placement_turn: Option<TurnId>,
@@ -1571,7 +1599,7 @@ impl GenerateImage {
             self.reference.is_some(),
             self.attachment.is_some(),
             self.dispatch.hosted.is_some() && !self.dispatch.use_command,
-            self.dispatch.edit_enabled(),
+            self.dispatch.selects_reference_model(),
         )?;
         if self.dispatch.use_command {
             args.require_reference()
@@ -1641,6 +1669,10 @@ impl GenerateImage {
 }
 
 impl DispatchImage {
+    fn selects_reference_model(&self) -> bool {
+        self.edit_enabled() || (self.use_reference_command && self.reference_workflow_enabled())
+    }
+
     fn image_recovery(&self, reference_workflow: bool) -> RecoveryKind {
         if reference_workflow || self.edit_enabled() || (self.hosted.is_some() && !self.use_command)
         {

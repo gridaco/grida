@@ -25,6 +25,7 @@ const poll = { timeout: 10_000 };
 const imageModel = "openai/gpt-image-2.6-sunburst";
 const key = "workspace-reference-fixture-key";
 const prompt = "Generate a matching image";
+const textPrompt = "Draw a plain blue circle";
 
 it
   .runIf(Boolean(resources) && process.platform !== "win32")
@@ -47,6 +48,7 @@ it
     const pickerRequest = capturePaths.length;
     const generationRequest = pickerRequest + 1;
     const staleRequest = generationRequest + 2;
+    const textRequest = staleRequest + 2;
     const requests: Record<string, unknown>[] = [];
     const providerPost = vi.fn<
       (url: string, headers: Headers, bytes: Buffer) => Promise<Response>
@@ -54,13 +56,23 @@ it
       expect(url).toBe("https://openrouter.ai/api/v1/images");
       expect(headers.get("authorization")).toBe(`Bearer ${key}`);
       const body = JSON.parse(bytes.toString());
-      expect(body).toMatchObject({ model: imageModel, prompt, n: 1 });
-      expect(body.input_references).toEqual([
-        {
-          type: "image_url",
-          image_url: { url: "data:image/png;base64," + original },
-        },
-      ]);
+      const usingReference = body.prompt !== textPrompt;
+      expect(body).toMatchObject({
+        model: imageModel,
+        prompt: usingReference ? prompt : textPrompt,
+        n: 1,
+        ...(usingReference && { background: "opaque" }),
+      });
+      expect(body.input_references).toEqual(
+        usingReference
+          ? [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64," + original },
+              },
+            ]
+          : undefined
+      );
       expect(JSON.stringify(body)).not.toContain(source);
       return Response.json({ data: [{ b64_json: replacement }] });
     });
@@ -146,9 +158,25 @@ it
                     });
                   }
                   if (step === generationRequest || step === staleRequest)
-                    return tool(generationTool, {
-                      prompt,
-                      workspace_reference_id: referenceId,
+                    return useFx
+                      ? tool("exec_command", {
+                          fx: {
+                            workflow: "image-reference",
+                            prompt,
+                            workspace_reference_id: referenceId,
+                            model: `${imageModel}@openrouter`,
+                            background: "opaque",
+                          },
+                        })
+                      : tool(generationTool, {
+                          prompt,
+                          workspace_reference_id: referenceId,
+                        });
+                  if (useFx && step === textRequest)
+                    return tool("exec_command", {
+                      cmd: `grida-fx call image.generate --prompt '${textPrompt}' --live --json`,
+                      access: "read_write",
+                      yield_time_ms: 30_000,
                     });
                   return completion({ content: "Finished." }, "stop");
                 },
@@ -163,11 +191,11 @@ it
             primary: { id: "primary", name: "Workspace", path: cwd },
             additionalReadRoots: [],
             protectedPaths: useFx
-              ? [credentials, directory, outputs.root]
+              ? [credentials, directory, outputs.root, resources!]
               : [credentials],
             ...(useFx && {
               allowScopedAccess: true,
-              launchProtectedPaths: [credentials, directory],
+              launchProtectedPaths: [credentials, directory, resources!],
               generatedOutputRoot: outputs.root,
             }),
           },
@@ -203,7 +231,13 @@ it
         });
         return snapshot;
       }, poll);
-      expect(JSON.stringify(requests[0].tools)).toContain(generationTool);
+      const toolNames = (
+        requests[0].tools as { function: { name: string } }[]
+      ).map(({ function: { name } }) => name);
+      expect(toolNames).toContain(captureTool);
+      expect(toolNames).toContain(useFx ? "exec_command" : generationTool);
+      expect(toolNames.includes(generationTool)).toBe(!useFx);
+      expect(toolNames.includes("generate_image") && useFx).toBe(false);
       expect(
         requests
           .slice(1, pickerRequest)
@@ -239,6 +273,9 @@ it
       expect(requests).toHaveLength(generationRequest);
       await reopened.resume(restored, held, "resume-captured-reference");
       await finished(reopened, restored, accepted.turnId);
+      expect(lastToolResult(requests[generationRequest + 1])).toMatchObject({
+        status: "succeeded",
+      });
       const legacyModel = expect.any(String);
       expect(review).toHaveBeenCalledExactlyOnceWith({
         model: useFx ? imageModel : legacyModel,
@@ -248,9 +285,6 @@ it
       });
       expect(requests).toHaveLength(staleRequest);
       expect(image).toHaveBeenCalledTimes(useFx ? 0 : 1);
-      expect(lastToolResult(requests[generationRequest + 1])).toMatchObject({
-        status: "succeeded",
-      });
       expect(providerPost).toHaveBeenCalledTimes(useFx ? 1 : 0);
       if (useFx) await verifyFxResult(reopened, restored, outputs);
 
@@ -260,6 +294,20 @@ it
       expect(review).toHaveBeenCalledOnce();
       expect(image).toHaveBeenCalledTimes(useFx ? 0 : 1);
       expect(providerPost).toHaveBeenCalledTimes(useFx ? 1 : 0);
+      if (useFx) {
+        const text = await submitWhenIdle(reopened, restored, {
+          id: "prompt-only-fx",
+          text: textPrompt,
+        });
+        await finished(reopened, restored, text.turnId);
+      }
+      const textResult = requests[textRequest + 1];
+      expect(textResult && lastToolResult(textResult).status).toBe(
+        useFx ? "succeeded" : undefined
+      );
+      expect(providerPost).toHaveBeenCalledTimes(useFx ? 2 : 0);
+      expect(review).toHaveBeenCalledOnce();
+      expect(image).toHaveBeenCalledTimes(useFx ? 0 : 1);
     } finally {
       try {
         await owner?.close();
@@ -282,7 +330,7 @@ async function verifyFxResult(
   const { messages } = await chat.transcriptPage(session);
   const row = messages
     .flatMap(({ activity }) => activity ?? [])
-    .find(({ title }) => title === generationTool);
+    .find(({ title }) => title === "exec_command");
   expect(row).toMatchObject({
     outcome: "succeeded",
     fxOperations: [
@@ -311,16 +359,18 @@ async function verifyFxResult(
   ]);
 }
 
-async function submitWhenIdle(owner: NativeAgentChat, chat: Chat) {
+async function submitWhenIdle(
+  owner: NativeAgentChat,
+  chat: Chat,
+  input = {
+    id: "stale-workspace-reference",
+    text: "Try to reuse the earlier turn's capture.",
+  }
+) {
   const deadline = Date.now() + poll.timeout;
   for (;;) {
     try {
-      return await owner.submit(
-        chat,
-        "stale-workspace-reference",
-        "Try to reuse the earlier turn's capture.",
-        "act"
-      );
+      return await owner.submit(chat, input.id, input.text, "act");
     } catch (error) {
       if (
         !(error instanceof Error) ||

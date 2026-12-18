@@ -601,27 +601,27 @@ export class NativeImageRoutes {
       (await hooks.checkAuthoredImageTurn?.());
     if (signal.aborted) return { kind: "unavailable" };
     const byok =
+      !liveSubscription &&
       !explicitlySubscription &&
       (
         captured.commandFunding ?? (captured.funding ? [captured.funding] : [])
       ).find(
         (entry): entry is FxByokFunding => entry.provider === "openrouter"
       );
-    const funding = liveSubscription ? current : byok;
-    if (!funding) return { kind: "unavailable" };
+    const workflow =
+      byok && media.selectReferenceWorkflow({ prompt, model, background });
+    const selected = liveSubscription
+      ? { funding: current, model: "gpt-image-2", workflow: undefined }
+      : byok &&
+        workflow && { funding: byok, model: workflow.route.model, workflow };
+    if (!selected) return { kind: "unavailable" };
     const checkReference = async () =>
       !this.closed &&
       !signal.aborted &&
       (await authority.checkReference?.()) === true &&
       !this.closed &&
       !signal.aborted;
-    if (
-      funding.provider !== "chatgpt-subscription" &&
-      (!(captured.referenceOwners ?? [captured.image]).some((owner) =>
-        owner?.supportsReferenceModel(model, funding.provider)
-      ) ||
-        !(await checkReference()))
-    )
+    if (selected.workflow && !(await checkReference()))
       return { kind: "unavailable" };
 
     const source =
@@ -642,12 +642,7 @@ export class NativeImageRoutes {
         : !review || !source
     )
       return { kind: "unavailable" };
-    if (
-      !media.reserveEditIntent(
-        scope,
-        funding.provider !== "chatgpt-subscription"
-      )
-    )
+    if (!media.reserveEditIntent(scope, selected.workflow !== undefined))
       return { kind: "unavailable" };
 
     let approval:
@@ -656,11 +651,8 @@ export class NativeImageRoutes {
     try {
       if (review && source) {
         const receipt = await review({
-          model:
-            funding.provider === "chatgpt-subscription"
-              ? "gpt-image-2"
-              : catalog.image.desktop_chat_default_id,
-          provider: funding.provider,
+          model: selected.model,
+          provider: selected.funding.provider,
           signal,
           source,
         });
@@ -677,11 +669,12 @@ export class NativeImageRoutes {
         reference: Buffer.from(reference.png, "base64"),
         digest: reference.sha256,
       };
-      if (funding.provider !== "chatgpt-subscription")
+      if (selected.workflow)
         return await media.startReferenceWorkflow(
           scope,
-          funding,
+          selected.funding,
           { ...input, background },
+          selected.workflow,
           {
             ...hooks,
             checkReference: async () => {
@@ -702,7 +695,7 @@ export class NativeImageRoutes {
       };
       return await media.startEdit(
         scope,
-        funding,
+        selected.funding,
         input,
         { ...hooks, checkAuthoredImageTurn },
         signal

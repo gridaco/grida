@@ -145,21 +145,6 @@ export class NativeImageGeneration {
     );
   }
 
-  supportsReferenceModel(
-    model: string | undefined,
-    provider: ImageGenerationProvider
-  ) {
-    return (
-      this.supportsReference &&
-      this.provider === provider &&
-      (model === undefined ||
-        model === this.provider ||
-        model === this.model ||
-        model === `${this.model}@${this.provider}` ||
-        model === `${this.mediaBinding}@${this.provider}`)
-    );
-  }
-
   outputId(sessionId: string, callId: string) {
     return createHash("sha256")
       .update(JSON.stringify([this.binding, sessionId, callId]))

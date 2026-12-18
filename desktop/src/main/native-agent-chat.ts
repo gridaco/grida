@@ -4763,7 +4763,8 @@ function fxActivityScope({
   if (title === "exec_command" && kind === "execute") return "command";
   if (
     kind === "generate" &&
-    (title === "generate_image" ||
+    (title === "exec_command" ||
+      title === "generate_image" ||
       title === "generate_image_from_workspace_reference")
   )
     return "image";
@@ -4880,7 +4881,8 @@ function activity(
           turnId,
           callId,
           title,
-          output?.structured
+          output?.structured,
+          fxScope === "image" && title === "exec_command"
         )
       : undefined;
   return Object.freeze({
