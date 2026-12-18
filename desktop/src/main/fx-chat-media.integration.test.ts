@@ -844,6 +844,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           [
             {
               status: uncertain ? "uncertain" : "ok",
+              kind: "call",
               provider: "openrouter",
               capability: "image.generate",
               prompt: request.prompt,
@@ -852,6 +853,62 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         );
       }
     );
+
+    it("releases an approved staged reference when the workflow is cancelled before dispatch", async () => {
+      const routes = await worker();
+      const sessionId = "cancel-before-reference-dispatch";
+      const { binding } = (await routes.resolve(
+        { sessionId },
+        true,
+        true,
+        false,
+        true,
+        true
+      ))!;
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "attachment",
+        toolCallId: "tool",
+        imageBinding: binding,
+      };
+      const controller = new AbortController();
+      const { signal } = controller;
+      const cancelled = await routes.edit(
+        {
+          scope,
+          prompt: "Recolor the approved PNG",
+          reference: {
+            kind: "attachment",
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256")
+              .update(Buffer.from(PNG, "base64"))
+              .digest("hex"),
+          },
+        },
+        {
+          checkReference: async () => true,
+          reviewAttachment: async () => ({
+            kind: "approved",
+            signal,
+            check: () => signal.throwIfAborted(),
+            close: () => {},
+          }),
+        },
+        { onActivity: () => controller.abort() },
+        signal
+      );
+      expect(cancelled).toEqual({ kind: "unavailable" });
+      expect(submit).not.toHaveBeenCalled();
+      expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject([
+        { status: "failed" },
+      ]);
+      const files = await fs.readdir(path.join(directory, "chat-media"));
+      expect(files.filter((file) => file.startsWith("image-edit-"))).toEqual(
+        []
+      );
+    });
 
     it.each(["replace", "remove"])(
       "refuses private staged attachment bytes after %s",

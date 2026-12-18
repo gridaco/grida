@@ -662,8 +662,11 @@ export class FxChatMedia {
       return command.editOperation()?.dispatched ? UNCERTAIN : UNAVAILABLE;
     } finally {
       try {
-        if (stage && command.editOperation()?.stage !== path.basename(stage))
-          await fs.rm(stage, { recursive: true, force: true });
+        if (stage) {
+          if (command.editOperation()?.stage === path.basename(stage))
+            await this.removeFinishedEditStage(command);
+          else await fs.rm(stage, { recursive: true, force: true });
+        }
       } finally {
         lease.finish();
       }
@@ -747,6 +750,7 @@ export class FxChatMedia {
     if (!entry || !policy) return UNAVAILABLE;
     if (signal.aborted) {
       command.settleUnpublishedEdit(hooks);
+      await this.removeFinishedEditStage(command);
       return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
     }
     signal = AbortSignal.any([
@@ -788,22 +792,25 @@ export class FxChatMedia {
       // The app's dispatch journal still governs an interrupted receipt read.
     } finally {
       await session?.close().catch(() => undefined);
-      const current = command.editOperation();
-      if (current?.stage && current.terminal) {
-        const removed = await fs
-          .rm(path.join(this.journalDirectory, current.stage), {
-            recursive: true,
-            force: true,
-          })
-          .then(
-            () => true,
-            () => false
-          );
-        if (removed) command.clearEditStage(current.stage);
-      }
+      if (mode === "collect") command.settleUnpublishedEdit(hooks);
+      await this.removeFinishedEditStage(command);
     }
-    if (mode === "collect") command.settleUnpublishedEdit(hooks);
     return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
+  }
+
+  private async removeFinishedEditStage(command: FxChatCommand) {
+    const operation = command.editOperation();
+    if (!operation?.stage || !operation.terminal) return;
+    try {
+      await fs.rm(path.join(this.journalDirectory, operation.stage), {
+        recursive: true,
+        force: true,
+      });
+    } catch {
+      // The saved stage can be cleaned up on a later open.
+      return;
+    }
+    command.clearEditStage(operation.stage);
   }
 
   private async nativeReferenceResult(

@@ -302,10 +302,12 @@ export class FxChatJournal {
   ): FxCommandActivity[] {
     return this.db
       .prepare(`
-      SELECT o.id,o.kind,o.status,o.outputs,m.capability,m.prompt,
+      SELECT o.id,CASE WHEN r.id IS NULL THEN o.kind ELSE 'call' END AS kind,
+        o.status,o.outputs,m.capability,m.prompt,
         coalesce(p.provider, json_extract(c.policy,'$.provider')) AS provider
       FROM commands c JOIN operations o USING(authority) LEFT JOIN media_calls m ON m.id=o.id
       LEFT JOIN media_call_providers p ON p.id=m.id
+      LEFT JOIN prepared_reference_inputs r ON r.id=o.id
       WHERE c.session=$session AND c.turn=$turn AND c.tool=$tool
       AND ($id IS NULL OR (c.authority=$authority AND o.id=$id)) ORDER BY o.rowid`)
       .all({
@@ -556,6 +558,14 @@ export class FxChatCommand {
         (edits.prepared=0 AND operations.status='pending')
       )
     `)
+      .run(this.authority);
+    this.journal.db
+      .prepare(`
+      UPDATE prepared_reference_inputs SET terminal=1
+      WHERE terminal=0 AND dispatch_started=0 AND EXISTS(
+        SELECT 1 FROM operations o WHERE o.authority=? AND o.id=prepared_reference_inputs.id
+        AND o.status IN ('failed','cancelled') AND o.outputs IS NULL)
+      `)
       .run(this.authority);
     if (result.changes) hooks.onActivity?.();
   }
