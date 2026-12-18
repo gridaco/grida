@@ -63,8 +63,8 @@ function usePlatform(): NodeJS.Platform | string | null {
  * Renders a 44px-tall row pinned at the top of the page. The bar's
  * background is a drag region: anywhere not covered by an
  * interactive child can be grabbed to move the window.
- * Interactive children opt out with the shared `.desktop-no-drag` class
- * from `editor/app/editor.css`; plain text remains draggable.
+ * Standard controls opt out automatically. Custom controls can use
+ * `.desktop-no-drag` from `editor/app/editor.css`.
  *
  * Reserves the OS-controls strip so page content never overlaps it:
  *
@@ -82,14 +82,13 @@ function usePlatform(): NodeJS.Platform | string | null {
  * ```tsx
  * <TitleBar>
  *   <span className="font-medium">{docName}</span>
- *   <Button className="desktop-no-drag" onClick={toggle}>…</Button>
+ *   <Button onClick={toggle}>…</Button>
  * </TitleBar>
  * ```
  *
- * Children render directly in the bar's content row. Buttons and
- * other interactive elements must use `.desktop-no-drag` so clicks land on
- * the handler instead of being eaten by the drag region. Plain text remains
- * part of the drag region.
+ * Children render directly in the bar's content row. Plain text remains
+ * part of the drag region. For a scrollable row, use the scroll viewport
+ * class and publish exclusions for the visible controls outside that viewport.
  *
  * Pages that don't need any controls in the bar can render
  * `<TitleBar />` bare — the drag region still works.
@@ -175,9 +174,6 @@ export function TitleBar({
  * The default shows both directions when either is available. A surface
  * with a dedicated destination control can omit history arrows to that
  * destination. The group needs at least one usable direction to appear.
- *
- * Each button opts out of the drag region via `.desktop-no-drag` — without it
- * the OS would consume the click as a window-move gesture.
  */
 function NavButtons({
   disabled = false,

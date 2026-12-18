@@ -35,7 +35,7 @@ export function BrowserFindBar({
           focusPage();
         }
       }}
-      className="desktop-no-drag flex shrink-0 items-center gap-2 border-b bg-background px-3 py-2"
+      className="flex shrink-0 items-center gap-2 border-b bg-background px-3 py-2"
     >
       <input
         ref={input}

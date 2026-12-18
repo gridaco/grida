@@ -88,7 +88,7 @@ export function BrowserPane({
         !active && "invisible pointer-events-none"
       )}
     >
-      <div className="desktop-no-drag flex h-11 shrink-0 items-center gap-1 border-b px-2">
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b px-2">
         <BrowserButton
           label="Back"
           disabled={!page?.canGoBack}

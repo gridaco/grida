@@ -9,25 +9,36 @@
   min-height: 44px;
 }
 
-.desktop-no-drag {
+/* Chromium collects native regions without scrollport clipping. Only controls
+ * inside a drag area should publish their own exclusions.
+ * https://issues.chromium.org/issues/40857813
+ */
+.desktop-drag-area
+  :where(a, button, input, textarea, select, .desktop-no-drag) {
   -webkit-app-region: no-drag;
 }
 
-body,
-a,
-button,
-input,
-textarea,
-select {
+/* A portaled panel or control overlapping the title bar uses one exclusion
+ * for its visible bounds. Its scrolling contents need no native rectangles.
+ */
+.desktop-no-drag-overlay,
+:where(
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"],
+  [data-slot="sheet-content"],
+  [data-slot="popover-content"],
+  [data-slot="select-content"],
+  [data-slot="dropdown-menu-content"],
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="context-menu-sub-content"]
+) {
   -webkit-app-region: no-drag;
 }
 
-/*
- * Chromium does not clip app-region boxes to a scrollport. Scrolling
- * descendants must not publish native rectangles of their own. Controls in
- * ordinary content remain covered by the body's no-drag region; title-bar
- * controls mirror their visible intersections into stationary exclusions.
- * Upstream: https://issues.chromium.org/issues/40857813
+/* This reset follows the exclusion rules so moving controls in a title-bar
+ * scroller are ignored. The tab rail mirrors visible controls into stationary
+ * exclusions outside the scroller.
  */
 .desktop-native-drag-scroll-viewport * {
   -webkit-app-region: initial;

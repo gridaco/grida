@@ -88,7 +88,7 @@ function ThemeEditorPortal({
           className="pointer-events-auto"
         >
           <div className="w-full h-full border rounded-md overflow-hidden shadow-lg">
-            <header className="drag-handle desktop-no-drag cursor-move border-b h-10 bg-sidebar flex items-center justify-between px-1 py-2">
+            <header className="drag-handle desktop-no-drag-overlay cursor-move border-b h-10 bg-sidebar flex items-center justify-between px-1 py-2">
               <span className="text-xs font-semibold px-2">Theme</span>
               <Button
                 onClick={() => onOpenChange?.(false)}
