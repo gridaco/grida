@@ -265,6 +265,7 @@ export class NativeAgentProcess {
   private imageAttachmentEnabled = false;
   private imageWorkspaceReferenceEnabled = false;
   private imageEditSupport = false;
+  private imageReferenceWorkflowSupport = false;
   private imageEditRecoverySupport = false;
   private librarySelection = false;
   private libraryReferences = false;
@@ -1230,10 +1231,11 @@ export class NativeAgentProcess {
                 ...(offerFxHost &&
                   options.imageRouteSettings?.reviewChatGptImages && {
                     [NativeFxCommandHost.authoredImageCapability]: 1,
-                    ...(reviewImageReference && {
-                      [NativeImageEditRequest.capability]: 1,
-                    }),
                   }),
+                ...(offerFxHost && {
+                  [NativeImageEditRequest.capability]: 1,
+                  [NativeImageEditRequest.referenceWorkflowCapability]: 1,
+                }),
                 ...(imageRoutes &&
                   options.imageRouteSettings?.media && {
                     [FxChatMedia.capability]: 1,
@@ -1450,10 +1452,12 @@ export class NativeAgentProcess {
         reviewImageReference !== undefined &&
         advertised?.[NativeImageGeneration.workspaceReferenceCapability] === 1;
       processOwner.imageEditSupport =
-        !!processOwner.fxCommands?.authoredImageEnabled &&
-        !!reviewImageReference &&
+        offerFxHost &&
         processOwner.hostedMediaSupport &&
         advertised?.[NativeImageEditRequest.capability] === 1;
+      processOwner.imageReferenceWorkflowSupport =
+        processOwner.imageEditSupport &&
+        advertised?.[NativeImageEditRequest.referenceWorkflowCapability] === 1;
       processOwner.imageEditRecoverySupport =
         offerFxHost &&
         processOwner.hostedMediaSupport &&
@@ -2152,7 +2156,8 @@ export class NativeAgentProcess {
               !!this.fxCommands,
               this.fxCommands?.authoredImageEnabled === true &&
                 authored === true,
-              this.imageEditSupport
+              this.imageEditSupport && !!this.reviewImageReference,
+              this.imageReferenceWorkflowSupport
             )
             .catch(() => null)
             .then((result) => {

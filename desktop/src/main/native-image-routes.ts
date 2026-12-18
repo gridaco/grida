@@ -34,7 +34,12 @@ type ImageRoute = {
   funding?: FxByokFunding;
   commandFunding?: readonly FxFunding[];
   image?: NativeImageGeneration;
-  media?: { video: boolean; image?: false; edit?: true };
+  media?: {
+    video: boolean;
+    image?: false;
+    edit?: true;
+    referenceWorkflow?: true;
+  };
   editFunding?: FxSubscriptionFunding;
   referenceOwners?: readonly NativeImageGeneration[];
 };
@@ -109,7 +114,8 @@ export class NativeImageRoutes {
     hosted = false,
     commandHost = false,
     authored = false,
-    edit = false
+    edit = false,
+    referenceWorkflow = false
   ): Promise<{
     binding: string;
     references: boolean;
@@ -184,6 +190,11 @@ export class NativeImageRoutes {
         const media = {
           video: alternatives.some(({ route }) => route.media?.video),
           ...(editFunding && { edit: true as const }),
+          ...(referenceWorkflow &&
+            alternatives.some(
+              ({ route, references }) =>
+                references && route.funding.provider === "openrouter"
+            ) && { referenceWorkflow: true as const }),
           ...(!subscription &&
             !alternatives.some(
               ({ route }) => route.media && route.media.image !== false
@@ -223,13 +234,22 @@ export class NativeImageRoutes {
         binding
       );
       if (!captured || (binding && captured.id !== binding)) continue;
+      const route: ImageRoute = captured.route;
+      if (
+        referenceWorkflow &&
+        captured.references &&
+        route.media &&
+        provider === "openrouter"
+      ) {
+        route.media = { ...route.media, referenceWorkflow: true };
+      }
       if (this.closed || (!binding && this.settings.provider() !== selected))
         return null;
-      if (!this.retain(captured.id, captured.route)) return null;
+      if (!this.retain(captured.id, route)) return null;
       return {
         binding: captured.id,
         references: captured.references,
-        ...(captured.route.media && { media: captured.route.media }),
+        ...(route.media && { media: route.media }),
       };
     }
     return null;
@@ -547,11 +567,11 @@ export class NativeImageRoutes {
     const { scope, reference, prompt, model, background } = value;
     const recovered = await media.recoverEdit(scope, hooks, signal);
     if (recovered) return recovered;
-    if (!this.settings.reviewChatGptImages) return { kind: "unavailable" };
     let captured = this.routes.get(scope.imageBinding);
     if (!captured) {
       await this.resolve(
         { sessionId: scope.sessionId, binding: scope.imageBinding },
+        true,
         true,
         true,
         true,
@@ -571,6 +591,7 @@ export class NativeImageRoutes {
     const subscriptionSelected =
       subscriptionCompatible &&
       captured.editFunding &&
+      this.settings.reviewChatGptImages &&
       (model === undefined || explicitlySubscription);
     const current =
       subscriptionSelected && (await media.subscriptionEditFunding());
@@ -579,64 +600,69 @@ export class NativeImageRoutes {
       current.fundingId === captured.editFunding?.fundingId &&
       (await hooks.checkAuthoredImageTurn?.());
     if (signal.aborted) return { kind: "unavailable" };
-    if (!liveSubscription) {
-      const owner =
-        !explicitlySubscription &&
-        captured.referenceOwners?.find((candidate) =>
-          candidate.supportsReferenceModel(model)
-        );
-      if (!owner || !(await authority.checkReference?.()) || signal.aborted)
-        return { kind: "unavailable" };
-      const { sessionId, callId } = scope;
-      return await media.startNativeReference(
-        scope,
-        owner.outputId(sessionId, callId),
-        (signal) =>
-          owner.generate(
-            callId,
-            {
-              sessionId,
-              callId,
-              prompt,
-              chatOutput: true,
-              referencePng: reference.png,
-              ...(background && { background }),
-              ...(reference.kind !== "library" && {
-                referenceOrigin: reference.kind,
-              }),
-              ...(reference.path && { referencePath: reference.path }),
-            },
-            {
-              ...authority,
-              signal,
-            }
-          ),
-        signal
+    const byok =
+      !explicitlySubscription &&
+      (
+        captured.commandFunding ?? (captured.funding ? [captured.funding] : [])
+      ).find(
+        (entry): entry is FxByokFunding => entry.provider === "openrouter"
       );
-    }
-
-    if (!current || !media.reserveEditIntent(scope))
+    const funding = liveSubscription ? current : byok;
+    if (!funding) return { kind: "unavailable" };
+    const checkReference = async () =>
+      !this.closed &&
+      !signal.aborted &&
+      (await authority.checkReference?.()) === true &&
+      !this.closed &&
+      !signal.aborted;
+    if (
+      funding.provider !== "chatgpt-subscription" &&
+      (!(captured.referenceOwners ?? [captured.image]).some((owner) =>
+        owner?.supportsReferenceModel(model, funding.provider)
+      ) ||
+        !(await checkReference()))
+    )
       return { kind: "unavailable" };
+
+    const source =
+      reference.kind === "attachment"
+        ? { kind: "attachment" as const }
+        : reference.kind === "workspace" && reference.path
+          ? { kind: "workspace" as const, path: reference.path }
+          : undefined;
+    const review =
+      source?.kind === "attachment"
+        ? authority.reviewAttachment
+        : source?.kind === "workspace"
+          ? authority.reviewWorkspace
+          : undefined;
+    if (
+      reference.kind === "library"
+        ? !authority.libraryReference
+        : !review || !source
+    )
+      return { kind: "unavailable" };
+    if (
+      !media.reserveEditIntent(
+        scope,
+        funding.provider !== "chatgpt-subscription"
+      )
+    )
+      return { kind: "unavailable" };
+
     let approval:
       | Extract<WorkspaceReviewReceipt, { kind: "approved" }>
       | undefined;
     try {
-      if (reference.kind === "library") {
-        if (!authority.libraryReference) return { kind: "unavailable" };
-      } else {
-        const review =
-          reference.kind === "attachment"
-            ? authority.reviewAttachment
-            : authority.reviewWorkspace;
-        if (!review) return { kind: "unavailable" };
+      if (review && source) {
         const receipt = await review({
-          model: "gpt-image-2",
-          provider: "chatgpt-subscription",
+          model:
+            funding.provider === "chatgpt-subscription"
+              ? "gpt-image-2"
+              : catalog.image.desktop_chat_default_id,
+          provider: funding.provider,
           signal,
-          source:
-            reference.kind === "attachment"
-              ? { kind: "attachment" }
-              : { kind: "workspace", path: reference.path! },
+          source,
         });
         if (receipt.kind === "declined") {
           media.declineEditIntent(scope);
@@ -646,6 +672,28 @@ export class NativeImageRoutes {
         approval = receipt;
         signal = AbortSignal.any([signal, receipt.signal]);
       }
+      const input = {
+        prompt,
+        reference: Buffer.from(reference.png, "base64"),
+        digest: reference.sha256,
+      };
+      if (funding.provider !== "chatgpt-subscription")
+        return await media.startReferenceWorkflow(
+          scope,
+          funding,
+          { ...input, background },
+          {
+            ...hooks,
+            checkReference: async () => {
+              if (!(await checkReference())) return false;
+              approval?.check();
+              return !signal.aborted;
+            },
+            checkApproval: () => approval?.check(),
+          },
+          signal
+        );
+
       const checkAuthoredImageTurn = async () => {
         if (signal.aborted || !(await hooks.checkAuthoredImageTurn?.()))
           return false;
@@ -654,12 +702,8 @@ export class NativeImageRoutes {
       };
       return await media.startEdit(
         scope,
-        current,
-        {
-          prompt,
-          reference: Buffer.from(reference.png, "base64"),
-          digest: reference.sha256,
-        },
+        funding,
+        input,
         { ...hooks, checkAuthoredImageTurn },
         signal
       );

@@ -73,17 +73,33 @@ export type FxCommandPolicy = FxFunding &
     }[];
     defaults: Readonly<Record<string, HostedRouteEntry["route"]>>;
   }>;
+type EditInput = Readonly<{
+  digest: string;
+  size: number;
+  prompt: string;
+  stage?: string;
+}>;
 type Entry = Readonly<{
   kind: "call" | "workflow";
   planId: string;
   maxUsd: number;
   capability?: FxMediaCapability;
   provider?: FxFunding["provider"];
-  edit?: Readonly<{ digest: string; size: number; prompt: string }>;
+  edit?: EditInput;
 }>;
 const OPERATION = /^[a-f0-9]{32}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[A-Za-z0-9_.:@/-]{1,256}$/;
+export const EDIT_STAGE =
+  /^image-edit-([1-9][0-9]{0,9})-([0-9a-f]{64})-[A-Za-z0-9]{6}$/;
+
+function stageForSession(stage: unknown, sessionId: string): stage is string {
+  return (
+    typeof stage === "string" &&
+    EDIT_STAGE.exec(stage)?.[2] ===
+      createHash("sha256").update(sessionId).digest("hex")
+  );
+}
 
 export class FxReconciliationBusy extends Error {
   constructor() {
@@ -195,6 +211,12 @@ export class FxChatJournal {
           id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
           digest TEXT NOT NULL, size INTEGER NOT NULL, call_key TEXT
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS prepared_reference_inputs (
+          id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
+          digest TEXT NOT NULL, size INTEGER NOT NULL, call_key TEXT,
+          stage TEXT UNIQUE, dispatch_started INTEGER NOT NULL DEFAULT 0,
+          terminal INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS subscription_edit_intents (
           authority TEXT PRIMARY KEY, session TEXT NOT NULL,
           declined INTEGER NOT NULL DEFAULT 0
@@ -230,6 +252,22 @@ export class FxChatJournal {
       .run(sessionId);
   }
 
+  editStages(sessionId?: string, unfinishedOnly = false) {
+    return this.db
+      .prepare(`
+      SELECT p.stage,c.session FROM prepared_reference_inputs p JOIN operations o USING(id)
+      JOIN commands c USING(authority)
+      WHERE p.stage IS NOT NULL AND ($session IS NULL OR c.session=$session)
+      AND ($unfinishedOnly=0 OR p.terminal=0)`)
+      .all({
+        session: sessionId ?? null,
+        unfinishedOnly: Number(unfinishedOnly),
+      })
+      .flatMap(({ stage, session }) =>
+        stageForSession(stage, String(session)) ? [stage] : []
+      );
+  }
+
   scope(
     session: string,
     turn: string,
@@ -241,8 +279,9 @@ export class FxChatJournal {
       .prepare(`
       SELECT c.invocation,c.binding FROM commands c JOIN operations o USING(authority)
       LEFT JOIN subscription_edit_inputs e ON e.id=o.id
+      LEFT JOIN prepared_reference_inputs p ON p.id=o.id
       WHERE c.session=? AND c.turn=? AND c.tool=? AND o.id=?
-      AND (CASE WHEN e.id IS NULL THEN o.kind ELSE 'call' END)=?`)
+      AND (CASE WHEN e.id IS NULL AND p.id IS NULL THEN o.kind ELSE 'call' END)=?`)
       .get(session, turn, tool, id, kind);
     return (
       row && {
@@ -345,16 +384,11 @@ export class FxChatCommand {
     try {
       const subscription = entry.provider === "chatgpt-subscription";
       const imagesBlocked = subscription
-        ? this.turnHasImage() ||
-          (entry.edit && this.editIntent()?.declined !== 0)
+        ? this.turnHasImage()
         : (entry.capability === "image.generate" ||
             entry.kind === "workflow") &&
-          db
-            .prepare(
-              "SELECT 1 FROM subscription_images WHERE session=? AND turn=?"
-            )
-            .get(sessionId, turnId);
-      if (imagesBlocked) {
+          this.turnHasSubscriptionImage();
+      if (imagesBlocked || (entry.edit && this.editIntent()?.declined !== 0)) {
         db.exec("ROLLBACK");
         return false;
       }
@@ -384,7 +418,11 @@ export class FxChatCommand {
         db.prepare(
           "INSERT INTO media_call_providers(id,provider) VALUES(?,?)"
         ).run(id, entry.provider);
-      if (entry.edit)
+      if (entry.edit?.stage)
+        db.prepare(
+          "INSERT INTO prepared_reference_inputs(id,digest,size,stage) VALUES(?,?,?,?)"
+        ).run(id, entry.edit.digest, entry.edit.size, entry.edit.stage);
+      else if (entry.edit)
         db.prepare(
           "INSERT INTO subscription_edit_inputs(id,digest,size) VALUES(?,?,?)"
         ).run(id, entry.edit.digest, entry.edit.size);
@@ -419,6 +457,12 @@ export class FxChatCommand {
     );
   }
 
+  private turnHasSubscriptionImage() {
+    return !!this.journal.db
+      .prepare("SELECT 1 FROM subscription_images WHERE session=? AND turn=?")
+      .get(this.scope.sessionId, this.scope.turnId);
+  }
+
   editIntent() {
     return this.journal.db
       .prepare(
@@ -427,8 +471,10 @@ export class FxChatCommand {
       .get(this.authority);
   }
 
-  reserveEditIntent() {
-    if (this.turnHasImage()) return false;
+  reserveEditIntent(byok = false) {
+    if (byok ? this.turnHasSubscriptionImage() : this.turnHasImage())
+      return false;
+    // One intent fences review and dispatch for this tool invocation.
     return !!this.journal.db
       .prepare(
         "INSERT OR IGNORE INTO subscription_edit_intents(authority,session) VALUES(?,?)"
@@ -455,47 +501,60 @@ export class FxChatCommand {
     );
   }
 
-  reserveNativeReference(outputId: string) {
-    const { sessionId, turnId } = this.scope;
-    return !!this.journal.db
-      .prepare(`
-      INSERT OR IGNORE INTO native_reference_calls(authority,session,turn,output_id)
-      SELECT ?,?,?,? WHERE NOT EXISTS(
-        SELECT 1 FROM subscription_images WHERE session=? AND turn=?
-      )`)
-      .run(this.authority, sessionId, turnId, outputId, sessionId, turnId)
-      .changes;
-  }
-
-  settleNativeReference(outcome: string) {
-    this.journal.db
-      .prepare("UPDATE native_reference_calls SET outcome=? WHERE authority=?")
-      .run(outcome, this.authority);
-  }
-
   editOperation() {
     const row = this.journal.db
       .prepare(`
-      SELECT o.id,o.status,s.dispatch_started FROM operations o
-      JOIN subscription_edit_inputs e USING(id) JOIN subscription_images s USING(id)
-      WHERE o.authority=?`)
+      SELECT o.id,o.status,p.stage,p.terminal,p.id AS prepared,
+        coalesce(p.dispatch_started,s.dispatch_started) AS dispatch_started
+      FROM operations o LEFT JOIN subscription_edit_inputs e USING(id)
+      LEFT JOIN subscription_images s USING(id) LEFT JOIN prepared_reference_inputs p USING(id)
+      WHERE o.authority=? AND (e.id IS NOT NULL OR p.id IS NOT NULL)`)
       .get(this.authority);
     return (
       row && {
         id: String(row.id),
         status: row.status,
         dispatched: row.dispatch_started === 1,
+        prepared: row.prepared !== null,
+        terminal: row.terminal === 1,
+        stage: stageForSession(row.stage, this.scope.sessionId)
+          ? row.stage
+          : undefined,
       }
     );
+  }
+
+  clearEditStage(stage: string) {
+    this.journal.db
+      .prepare(`
+      UPDATE prepared_reference_inputs SET stage=NULL
+      WHERE terminal=1 AND stage=? AND id IN (SELECT id FROM operations WHERE authority=?)`)
+      .run(stage, this.authority);
+  }
+
+  private finishEditStage(id: string) {
+    this.journal.db
+      .prepare(`
+      UPDATE prepared_reference_inputs SET terminal=1
+      WHERE id=? AND id IN (SELECT id FROM operations WHERE authority=?)`)
+      .run(id, this.authority);
   }
 
   settleUnpublishedEdit(hooks: FxCommandHooks) {
     const result = this.journal.db
       .prepare(`
-      UPDATE operations SET status=CASE s.dispatch_started WHEN 1 THEN 'uncertain' ELSE 'failed' END
-      FROM subscription_images s JOIN subscription_edit_inputs e USING(id)
-      WHERE operations.id=s.id AND operations.authority=?
-      AND operations.status IN ('authorized','accepted','pending') AND operations.outputs IS NULL
+      WITH edits(id,dispatched,prepared) AS (
+        SELECT s.id,s.dispatch_started,0 FROM subscription_images s
+        JOIN subscription_edit_inputs e USING(id)
+        UNION ALL
+        SELECT id,dispatch_started,1 FROM prepared_reference_inputs
+      )
+      UPDATE operations SET status=CASE edits.dispatched WHEN 1 THEN 'uncertain' ELSE 'failed' END
+      FROM edits WHERE operations.id=edits.id AND operations.authority=?
+      AND operations.outputs IS NULL AND (
+        operations.status IN ('authorized','accepted') OR
+        (edits.prepared=0 AND operations.status='pending')
+      )
     `)
       .run(this.authority);
     if (result.changes) hooks.onActivity?.();
@@ -505,18 +564,30 @@ export class FxChatCommand {
     operation: FxHostOperation,
     planId: string,
     policy: FxCommandPolicy,
-    edit: NonNullable<Entry["edit"]>,
+    edit: EditInput,
     hooks: FxCommandHooks,
     signal: AbortSignal
   ) {
+    const { stage } = edit;
+    const byok = stage !== undefined;
+    const route = policy.routes[0];
+    const maxUsd = byok ? route?.maxUsd : 0;
     if (
       !OPERATION.test(operation.id) ||
       operation.kind !== "workflow" ||
       operation.planId !== planId ||
-      operation.forecast.highUsd !== 0 ||
-      operation.forecast.lowUsd !== 0 ||
+      maxUsd === undefined ||
+      !Number.isFinite(maxUsd) ||
+      maxUsd < 0 ||
+      operation.forecast.highUsd !== maxUsd ||
+      operation.forecast.lowUsd !== maxUsd ||
       operation.forecast.unpricedCalls !== 0 ||
-      operation.ceilingUsd !== 0
+      operation.ceilingUsd !== maxUsd ||
+      (byok &&
+        (policy.provider !== "openrouter" ||
+          policy.routes.length !== 1 ||
+          route?.entry.capability !== "image.generate" ||
+          !stageForSession(stage, this.scope.sessionId)))
     )
       throw new Error("fx_image_edit_plan_invalid");
     await this.outputs.checkCapacity(
@@ -529,9 +600,9 @@ export class FxChatCommand {
         {
           kind: "workflow",
           planId,
-          maxUsd: 0,
-          provider: "chatgpt-subscription",
-          capability: "image.edit",
+          maxUsd,
+          provider: byok ? "openrouter" : "chatgpt-subscription",
+          capability: byok ? "image.generate" : "image.edit",
           edit,
         },
         policy
@@ -542,9 +613,12 @@ export class FxChatCommand {
   }
 
   authorizeEditFile(id: string, callKey: string, digest: string, size: number) {
+    const inputs = this.editOperation()?.prepared
+      ? "prepared_reference_inputs"
+      : "subscription_edit_inputs";
     return !!this.journal.db
       .prepare(`
-      UPDATE subscription_edit_inputs SET call_key=?
+      UPDATE ${inputs} SET call_key=?
       WHERE id=? AND digest=? AND size=? AND call_key IS NULL AND EXISTS(
         SELECT 1 FROM operations o JOIN commands c USING(authority)
         WHERE o.id=? AND o.authority=? AND c.owner=? AND o.status='accepted'
@@ -553,6 +627,15 @@ export class FxChatCommand {
   }
 
   claimEditDispatch(callKey: string, digest: string, size: number) {
+    if (this.editOperation()?.prepared)
+      return !!this.journal.db
+        .prepare(`
+        UPDATE prepared_reference_inputs SET dispatch_started=1
+        WHERE dispatch_started=0 AND call_key=? AND digest=? AND size=? AND id IN (
+          SELECT o.id FROM operations o JOIN commands c USING(authority)
+          WHERE o.authority=? AND c.owner=? AND o.status='accepted'
+        )`)
+        .run(callKey, digest, size, this.authority, this.owner).changes;
     return !!this.journal.db
       .prepare(`
       UPDATE subscription_images SET dispatch_started=1
@@ -606,9 +689,12 @@ export class FxChatCommand {
 
   private entry(id: string) {
     const row = this.journal.db
-      .prepare(
-        "SELECT kind,plan,ceiling,delivered,dispatch_started,provider FROM operations LEFT JOIN subscription_images USING(id) LEFT JOIN media_call_providers USING(id) WHERE authority=? AND id=?"
-      )
+      .prepare(`
+      SELECT kind,plan,ceiling,delivered,provider,p.id AS prepared,
+        coalesce(p.dispatch_started,s.dispatch_started) AS dispatch_started
+      FROM operations LEFT JOIN subscription_images s USING(id)
+      LEFT JOIN prepared_reference_inputs p USING(id) LEFT JOIN media_call_providers USING(id)
+      WHERE authority=? AND operations.id=?`)
       .get(this.authority, id);
     return (
       row && {
@@ -616,7 +702,8 @@ export class FxChatCommand {
         planId: String(row.plan),
         maxUsd: Number(row.ceiling),
         delivered: row.delivered === 1,
-        subscriptionDispatched: row.dispatch_started === 1,
+        dispatched: row.dispatch_started === 1,
+        prepared: row.prepared !== null,
         provider: row.provider as FxFunding["provider"] | undefined,
       }
     );
@@ -825,6 +912,7 @@ export class FxChatCommand {
         "UPDATE operations SET status='ok',delivered=1 WHERE authority=? AND id=? AND delivered=0"
       )
       .run(this.authority, id);
+    if (entry.prepared) this.finishEditStage(id);
     if (delivered.changes) hooks.onActivity?.();
     return Object.fromEntries(visible);
   }
@@ -839,9 +927,18 @@ export class FxChatCommand {
     operationId?: string
   ) {
     const { sessionId, turnId, toolCallId } = this.scope;
-    const current = () => this.journal.activity(sessionId, turnId, toolCallId);
+    const edit = this.editOperation();
+    const current = () =>
+      this.journal.activity(
+        sessionId,
+        turnId,
+        toolCallId,
+        operationId !== undefined && edit?.id === operationId
+          ? { authority: this.authority, id: operationId }
+          : undefined
+      );
     for (const { id, outputs, capability } of current()) {
-      if (operationId && id !== operationId) continue;
+      if (operationId !== undefined && id !== operationId) continue;
       const entry = this.entry(id);
       if (!entry || entry.delivered) continue;
       signal.throwIfAborted();
@@ -856,13 +953,14 @@ export class FxChatCommand {
         if (
           result.receipt.id !== id ||
           result.receipt.kind !== entry.kind ||
-          result.receipt.planId !== entry.planId
+          result.receipt.planId !== entry.planId ||
+          result.receipt.ceilingUsd > entry.maxUsd
         )
           throw new Error("fx_chat_receipt_invalid");
         if (
           mode === "collect" &&
           canCollect(entry.provider) &&
-          entry.kind === "call" &&
+          (entry.kind === "call" || entry.prepared) &&
           result.status === "recoverable"
         )
           // A collect-only run can exit nonzero after recording a terminal provider failure.
@@ -872,19 +970,24 @@ export class FxChatCommand {
               if (error instanceof FxReconciliationBusy) throw error;
               return this.journal.operation(session, "status", id, signal);
             });
-        status = result.status === "ok" ? "recoverable" : result.status;
         if (
-          entry.subscriptionDispatched &&
-          (status === "failed" || status === "cancelled")
+          entry.prepared &&
+          (result.status === "ok" ||
+            result.status === "failed" ||
+            result.status === "cancelled")
         )
+          this.finishEditStage(id);
+        status = result.status === "ok" ? "recoverable" : result.status;
+        if (entry.dispatched && (status === "failed" || status === "cancelled"))
           status = "uncertain";
         if (
           (result.status === "ok" ||
             (mode === "collect" &&
-              this.editOperation()?.id === id &&
+              edit?.id === id &&
               result.status === "recoverable")) &&
           (mode === "collect" ||
             (entry.kind === "workflow" &&
+              !entry.prepared &&
               capability !== "image.edit" &&
               !outputs?.length))
         ) {

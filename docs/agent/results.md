@@ -115,13 +115,14 @@ preview the image, then open **Image actions** to view it full size or copy
 the prompt. If a submission is unconfirmed, check the original request before
 asking for another image.
 
-Ask the agent to find Library references. When it pauses to ask you to choose,
-open the picker, refine the suggested search, and select the items you want to
-use. The tool card records your choices. In a supported chat with OpenRouter
-as the image provider, the agent can use a selected raster image as a
-reference. Choose **Skip** to continue without references. Closing the picker
-leaves the request open, and **Retry answer** resends the same selection after
-an unconfirmed reply.
+Add Library images in the composer and ask the agent to use one in the same
+message. You can also ask the agent to find Library references. When it pauses
+for your choice, open the picker, refine the search, and select the items you
+want to use. The tool card records your choices. Choose **Skip** to continue
+without picker references. Closing the picker leaves the request open, and
+**Retry answer** resends the same selection after an unconfirmed reply. In a
+supported chat with OpenRouter as the image provider, either selection can
+authorize a raster reference for generation.
 
 With OpenRouter as the image provider and a chat model that accepts images, you
 can also attach one unchanged PNG of at most 256 KiB and ask the agent to
@@ -135,6 +136,10 @@ for example “Generate an image using `assets/reference.png`.” Use a regular 
 of at most 256 KiB. Desktop shows the source path before sending it. If the file
 changes while the task is paused, continuing uses the version captured
 earlier; ask again to use the updated file.
+
+In eligible Desktop chats, these OpenRouter reference requests run through
+bundled FX. If the turn pauses while saving a completed result, reopen the
+chat and resume the turn to recover that result.
 
 **Copy prompt** in the image actions menu is available when Desktop retained
 the prompt. The image is saved with the chat and appears inline when you reopen it.

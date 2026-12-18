@@ -164,6 +164,7 @@ pub(super) fn tool(
     let placement = dispatch.placement_turn.is_some();
     let chat_output = dispatch.output_directory.is_some();
     let edit = dispatch.edit_enabled();
+    let reference_workflow = dispatch.reference_workflow_enabled();
     let mut properties = json!({
         "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES},
         "background": {"enum": ["auto", "opaque", "transparent"]},
@@ -193,7 +194,9 @@ pub(super) fn tool(
                 CHAT_OUTPUT_VERSION_OFFSET
             } else {
                 0
-            } + if edit {
+            } + if reference_workflow {
+                edit::WORKSPACE_REFERENCE_WORKFLOW_VERSION_OFFSET
+            } else if edit {
                 edit::WORKSPACE_VERSION_OFFSET
             } else {
                 0
@@ -207,7 +210,7 @@ pub(super) fn tool(
             })),
             max_input_bytes: MAX_PROMPT_BYTES * 6 + 1024,
             max_output_bytes: generation_result_limit(chat_output, placement),
-            recovery: if edit {
+            recovery: if edit || reference_workflow {
                 RecoveryKind::Reconcile
             } else {
                 RecoveryKind::Unavailable
@@ -225,7 +228,7 @@ impl CapabilityExecutor for Generate {
     }
 
     fn recovery_kind(&self) -> RecoveryKind {
-        if self.dispatch.edit_enabled() {
+        if self.dispatch.edit_enabled() || self.dispatch.reference_workflow_enabled() {
             RecoveryKind::Reconcile
         } else {
             RecoveryKind::Unavailable
@@ -234,7 +237,10 @@ impl CapabilityExecutor for Generate {
 
     fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
         Box::pin(async move {
-            let outcome = self.dispatch.recover_edit(&call).await;
+            let outcome = self
+                .dispatch
+                .recover_edit(&call, Some(ReferenceOrigin::Workspace))
+                .await;
             CapabilityReply {
                 binding: call.binding,
                 outcome,

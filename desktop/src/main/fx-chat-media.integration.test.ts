@@ -50,6 +50,8 @@ const VERCEL_KEY = "synthetic-unrelated-vercel-key";
 const VERCEL_IMAGES = "https://ai-gateway.vercel.sh/v4/ai/image-model";
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQiFoARAwQCgAd5gSJoVLBMgAAAABJRU5ErkJggg==";
+const TRANSPARENT_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 // GIF89a, black and white one-pixel frames and a looping extension.
 const GIF =
   "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==";
@@ -742,6 +744,186 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(generateImage).not.toHaveBeenCalled();
       expect(editImage).toHaveBeenCalledTimes(1);
     }, 35_000);
+
+    it.each([
+      { background: "auto", uncertain: false },
+      { background: "transparent", uncertain: false },
+      { background: "auto", uncertain: true },
+    ] as const)(
+      "runs the exact reviewed BYOK attachment with $background background and uncertain=$uncertain",
+      async ({ background, uncertain }) => {
+        const routes = await worker();
+        const sessionId = "byok-attachment";
+        const offer = await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          false,
+          true,
+          true
+        );
+        expect(offer?.media?.referenceWorkflow).toBe(true);
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "attachment",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        };
+        const signal = new AbortController().signal;
+        const bytes = Buffer.from(PNG, "base64");
+        const request = {
+          scope,
+          prompt: "Recolor this attachment",
+          background,
+          reference: {
+            kind: "attachment" as const,
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        };
+        const reviewAttachment = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({
+          kind: "approved",
+          signal,
+          check: () => {},
+          close: () => {},
+        }));
+        submit.mockResolvedValue(
+          uncertain
+            ? new Response(null, { status: 503 })
+            : Response.json({
+                data: [
+                  {
+                    b64_json:
+                      background === "transparent" ? TRANSPARENT_PNG : PNG,
+                  },
+                ],
+              })
+        );
+        const result = await routes.edit(
+          request,
+          { checkReference: async () => true, reviewAttachment },
+          {},
+          signal
+        );
+        expect(result).toMatchObject(
+          uncertain
+            ? { kind: "uncertain" }
+            : { kind: "retained", mediaType: "image/png" }
+        );
+        if (uncertain) await keys.set("openrouter", "rotated-after-dispatch");
+        const reopened = await worker("vercel");
+        expect(
+          await reopened.recoverEdit(
+            { ...scope, turnId: "wrong-turn" },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "unavailable" });
+        expect(await reopened.recoverEdit(scope, {}, signal)).toEqual(result);
+        expect(await reopened.edit(request, {}, {}, signal)).toEqual(result);
+        expect(reviewAttachment).toHaveBeenCalledOnce();
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          "https://openrouter.ai/api/v1/images",
+          expect.objectContaining({
+            model: "openai/gpt-image-2.6-sunburst",
+            prompt: request.prompt,
+            ...(background === "transparent" && { background }),
+            input_references: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64," + PNG },
+              },
+            ],
+          })
+        );
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [
+            {
+              status: uncertain ? "uncertain" : "ok",
+              provider: "openrouter",
+              capability: "image.generate",
+              prompt: request.prompt,
+            },
+          ]
+        );
+      }
+    );
+
+    it.each(["replace", "remove"])(
+      "refuses private staged attachment bytes after %s",
+      async (mutation) => {
+        const routes = await worker();
+        const sessionId = "byok-stage";
+        const { binding } = (await routes.resolve({ sessionId }, true, true))!;
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "attachment",
+          toolCallId: "tool",
+          imageBinding: binding,
+        };
+        const signal = new AbortController().signal;
+        const journal = path.join(directory, "chat-media");
+        const checkReference = vi.fn<() => Promise<boolean>>(async () => {
+          const stage = (await fs.readdir(journal)).find((name) =>
+            name.startsWith("image-edit-")
+          );
+          if (stage) {
+            const staged = path.join(journal, stage, "reference.png");
+            if (mutation === "replace") {
+              const changed = Buffer.from(PNG, "base64");
+              changed[changed.length - 1] ^= 1;
+              await fs.writeFile(staged, changed);
+            } else {
+              await fs.rm(staged);
+            }
+          }
+          return true;
+        });
+        expect(
+          await routes.edit(
+            {
+              scope,
+              prompt: "Recolor the original",
+              reference: {
+                kind: "attachment",
+                id: "input/reference",
+                png: PNG,
+                sha256: createHash("sha256")
+                  .update(Buffer.from(PNG, "base64"))
+                  .digest("hex"),
+              },
+            },
+            {
+              checkReference,
+              reviewAttachment: async () => ({
+                kind: "approved",
+                signal,
+                check: () => {},
+                close: () => {},
+              }),
+            },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "unavailable" });
+        expect(checkReference).toHaveBeenCalledTimes(3);
+        expect(submit).not.toHaveBeenCalled();
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [
+            {
+              status: "failed",
+              capability: "image.generate",
+              provider: "openrouter",
+            },
+          ]
+        );
+      }
+    );
 
     it("requires the current exact reference again after reviewing a captured BYOK fallback", async () => {
       const host = () => ({
@@ -1992,8 +2174,7 @@ setInterval(()=>{},1000);`,
             Response.json({
               data: [
                 {
-                  b64_json:
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+                  b64_json: TRANSPARENT_PNG,
                 },
               ],
             })

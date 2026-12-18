@@ -369,7 +369,11 @@ async fn serve_connection(
                             command_host && offered(crate::fx_command::AUTHORED_IMAGE_TURN);
                         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let authored_image_turn = false;
-                        let image_edit = authored_image_turn
+                        let reference_workflow = hosted
+                            && offered(
+                                crate::host::image_generation::edit::REFERENCE_WORKFLOW_CAPABILITY,
+                            );
+                        let image_edit = (authored_image_turn || reference_workflow)
                             && (attachments || workspace_references || references)
                             && offered(crate::host::image_generation::edit::CAPABILITY);
                         let image_edit_recovery = hosted
@@ -389,6 +393,13 @@ async fn serve_connection(
                         if image_edit {
                             advertised.insert(
                                 crate::host::image_generation::edit::CAPABILITY.into(),
+                                1.into(),
+                            );
+                        }
+                        if image_edit && reference_workflow {
+                            advertised.insert(
+                                crate::host::image_generation::edit::REFERENCE_WORKFLOW_CAPABILITY
+                                    .into(),
                                 1.into(),
                             );
                         }

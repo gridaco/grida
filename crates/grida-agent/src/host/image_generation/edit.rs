@@ -6,9 +6,12 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 pub(crate) const CAPABILITY: &str = "co.grida/media/edit-image";
+pub(crate) const REFERENCE_WORKFLOW_CAPABILITY: &str = "co.grida/media/reference-workflow";
 pub(crate) const RECOVERY_CAPABILITY: &str = "co.grida/media/recover-image-edit";
 pub(super) const IMAGE_VERSION_OFFSET: u32 = 48;
+pub(super) const REFERENCE_WORKFLOW_VERSION_OFFSET: u32 = 56;
 pub(super) const WORKSPACE_VERSION_OFFSET: u32 = 8;
+pub(super) const WORKSPACE_REFERENCE_WORKFLOW_VERSION_OFFSET: u32 = 10;
 const MAX_WITNESSES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -231,7 +234,7 @@ fn eligible(
     };
     let name = invocation.definition().id.as_str();
     let version = invocation.definition().version;
-    if !matches!((name, version), (TOOL, 49..=56) | (WORKSPACE_TOOL, 11..=12))
+    if !matches!((name, version), (TOOL, 49..=64) | (WORKSPACE_TOOL, 11..=14))
         || operation.record.grants.authority.binding != *image_binding
         || generation_operation(state, operation).is_none()
     {
@@ -245,6 +248,14 @@ impl DispatchImage {
         self.use_command
             && self.hosted.is_some()
             && self.owner.hosted_media().is_some_and(|media| media.edit)
+    }
+
+    pub(super) fn reference_workflow_enabled(&self) -> bool {
+        self.hosted.is_some()
+            && self
+                .owner
+                .hosted_media()
+                .is_some_and(|media| media.reference_workflow)
     }
 
     fn edit_client(&self, recover: bool) -> Option<ConnectionTo<Client>> {
@@ -356,7 +367,11 @@ impl DispatchImage {
         )
     }
 
-    pub(super) async fn recover_edit(&self, call: &CapabilityCall) -> ToolOutcome {
+    pub(super) async fn recover_edit(
+        &self,
+        call: &CapabilityCall,
+        origin: Option<ReferenceOrigin>,
+    ) -> ToolOutcome {
         let (Some(scope), Some(client)) = (self.edit_scope(call).await, self.edit_client(true))
         else {
             return ToolOutcome::uncertain();
@@ -368,7 +383,7 @@ impl DispatchImage {
             .await;
         reply.outcome(
             self.placement_turn.as_ref(),
-            None,
+            origin,
             self.output_directory.as_deref(),
         )
     }

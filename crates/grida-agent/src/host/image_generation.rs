@@ -85,6 +85,8 @@ pub(super) struct HostedCapture {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     edit: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reference_workflow: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     command_host: bool,
 }
 
@@ -141,6 +143,7 @@ fn generation_operation(
     }
     let version = invocation.definition().version;
     let version = match tool {
+        TOOL if (57..=64).contains(&version) => version - edit::REFERENCE_WORKFLOW_VERSION_OFFSET,
         TOOL if (49..=56).contains(&version) => version - edit::IMAGE_VERSION_OFFSET,
         TOOL if (33..=40).contains(&version) => version - COMMAND_REFERENCE_VERSION_OFFSET,
         TOOL if (25..=32).contains(&version) => {
@@ -154,6 +157,11 @@ fn generation_operation(
             version
                 - workspace_reference::CHAT_OUTPUT_VERSION_OFFSET
                 - edit::WORKSPACE_VERSION_OFFSET
+        }
+        WORKSPACE_TOOL if (13..=14).contains(&version) => {
+            version
+                - workspace_reference::CHAT_OUTPUT_VERSION_OFFSET
+                - edit::WORKSPACE_REFERENCE_WORKFLOW_VERSION_OFFSET
         }
         _ => version,
     };
@@ -289,6 +297,12 @@ struct HostedMedia {
     video: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     edit: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "referenceWorkflow"
+    )]
+    reference_workflow: bool,
     #[serde(skip)]
     command_host: bool,
 }
@@ -698,6 +712,7 @@ impl ImageConnection {
                     .map(|mut media| {
                         media.command_host = command_host;
                         media.edit &= image_edit;
+                        media.reference_workflow &= image_edit;
                         media
                     }),
             },
@@ -722,6 +737,7 @@ impl ImageConnection {
                     // Preserve the original tool definition for receipt recovery
                     // even after the server stops offering new edits.
                     edit: capture.edit,
+                    reference_workflow: capture.reference_workflow,
                 }),
             },
         })
@@ -794,6 +810,7 @@ impl DesktopImageGeneration {
                 video: media.video,
                 command_host: media.command_host,
                 edit: media.edit,
+                reference_workflow: media.reference_workflow,
             }),
             _ => Capture::Legacy(self.binding.clone()),
         })
@@ -897,6 +914,8 @@ impl DesktopImageGeneration {
         });
         let reference_only = dispatch.use_command;
         let edit = dispatch.edit_enabled() && (reference.is_some() || attachment.is_some());
+        let reference_workflow =
+            dispatch.reference_workflow_enabled() && (reference.is_some() || attachment.is_some());
         let mut description = if reference_only {
             "Generate one image using a captured reference and the saved Desktop image connection."
                 .to_owned()
@@ -970,7 +989,9 @@ impl DesktopImageGeneration {
                     (true, false, true) => BOTH_REFERENCES_VERSION,
                     (false, true, true) => PLACEABLE_ATTACHMENT_VERSION,
                     (true, true, true) => PLACEABLE_BOTH_REFERENCES_VERSION,
-                } + if edit {
+                } + if reference_workflow {
+                    edit::REFERENCE_WORKFLOW_VERSION_OFFSET
+                } else if edit {
                     edit::IMAGE_VERSION_OFFSET
                 } else if reference_only {
                     COMMAND_REFERENCE_VERSION_OFFSET
@@ -987,7 +1008,7 @@ impl DesktopImageGeneration {
                     + if attachment.is_some() { 256 } else { 128 }
                     + if hosted.is_some() { 2048 } else { 0 },
                 max_output_bytes: generation_result_limit(chat_output, placement),
-                recovery: dispatch.image_recovery(),
+                recovery: dispatch.image_recovery(reference_workflow),
             },
             output_schema: generation_output_schema(attachment.is_some(), chat_output, placement),
             effect: CapabilityEffect::Mutation,
@@ -1492,7 +1513,10 @@ impl CapabilityExecutor for GenerateImage {
     }
 
     fn recovery_kind(&self) -> RecoveryKind {
-        self.dispatch.image_recovery()
+        self.dispatch.image_recovery(
+            self.dispatch.reference_workflow_enabled()
+                && (self.reference.is_some() || self.attachment.is_some()),
+        )
     }
 
     fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
@@ -1512,11 +1536,15 @@ impl CapabilityExecutor for GenerateImage {
         Box::pin(async move {
             let outcome = match self.parse(&call.arguments) {
                 Ok(arguments)
-                    if self.dispatch.edit_enabled()
+                    if (self.dispatch.edit_enabled()
+                        || self.dispatch.reference_workflow_enabled())
                         && (arguments.attached_image.is_some()
                             || arguments.library_reference_id.is_some()) =>
                 {
-                    self.dispatch.recover_edit(&call).await
+                    let origin = arguments
+                        .attached_image
+                        .map(|_| ReferenceOrigin::Attachment);
+                    self.dispatch.recover_edit(&call, origin).await
                 }
                 Ok(arguments)
                     if arguments.attached_image.is_none()
@@ -1613,8 +1641,9 @@ impl GenerateImage {
 }
 
 impl DispatchImage {
-    fn image_recovery(&self) -> RecoveryKind {
-        if self.edit_enabled() || (self.hosted.is_some() && !self.use_command) {
+    fn image_recovery(&self, reference_workflow: bool) -> RecoveryKind {
+        if reference_workflow || self.edit_enabled() || (self.hosted.is_some() && !self.use_command)
+        {
             RecoveryKind::Reconcile
         } else {
             RecoveryKind::Unavailable
@@ -1630,7 +1659,7 @@ impl DispatchImage {
         overrides: ImageOverrides,
     ) -> ToolOutcome {
         let reference = match reference {
-            Some(reference) if self.edit_enabled() => {
+            Some(reference) if self.edit_enabled() || self.reference_workflow_enabled() => {
                 return self
                     .edit(call, prompt, overrides.model, background, reference)
                     .await;
@@ -1903,6 +1932,7 @@ mod tests {
                         video: false,
                         command_host: true,
                         edit: false,
+                        reference_workflow: false,
                     }),
                 };
                 assert_eq!(

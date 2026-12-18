@@ -145,9 +145,13 @@ export class NativeImageGeneration {
     );
   }
 
-  supportsReferenceModel(model?: string) {
+  supportsReferenceModel(
+    model: string | undefined,
+    provider: ImageGenerationProvider
+  ) {
     return (
       this.supportsReference &&
+      this.provider === provider &&
       (model === undefined ||
         model === this.provider ||
         model === this.model ||

@@ -469,6 +469,7 @@ export class NativeDesktopAgent {
       | "bundledCommands"
       | "library"
       | "imageRouteSettings"
+      | "reviewImageReference"
     >
   ) {
     return this.compose(

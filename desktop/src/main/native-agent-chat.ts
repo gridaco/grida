@@ -4766,7 +4766,7 @@ function fxActivityScope({
     (title === "generate_image" ||
       title === "generate_image_from_workspace_reference")
   )
-    return "image.edit";
+    return "image";
 }
 
 /** Join trusted operation receipts by their owning turn and tool call. */
@@ -4780,7 +4780,10 @@ function commandOperations(
   return previews
     .fxActivity?.(sessionId, turnId, callId)
     .filter(
-      (operation) => scope !== "image.edit" || operation.capability === scope
+      (operation) =>
+        scope !== "image" ||
+        operation.capability === "image.edit" ||
+        operation.capability === "image.generate"
     )
     .map(
       ({

@@ -27,9 +27,15 @@ For a five-second widescreen video, add `--duration 5 --aspect-ratio 16:9`.
 Leave off `--out` to get the chat-owned file. If the user asks for a workspace
 copy, copy the returned file to that destination.
 
-For a selected Library image or chat attachment, use the offered Desktop
-reference tool. Outside a turn that advertises Desktop media generation as
-ready, use an offered Desktop generation tool or report that it is unavailable.
+For a Library raster selected in the current turn or an eligible PNG attached
+to that turn, use the corresponding reference argument on the offered
+`generate_image` tool. For a workspace PNG, use `capture_image_reference` and
+pass its returned ID to `generate_image_from_workspace_reference` when those
+tools are offered. Keep the selected reference with the request. If the user
+declines a transfer, ask before trying again or generating without it.
+
+Outside a turn that advertises Desktop media generation as ready, use an
+offered Desktop generation tool or report that it is unavailable.
 
 The returned path is ready to use and Desktop previews the result in the chat.
 If the command yields, poll its existing session. Report a failure or

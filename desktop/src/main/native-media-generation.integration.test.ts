@@ -1,14 +1,22 @@
 // GRIDA-SEC-004 — built worker and Main media authority without external egress.
 import { AuthStore, SecretsStore } from "@grida/daemon/server";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import type { NativeChatActivityUpdate } from "@grida/desktop-bridge";
+import { version as installedFxVersion } from "@grida/fx";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { FxChatMedia } from "./fx-chat-media";
+import { FxExtension } from "./fx-extension";
 import { NativeAgentChat } from "./native-agent-chat";
+import { NativeChatOutputs } from "./native-chat-outputs";
 import type { NativeLibraryReferences } from "./native-library-references";
 import { NativeProviderSelection } from "./native-provider-selection";
+
+vi.mock("electron", () => ({ app: {}, net: {}, session: {} }));
 
 const resources = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
 const model = "openai/gpt-5.6-terra";
@@ -17,6 +25,8 @@ const mediaId = "cf1e741a-cddd-4c14-b5f4-bf6a44b5ed28";
 const libraryId = "c04cacb3-70ba-4181-89cf-27079ea97ca2";
 const referencePng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPg/88AAAIvAQ+3s0AMAAAAAElFTkSuQmCC";
+const secondPng =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQiFoARAwQCgAd5gSJoVLBMgAAAABJRU5ErkJggg==";
 const prompt = "A blue circle on a clear background";
 const poll = { timeout: 7000 };
 
@@ -480,6 +490,335 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
   45_000
 );
 
+it.runIf(Boolean(resources) && process.platform !== "win32")(
+  "runs an approved current attachment on pinned OpenRouter FX and reopens its interrupted publication",
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), "grida-fx-attachment-proof-")
+    );
+    const cwd = path.join(root, "workspace");
+    const providerHome = path.join(root, "credentials");
+    const directory = path.join(root, "fx");
+    const outputs = new NativeChatOutputs(path.join(root, "outputs"));
+    const imageModel = "openai/gpt-image-2.6-sunburst";
+    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async () => {
+        throw new Error("the legacy image executor was used");
+      }
+    );
+    const subscription = vi.fn<() => undefined>(() => undefined);
+    const providerPost = vi.fn<
+      (
+        url: string,
+        headers: Headers,
+        body: Record<string, unknown>
+      ) => Promise<Response>
+    >(async () => Response.json({ data: [{ b64_json: secondPng }] }));
+    const requests: Record<string, unknown>[] = [];
+    const decisions = ["decline", "rotate", "approve"] as const;
+    const attach = {
+      action: "submit",
+      text: "Generate an image based on this exact attached PNG.",
+      operatingRegime: "act",
+      png: Uint8Array.from(Buffer.from(referencePng, "base64")).buffer,
+    } as const;
+    let chat: NativeAgentChat | undefined;
+    let media: FxChatMedia | undefined;
+    const publishFile = outputs.publishFile.bind(outputs);
+    let interruptPublication = false;
+    let requestImage = false;
+    const publication = vi
+      .spyOn(outputs, "publishFile")
+      .mockImplementation(async (...args) => {
+        if (interruptPublication)
+          throw new Error("fixture publication interrupted");
+        return publishFile(...args);
+      });
+    try {
+      const fx = await FxExtension.command(resources!);
+      expect(fx).toBeDefined();
+      expect(
+        execFileSync(fx!.path, ["--version"], { encoding: "utf8" }).trim()
+      ).toBe(`grida-fx ${installedFxVersion}`);
+      await Promise.all(
+        [cwd, providerHome].map((parent) => fs.mkdir(parent, { mode: 0o700 }))
+      );
+      await outputs.prepareRoot();
+      const secrets = new SecretsStore(new AuthStore(root), providerHome);
+      await secrets.set("openrouter", credential);
+      await secrets.set("vercel", "synthetic-alternate-media-key");
+      const review = vi.fn<
+        NonNullable<
+          Parameters<typeof NativeAgentChat.start>[0]["reviewImageReference"]
+        >
+      >(async ({ provider, model, source, signal }) => {
+        expect({ provider, model, source }).toEqual({
+          provider: "openrouter",
+          model: imageModel,
+          source: { kind: "attachment" },
+        });
+        expect(providerPost).not.toHaveBeenCalled();
+        const decision = decisions[review.mock.calls.length - 1];
+        if (decision === "decline") return { kind: "declined" };
+        if (decision === "rotate")
+          await secrets.set("openrouter", "rotated-while-reviewing");
+        expect(decision).toBeDefined();
+        return {
+          kind: "approved",
+          signal,
+          check: () => signal.throwIfAborted(),
+          close: () => {},
+        };
+      });
+      const launch = () =>
+        NativeProviderSelection.builtInByok("openrouter", model, {
+          credentialHome: providerHome,
+          hasKey: (id) => secrets.has(id),
+          imageRequest: legacyRequest,
+          network: async () => ({
+            prepare(url) {
+              expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+              return async (body) => {
+                requests.push(JSON.parse(body.toString()));
+                if (!requestImage)
+                  return completion({ content: "Finished." }, "stop");
+                requestImage = false;
+                return toolCompletion("generate_image", {
+                  prompt,
+                  attached_image: true,
+                });
+              };
+            },
+          }),
+        });
+      const start = async () => {
+        media = await FxChatMedia.open({
+          resourcesPath: resources!,
+          directory,
+          providerHome,
+          catalogue: bundledModelCatalogue,
+          outputs,
+          chatgptImages: subscription,
+          network: async () => ({
+            prepare: (url, headers) => async (body) =>
+              providerPost(url, headers, JSON.parse(body.toString())),
+          }),
+        });
+        expect(media).toBeDefined();
+        return NativeAgentChat.start({
+          ...(await launch()),
+          resourcesPath: resources!,
+          stateDirectory: path.join(root, "state"),
+          cwd,
+          workspace: {
+            id: "fx-attachment-workspace",
+            primary: { id: "primary", name: "Workspace", path: cwd },
+            additionalReadRoots: [],
+            allowScopedAccess: true,
+            protectedPaths: [providerHome, directory, outputs.root],
+            launchProtectedPaths: [providerHome, directory],
+            generatedOutputRoot: outputs.root,
+          },
+          imageRouteSettings: {
+            provider: () => "auto",
+            catalogue: bundledModelCatalogue,
+            providerHome,
+            directory,
+            chatOutputs: outputs,
+            reviewChatGptImages: false,
+            request: legacyRequest,
+            media,
+          },
+          reviewImageReference: review,
+        });
+      };
+
+      const reviewWorker = await start();
+      chat = reviewWorker;
+      for (const decision of ["decline", "rotate"] as const) {
+        const session = await reviewWorker.create();
+        requestImage = true;
+        const accepted = await reviewWorker.submitImage(session, {
+          ...attach,
+          inputId: decision,
+        });
+        await vi.waitFor(async () => {
+          const snapshot = await reviewWorker.observe(session);
+          expect(snapshot.latest).toMatchObject({
+            turnId: accepted.turnId,
+            disposition: "settled",
+          });
+          expect(["failed", "succeeded"]).toContain(snapshot.latest?.status);
+        }, poll);
+        expect(review).toHaveBeenCalledTimes(decisions.indexOf(decision) + 1);
+        expect(providerPost).not.toHaveBeenCalled();
+        expect(legacyRequest).not.toHaveBeenCalled();
+      }
+      expect(JSON.stringify(requests[1].messages)).toContain(
+        "reference_declined"
+      );
+      await reviewWorker.close();
+      chat = undefined;
+      await media!.close();
+      media = undefined;
+      await secrets.set("openrouter", credential);
+
+      interruptPublication = true;
+      const first = await start();
+      chat = first;
+      const session = await first.create();
+      let activity: NativeChatActivityUpdate | undefined;
+      const unsubscribe = first.subscribe(session, (update) => {
+        if (
+          update.kind === "activity" &&
+          update.activity.title === "generate_image"
+        )
+          activity = update;
+      });
+      requestImage = true;
+      const accepted = await first.submitImage(session, {
+        ...attach,
+        inputId: "approve",
+      });
+      if (!accepted.turnId)
+        throw new Error("the attachment did not start a turn");
+      const turnId = accepted.turnId;
+      await vi.waitFor(
+        async () => {
+          const snapshot = await first.observe(session);
+          expect({
+            publicationAttempted: publication.mock.calls.length > 0,
+            turn: snapshot.current,
+            reviews: review.mock.calls.length,
+            posts: providerPost.mock.calls.length,
+            legacy: legacyRequest.mock.calls.length,
+          }).toMatchObject({
+            publicationAttempted: true,
+            turn: { turnId, paused: true, disposition: "suspended" },
+            reviews: 3,
+            posts: 1,
+            legacy: 0,
+          });
+        },
+        { timeout: 15_000 }
+      );
+      expect(review).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(requests.at(-1)?.tools)).toContain(
+        "attached_image"
+      );
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain(
+        "Desktop media generation is ready through exec_command."
+      );
+      expect(providerPost).toHaveBeenCalledOnce();
+      const [target, headers, body] = providerPost.mock.calls[0];
+      expect(target).toBe("https://openrouter.ai/api/v1/images");
+      expect(headers.get("authorization")).toBe("Bearer " + credential);
+      expect(body).toMatchObject({ model: imageModel, prompt, n: 1 });
+      expect(body.input_references).toEqual([
+        {
+          type: "image_url",
+          image_url: { url: "data:image/png;base64," + referencePng },
+        },
+      ]);
+      const call = activity?.activity;
+      if (!call)
+        throw new Error("the reference tool activity was not projected");
+      const operations = first.fxActivity(session, turnId, call.callId);
+      expect(operations).toEqual([
+        expect.objectContaining({
+          id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          provider: "openrouter",
+          prompt,
+          capability: "image.generate",
+        }),
+      ]);
+      const operationId = operations[0].id;
+      expect(await fs.readdir(outputs.directory(session.id))).toEqual([]);
+      unsubscribe();
+      await first.close();
+      chat = undefined;
+      await media!.close();
+      media = undefined;
+      interruptPublication = false;
+
+      const reopened = await start();
+      chat = reopened;
+      const restored = await reopened.load(session.id);
+      const paused = await reopened.observe(restored);
+      expect(paused.current).toMatchObject({ turnId, paused: true });
+      expect(reopened.fxActivity(restored, turnId, call.callId)).toEqual(
+        operations
+      );
+      await reopened.resume(restored, paused, "collect-original-fx-reference");
+      await settled(reopened, restored, turnId);
+      const { messages } = await reopened.transcriptPage(restored);
+      const [row, ...extra] = messages
+        .flatMap((message) => message.activity ?? [])
+        .filter((entry) => entry.title === "generate_image");
+      expect(extra).toEqual([]);
+      expect(row).toMatchObject({
+        callId: call.callId,
+        outcome: "succeeded",
+        fxOperations: [
+          {
+            id: operationId,
+            capability: "image.generate",
+            provider: "openrouter",
+            prompt,
+            status: "ok",
+          },
+        ],
+      });
+      const [artifact] = row.fxOperations![0].outputs!;
+      expect(artifact.mediaType).toBe("image/png");
+      expect(artifact.previewId).toBeDefined();
+      const saved = reopened.requireGeneratedImage(
+        restored,
+        artifact.previewId!
+      );
+      const contents = await outputs.read(restored.id, {
+        id: saved.id,
+        mediaType: saved.mimeType,
+        bytes: saved.bytes,
+        sha256: saved.sha256!,
+      });
+      expect(contents.path).toBe(artifact.path);
+      expect(contents.bytes).toEqual(Buffer.from(secondPng, "base64"));
+      expect(await fs.readdir(outputs.directory(restored.id))).toEqual([
+        contents.fileName,
+      ]);
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain(
+        contents.path
+      );
+
+      const stale = await reopened.submit(
+        restored,
+        "stale-fx-reference",
+        "Use the last turn's attachment.",
+        "act"
+      );
+      await settled(reopened, restored, stale.turnId);
+      expect(requests.at(-1)?.tools).toBeDefined();
+      expect(JSON.stringify(requests.at(-1)?.tools)).not.toContain(
+        "attached_image"
+      );
+      expect(review).toHaveBeenCalledTimes(3);
+      expect(providerPost).toHaveBeenCalledOnce();
+      expect(legacyRequest).not.toHaveBeenCalled();
+      expect(subscription).not.toHaveBeenCalled();
+    } finally {
+      publication.mockRestore();
+      try {
+        await chat?.close();
+        await media?.close();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  },
+  60_000
+);
+
 async function settled(
   chat: NativeAgentChat,
   session: Awaited<ReturnType<NativeAgentChat["create"]>>,
@@ -511,15 +850,19 @@ function toolCompletion(name: string, args: object): Response {
 }
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "answers with catalog references, opens only the image used by generation, and replays the same cards",
+  "runs picker and composer Library references through FX and reopens the same cards",
   async () => {
     const root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-library-reference-")
     );
     const cwd = path.join(root, "workspace");
     const credentialHome = path.join(root, "credentials");
+    const directory = path.join(root, "fx");
+    const outputs = new NativeChatOutputs(path.join(root, "outputs"));
     const svgId = "2869f043-e4ee-41bd-8965-1d5b739e0542";
     const composerId = "8d38cca4-7d31-40c1-8ea7-c7b7d685083b";
+    const generatedPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQcbsEAAGeAS3nC9h9AAAAAElFTkSuQmCC";
     const sha256 = createHash("sha256")
       .update(Buffer.from(referencePng, "base64"))
       .digest("hex");
@@ -547,8 +890,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const composerReference = {
       id: composerId,
       title: "Catalog title for an attached asset",
-      mime: "application/pdf",
+      mime: "image/png",
       href: `https://grida.test/library/o/${composerId}`,
+      sha256: createHash("sha256")
+        .update(Buffer.from(secondPng, "base64"))
+        .digest("hex"),
     };
     const libraryReferences =
       vi.fn<NativeLibraryReferences.Service["libraryReferences"]>();
@@ -559,29 +905,24 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     });
     const openLibraryReference = vi
       .fn<NativeLibraryReferences.Service["openLibraryReference"]>()
-      .mockResolvedValue({
+      .mockImplementation(async (id) => ({
         kind: "ok",
         mime: "image/png",
-        bytes: Uint8Array.from(Buffer.from(referencePng, "base64")).buffer,
-      });
-    const imageRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async (init) => {
-        const body = JSON.parse(String(init.body));
-        return Response.json({
-          model_id: body.model_id,
-          provider_id: body.provider,
-          stored_media: {
-            id: mediaId,
-            file_name: "image-1.png",
-            media_type: "image/png",
-            byte_size: 120,
-            created_at: 1,
-          },
-        });
+        bytes: Uint8Array.from(
+          Buffer.from(id === libraryId ? referencePng : secondPng, "base64")
+        ).buffer,
+      }));
+    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
+      async () => {
+        throw new Error("the legacy image executor was used");
       }
     );
+    const providerPost = vi.fn<
+      (url: string, body: Record<string, unknown>) => Promise<Response>
+    >(async () => Response.json({ data: [{ b64_json: generatedPng }] }));
     const requests: string[] = [];
     let chat: NativeAgentChat | undefined;
+    let media: FxChatMedia | undefined;
     try {
       await Promise.all(
         [cwd, credentialHome].map((directory) =>
@@ -590,13 +931,14 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       );
       const secrets = new SecretsStore(new AuthStore(root), credentialHome);
       await secrets.set("openrouter", credential);
+      await outputs.prepareRoot();
       const launch = await NativeProviderSelection.builtInByok(
         "openrouter",
         model,
         {
           credentialHome,
           hasKey: (id) => secrets.has(id),
-          imageRequest,
+          imageRequest: legacyRequest,
           network: async () => ({
             prepare: () => async (body) => {
               requests.push(body.toString());
@@ -607,7 +949,16 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
               if (requests.length === 2)
                 return toolCompletion("generate_image", {
                   prompt,
-                  background: "transparent",
+                  library_reference_id: libraryId,
+                });
+              if (requests.length === 4)
+                return toolCompletion("generate_image", {
+                  prompt: "Make a variant of the composer reference",
+                  library_reference_id: composerId,
+                });
+              if (requests.length === 6)
+                return toolCompletion("generate_image", {
+                  prompt: "Try an earlier Library reference",
                   library_reference_id: libraryId,
                 });
               return completion(
@@ -618,8 +969,22 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           }),
         }
       );
-      const start = (withLibrary = true) =>
-        NativeAgentChat.start({
+      const start = async (withLibrary = true) => {
+        media = await FxChatMedia.open({
+          resourcesPath: resources!,
+          directory,
+          providerHome: credentialHome,
+          catalogue: bundledModelCatalogue,
+          outputs,
+          network: async () => ({
+            prepare: (url, headers) => async (body) => {
+              expect(headers.get("authorization")).toBe("Bearer " + credential);
+              return providerPost(url, JSON.parse(body.toString()));
+            },
+          }),
+        });
+        expect(media).toBeDefined();
+        return NativeAgentChat.start({
           ...launch,
           resourcesPath: resources!,
           stateDirectory: path.join(root, "state"),
@@ -628,12 +993,25 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             id: "library-workspace",
             primary: { id: "primary", name: "Workspace", path: cwd },
             additionalReadRoots: [],
-            protectedPaths: [credentialHome],
+            protectedPaths: [credentialHome, directory, outputs.root],
+            launchProtectedPaths: [credentialHome, directory],
+            generatedOutputRoot: outputs.root,
+          },
+          imageRouteSettings: {
+            provider: () => "openrouter",
+            catalogue: bundledModelCatalogue,
+            providerHome: credentialHome,
+            directory,
+            chatOutputs: outputs,
+            reviewChatGptImages: false,
+            request: legacyRequest,
+            media,
           },
           ...(withLibrary && {
             library: { libraryReferences, openLibraryReference },
           }),
         });
+      };
       chat = await start();
       const owner = chat;
       expect(owner.acceptsLibraryReferences).toBe(true);
@@ -698,15 +1076,13 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(requests[1]).toContain(references[0].href);
       expect(requests[1]).toContain(references[1].href);
       expect(requests[1]).not.toContain(referencePng);
-      expect(imageRequest).toHaveBeenCalledOnce();
-      const generation = JSON.parse(
-        String(imageRequest.mock.calls[0]?.[0].body)
+      expect(requests[1]).not.toContain(
+        "Desktop media generation is ready through exec_command."
       );
-      const sent = Buffer.from(generation.reference_png, "base64");
-      expect(sent.subarray(0, 8)).toEqual(
-        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      expect(JSON.stringify(JSON.parse(requests[1]).tools)).toContain(
+        "output_format"
       );
-      expect([sent.readUInt32BE(16), sent.readUInt32BE(20)]).toEqual([1, 1]);
+      expect(providerPost).toHaveBeenCalledOnce();
 
       const followUp = await owner.submitMessage(session, {
         inputId: "attach-reference",
@@ -719,27 +1095,65 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         },
       });
       await settled(owner, session, followUp.turnId);
-      expect(requests).toHaveLength(4);
+      expect(requests).toHaveLength(5);
       expect(requests[3]).toContain(references[1].href);
       expect(requests[3]).toContain(composerReference.href);
+      expect(openLibraryReference.mock.calls).toEqual([
+        [libraryId, expect.any(AbortSignal), sha256],
+        [composerId, expect.any(AbortSignal), composerReference.sha256],
+      ]);
+      for (const [index, reference] of [referencePng, secondPng].entries()) {
+        const [target, request] = providerPost.mock.calls[index];
+        expect(target).toBe("https://openrouter.ai/api/v1/images");
+        expect(request).toMatchObject({
+          model: "openai/gpt-image-2.6-sunburst",
+          n: 1,
+        });
+        expect(request.input_references).toEqual([
+          {
+            type: "image_url",
+            image_url: { url: "data:image/png;base64," + reference },
+          },
+        ]);
+      }
+
+      const stale = await owner.submit(
+        session,
+        "past-library-reference",
+        "Use a reference from an earlier turn.",
+        "act"
+      );
+      await settled(owner, session, stale.turnId);
+      expect(JSON.stringify(JSON.parse(requests[5]).tools)).not.toContain(
+        "library_reference_id"
+      );
+      expect(openLibraryReference).toHaveBeenCalledTimes(2);
+      expect(providerPost).toHaveBeenCalledTimes(2);
+      expect(legacyRequest).not.toHaveBeenCalled();
+
       for (const request of requests) {
+        expect(request).not.toContain(referencePng);
+        expect(request).not.toContain(secondPng);
         for (const displayValue of [
           preview.url,
           rasterTitle,
           svgTitle,
           composerReference.title,
           sha256,
+          composerReference.sha256,
         ]) {
           expect(request).not.toContain(displayValue);
         }
       }
-      expect(openLibraryReference).toHaveBeenCalledOnce();
 
       const projection = async (
         worker: NativeAgentChat,
         attached: Awaited<ReturnType<NativeAgentChat["create"]>>
       ) => {
         const { messages } = await worker.transcriptPage(attached);
+        const operations = messages.flatMap(({ activity }) =>
+          (activity ?? []).flatMap(({ fxOperations }) => fxOperations ?? [])
+        );
         return {
           tool: messages
             .find(({ messageId }) => messageId === published.messageId)
@@ -749,6 +1163,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           composer: messages.find(
             ({ inputId }) => inputId === "attach-reference"
           )?.displayParts,
+          operations,
         };
       };
       const retained = await projection(owner, session);
@@ -758,23 +1173,75 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         version: 1,
         data: { references: [composerReference] },
       });
+      expect(retained.operations).toEqual(
+        [prompt, "Make a variant of the composer reference"].map((prompt) =>
+          expect.objectContaining({
+            id: expect.stringMatching(/^[0-9a-f]{32}$/),
+            capability: "image.generate",
+            provider: "openrouter",
+            status: "ok",
+            prompt,
+            outputs: [
+              expect.objectContaining({
+                mediaType: "image/png",
+                previewId: expect.any(String),
+              }),
+            ],
+          })
+        )
+      );
+      const paths = retained.operations.map(({ outputs }) => outputs![0].path);
+      expect(new Set(paths).size).toBe(2);
+      expect((await fs.readdir(outputs.directory(session.id))).sort()).toEqual(
+        paths.map((file) => path.basename(file)).sort()
+      );
       expect(liveResults).toHaveLength(1);
       unsubscribe();
 
       await owner.close();
       chat = undefined;
+      await media!.close();
+      media = undefined;
       chat = await start(false);
       expect(chat.acceptsLibraryReferences).toBe(false);
-      expect(await projection(chat, await chat.load(session.id))).toEqual(
-        retained
+      const attached = await chat.load(session.id);
+      const restored = await projection(chat, attached);
+      expect(restored.tool).toEqual(retained.tool);
+      expect(restored.composer).toEqual(retained.composer);
+      expect(
+        restored.operations.map(({ id, outputs }) => [
+          id,
+          outputs?.map(({ path }) => path),
+        ])
+      ).toEqual(
+        retained.operations.map(({ id, outputs }) => [
+          id,
+          outputs?.map(({ path }) => path),
+        ])
       );
+      for (const { outputs: files } of restored.operations) {
+        const [file] = files!;
+        const receipt = chat.requireGeneratedImage(attached, file.previewId!);
+        const contents = await outputs.read(attached.id, {
+          id: receipt.id,
+          mediaType: receipt.mimeType,
+          bytes: receipt.bytes,
+          sha256: receipt.sha256!,
+        });
+        expect(contents.path).toBe(file.path);
+        expect(contents.bytes).toEqual(Buffer.from(generatedPng, "base64"));
+      }
       expect(libraryReferences).toHaveBeenCalledTimes(2);
-      expect(openLibraryReference).toHaveBeenCalledOnce();
-      expect(imageRequest).toHaveBeenCalledOnce();
-      expect(requests).toHaveLength(4);
+      expect(openLibraryReference).toHaveBeenCalledTimes(2);
+      expect(providerPost).toHaveBeenCalledTimes(2);
+      expect(legacyRequest).not.toHaveBeenCalled();
     } finally {
-      await chat?.close();
-      await fs.rm(root, { force: true, recursive: true });
+      try {
+        await chat?.close();
+        await media?.close();
+      } finally {
+        await fs.rm(root, { force: true, recursive: true });
+      }
     }
   },
   25_000

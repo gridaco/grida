@@ -1,12 +1,17 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — scoped native capture and reviewed provider transfer.
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { AuthStore, SecretsStore } from "@grida/daemon/server";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { FxChatMedia } from "./fx-chat-media";
 import { NativeAgentChat } from "./native-agent-chat";
+import { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageReferenceReview } from "./native-image-generation";
 import { NativeProviderSelection } from "./native-provider-selection";
+
+vi.mock("electron", () => ({ app: {}, net: {}, session: {} }));
 
 const resources = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
 const original =
@@ -16,24 +21,58 @@ const replacement =
 const source = "assets/source.png";
 const captureTool = "capture_image_reference";
 const generationTool = "generate_image_from_workspace_reference";
-const poll = { timeout: 7000 };
+const poll = { timeout: 10_000 };
+const imageModel = "openai/gpt-image-2.6-sunburst";
+const key = "workspace-reference-fixture-key";
+const prompt = "Generate a matching image";
 
-it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "uses only the approved PNG captured in the same workspace turn across pause and reopen",
-  async () => {
+it
+  .runIf(Boolean(resources) && process.platform !== "win32")
+  .each(["legacy", "FX"] as const)(
+  "uses only the approved PNG captured in the same workspace turn across pause and reopen with %s",
+  async (executor) => {
+    const useFx = executor === "FX";
     const root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-workspace-image-")
     );
     const credentials = path.join(root, "credentials");
     const cwd = path.join(root, "workspace");
+    const directory = path.join(root, "fx");
+    const outputs = new NativeChatOutputs(path.join(root, "outputs"));
     const sourcePath = path.join(cwd, source);
+    const excludedPath = path.join(credentials, "input.png");
+    const outsidePath = path.join(root, "outside.png");
+    const refusedPaths = ["assets/alias.png", excludedPath, outsidePath];
+    const capturePaths = [...refusedPaths, source];
+    const pickerRequest = capturePaths.length;
+    const generationRequest = pickerRequest + 1;
+    const staleRequest = generationRequest + 2;
     const requests: Record<string, unknown>[] = [];
-    const review = vi.fn<ImageReferenceReview>(async ({ signal }) => ({
-      kind: "approved",
-      signal,
-      check: () => signal.throwIfAborted(),
-      close: () => {},
-    }));
+    const providerPost = vi.fn<
+      (url: string, headers: Headers, bytes: Buffer) => Promise<Response>
+    >(async (url, headers, bytes) => {
+      expect(url).toBe("https://openrouter.ai/api/v1/images");
+      expect(headers.get("authorization")).toBe(`Bearer ${key}`);
+      const body = JSON.parse(bytes.toString());
+      expect(body).toMatchObject({ model: imageModel, prompt, n: 1 });
+      expect(body.input_references).toEqual([
+        {
+          type: "image_url",
+          image_url: { url: "data:image/png;base64," + original },
+        },
+      ]);
+      expect(JSON.stringify(body)).not.toContain(source);
+      return Response.json({ data: [{ b64_json: replacement }] });
+    });
+    const review = vi.fn<ImageReferenceReview>(async ({ signal }) => {
+      expect(providerPost).not.toHaveBeenCalled();
+      return {
+        kind: "approved",
+        signal,
+        check: () => signal.throwIfAborted(),
+        close: () => {},
+      };
+    });
     const image = vi.fn<(input: RequestInit) => Promise<Response>>(
       async (input) => {
         const body = JSON.parse(String(input.body));
@@ -55,16 +94,34 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       }
     );
     let owner: NativeAgentChat | undefined;
+    let media: FxChatMedia | undefined;
     let referenceId: string;
     try {
       await fs.mkdir(credentials, { mode: 0o700 });
       await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+      await fs.writeFile(excludedPath, Buffer.from(original, "base64"));
+      await fs.writeFile(outsidePath, Buffer.from(original, "base64"));
       await fs.writeFile(sourcePath, Buffer.from(original, "base64"));
-      await fs.symlink("source.png", path.join(cwd, "assets/alias.png"));
+      await fs.symlink(excludedPath, path.join(cwd, "assets/alias.png"));
       const secrets = new SecretsStore(new AuthStore(root), credentials);
-      await secrets.set("openrouter", "workspace-reference-fixture-key");
-      const start = async () =>
-        NativeAgentChat.start({
+      await secrets.set("openrouter", key);
+      if (useFx) await outputs.prepareRoot();
+      const start = async () => {
+        if (useFx) {
+          media = await FxChatMedia.open({
+            resourcesPath: resources!,
+            directory,
+            providerHome: credentials,
+            catalogue: bundledModelCatalogue,
+            outputs,
+            network: async () => ({
+              prepare: (url, headers) => (bytes) =>
+                providerPost(url, headers, bytes),
+            }),
+          });
+        }
+        expect(media !== undefined).toBe(useFx);
+        return NativeAgentChat.start({
           ...(await NativeProviderSelection.builtInByok(
             "openrouter",
             "openai/gpt-5.6-terra",
@@ -75,11 +132,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
               network: async () => ({
                 prepare: () => async (body) => {
                   const request = JSON.parse(body.toString());
-                  const step = requests.push(request);
-                  if (step === 1)
-                    return tool(captureTool, { path: "assets/alias.png" });
-                  if (step === 2) return tool(captureTool, { path: source });
-                  if (step === 3) {
+                  const step = requests.push(request) - 1;
+                  const capturePath = capturePaths[step];
+                  if (capturePath)
+                    return tool(captureTool, { path: capturePath });
+                  if (step === pickerRequest) {
                     referenceId =
                       lastToolResult(request).structured?.reference_id;
                     if (typeof referenceId !== "string")
@@ -88,9 +145,9 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
                       initial_search_query: "blue circles",
                     });
                   }
-                  if (step === 4 || step === 6)
+                  if (step === generationRequest || step === staleRequest)
                     return tool(generationTool, {
-                      prompt: "Generate a matching image",
+                      prompt,
                       workspace_reference_id: referenceId,
                     });
                   return completion({ content: "Finished." }, "stop");
@@ -105,10 +162,30 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             id: "workspace-image-reference",
             primary: { id: "primary", name: "Workspace", path: cwd },
             additionalReadRoots: [],
-            protectedPaths: [credentials],
+            protectedPaths: useFx
+              ? [credentials, directory, outputs.root]
+              : [credentials],
+            ...(useFx && {
+              allowScopedAccess: true,
+              launchProtectedPaths: [credentials, directory],
+              generatedOutputRoot: outputs.root,
+            }),
           },
+          ...(useFx && {
+            imageRouteSettings: {
+              provider: () => "openrouter" as const,
+              catalogue: bundledModelCatalogue,
+              providerHome: credentials,
+              directory,
+              chatOutputs: outputs,
+              reviewChatGptImages: false,
+              request: image,
+              media,
+            },
+          }),
           reviewImageReference: review,
         });
+      };
       const first = await start();
       owner = first;
       const chat = await first.create();
@@ -127,12 +204,16 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         return snapshot;
       }, poll);
       expect(JSON.stringify(requests[0].tools)).toContain(generationTool);
-      expect(lastToolResult(requests[1]).status).toBe("failed");
-      expect(lastToolResult(requests[2])).toMatchObject({
+      expect(
+        requests
+          .slice(1, pickerRequest)
+          .map((request) => lastToolResult(request).status)
+      ).toEqual(refusedPaths.map(() => "failed"));
+      expect(lastToolResult(requests[pickerRequest])).toMatchObject({
         status: "succeeded",
         structured: { reference_id: expect.any(String), path: source },
       });
-      expect(JSON.stringify(requests[2])).not.toContain(original);
+      expect(JSON.stringify(requests[pickerRequest])).not.toContain(original);
       await first.pause(chat, waiting, "pause-before-transfer");
       const paused = await first.observe(chat);
       const [selection] = await first.librarySelections(chat, paused);
@@ -140,8 +221,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       await first.answerLibrarySelection(chat, selection, { kind: "skipped" });
       await fs.writeFile(sourcePath, Buffer.from(replacement, "base64"));
       expect(image).not.toHaveBeenCalled();
+      expect(providerPost).not.toHaveBeenCalled();
       await first.close();
       owner = undefined;
+      await media?.close();
+      media = undefined;
 
       const reopened = await start();
       owner = reopened;
@@ -152,26 +236,34 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         disposition: "suspended",
         paused: true,
       });
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(generationRequest);
       await reopened.resume(restored, held, "resume-captured-reference");
       await finished(reopened, restored, accepted.turnId);
+      const legacyModel = expect.any(String);
       expect(review).toHaveBeenCalledExactlyOnceWith({
-        model: expect.any(String),
+        model: useFx ? imageModel : legacyModel,
         provider: "openrouter",
         signal: expect.any(AbortSignal),
         source: { kind: "workspace", path: source },
       });
-      expect(image).toHaveBeenCalledOnce();
-      expect(requests).toHaveLength(5);
+      expect(requests).toHaveLength(staleRequest);
+      expect(image).toHaveBeenCalledTimes(useFx ? 0 : 1);
+      expect(lastToolResult(requests[generationRequest + 1])).toMatchObject({
+        status: "succeeded",
+      });
+      expect(providerPost).toHaveBeenCalledTimes(useFx ? 1 : 0);
+      if (useFx) await verifyFxResult(reopened, restored, outputs);
 
       const stale = await submitWhenIdle(reopened, restored);
       await finished(reopened, restored, stale.turnId);
-      expect(lastToolResult(requests[6]).status).toBe("failed");
+      expect(lastToolResult(requests[staleRequest + 1]).status).toBe("failed");
       expect(review).toHaveBeenCalledOnce();
-      expect(image).toHaveBeenCalledOnce();
+      expect(image).toHaveBeenCalledTimes(useFx ? 0 : 1);
+      expect(providerPost).toHaveBeenCalledTimes(useFx ? 1 : 0);
     } finally {
       try {
         await owner?.close();
+        await media?.close();
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }
@@ -181,6 +273,43 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 );
 
 type Chat = Awaited<ReturnType<NativeAgentChat["create"]>>;
+
+async function verifyFxResult(
+  chat: NativeAgentChat,
+  session: Chat,
+  outputs: NativeChatOutputs
+) {
+  const { messages } = await chat.transcriptPage(session);
+  const row = messages
+    .flatMap(({ activity }) => activity ?? [])
+    .find(({ title }) => title === generationTool);
+  expect(row).toMatchObject({
+    outcome: "succeeded",
+    fxOperations: [
+      {
+        id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        capability: "image.generate",
+        provider: "openrouter",
+        prompt,
+        status: "ok",
+        outputs: [{ mediaType: "image/png", previewId: expect.any(String) }],
+      },
+    ],
+  });
+  const output = row!.fxOperations![0].outputs![0];
+  const saved = chat.requireGeneratedImage(session, output.previewId!);
+  const file = await outputs.read(session.id, {
+    id: saved.id,
+    mediaType: saved.mimeType,
+    bytes: saved.bytes,
+    sha256: saved.sha256!,
+  });
+  expect(file.path).toBe(output.path);
+  expect(file.bytes).toEqual(Buffer.from(replacement, "base64"));
+  expect(await fs.readdir(outputs.directory(session.id))).toEqual([
+    file.fileName,
+  ]);
+}
 
 async function submitWhenIdle(owner: NativeAgentChat, chat: Chat) {
   const deadline = Date.now() + poll.timeout;

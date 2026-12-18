@@ -827,6 +827,25 @@ master can retry storage or presentation using an existing result, while a new
 generation is a new operation. If the bytes are no longer available, the record
 must say so. [Generated-media persistence](../../../packages/grida-ai-host/src/http/routes/generated-media-persistence.ts).
 
+Desktop reference generation keeps the selected raster or captured PNG tied
+to the accepting turn and the captured provider. Library selection grants one
+selected raster. Attachment and workspace transfers require approval for the
+source and destination. A change to the workspace source after capture leaves
+the original snapshot available for that operation. Bytes that fail retained
+identity checks supply no transfer authority. A declined or stale operation
+must produce zero provider submissions.
+
+The [Desktop native media fixture](../../../desktop/src/main/native-media-generation.integration.test.ts)
+sends an accepted attachment through the bundled FX engine with a synthetic
+OpenRouter provider and the subscription preview disabled. It interrupts
+publication, reopens the chat, and verifies one provider submission and one
+artifact with its original attribution. It also opens selected Library rasters
+from both the picker and composer through the scoped reader and exercises
+their FX results and saved cards. The
+[workspace fixture](../../../desktop/src/main/native-workspace-image-reference.integration.test.ts)
+replaces the workspace source during a paused turn, reopens it, approves the
+captured path, and verifies the provider received the original pixels.
+
 The model view distinguishes a retained descriptor from evidence that its
 content can still be resolved. A scratch path is insufficient reason to discard
 the only surviving image. Reference resolution supplies current availability as

@@ -1260,7 +1260,7 @@ app.on("ready", async () => {
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             chatGptImages: reviewChatGptImages,
-            ...(reviewChatGptImages && { reviewImageReference }),
+            ...(chatMedia && { reviewImageReference }),
             modelCatalogue,
             imageRouteSettings: imageRouteSettings(),
           }
