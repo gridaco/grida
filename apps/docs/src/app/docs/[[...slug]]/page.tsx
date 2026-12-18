@@ -9,6 +9,7 @@ import {
   EditOnGitHub,
 } from "fumadocs-ui/layouts/docs/page";
 import { createRelativeLink } from "fumadocs-ui/mdx";
+import { AlgoliaAttribution } from "@/src/components/algolia-attribution";
 import { docsComponents } from "@/src/components/mdx";
 import { SearchPage } from "@/src/components/search-page";
 import { docsUrl, locales, origin, parseDocsRoute } from "@/src/lib/routing";
@@ -25,6 +26,7 @@ export default async function Page({ params }: Props) {
         <Suspense>
           <SearchPage locale={locale} url={docsUrl(["search"], locale)} />
         </Suspense>
+        <AlgoliaAttribution />
       </DocsPage>
     );
   }
@@ -94,7 +96,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     description,
     keywords: page?.data.keywords,
     alternates: { canonical, languages },
-    robots: page?.data.unlisted ? { index: false, follow: false } : undefined,
+    robots:
+      search || page?.data.unlisted
+        ? { index: false, follow: search }
+        : undefined,
     openGraph: {
       title,
       description,

@@ -64,7 +64,7 @@ class Document(HTMLParser):
             self.article_depth += 1
         if tag in {"aside", "nav"}:
             self.navigation_depth += 1
-        if tag == "meta" and (attrs.get("name") or "").lower() == "robots":
+        if tag == "meta" and (attrs.get("name") or attrs.get("property") or "").lower() == "robots":
             self.robots.update(
                 item.strip() for item in (attrs.get("content") or "").lower().split(",")
             )
@@ -312,7 +312,7 @@ def check_route_changes(old, new, ledger, issues):
             )
 
 
-def compare(old, new, ledger=None, catalog=None):
+def compare(old, new, ledger=None, catalog=None, *, candidate_legacy=False):
     ledger, catalog = ledger or {}, catalog or {}
     issues = []
     check_route_changes(old, new, ledger, issues)
@@ -363,14 +363,18 @@ def compare(old, new, ledger=None, catalog=None):
         issues.append({"issue": "unlisted-in-navigation", "route": route})
     for route in sorted(catalog.keys() - new.pages.keys()):
         issues.append({"issue": "catalog-page-missing", "route": route})
-    for route in sorted(unlisted & new.sitemap):
+    unexpected_sitemap_entries = unlisted & new.sitemap
+    if candidate_legacy:
+        # Legacy search pages declared noindex and still appeared in the sitemap.
+        unexpected_sitemap_entries -= old.sitemap
+    for route in sorted(unexpected_sitemap_entries):
         issues.append({"issue": "unlisted-in-sitemap", "route": route})
     if old.has_sitemap and not new.has_sitemap:
         issues.append({"issue": "sitemap-missing"})
     elif new.has_sitemap:
         for route in sorted(new.sitemap - new.pages.keys()):
             issues.append({"issue": "sitemap-route-without-page", "route": route})
-        sitemap_routes = old.sitemap & new.pages.keys()
+        sitemap_routes = (old.sitemap & new.pages.keys()) - unlisted
         for route in sorted(sitemap_routes - new.sitemap):
             issues.append({"issue": "sitemap-page-missing", "route": route})
 
@@ -448,6 +452,7 @@ def main():
             candidate,
             route_dispositions(args.dispositions),
             read_catalog(args.catalog),
+            candidate_legacy=args.candidate_legacy,
         )
         output = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
         if args.output:

@@ -3,6 +3,7 @@ import "../../globals.css";
 import { GoogleAnalytics } from "@next/third-parties/google";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { i18nProvider, uiTranslations } from "fumadocs-ui/i18n";
+import { AlgoliaAttribution } from "@/src/components/algolia-attribution";
 import { DocsProvider } from "@/src/components/docs-provider";
 import { docsUrl, parseDocsRoute } from "@/src/lib/routing";
 import { docsNavigation, i18n } from "@/src/lib/source";
@@ -38,7 +39,12 @@ export default async function Layout({
       <body className="flex min-h-screen flex-col">
         <DocsProvider
           i18n={provider}
-          search={{ options: { api: "/docs/api/search" } }}
+          search={{
+            options: {
+              api: "/docs/api/search",
+              footer: <AlgoliaAttribution />,
+            },
+          }}
           theme={{ defaultTheme: "system" }}
         >
           <DocsLayout

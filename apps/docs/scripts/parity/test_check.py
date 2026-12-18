@@ -90,6 +90,52 @@ class ParityTest(unittest.TestCase):
             report["routes"]["shared"], {"en": 1, "fr": 1, "ja": 0, "ko": 0}
         )
 
+    def test_search_retains_legacy_noindex_and_stays_out_of_candidate_sitemap(self):
+        self.legacy("/docs")
+        self.candidate("/docs")
+        searches = ["/docs/search", "/docs/fr/search"]
+        for route in searches:
+            file = self.old / route.removeprefix("/docs/") / "index.html"
+            self.write(
+                file,
+                html(route, robots="noindex, follow").replace(
+                    'name="robots"', 'property="robots"'
+                ),
+            )
+            self.candidate(route, robots="noindex, follow")
+        self.sitemap(self.old, ["/docs", *searches])
+        self.sitemap(self.new, ["/docs"])
+        old = docusaurus_build(self.old)
+
+        self.assertTrue(compare(old, old, candidate_legacy=True)["passed"])
+        report = compare(old, self.build())
+        self.assertTrue(report["passed"], report["issues"])
+
+        self.sitemap(self.new, ["/docs", *searches])
+        report = compare(old, self.build())
+        self.assertEqual(
+            report["issues"],
+            [
+                {"issue": "unlisted-in-sitemap", "route": route}
+                for route in sorted(searches)
+            ],
+        )
+
+        self.sitemap(self.new, ["/docs"])
+        self.candidate("/docs/search")
+        report = compare(old, self.build())
+        self.assertEqual(
+            report["issues"],
+            [
+                {
+                    "issue": "robots",
+                    "route": "/docs/search",
+                    "directive": "noindex",
+                    "expected": True,
+                }
+            ],
+        )
+
     def test_detects_spike_regressions(self):
         self.legacy(
             "/docs", article='<a href="/docs/fx/install">Install</a><h1>Docs</h1>'

@@ -1,5 +1,5 @@
 import { discoverableSource } from "./source";
-import { docsUrl, origin, type Locale } from "./routing";
+import { origin, type Locale } from "./routing";
 
 const escapeXml = (text: string) =>
   text
@@ -8,12 +8,11 @@ const escapeXml = (text: string) =>
     .replaceAll('"', "&quot;");
 
 export function sitemap(locale: Locale) {
-  const urls = [
-    ...discoverableSource.getPages(locale).map((page) => page.url),
-    docsUrl(["search"], locale),
-  ]
+  const urls = discoverableSource
+    .getPages(locale)
     .map(
-      (url) => `<url><loc>${escapeXml(new URL(url, origin).href)}</loc></url>`
+      (page) =>
+        `<url><loc>${escapeXml(new URL(page.url, origin).href)}</loc></url>`
     )
     .join("\n");
   return new Response(
