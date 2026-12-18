@@ -1,11 +1,17 @@
 {
-  "$schema": "https://turborepo.com/schema.json",
+  "$schema": "https://turborepo.org/schema.json",
   "extends": ["//"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "../../docs/**"],
-      "outputs": ["build/**", "docs/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "../../docs/**",
+        "../../packages/grida-cli/package.json"
+      ],
+      "outputs": [".next/**", "!.next/cache/**", "docs/**"],
+      "env": ["DOCS_SEARCH_PROVIDER", "DOCS_SOURCES_LOCAL", "VERCEL_ENV"],
+      "passThroughEnv": ["DOCS_SOURCES_TOKEN"]
     }
   }
 }

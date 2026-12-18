@@ -1,11 +1,11 @@
-import React from "react";
+import type { CSSProperties } from "react";
 
-const wrapperStyle = {
+const wrapperStyle: CSSProperties = {
   padding: "64.67% 0 0 0",
   position: "relative",
 };
 
-const iframeStyle = {
+const iframeStyle: CSSProperties = {
   position: "absolute",
   top: 0,
   left: 0,

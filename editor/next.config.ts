@@ -6,6 +6,13 @@ import createMDX from "@next/mdx";
 import { apiPolicy } from "./lib/api/policy";
 
 const DOCS_URL = process.env.NEXT_PUBLIC_DOCS_URL || "https://docs.grida.co";
+// The Next.js docs deployment owns the /docs prefix and its asset routes.
+const DOCS_NEXT_ORIGIN = process.env.GRIDA_DOCS_NEXT_ORIGIN?.replace(
+  /\/+$/,
+  ""
+);
+const DOCS_LEGACY_ASSET_ORIGIN =
+  process.env.GRIDA_DOCS_LEGACY_ASSET_ORIGIN?.replace(/\/+$/, "");
 // Blog deployment origin, without /blog; the standalone app owns that base path.
 const BLOG_URL = process.env.NEXT_PUBLIC_BLOG_URL || "https://blog.grida.co";
 const USE_TELEMETRY =
@@ -169,11 +176,28 @@ const nextConfig: NextConfig = {
         source: "/_/:path*",
         destination: "/universal/:path*",
       },
-      // docs
-      {
-        source: "/docs/:path*",
-        destination: `${DOCS_URL}/:path*`,
-      },
+      // Cached Docusaurus pages still request these assets after the cutover.
+      ...(DOCS_NEXT_ORIGIN && DOCS_LEGACY_ASSET_ORIGIN
+        ? [
+            {
+              source: "/docs/assets/:path*",
+              destination: `${DOCS_LEGACY_ASSET_ORIGIN}/assets/:path*`,
+            },
+            {
+              source: "/docs/img/:path*",
+              destination: `${DOCS_LEGACY_ASSET_ORIGIN}/img/:path*`,
+            },
+          ]
+        : []),
+      ...(DOCS_NEXT_ORIGIN
+        ? [
+            { source: "/docs", destination: `${DOCS_NEXT_ORIGIN}/docs` },
+            {
+              source: "/docs/:path*",
+              destination: `${DOCS_NEXT_ORIGIN}/docs/:path*`,
+            },
+          ]
+        : [{ source: "/docs/:path*", destination: `${DOCS_URL}/:path*` }]),
       {
         // An empty wildcard adds a slash upstream, causing /blog to redirect to itself.
         source: "/blog",

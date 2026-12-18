@@ -8,6 +8,7 @@ registry or generated prose.
 pnpm --filter docs build
 node --test scripts/cli-docs/check.test.mjs
 node --test apps/docs/scripts/docs-site-gen/copy-translations.test.cjs
+node --test apps/docs/scripts/docs-site-gen/stage-fumadocs.test.cjs
 node scripts/cli-docs/check.mjs
 ```
 
@@ -24,6 +25,14 @@ Rust grammar, file lowering, and input-schema validation without dispatching a
 command. No historical TypeScript CLI checkout or SDK build is needed.
 Installed help, docs routes and model descriptors come from the actual native
 package and must match the current source.
+
+The checker reads the built page catalog and Next.js prerender HTML. It validates
+the catalog's source hash against each authored CLI guide before testing examples.
+To check the site surfaces without building or installing the native candidate:
+
+```sh
+node --input-type=module -e 'import { CliDocs } from "./scripts/cli-docs/check.mjs"; await CliDocs.checkSite()'
+```
 
 The check verifies:
 

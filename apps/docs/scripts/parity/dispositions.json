@@ -1,0 +1,38 @@
+{
+  "/docs/AGENTS": {
+    "action": "retire",
+    "reason": "Contributor and agent instructions live in the source repository."
+  },
+  "/docs/blog": {
+    "action": "redirect",
+    "reason": "The standalone Grida blog owns the public blog landing page.",
+    "target": "/blog"
+  },
+  "/docs/fr/AGENTS": {
+    "action": "retire",
+    "reason": "Contributor and agent instructions live in the source repository."
+  },
+  "/docs/fr/blog": {
+    "action": "redirect",
+    "reason": "The standalone Grida blog owns the public blog landing page.",
+    "target": "/blog"
+  },
+  "/docs/ja/AGENTS": {
+    "action": "retire",
+    "reason": "Contributor and agent instructions live in the source repository."
+  },
+  "/docs/ja/blog": {
+    "action": "redirect",
+    "reason": "The standalone Grida blog owns the public blog landing page.",
+    "target": "/blog"
+  },
+  "/docs/ko/AGENTS": {
+    "action": "retire",
+    "reason": "Contributor and agent instructions live in the source repository."
+  },
+  "/docs/ko/blog": {
+    "action": "redirect",
+    "reason": "The standalone Grida blog owns the public blog landing page.",
+    "target": "/blog"
+  }
+}

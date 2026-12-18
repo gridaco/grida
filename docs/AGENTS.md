@@ -38,13 +38,12 @@ above. Avoid broad repo-wide churn across deprecated, synced, or archived
 sections unless the task explicitly asks for that migration.
 
 When adding or meaningfully editing an actively maintained doc page, prefer
-frontmatter with `title`, `description`, and `keywords`. For most `wg/` and
-`reference/` Markdown pages that do not use MDX/JSX features, also include
-`format: md` as described below.
+frontmatter with `title`, `description`, and `keywords`. Use `.md` for plain
+Markdown and `.mdx` for JSX and component imports.
 
 ## Doc taxonomy
 
-We use a simple shipping-first taxonomy for Docusaurus docs.
+We use a shipping-first taxonomy for the docs site.
 
 - **Ship minimally meaningful docs.** If a doc already helps a user complete a task or understand a feature, publish it as a normal doc even if it still needs screenshots, examples, or polish.
 - **Use `draft: true` for docs that are not meaningful enough to ship yet.** Drafts are for placeholders, partial notes, or incomplete pages that would not yet help a user on their own.
@@ -62,7 +61,6 @@ description: Short summary of what the page covers.
 doc_tasks:
   - enhance
   - translate
-format: md
 ---
 ```
 
@@ -80,7 +78,7 @@ Guidelines:
 
 ## Authoring workflow
 
-When creating or revising a Docusaurus doc, use this decision flow:
+Use this decision flow when creating or revising a doc.
 
 1. Is the page already minimally meaningful for its audience?
    - If yes, ship it normally.
@@ -89,10 +87,8 @@ When creating or revising a Docusaurus doc, use this decision flow:
    - Add `draft: true`.
 3. Should the page exist but remain intentionally hard to discover?
    - Use `unlisted: true`.
-4. Is the page a normal Markdown page without JSX/MDX features?
-   - Prefer `format: md`.
-5. Does the page have a Korean translation under a sibling `translations/ko/` directory?
-   - If not and translation is still desired, add `doc_tasks: [translate]` to the source doc.
+4. Does the page have a Korean translation next to the English source, such as `index.ko.md` or `index.ko.mdx`?
+   - If the translation is missing and still desired, add `doc_tasks: [translate]` to the source doc.
 
 ## Special Cases
 
@@ -138,7 +134,7 @@ pages, the short version:
 
 ### `_history/` directories (unlisted docs)
 
-Use a `_history/` folder inside any docs subdirectory (e.g. `docs/wg/platform/_history/`) for **historical snapshots** and other “record only” documents that should **not** appear in Docusaurus navigation.
+Use a `_history/` folder inside a docs subdirectory such as `docs/wg/platform/_history/` to store historical snapshots and records in the repository. For a retirement notice that still needs a public URL, keep it in its published section with `unlisted: true`.
 
 - Put these documents under a `_history/` folder.
 - Mark them as **unlisted** via frontmatter:
@@ -151,21 +147,12 @@ unlisted: true
 
 ## MDX compatibility
 
-Docs are built with Docusaurus which uses **MDX** (Markdown + JSX). MDX reserves `<` and `>` for JSX tags, so bare angle brackets in prose or tables will break the build.
+Fumadocs selects Markdown or MDX from the file extension. Use `.md` for plain
+Markdown and `.mdx` for JSX and component imports. Update the content references
+if a page changes extensions. While validating against the legacy renderer,
+Docusaurus reads the nested `mdx.format: md` option for pages that need CommonMark.
 
-**Preferred fix — `format: md` frontmatter:**
-
-For files that don't use JSX/MDX features (most `wg/` and `reference/` docs), opt out of MDX entirely by adding `format: md` to the frontmatter:
-
-```md
----
-format: md
----
-```
-
-This prevents all MDX-related parsing issues for the entire file.
-
-**Per-occurrence alternatives** (when a file does use MDX features):
+Use these techniques for literal characters in an MDX page.
 
 | Technique          | Example       | Notes                          |
 | ------------------ | ------------- | ------------------------------ |
@@ -173,7 +160,7 @@ This prevents all MDX-related parsing issues for the entire file.
 | Backslash escape   | `C \< A`      | MDX-native escape              |
 | HTML entity        | `C &lt; A`    | Works but hurts readability    |
 
-**Common pitfalls:**
+Common pitfalls in MDX include the following.
 
 - Comparison operators in tables: `C < A`, `> 80%`, `<100 nodes`
 - Angle-bracketed URLs: `<https://example.com>` — use `[text](url)` or bare URL instead

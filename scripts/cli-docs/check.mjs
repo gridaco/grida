@@ -1,6 +1,7 @@
 // GRIDA-SEC-013 / GRIDA-SEC-014 — documentation examples are parsed, never dispatched with authority.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
@@ -207,7 +208,162 @@ export const CliDocs = {
     return { examples, files };
   },
 
+  async checkSite(project = repository) {
+    const docsRoot = path.join(project, "docs");
+    const app = path.join(project, "apps/docs");
+    const catalog = JSON.parse(
+      await readFile(path.join(app, "docs/.catalog.json"), "utf8")
+    );
+    const prerendered = JSON.parse(
+      await readFile(path.join(app, ".next/prerender-manifest.json"), "utf8")
+    );
+    const metadata = new Map(),
+      urls = new Map();
+    for (const page of catalog.pages) {
+      if (page.locale !== "en") continue;
+      const { source } = page;
+      const url = route(page.url);
+      if (source.startsWith("cli/")) {
+        assert(!urls.has(url), `Duplicate CLI route: ${url}`);
+        urls.set(url, source);
+      }
+      metadata.set(source, { ...page, url });
+    }
+    const htmlFor = async (url) => {
+      const pathname = route(url);
+      assert(
+        (pathname === "/docs" || pathname.startsWith("/docs/")) &&
+          path.posix.normalize(pathname) === pathname &&
+          !/[?#\\]/.test(pathname),
+        `Invalid docs route: ${url}`
+      );
+      assert(
+        Object.hasOwn(prerendered.routes, pathname),
+        `Missing built documentation page: ${url}`
+      );
+      return readFile(
+        path.join(app, ".next/server/app", `${pathname.slice(1)}.html`),
+        "utf8"
+      );
+    };
+    const active = new Set();
+    const sources = [];
+    for (const name of await readdir(path.join(docsRoot, "cli"))) {
+      if (!name.endsWith(".md")) continue;
+      const source = `cli/${name}`;
+      const meta = metadata.get(source);
+      assert(
+        meta,
+        `Missing published docs catalog entry: ${source}; rebuild docs`
+      );
+      const authored = await readFile(path.join(docsRoot, source));
+      assert.equal(
+        meta.sourceHash,
+        createHash("sha256").update(authored).digest("hex"),
+        `Stale docs build input: ${source}`
+      );
+      const text = authored.toString("utf8");
+      if (meta.unlisted) {
+        assert.equal(
+          name,
+          "flutter-daemon.md",
+          "Only the legacy retirement notice may be unlisted"
+        );
+        assert(
+          text.includes("retired") || text.includes("former"),
+          "Legacy notice must explain retirement"
+        );
+        await htmlFor(meta.url);
+        continue;
+      }
+      assert(!meta.draft, `CLI guide cannot be draft: ${source}`);
+      assert(
+        meta.description && meta.description.length <= 160,
+        `Missing or excessive description: ${source}`
+      );
+      const html = await htmlFor(meta.url);
+      const canonical = /<link[^>]*rel="canonical"[^>]*href="([^"]+)"/.exec(
+        html
+      )?.[1];
+      assert.equal(
+        canonical && route(canonical),
+        `https://grida.co${meta.url}`,
+        `Wrong canonical route: ${source}`
+      );
+      active.add(meta.url);
+      sources.push({ source, text });
+    }
+    assert.equal(active.size, 8, "The public CLI guide has eight owning pages");
+
+    // Root and translated entry pages link to the one canonical English guide.
+    // Check actual emitted hrefs: localized Markdown can leave a literal .md URL
+    // even while the site successfully emits a fallback guide and sidebar.
+    const landingPages = ["/docs/"];
+    for (const entry of await readdir(docsRoot, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const locale = /^index\.([a-z]{2}(?:-[a-z0-9]+)*)\.mdx?$/i.exec(
+        entry.name
+      )?.[1];
+      if (!locale) continue;
+      const url = `/docs/${locale}`;
+      const meta = catalog.pages.find(
+        (page) =>
+          page.locale === locale &&
+          page.source === entry.name &&
+          page.translated === true
+      );
+      assert(meta, `Missing authored localized landing page: ${entry.name}`);
+      assert.equal(route(meta.url), url, `Wrong landing URL: ${entry.name}`);
+      const source = await readFile(path.join(docsRoot, entry.name));
+      assert.equal(
+        meta.sourceHash,
+        createHash("sha256").update(source).digest("hex"),
+        `Stale docs build input: ${entry.name}`
+      );
+      landingPages.push(`${url}/`);
+    }
+    let links = 0;
+    for (const page of landingPages)
+      links += CliDocs.landingLinks(await htmlFor(page), page);
+
+    for (const { source, text } of sources) {
+      for (const [, target] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
+        if (target.startsWith("https://github.com/gridaco/grida/")) {
+          const pathname = new URL(target).pathname;
+          const match = /^\/gridaco\/grida\/(?:blob|tree)\/main\/(.+)$/.exec(
+            pathname
+          );
+          assert(match, `Use canonical repository links: ${target}`);
+          await stat(path.join(project, decodeURIComponent(match[1])));
+          links++;
+        } else if (!/^[a-z]+:/i.test(target)) {
+          const [filename, fragment] = target.split("#");
+          const resolved = filename
+            ? path.posix.normalize(
+                path.posix.join(path.posix.dirname(source), filename)
+              )
+            : source;
+          assert(!resolved.startsWith("../"), `Link outside docs: ${target}`);
+          const meta = metadata.get(resolved);
+          assert(
+            meta && !meta.draft && !meta.unlisted,
+            `Missing/unpublished docs target: ${source} → ${target}`
+          );
+          const html = await htmlFor(meta.url);
+          if (fragment)
+            assert(
+              html.includes(`id="${decodeURIComponent(fragment)}"`),
+              `Missing anchor: ${source} → ${target}`
+            );
+          links++;
+        }
+      }
+    }
+    return { active, sources, links };
+  },
+
   async run({ nativeCandidate = process.env.GRIDA_NATIVE_CANDIDATE } = {}) {
+    const { active, sources, links } = await this.checkSite();
     const parser = await buildParser();
     if (nativeCandidate) assert(path.isAbsolute(nativeCandidate));
     const owned = await realpath(
@@ -218,153 +374,10 @@ export const CliDocs = {
       topics: 0,
       examples: 0,
       generation_inputs: 0,
-      links: 0,
+      links,
       archive_sha256: "",
     };
     try {
-      const docsRoot = path.join(repository, "docs");
-      const metadataRoot = path.join(
-        repository,
-        "apps/docs/.docusaurus/docusaurus-plugin-content-docs/default"
-      );
-      const metadata = new Map(),
-        urls = new Map();
-      for (const entry of await readdir(metadataRoot)) {
-        if (!entry.endsWith(".json")) continue;
-        const data = JSON.parse(
-          await readFile(path.join(metadataRoot, entry), "utf8")
-        );
-        if (!data.source?.startsWith("@site/docs/")) continue;
-        const source = data.source.slice("@site/docs/".length);
-        const url = route("/docs" + data.slug);
-        if (source.startsWith("cli/")) {
-          assert(!urls.has(url), `Duplicate CLI route: ${url}`);
-          urls.set(url, source);
-        }
-        metadata.set(source, { ...data, url });
-      }
-      const htmlFor = async (url) => {
-        assert(url.startsWith("/docs/"), "Target must belong to docs");
-        const relative = route(url).slice("/docs/".length);
-        assert(!relative.split("/").includes(".."), "Invalid docs route");
-        const root = path.join(repository, "apps/docs/build", relative);
-        for (const file of [path.join(root, "index.html"), root + ".html"]) {
-          try {
-            return await readFile(file, "utf8");
-          } catch (error) {
-            if (error.code !== "ENOENT" && error.code !== "ENOTDIR")
-              throw error;
-          }
-        }
-        throw new Error(`Missing built documentation page: ${url}`);
-      };
-      const active = new Set();
-      const sources = [];
-      for (const name of await readdir(path.join(docsRoot, "cli"))) {
-        if (!name.endsWith(".md")) continue;
-        const source = `cli/${name}`;
-        const meta = metadata.get(source);
-        assert(meta, `No Docusaurus metadata for ${source}; rebuild docs`);
-        const text = await readFile(path.join(docsRoot, source), "utf8");
-        assert.equal(
-          text,
-          await readFile(
-            path.join(repository, "apps/docs/docs", source),
-            "utf8"
-          ),
-          `Stale docs build input: ${source}`
-        );
-        if (meta.unlisted) {
-          assert.equal(
-            name,
-            "flutter-daemon.md",
-            "Only the legacy retirement notice may be unlisted"
-          );
-          assert(
-            text.includes("retired") || text.includes("former"),
-            "Legacy notice must explain retirement"
-          );
-          await htmlFor(meta.url);
-          continue;
-        }
-        assert(!meta.draft, `CLI guide cannot be draft: ${source}`);
-        assert(
-          meta.description && meta.description.length <= 160,
-          `Missing or excessive description: ${source}`
-        );
-        const html = await htmlFor(meta.url);
-        const canonical = /<link[^>]*rel="canonical"[^>]*href="([^"]+)"/.exec(
-          html
-        )?.[1];
-        assert.equal(
-          canonical && route(new URL(canonical).pathname),
-          meta.url,
-          `Wrong canonical route: ${source}`
-        );
-        active.add(meta.url);
-        sources.push({ source, text, meta, html });
-      }
-      assert.equal(
-        active.size,
-        8,
-        "The public CLI guide has eight owning pages"
-      );
-
-      // Root and translated entry pages link to the one canonical English guide.
-      // Check actual emitted hrefs: localized Markdown can leave a literal .md URL
-      // even while Docusaurus successfully emits a fallback guide and sidebar.
-      const translations = await readdir(path.join(docsRoot, "translations"), {
-        withFileTypes: true,
-      });
-      const landingPages = ["/docs/"];
-      for (const entry of translations) {
-        if (!entry.isDirectory()) continue;
-        try {
-          await stat(
-            path.join(docsRoot, "translations", entry.name, "index.md")
-          );
-          landingPages.push(`/docs/${entry.name}/`);
-        } catch (error) {
-          if (error.code !== "ENOENT") throw error;
-        }
-      }
-      for (const page of landingPages)
-        report.links += CliDocs.landingLinks(await htmlFor(page), page);
-
-      for (const { source, text } of sources) {
-        for (const [, target] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
-          if (target.startsWith("https://github.com/gridaco/grida/")) {
-            const pathname = new URL(target).pathname;
-            const match = /^\/gridaco\/grida\/(?:blob|tree)\/main\/(.+)$/.exec(
-              pathname
-            );
-            assert(match, `Use canonical repository links: ${target}`);
-            await stat(path.join(repository, decodeURIComponent(match[1])));
-            report.links++;
-          } else if (!/^[a-z]+:/i.test(target)) {
-            const [filename, fragment] = target.split("#");
-            const resolved = filename
-              ? path.posix.normalize(
-                  path.posix.join(path.posix.dirname(source), filename)
-                )
-              : source;
-            assert(!resolved.startsWith("../"), `Link outside docs: ${target}`);
-            const meta = metadata.get(resolved);
-            assert(
-              meta && !meta.draft && !meta.unlisted,
-              `Missing/unpublished docs target: ${source} → ${target}`
-            );
-            const html = await htmlFor(meta.url);
-            if (fragment)
-              assert(
-                html.includes(`id="${decodeURIComponent(fragment)}"`),
-                `Missing anchor: ${source} → ${target}`
-              );
-            report.links++;
-          }
-        }
-      }
-
       const runtime = path.join(owned, "runtime"),
         home = path.join(owned, "home");
       await mkdir(runtime);

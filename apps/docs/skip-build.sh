@@ -18,10 +18,8 @@ set -uo pipefail
 # ---------------------------------------------------------------------------
 # DEPS — repo-relative patterns of paths the docs build consumes.
 #
-# The docs site is a Docusaurus project under apps/docs that sources its
-# content from the repo-root docs/ tree (synced via the postinstall script
-# in apps/docs/scripts/setup-docs.js). Nothing else in the workspace is
-# pulled in.
+# The docs app stages the repo-root docs and validates pinned sources.
+# The CLI package manifest supplies the FX guide version.
 #
 # Pattern syntax (gitignore-like, evaluated by bash `case`):
 #   "/foo"      → root-anchored: matches "foo" at repo root only
@@ -30,11 +28,14 @@ set -uo pipefail
 #   "*.md"      → bash glob, matches anywhere in the tree
 # ---------------------------------------------------------------------------
 DEPS=(
-  # the Docusaurus project itself
+  # the Next.js docs app
   "apps/docs/"
 
   # the content source that postinstall syncs into the site
   "docs/"
+
+  # FX guide version policy
+  "/packages/grida-cli/package.json"
 
   # build orchestration at the repo root
   "/package.json"

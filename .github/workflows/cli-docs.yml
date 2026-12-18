@@ -52,6 +52,8 @@ jobs:
         run: |
           node --test scripts/cli-docs/check.test.mjs
           node --test apps/docs/scripts/docs-site-gen/copy-translations.test.cjs
+          node --test apps/docs/scripts/docs-site-gen/stage-fumadocs.test.cjs
+          python3 -B -m unittest discover -s apps/docs/scripts/parity -p 'test_*.py'
       - name: Check the current preview against its documentation
         if: inputs.native_candidate_artifact == ''
         env:

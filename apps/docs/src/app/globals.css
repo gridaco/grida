@@ -1,0 +1,12 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+html {
+  scrollbar-gutter: stable;
+}
+
+:root:not(.dark) {
+  --color-fd-background: #fff;
+  --color-fd-card: #fff;
+}
