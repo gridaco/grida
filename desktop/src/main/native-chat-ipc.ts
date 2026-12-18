@@ -945,7 +945,6 @@ export class NativeChatIpc {
     const profiles = this.profilesOwner;
     const selected = this.profile(sender, frame, workspaceId);
     let retiredSubscription = false;
-    let renewedSubscription: string | undefined;
     if (selected && profiles) {
       try {
         await profiles.select(
@@ -971,14 +970,7 @@ export class NativeChatIpc {
           .catch(() => undefined);
         check();
         const saved = catalogue?.saved.find(({ id }) => id === selected.id);
-        renewedSubscription = saved?.renewedSubscriptionProfileId;
-        retiredSubscription = !!(
-          renewedSubscription ||
-          (saved &&
-            !saved.available &&
-            saved.subscriptionIssue &&
-            saved.subscriptionIssue !== "unavailable")
-        );
+        retiredSubscription = !!saved?.subscriptionModelId;
         if (!retiredSubscription) throw error;
         // The frame's retired worker can no longer attach the transcript.
         // Saved selections and accepted work keep their original binding.
@@ -1009,12 +1001,6 @@ export class NativeChatIpc {
       return true;
     };
     if (preferred && (await tryProfile(preferred))) return;
-    if (
-      !preferred &&
-      renewedSubscription &&
-      (await tryProfile({ kind: "new", id: renewedSubscription }))
-    )
-      return;
     check();
     try {
       await startDefault();
@@ -1099,6 +1085,22 @@ export class NativeChatIpc {
         owner.list(workspaceId),
         this.newChatDefault(workspaceId),
       ]);
+      const selected = this.selectedSettings({
+        sender,
+        senderFrame: frame,
+      })?.selection;
+      const missingSubscription =
+        selected &&
+        selected.profileId ===
+          NativeChatProfiles.subscriptionPreference(selected.modelId) &&
+        ![...result.choices, ...result.saved].some(
+          ({ id }) => id === selected.profileId
+        )
+          ? await owner.welcomeSaved?.({
+              connectionId: selected.profileId,
+              model: selected.modelId,
+            })
+          : null;
       if (
         !admitted ||
         frame.url !== href ||
@@ -1109,6 +1111,9 @@ export class NativeChatIpc {
       const active = this.scope(sender, frame);
       return {
         ...result,
+        ...(missingSubscription && {
+          saved: [...result.saved, missingSubscription],
+        }),
         ...(active?.chat.acceptsInputRoutes && { inputRoutes: true as const }),
         active:
           active?.profileId !== undefined
@@ -1160,73 +1165,63 @@ export class NativeChatIpc {
       admitted = false;
     });
     try {
-      const defaults = this.selections?.readDefaults();
+      const defaults = await this.selections?.presentedDefaults();
       const requested = prior && {
         connectionId: prior.profileId as string,
         model: prior.modelId as string,
       };
-      const [result, oldDefault, previous] = await Promise.all([
+      const [result, previous, savedDefault] = await Promise.all([
         owner.welcome(),
-        defaults?.connectionId && owner.welcomeSaved?.(defaults),
         requested && owner.welcomeSaved?.(requested),
+        defaults?.connectionId && owner.welcomeSaved?.(defaults),
       ]);
       if (!admitted || frame.url !== href)
         throw new Error("native_chat_scope_changed");
-      const inOffer = (selected: NativeChatProfileCatalog["saved"][number]) =>
-        result.choices.some(
-          ({ id, subscriptionModelId }) =>
-            id === (selected.renewedSubscriptionProfileId ?? selected.id) &&
-            subscriptionModelId === selected.subscriptionModelId
-        );
-      const visibleSaved = (
-        selected: NativeChatProfileCatalog["saved"][number]
-      ) =>
-        selected.available && !inOffer(selected)
-          ? {
-              ...selected,
-              available: false,
-              renewedSubscriptionProfileId: undefined,
-              subscriptionIssue:
-                result.subscriptionIssue ?? ("unavailable" as const),
-            }
-          : selected;
       const saved: NativeChatProfileCatalog["saved"][number][] = [];
-      if (previous && !result.choices.some(({ id }) => id === previous.id))
-        saved.push(visibleSaved(previous));
+      if (previous && !result.choices.some(({ id }) => id === previous.id)) {
+        const offered = result.choices.some(
+          ({ id }) => id === previous.subscriptionPreferenceId
+        );
+        saved.push({
+          ...previous,
+          available: offered,
+          ...(!offered && {
+            subscriptionIssue:
+              result.subscriptionIssue ??
+              previous.subscriptionIssue ??
+              "unavailable",
+          }),
+        });
+      }
       const currentDefault = isDeepStrictEqual(
         defaults,
         this.selections?.readDefaults()
       )
         ? defaults
         : null;
-      const replacement = oldDefault && oldDefault.renewedSubscriptionProfileId;
-      const currentDefaultId =
-        replacement &&
-        result.choices.some(
-          ({ id, subscriptionModelId }) =>
-            id === replacement && subscriptionModelId === currentDefault?.model
-        )
-          ? replacement
-          : currentDefault?.connectionId;
       if (
-        currentDefault &&
-        currentDefault.connectionId &&
+        currentDefault?.connectionId &&
         !saved.some(({ id }) => id === currentDefault.connectionId) &&
         !result.choices.some(({ id }) => id === currentDefault.connectionId)
-      ) {
-        saved.push(
-          (oldDefault && visibleSaved(oldDefault)) || {
-            id: currentDefault.connectionId,
-            connection: "Saved connection",
-            model: currentDefault.model,
-            available: false,
-          }
-        );
-      }
+      )
+        saved.push({
+          id: currentDefault.connectionId,
+          connection: savedDefault
+            ? savedDefault.connection
+            : "Saved connection",
+          model: savedDefault ? savedDefault.model : currentDefault.model,
+          ...(savedDefault && {
+            subscriptionModelId: savedDefault.subscriptionModelId,
+            subscriptionIssue:
+              result.subscriptionIssue ?? savedDefault.subscriptionIssue,
+          }),
+          available: false,
+        });
       const newChatDefault = currentDefault && {
-        profileId: currentDefaultId || null,
+        profileId: currentDefault.connectionId,
         modelId: currentDefault.model,
         effort: currentDefault.effort,
+        ...(currentDefault.speed && { speed: currentDefault.speed }),
       };
       return {
         ...result,

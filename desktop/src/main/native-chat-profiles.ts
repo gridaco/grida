@@ -138,6 +138,13 @@ export namespace NativeChatProfiles {
       .digest("hex");
   }
 
+  /** Durable app-wide subscription choice. Execution IDs still include scope. */
+  export function subscriptionPreference(modelId: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify(["desktop-chatgpt-preference-v1", modelId]))
+      .digest("hex");
+  }
+
   /** An owner-only account preference can prove the basis of an exact ID. */
   export function matchesSubscriptionPreference(
     preferences: readonly SubscriptionPreference[],
@@ -240,12 +247,14 @@ export namespace NativeChatProfiles {
   }
 
   export function subscriptionChoices(
-    scope: string,
+    scope: string | undefined,
     models: readonly ChatModels.Binding[]
   ): Saved[] {
     return models.map((model) => ({
       ...displayFacts(model),
-      id: subscriptionBinding(scope, model.modelId),
+      id: scope
+        ? subscriptionBinding(scope, model.modelId)
+        : subscriptionPreference(model.modelId),
       providerId: CHATGPT_PROVIDER_ID,
       modelId: model.modelId,
       connection: "ChatGPT Subscription",

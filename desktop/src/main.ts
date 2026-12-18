@@ -1292,8 +1292,8 @@ app.on("ready", async () => {
         userDataPath: profile.userData,
         choice: (workspaceId, profileId) =>
           native.selectionChoice(workspaceId, profileId),
-        equivalent: (workspaceId, selected) =>
-          native.equivalentSubscriptionChoice(workspaceId, selected),
+        normalize: (workspaceId, selected) =>
+          native.normalizeSubscriptionChoice(workspaceId, selected),
         initial: (workspaceId) => native.initialSelection(workspaceId),
         legacy: (workspaceId, value) =>
           native.legacySelection(workspaceId, value),

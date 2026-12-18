@@ -212,6 +212,7 @@ export class NativeProviderRoutes {
     );
     this.lifetime.signal.throwIfAborted();
     if (
+      !profile.capturedConnectionId &&
       this.connectionId === connectionId &&
       model === this.launch.model &&
       (!profile.binding ||
@@ -220,7 +221,16 @@ export class NativeProviderRoutes {
     )
       return { kind: "launch", model, routeId: this.launchId };
 
-    return this.describe(await this.acquire(key, model, profile));
+    const exact = profile.capturedConnectionId;
+    const route = await this.acquire(
+      exact ? JSON.stringify([exact, model]) : key,
+      model,
+      profile
+    );
+    return {
+      ...this.describe(route),
+      ...(exact && { capturedConnectionId: exact }),
+    };
   }
 
   /** Preview/admission on the exact private foreground handle. A prediction
@@ -433,6 +443,7 @@ export namespace NativeProviderRoutes {
   ) => Promise<NativeProviderRouteLaunch | undefined>;
   export type Profile = {
     binding?: NativeProviderRouteLaunch;
+    capturedConnectionId?: string;
     prepare(): Promise<PreparedProviderRoute>;
   };
   export type Lookup = (

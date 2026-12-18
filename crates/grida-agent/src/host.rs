@@ -544,6 +544,8 @@ struct StoredPrompt {
     model_binding: Option<SupervisedModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inherited_route: Option<execution_routes::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_route: Option<execution_routes::Selection>,
     #[serde(
         default,
         skip_serializing_if = "crate::file_tools::ImageView::is_legacy"
@@ -3575,6 +3577,7 @@ impl Host {
                     .is_none()
                     .then(|| self.selected_route.clone())
                     .flatten(),
+                execution_route: self.captured_selection_route(selection.as_ref()),
                 image_view: crate::file_tools::ImageView::Raster,
                 subscription_image_input: execution.legacy_subscription_provider.is_some()
                     && execution.accepts_selected_png,

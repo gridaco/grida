@@ -423,6 +423,8 @@ export type NativeChatProfileCatalog = Readonly<{
     currentSubscriptionProfileId?: string;
     /** Current offered profile for the same verified preference and model. */
     renewedSubscriptionProfileId?: string;
+    /** Stable app-wide preference for a recognized historical subscription ID. */
+    subscriptionPreferenceId?: string;
   })[];
 }>;
 

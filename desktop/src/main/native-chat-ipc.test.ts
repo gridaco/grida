@@ -5264,7 +5264,7 @@ describe("Welcome connection choices", () => {
     expect(ensure).not.toHaveBeenCalled();
   });
 
-  it("shows a verified prior Home choice through the admitted frame without changing it", async () => {
+  it("maps a recognized prior Home choice through the admitted frame without starting a worker", async () => {
     const oldProfileId = "a".repeat(64);
     const modelId = "fixture-model";
     const current = {
@@ -5276,7 +5276,7 @@ describe("Welcome connection choices", () => {
       ...current,
       id: oldProfileId,
       available: true,
-      renewedSubscriptionProfileId: current.id,
+      subscriptionPreferenceId: current.id,
     };
     const welcomeSaved = vi.fn<
       NonNullable<NativeChatProfileOwner["welcomeSaved"]>

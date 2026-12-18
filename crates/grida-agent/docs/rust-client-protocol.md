@@ -272,6 +272,11 @@ The negotiated private catalog can check a human receipt after a restart.
 Use the same workspace, owner pin, request ID and message. It rejects
 peer origin, model overrides and a default selection. It cannot create a
 store, attach a session, start work or change a setting.
+An unconfirmed delivery with pending settings includes a private
+`preparedRoute` with `connectionId`, `model`, and any retained model-binding
+fields. The Desktop supervisor uses it to wake the workspace on the route
+bound during preparation. It removes this field before returning the receipt
+to a client.
 
 If a later selection supersedes a prepared delivery before admission,
 the original operation reports `failed` with `chat_selection_revision_changed`
@@ -643,15 +648,16 @@ children cannot use this top-level setting surface. Session attachment is not
 required for metadata inspection or mutation.
 
 - `_co.grida/session/selection` takes `{cwd, sessionId}` and returns
-  `{sessionId, revision, selection, legacy?}`. An absent record has revision 0
+  `{sessionId, revision, selection, legacy?, deliveryPending?}`. An absent record has revision 0
   and null selection. `legacy`, when recoverable, describes the newest retained
-  accepted model, visible effort, and opaque principal/scope; it cannot identify
-  a Desktop connection by model label or reconstruct an unsent preference.
+  accepted model, visible effort, optional speed and opaque principal/scope.
+  `deliveryPending: true` means the current revision belongs to a prepared
+  delivery awaiting admission.
   `matchesCurrent: true` is supplied only when its captured model and
   principal/scope exactly match the currently composed execution. It is absent
   in a providerless metadata host and is not an independent execution grant.
 - `_co.grida/session/selection/update` takes `{cwd, sessionId,
-expectedRevision, operationId, selection}`. A selection is `{connectionId,
+expectedRevision, operationId, selection, migration?}`. A selection is `{connectionId,
 model, effort, speed?}`: connection ID is a stable 64-character lowercase hex host
   reference or null for the workspace default. The model is the canonical selection ID. Its provider selector is resolved privately at acceptance.
   Effort is `low`, `medium`, `high`, `xhigh`, or `ultra`. Legacy `standard`
@@ -660,6 +666,8 @@ model, effort, speed?}`: connection ID is a stable 64-character lowercase hex ho
   is `{sessionId, operationId, revision, selection}`. An invalid selection or
   stale expected revision changes no metadata. Exact outstanding operation
   retries return the original receipt without moving the current head back.
+  An automatic format migration supplies `migration: true` and receives
+  `chat_selection_delivery_pending` when the head belongs to a pending delivery.
 - `_co.grida/session/selection/receipt` takes `{cwd, sessionId, operationId}`
   and returns `{status: "missing"}`, or `{status: "committed" | "retired",
 receipt}`. Reading an older outcome does not reapply it. Retirement preserves
@@ -2731,7 +2739,12 @@ inputs can use different provider connections. The agent asks the supervisor
 to resolve the input's saved choice with `_co.grida/provider/resolve`.
 Its parameters are the saved `connectionId` (null selects the configured
 default) and the exact `model`. Only the supervising client supplies an
-endpoint, custody configuration or Gateway/subscription scope. On queue dispatch or recovery, a captured `retainedWireModel` requests the
+endpoint, custody configuration or Gateway/subscription scope. For a stable
+ChatGPT Subscription preference it returns a `chatgpt` descriptor with
+`capturedConnectionId`, the exact opaque ID for the resolved sign-in and
+canonical model. The worker preserves this separately from the visible saved
+preference. Queue dispatch and recovery use the exact connection ID. A
+captured `retainedWireModel` requests the
 exact provider selector accepted with the input. This includes
 `retainedImageInput` and, for an accepted faster response, `retainedSpeed`
 (`fast` or `ultrafast`). The supervisor revalidates

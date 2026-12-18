@@ -1898,17 +1898,24 @@ The Gateway scope-change case verifies new Goal funding, old exact receipts,
 retained spending and unavailable foreign-scope billing refresh. Explicit Stop
 cases settle accepted work with a changed model or credential without dispatch.
 The [Desktop subscription cases](../../../desktop/src/main/native-subscription-profiles.test.ts)
-exercise account renewal with a synthetic authenticated provider and the native
-executable. A fresh composer or terminal delivery can use a renewed sign-in for
-the same verified principal, workspace and offered model, including from a
-cold recipient. Exact delivery reads and recovery continue to use the accepted
-connection and selector. Distinct principals in the same workspace, different
-workspaces and ambiguous proof require explicit selection. Keep coverage for
-token refresh, withdrawn models and stale offers, pre-existing profiles with
-and without provable lineage, restart, forks, Home defaults and concurrent
-changes to selection, attachment or credential generation. The
+use synthetic authenticated accounts and the native executable. An old
+profile receipt preserves the subscription model, effort, speed and visible
+history across a sign-in by a different person in a different workspace. The
+fixture inspects the actual provider route and credential used by one
+explicit Send, checks that private continuation stays with its original
+account, and reopens the migrated chat without a second dispatch.
+Fresh terminal delivery uses the recipient's current preference. The
+[prepared delivery process case](../tests/process/responses.rs) records its
+exact connection and selector on preparation, reopens the target with a
+different launch, and checks that a different scope or remapped selector
+produces zero provider requests. The original route admits one request with
+the captured speed. Automatic migration cannot supersede the pending
+receipt. Keep coverage for token refresh, withdrawn models and stale offers,
+Home defaults, forks, accepted queued turns and Goal continuations, and
+concurrent changes to selection, attachment or credential generation. The
 [Chromium picker cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
-check the single available model row, preserved draft and explicit replacement.
+check the single available model row, preserved draft, and an explicit Send
+without an account prompt.
 The host's
 preparation unit cases cover pending controls, title requests and unattached
 queued sessions. Every provider response is synthetic; live provider entitlement

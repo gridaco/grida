@@ -2325,6 +2325,137 @@ mod subscription_history {
     }
 
     #[tokio::test]
+    async fn prepared_subscription_delivery_keeps_its_exact_route_after_restart() {
+        use agent_kit_core::Fingerprint;
+
+        let fixture = Fixture::new(false);
+        let cwd = fixture.primary.canonicalize().unwrap();
+        let model = "openai/fixture-delivery-subscription";
+        let selector = "fixture-delivery-original";
+        let scope = "b".repeat(64);
+        let preference = Fingerprint::of(&("desktop-chatgpt-preference-v1", model))
+            .unwrap()
+            .to_hex();
+        let exact = Fingerprint::of(&("desktop-chatgpt-model-chat-v1", &scope, model))
+            .unwrap()
+            .to_hex();
+        let selected = json!({
+            "connectionId":preference,"model":model,"effort":"medium","speed":"fast"
+        });
+        let descriptor = |scope: &str, wire: &str| {
+            json!({
+                "kind":"chatgpt","model":model,"wireModel":wire,"imageInput":true,
+                "endpoint":ENDPOINT,"scope":scope
+            })
+        };
+        let capabilities = &[
+            "provider/routes",
+            "provider/turn-capabilities",
+            "session/selection",
+            "chat/coordination",
+            "chat/routes",
+        ];
+        let mutation = json!({
+            "cwd":cwd,"requestId":"prepared-subscription",
+            "defaultSelection":selected,
+            "write":{"action":"create","title":"Original scope","message":"Run the accepted request."}
+        });
+        let mut first = Worker::start(&fixture, FIRST, Some('a'), vec![], capabilities).await;
+        first.catalog_connection = Some(preference.clone());
+        let mut authorized = descriptor(&scope, selector);
+        authorized["capturedConnectionId"] = json!(exact);
+        first.catalog_route = Some(authorized);
+        let prepared = first
+            .request("_co.grida/chat/prepare", mutation.clone())
+            .await;
+        assert_eq!(prepared["result"]["settings"], "applied", "{prepared}");
+        assert_eq!(prepared["result"]["status"], "prepared", "{prepared}");
+        assert!(prepared["result"]["preparedRoute"].is_null());
+        let session = prepared["result"]["threadId"].as_str().unwrap();
+        assert!(first.requests.is_empty());
+        first.close().await;
+
+        let mut reopened = Worker::start(
+            &fixture,
+            FIRST,
+            Some('c'),
+            vec![Reply::Finished("Finished on the prepared connection.")],
+            capabilities,
+        )
+        .await;
+        reopened.load(&fixture, session).await;
+        let settings = reopened
+            .request(
+                "_co.grida/session/selection",
+                json!({"cwd":cwd,"sessionId":session}),
+            )
+            .await;
+        assert_eq!(settings["result"]["deliveryPending"], true);
+        assert_eq!(settings["result"]["selection"], selected);
+        let migration = reopened
+            .request(
+                "_co.grida/session/selection/update",
+                json!({
+                    "cwd":cwd,"sessionId":session,"expectedRevision":1,"operationId":"migrate",
+                    "selection":selected,"migration":true
+                }),
+            )
+            .await;
+        assert_eq!(
+            migration["error"]["data"], "chat_selection_delivery_pending",
+            "{migration}"
+        );
+
+        reopened.catalog_connection = Some(exact.clone());
+        for (offered_scope, wire, error) in [
+            ("c".repeat(64), selector, "chat_selection_route_changed"),
+            (
+                scope.clone(),
+                "remapped-selector",
+                "chat_selection_route_changed",
+            ),
+        ] {
+            reopened.catalog_route = Some(descriptor(&offered_scope, wire));
+            let refused = reopened
+                .request("_co.grida/chat/commit", mutation.clone())
+                .await;
+            assert_eq!(refused["result"]["settings"], "applied", "{refused}");
+            assert_eq!(refused["result"]["error"], error, "{refused}");
+            assert!(reopened.requests.is_empty());
+        }
+        let receipt = reopened
+            .request("_co.grida/chat/receipt", mutation.clone())
+            .await;
+        assert_eq!(receipt["result"]["settings"], "applied", "{receipt}");
+        assert!(receipt["result"]["preparedRoute"].is_null());
+
+        reopened.catalog_route = Some(descriptor(&scope, selector));
+        let accepted = reopened.request("_co.grida/chat/commit", mutation).await;
+        assert_eq!(accepted["result"]["status"], "accepted", "{accepted}");
+        assert_eq!(
+            reopened.idle(session).await["latest"]["status"],
+            "succeeded"
+        );
+        assert_eq!(reopened.requests.len(), 1);
+        assert_eq!(reopened.requests[0]["service_tier"], "priority");
+        assert_eq!(reopened.requests[0]["model"], selector);
+        let expected = json!({
+            "connectionId":exact,"model":model,"retainedWireModel":selector,
+            "retainedImageInput":true,"retainedSpeed":"fast"
+        });
+        assert!(
+            reopened.retained_resolutions.len() >= 4
+                && reopened
+                    .retained_resolutions
+                    .iter()
+                    .all(|route| route == &expected),
+            "{:?}",
+            reopened.retained_resolutions
+        );
+        reopened.close().await;
+    }
+
+    #[tokio::test]
     async fn subscription_search_streams_activity_then_restores_the_same_cited_answer() {
         use super::super::lifecycle::prompt_request;
         let fixture = Fixture::new(false);
@@ -3073,15 +3204,22 @@ mod subscription_history {
     async fn catalog_selectors_survive_queue_and_restart_and_remaps_require_the_original_selector()
     {
         use super::super::lifecycle::{prompt_request, task_basis};
+        use agent_kit_core::Fingerprint;
         let fixture = Fixture::new(false);
         let session = "catalog-queue";
         let model = "openai/fixture-new-public-model";
         let wire = "fixture-subscription-revision";
         let account = "b".repeat(64);
+        let preference = Fingerprint::of(&("desktop-chatgpt-preference-v1", model))
+            .unwrap()
+            .to_hex();
+        let exact = Fingerprint::of(&("desktop-chatgpt-model-chat-v1", &account, model))
+            .unwrap()
+            .to_hex();
         let descriptor = |selector: &str| {
             json!({
                 "kind":"chatgpt","model":model,"wireModel":selector,"imageInput":true,
-                "endpoint":ENDPOINT,"scope":account
+                "endpoint":ENDPOINT,"scope":account,"capturedConnectionId":exact
             })
         };
         let input = |id: &str| {
@@ -3108,7 +3246,7 @@ mod subscription_history {
                 "_co.grida/session/selection/create",
                 json!({
                     "cwd":fixture.primary,"sessionId":session,"requestId":"create",
-                    "selection":{"connectionId":account,"model":model,"effort":"medium","speed":"fast"}
+                    "selection":{"connectionId":preference,"model":model,"effort":"medium","speed":"fast"}
                 }),
             )
             .await;
@@ -3140,6 +3278,7 @@ mod subscription_history {
             capabilities,
         )
         .await;
+        reopened.catalog_connection = Some(exact.clone());
         reopened.catalog_route = Some(descriptor("fixture-remapped"));
         reopened.load(&fixture, session).await;
         let resume = json!({
@@ -3186,7 +3325,7 @@ mod subscription_history {
                 .iter()
                 .all(|request| request["model"] == wire)
         );
-        let expected = json!({"connectionId":account,"model":model,"retainedWireModel":wire,"retainedImageInput":true,"retainedSpeed":"fast"});
+        let expected = json!({"connectionId":exact,"model":model,"retainedWireModel":wire,"retainedImageInput":true,"retainedSpeed":"fast"});
         assert!(
             reopened
                 .retained_resolutions

@@ -1,5 +1,6 @@
 //! GRIDA-SEC-004 / GRIDA-SEC-014 — private product chat selection, not execution state.
 
+use super::execution_routes::PreparedSubscription;
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -58,6 +59,8 @@ pub struct SelectionSnapshot {
     pub selection: Option<ChatSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy: Option<LegacySelection>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivery_pending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +68,8 @@ pub struct SelectionSnapshot {
 pub struct LegacySelection {
     pub model: ModelId,
     pub effort: SelectionEffort,
+    #[serde(default, skip_serializing_if = "ResponseSpeed::is_standard")]
+    pub speed: ResponseSpeed,
     pub principal: Option<PrincipalId>,
     pub scope: Option<ScopeId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -96,6 +101,8 @@ pub struct SelectionUpdate {
     pub expected_revision: u64,
     pub operation_id: ChangeId,
     pub selection: ChatSelection,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub migration: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,12 +129,19 @@ struct Pending {
     delivery_intent: Option<Fingerprint>,
     expected_revision: u64,
     receipt: SelectionReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_route: Option<Box<PreparedSubscription>>,
 }
 
 pub(super) enum DeliverySelection {
     Missing,
-    Pending(SelectionReceipt),
+    Pending(PendingDelivery),
     Superseded,
+}
+
+pub(super) struct PendingDelivery {
+    pub(super) receipt: SelectionReceipt,
+    pub(super) route: Option<Box<PreparedSubscription>>,
 }
 
 /// Resolve only after checking the destination and its accepted inputs. A
@@ -163,7 +177,10 @@ pub(super) fn read_delivery_selection(
     if pending.receipt.revision != ledger.head.revision {
         return Ok(DeliverySelection::Superseded);
     }
-    Ok(DeliverySelection::Pending(pending.receipt.clone()))
+    Ok(DeliverySelection::Pending(PendingDelivery {
+        receipt: pending.receipt.clone(),
+        route: pending.prepared_route.clone(),
+    }))
 }
 
 /// A fork captures inheritance before SQLite creation. Keeping its immutable
@@ -290,6 +307,12 @@ impl SelectionStore {
 }
 
 impl Ledger {
+    fn delivery_pending(&self) -> bool {
+        self.pending
+            .get(&self.head.operation_id)
+            .is_some_and(|entry| entry.delivery_intent.is_some())
+    }
+
     fn delivery_count(&self) -> usize {
         self.superseded.len()
             + self
@@ -324,6 +347,7 @@ impl Ledger {
                 || pending.receipt.revision > self.head.revision
                 || !revisions.insert(pending.receipt.revision)
                 || (pending.receipt.revision == self.head.revision && pending.receipt != self.head)
+                || (pending.prepared_route.is_some() && pending.delivery_intent.is_none())
             {
                 return Err(unavailable());
             }
@@ -382,6 +406,7 @@ impl Host {
             return Ok(SelectionSnapshot {
                 session_id: session,
                 revision: ledger.head.revision,
+                delivery_pending: ledger.delivery_pending(),
                 selection: Some(ledger.head.selection),
                 legacy: None,
             });
@@ -393,6 +418,7 @@ impl Host {
             revision: 0,
             selection: None,
             legacy,
+            delivery_pending: false,
         })
     }
 
@@ -447,6 +473,7 @@ impl Host {
                 }),
                 model,
                 effort,
+                speed: stored.request_options.speed,
                 principal: stored.authority.as_ref().map(|a| a.principal.clone()),
                 scope: stored.authority.map(|a| a.scope),
             }));
@@ -466,23 +493,26 @@ impl Host {
         &self,
         request: SelectionUpdate,
     ) -> Result<SelectionReceipt> {
-        self.commit_selection(request, None).await
+        self.commit_selection(request, None, None).await
     }
 
     pub(super) async fn update_delivery_selection_locked(
         &self,
         request: SelectionUpdate,
         intent: Fingerprint,
+        prepared_route: Option<PreparedSubscription>,
     ) -> Result<SelectionReceipt> {
         self.require_unarchived_delivery(&request.session_id)
             .await?;
-        self.commit_selection(request, Some(intent)).await
+        self.commit_selection(request, Some(intent), prepared_route)
+            .await
     }
 
     async fn commit_selection(
         &self,
         request: SelectionUpdate,
         delivery_intent: Option<Fingerprint>,
+        prepared_route: Option<PreparedSubscription>,
     ) -> Result<SelectionReceipt> {
         request.selection.validate()?;
         let cwd = self
@@ -524,6 +554,12 @@ impl Host {
                 return Err(problem(
                     ErrorKind::Conflict,
                     "chat_selection_operation_reused",
+                ));
+            }
+            if request.migration && existing.delivery_pending() {
+                return Err(problem(
+                    ErrorKind::Conflict,
+                    "chat_selection_delivery_pending",
                 ));
             }
             // The new head and these markers are one atomic private write.
@@ -576,6 +612,7 @@ impl Host {
                 delivery_intent,
                 expected_revision: current,
                 receipt: receipt.clone(),
+                prepared_route: prepared_route.map(Box::new),
             },
         );
         store.write(ledger)?;
@@ -690,6 +727,7 @@ impl Host {
             expected_revision: 0,
             operation_id: request,
             selection,
+            migration: false,
         })
         .await
     }
@@ -904,6 +942,7 @@ impl Host {
                     expected_revision: 0,
                     operation_id: intent.request_id.clone(),
                     selection,
+                    migration: false,
                 })
                 .await?;
             // This initialization is wholly native; no application-default
@@ -994,6 +1033,7 @@ impl Host {
             revision,
             selection: Some(selection),
             legacy: None,
+            delivery_pending: false,
         }))
     }
 }
@@ -1152,6 +1192,7 @@ mod tests {
             expected_revision: revision,
             operation_id: ChangeId::new(operation).unwrap(),
             selection,
+            migration: false,
         }
     }
 
@@ -1174,7 +1215,7 @@ mod tests {
             .unwrap();
         let guard = host.configuration_admission.lock().await;
         let error = host
-            .update_delivery_selection_locked(change, intent)
+            .update_delivery_selection_locked(change, intent, None)
             .await
             .unwrap_err();
         drop(guard);
@@ -1554,6 +1595,7 @@ mod tests {
                         delivery_intent: Some(intent(i)),
                         expected_revision: i as u64,
                         receipt,
+                        prepared_route: None,
                     },
                 )
             })
@@ -1603,7 +1645,7 @@ mod tests {
         let edit = manual(saved.head.revision);
         let guard = host.configuration_admission.lock().await;
         let error = host
-            .update_delivery_selection_locked(edit.clone(), intent(999))
+            .update_delivery_selection_locked(edit.clone(), intent(999), None)
             .await
             .unwrap_err();
         drop(guard);

@@ -503,16 +503,22 @@ This recommendation MUST NOT be persisted as an explicit user preference. The
 provider group order is ChatGPT Subscription when ready, Grida, configured text
 BYOK providers, then configured compatible endpoints. The Grida, OpenRouter,
 and Vercel AI Gateway groups may repeat catalog model ids because each tuple names a
-different cost and privacy boundary. A subscription choice requires the matching agent binding and account offer.
+different cost and privacy boundary. A subscription choice requires the matching
+agent binding and account offer.
 
-For future messages, Desktop may restore a saved subscription choice under a
-renewed sign-in after the credential owner verifies the same principal and
-selected workspace and the current account offers the same canonical model.
-The previous lineage must have been verified while its exact credential was
-available. A different or unverified account requires a deliberate selection.
-The durable preference is scoped to the registration and Responses
-destination. Work already accepted continues with its exact captured lineage
-and selector.
+A durable Desktop subscription preference identifies ChatGPT Subscription, its
+canonical model, and the selected effort and speed. The current Desktop sign-in
+supplies the authority for each fresh input. Admission checks the current
+credential generation, offering, and selector. Reopening a chat, refreshing
+offers, and signing in issue no inference. Recognized legacy preferences
+retain their model and effort after an account change. An unidentified choice
+requires an explicit model selection.
+
+Accepted work retains the exact credential lineage, selector, and execution
+settings recorded at admission. Recovering an accepted input or a delivery
+already bound to a route requires that route's authority. When the current
+sign-in is incompatible with earlier private continuation, fresh input can
+continue from portable history.
 
 An auth, entitlement, rate, or quota failure MUST leave the failed turn on its
 selected provider. The app MAY offer another available provider before a new
@@ -533,9 +539,9 @@ authorization/token/Responses destinations; a fixed public native client
 identity with a host override; one-time state and PKCE S256; renderer-safe
 status only; owner-readable credential persistence; and no credential import.
 The bounded response from the exact TLS-authenticated token endpoint supplies
-the trust for the claims. A saved preference also requires principal and
-workspace claim agreement and checks any supplied registration claims. The
-external stable/legal/support release gate with OpenAI still applies.
+the trust for the claims. Exact credential and workspace checks govern each
+captured execution route. The external stable/legal/support release gate with
+OpenAI still applies.
 
 ## Conformance
 
