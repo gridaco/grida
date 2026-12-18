@@ -588,7 +588,7 @@ function expectImageGenerate(value: unknown): void {
   expectExactKeys(
     image,
     ["operationId", "modelId", "bindingId", "provider", "prompt", "credential"],
-    ["size", "quality", "background", "chat"]
+    ["size", "quality", "background"]
   );
   if (!RetainedImageOperation.isId(image.operationId))
     throw protocolError("invalid retained image operation ID");
@@ -598,11 +598,7 @@ function expectImageGenerate(value: unknown): void {
   expectBoundedString(image.prompt, "image.prompt", 1, maxPrompt);
   if (!image.prompt.trim() || Buffer.byteLength(image.prompt) > maxPrompt)
     throw protocolError("invalid retained image prompt");
-  if (
-    (Object.hasOwn(image, "chat") && image.chat !== true) ||
-    (image.provider !== "openrouter" &&
-      !(image.provider === "vercel" && image.chat === true))
-  )
+  if (image.provider !== "openrouter")
     throw protocolError("invalid retained image provider");
   const credential = expectRecord(image.credential, "image.credential");
   expectExactKeys(credential, ["nonce", "proof"]);

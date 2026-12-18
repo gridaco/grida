@@ -227,15 +227,29 @@ describe("Retained generated-image preview", () => {
     async ({ type, bytes }) => {
       const call: NativeChatActivity = {
         callId: "generated-image-call",
-        title: "generate_image_from_workspace_reference",
-        kind: "generate",
+        title: "exec_command",
+        kind: "execute",
         outcome: "succeeded",
-        input: { prompt: "A blue compass" },
-        output: {
-          text: "Generated one image",
-          truncated: false,
-          generatedImage: { previewId: "retained-image" },
-        },
+        fxOperations: [
+          {
+            id: "image-operation",
+            kind: "call",
+            status: "ok",
+            capability: "image.generate",
+            prompt: "A blue compass",
+            outputs: [
+              {
+                name: "Generated image",
+                path:
+                  type === "image/gif"
+                    ? "/chat/compass.gif"
+                    : "/chat/compass.png",
+                mediaType: type,
+                previewId: "retained-image",
+              },
+            ],
+          },
+        ],
       };
       const load = vi.fn<(previewId: string) => Promise<Blob>>(
         async () => new Blob([bytes], { type })
@@ -546,16 +560,23 @@ it("opens an older FX image receipt that has no operation capability or prompt",
   expect(load).toHaveBeenCalledExactlyOnceWith("older-preview");
 });
 
-it("presents a private edit receipt as a collapsible image with its captured provider", async () => {
+it("presents a subscription edit receipt as a collapsible image with its captured provider", async () => {
   const load = vi.fn<LoadMedia>(
     async () => new Blob([PNG], { type: "image/png" })
   );
   const { container } = await setup(
     {
       callId: "edit-tool",
-      title: "generate_image",
-      kind: "other",
+      title: "exec_command",
+      kind: "generate",
       outcome: "succeeded",
+      input: {
+        fx: {
+          workflow: "image-reference",
+          prompt: "Make only the circle magenta",
+          attached_image: true,
+        },
+      },
       fxOperations: [
         {
           id: "edit-operation",
@@ -648,6 +669,54 @@ it("reopens a reference FX command in the image row with its provider and prompt
   await expect.element(row).toHaveAttribute("aria-expanded", "false");
 });
 
+it.each([true, false])(
+  "renders a retained reference image only with a preview grant (%s)",
+  async (granted) => {
+    const load = vi.fn<LoadMedia>(
+      async () => new Blob([PNG], { type: "image/png" })
+    );
+    const { container } = await setup(
+      {
+        callId: "reference-receipt",
+        title: "exec_command",
+        kind: "generate",
+        outcome: "succeeded",
+        input: {
+          fx: {
+            workflow: "image-reference",
+            prompt: "Make the sky blue",
+            attached_image: true,
+          },
+        },
+        output: {
+          text: "Saved image",
+          truncated: false,
+          structured: { status: "retained" },
+          ...(granted && {
+            generatedImage: { previewId: "reference-preview" },
+          }),
+        },
+      },
+      undefined,
+      true,
+      load
+    );
+
+    if (granted) {
+      expect((await imageIn(container)).alt).toBe("Generated image");
+      expect(load).toHaveBeenCalledExactlyOnceWith("reference-preview");
+    } else {
+      await act(() =>
+        page.getByRole("button", { name: "Worked for 1s" }).click()
+      );
+      await expect
+        .element(page.getByText("Preview unavailable"))
+        .toBeInTheDocument();
+      expect(load).not.toHaveBeenCalled();
+    }
+  }
+);
+
 it.each(["recoverable", "accepted"] as const)(
   "collects the original %s job from a reopened, finished turn without resuming its chat",
   async (status) => {
@@ -714,6 +783,7 @@ it.each(["pending", "unavailable"] as const)(
             kind: "call",
             capability: "video.generate",
             status: "recoverable",
+            provider: "openrouter",
             placement,
             outputs: [
               { name: "video", path: "/chat/reel.mp4", mediaType: "video/mp4" },
@@ -727,7 +797,7 @@ it.each(["pending", "unavailable"] as const)(
       undefined,
       collect
     );
-    expect(container.textContent).toContain("Generated video");
+    expect(container.textContent).toContain("Generated video · OpenRouter");
     expect(container.textContent).toContain("Saved in this chat.");
     expect(container.textContent).not.toContain("Collect result");
     expect(container.textContent?.includes("Retry workspace copy")).toBe(

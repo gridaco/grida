@@ -66,7 +66,6 @@ pub(super) struct Routes {
     image_routes: bool,
     launch: Arc<Execution>,
     tools: Option<Arc<host_tools::HostTools>>,
-    image_generation: Option<image_generation::DesktopImageGeneration>,
     media: image_generation::ImageConnection,
 }
 
@@ -114,12 +113,7 @@ impl Host {
                 image_routes,
                 launch: self.execution.clone().ok_or_else(route_changed)?,
                 tools: self.host_tools.clone(),
-                image_generation: self.desktop_image_generation.clone(),
-                media: self
-                    .desktop_image_generation
-                    .as_ref()
-                    .map(|owner| owner.connection.clone())
-                    .unwrap_or_default(),
+                media: image_generation::ImageConnection::default(),
             })
             .map_err(|_| problem(ErrorKind::Conflict, "provider_supervisor_attached"))
     }
@@ -127,13 +121,8 @@ impl Host {
     pub(crate) fn image_connection(&self) -> Option<image_generation::ImageConnection> {
         self.routes
             .get()
-            .filter(|routes| routes.input_routes || routes.image_routes)
+            .filter(|routes| routes.image_routes)
             .map(|routes| routes.media.clone())
-            .or_else(|| {
-                self.desktop_image_generation
-                    .as_ref()
-                    .map(|owner| owner.connection.clone())
-            })
     }
 
     pub(super) fn has_image_routes(&self) -> bool {
@@ -370,7 +359,6 @@ impl Host {
         let mut host = self.clone();
         host.execution = Some(routes.launch.clone());
         host.host_tools = routes.tools.clone();
-        host.desktop_image_generation = routes.image_generation.clone();
         host.selected_route = selection.clone();
         host.route_id = None;
         let Some(selection) = selection else {
@@ -441,17 +429,11 @@ impl Host {
                 compatible_output_limit_field,
                 llama_cpp_input_count,
                 reasoning,
-                image_generation_binding,
             } if model == expected_model => {
                 let supervisor = routes
                     .supervisor
                     .routed(route_id, configured_endpoint_key.as_deref())?
                     .with_model_binding(wire_model, image_input)?;
-                let image_endpoint = protocol == ProviderProtocol::OpenAiCompatible
-                    && matches!(
-                        endpoint.as_str(),
-                        "https://openrouter.ai/api/v1" | "https://ai-gateway.vercel.sh/v1"
-                    );
                 let execution = Execution::new(
                     self.state_dir.as_deref().ok_or_else(route_changed)?,
                     ProviderOptions {
@@ -468,20 +450,6 @@ impl Host {
                     Some(supervisor),
                     retained.clone(),
                 )?;
-                host.desktop_image_generation = match (
-                    image_generation_binding,
-                    &execution.authorization.credential,
-                ) {
-                    (Some(binding), Credential::Http(transport)) if image_endpoint => {
-                        Some(image_generation::DesktopImageGeneration::new(
-                            &binding,
-                            Some(route_id),
-                            transport.clone(),
-                            routes.media.clone(),
-                        )?)
-                    }
-                    _ => None,
-                };
                 (route_id, execution, context_window_tokens)
             }
             ProviderRoute::Gateway {
@@ -498,7 +466,6 @@ impl Host {
                     &scope,
                     routes.supervisor.routed(route_id, None)?,
                 )?);
-                host.desktop_image_generation = None;
                 let mut execution = Execution::new_gg(
                     GgOptions {
                         model,
@@ -553,7 +520,6 @@ impl Host {
                         .routed(route_id, None)?
                         .with_model_binding(wire_model, image_input)?,
                 )?);
-                host.desktop_image_generation = None;
                 (
                     route_id,
                     Execution::new_chatgpt(model, connection, retained.clone())?,

@@ -15,22 +15,13 @@ pub(super) struct Artifact {
     media_type: String,
     bytes: u64,
     sha256: String,
-    #[serde(default, skip_serializing_if = "ArtifactSource::is_recents")]
     source: ArtifactSource,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ArtifactSource {
-    #[default]
-    Recents,
+enum ArtifactSource {
     Chat,
-}
-
-impl ArtifactSource {
-    fn is_recents(&self) -> bool {
-        matches!(self, Self::Recents)
-    }
 }
 
 pub(super) fn valid_digest(digest: &str) -> bool {
@@ -41,19 +32,13 @@ pub(super) fn valid_digest(digest: &str) -> bool {
 }
 
 impl Artifact {
-    pub(super) fn new(
-        id: String,
-        media_type: String,
-        bytes: u64,
-        sha256: String,
-        source: ArtifactSource,
-    ) -> Result<Self> {
+    pub(super) fn new(id: String, media_type: String, bytes: u64, sha256: String) -> Result<Self> {
         let artifact = Self {
             id,
             media_type,
             bytes,
             sha256,
-            source,
+            source: ArtifactSource::Chat,
         };
         artifact.verify()?;
         Ok(artifact)
@@ -85,17 +70,13 @@ impl Artifact {
         let artifact: Self = serde_json::from_slice(receipt.bytes()).ok()?;
         artifact.verify().ok()?;
         let result = outcome.structured.as_ref()?;
-        let source_matches = if artifact.source.is_recents() {
-            result.get("path").is_none() && result.get("sha256").is_none()
-        } else {
-            result["path"].is_string() && result["sha256"] == artifact.sha256
-        };
         (result["status"] == "retained"
             && result["id"] == artifact.id
             && result["media_type"] == artifact.media_type
             && result["bytes"] == artifact.bytes
             && result["source_turn_id"] == turn.as_str()
-            && source_matches)
+            && result["path"].is_string()
+            && result["sha256"] == artifact.sha256)
             .then_some(artifact)
     }
 }
@@ -110,7 +91,7 @@ fn canonical_id(id: &str) -> bool {
 
 fn source_artifact(state: &TurnState, id: &str) -> Result<Artifact> {
     let mut candidates = state.operations().values().filter_map(|operation| {
-        if generation_operation(state, operation) != Some(GenerationReceipt::Placeable) {
+        if generation_operation(operation) != Some(GenerationReceipt::Placeable) {
             return None;
         }
         let OperationOutcome::Tool(outcome) = operation.outcome()? else {
@@ -386,30 +367,24 @@ mod tests {
     }
 
     #[test]
-    fn placeable_generation_requires_verified_private_evidence_without_exposing_digest() {
+    fn placeable_generation_requires_verified_private_evidence() {
         let turn = TurnId::new("generation-turn").unwrap();
         let digest = "b".repeat(64);
+        let directory = std::env::temp_dir().join("chat-outputs").join("owner");
         let reply = GenerateReply::Retained {
             id: ID.into(),
             media_type: "image/png".into(),
             bytes: 128,
             sha256: Some(digest.clone()),
-            path: None,
+            path: Some(directory.join(format!("{ID}.png")).to_str().unwrap().into()),
         };
-        let mut result = reply.clone().outcome(Some(&turn), None, None);
+        let mut result = reply.clone().outcome(Some(&turn), None, Some(&directory));
         assert_eq!(result.status, OutcomeStatus::Succeeded);
         assert_eq!(
             result.structured.as_ref().unwrap()["source_turn_id"],
             turn.as_str()
         );
-        assert!(
-            !result
-                .structured
-                .as_ref()
-                .unwrap()
-                .to_string()
-                .contains(&digest)
-        );
+        assert_eq!(result.structured.as_ref().unwrap()["sha256"], digest);
         let owner_receipt = result.receipt.take().unwrap();
         let wrapper = |reply_verified: bool| {
             crate::host::encode("grida.agent.tool-host.call", 1, &json!({
@@ -424,7 +399,7 @@ mod tests {
             digest
         );
         assert!(Artifact::from_outcome(&result, &TurnId::new("wrong-turn").unwrap()).is_none());
-        assert_eq!(reply.outcome(None, None, None).receipt, None);
+        assert_eq!(reply.outcome(None, None, Some(&directory)).receipt, None);
     }
 
     #[test]

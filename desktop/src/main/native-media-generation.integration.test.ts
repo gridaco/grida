@@ -32,7 +32,7 @@ const prompt = "A blue circle on a clear background";
 const poll = { timeout: 7000 };
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "keeps legacy image tools out of new Act and Plan turns even with a BYOK image connection",
+  "offers no image generation in Act or Plan when the FX command is unavailable",
   async () => {
     const root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-native-media-proof-")
@@ -40,11 +40,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const credentialHome = path.join(root, "credentials");
     const cwd = path.join(root, "workspace");
     const stateDirectory = path.join(root, "state");
-    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async () => {
-        throw new Error("the retained legacy image executor was used");
-      }
-    );
     const requests: Record<string, unknown>[] = [];
     let chat: NativeAgentChat | undefined;
     try {
@@ -62,7 +57,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           {
             credentialHome,
             hasKey: (id) => secrets.has(id),
-            imageRequest: legacyRequest,
             network: async () => ({
               prepare: (target, headers) => {
                 expect(target).toBe(
@@ -82,12 +76,17 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             }),
           }
         );
-        expect(launch.imageGeneration).toBeDefined();
         return NativeAgentChat.start({
           ...launch,
           resourcesPath: resources!,
           stateDirectory,
           cwd,
+          imageRouteSettings: {
+            provider: () => "openrouter",
+            catalogue: bundledModelCatalogue,
+            providerHome: credentialHome,
+            directory: path.join(root, "fx"),
+          },
           workspace: {
             id: "media-workspace",
             primary: { id: "primary", name: "Workspace", path: cwd },
@@ -111,7 +110,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(requests).toHaveLength(2);
       expect(requests[0].tools).toEqual(expect.any(Array));
       for (const request of requests) {
-        expectNoLegacyImageTools(request.tools);
+        expectImageOnlyThroughFx(request.tools);
         expect(JSON.stringify(request.tools ?? [])).not.toContain(
           "image-reference"
         );
@@ -127,7 +126,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const { messages } = await chat.transcriptPage(restored);
       expect(JSON.stringify(messages)).toContain("I can describe the image.");
       expect(requests).toHaveLength(2);
-      expect(legacyRequest).not.toHaveBeenCalled();
     } finally {
       try {
         await chat?.close();
@@ -155,11 +153,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const videoPrompt = "A rotating paper kite";
     const job = "synthetic-hosted-job";
     const requests: Record<string, unknown>[] = [];
-    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async () => {
-        throw new Error("the retained legacy image executor was used");
-      }
-    );
     const postVideo = vi.fn<(data: Buffer) => Promise<Response>>(
       async (body) => {
         expect(JSON.parse(body.toString())).toMatchObject({
@@ -240,7 +233,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         ...(await NativeProviderSelection.builtInByok("openrouter", model, {
           credentialHome,
           hasKey: (id) => secrets.has(id),
-          imageRequest: legacyRequest,
           network: async () => ({
             prepare: () => async (body) => {
               requests.push(JSON.parse(body.toString()));
@@ -279,7 +271,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           directory,
           chatOutputs: outputs,
           reviewChatGptImages: false,
-          request: legacyRequest,
           media,
         },
         reviewImageReference: reviewReference,
@@ -323,11 +314,10 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         `${generated.structured.id}.mp4`,
       ]);
       expect(reviewReference).not.toHaveBeenCalled();
-      expect(legacyRequest).not.toHaveBeenCalled();
       expect(postVideo).toHaveBeenCalledOnce();
       expect(readVideo).toHaveBeenCalledTimes(2);
       for (const request of requests) {
-        expectNoLegacyImageTools(request.tools);
+        expectImageOnlyThroughFx(request.tools);
         const names = toolNames(request.tools);
         expect(names).toEqual(
           expect.arrayContaining(["list_media_routes", "generate_video"])
@@ -358,11 +348,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     const directory = path.join(root, "fx");
     const outputs = new NativeChatOutputs(path.join(root, "outputs"));
     const imageModel = "openai/gpt-image-2.6-flare";
-    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async () => {
-        throw new Error("the legacy image executor was used");
-      }
-    );
     const subscription = vi.fn<() => undefined>(() => undefined);
     const providerPost = vi.fn<
       (
@@ -432,7 +417,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         NativeProviderSelection.builtInByok("openrouter", model, {
           credentialHome: providerHome,
           hasKey: (id) => secrets.has(id),
-          imageRequest: legacyRequest,
           network: async () => ({
             prepare(url) {
               expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
@@ -489,7 +473,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             directory,
             chatOutputs: outputs,
             reviewChatGptImages: false,
-            request: legacyRequest,
             media,
           },
           reviewImageReference: review,
@@ -545,7 +528,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         );
         expect(review).toHaveBeenCalledTimes(index + 1);
         expect(providerPost).not.toHaveBeenCalled();
-        expect(legacyRequest).not.toHaveBeenCalled();
       }
       expect(
         JSON.stringify(requests.map(({ messages }) => messages))
@@ -585,13 +567,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             turn: snapshot.current,
             reviews: review.mock.calls.length,
             posts: providerPost.mock.calls.length,
-            legacy: legacyRequest.mock.calls.length,
           }).toMatchObject({
             publicationAttempted: true,
             turn: { turnId, paused: true, disposition: "suspended" },
             reviews: earlierReviewCount,
             posts: 1,
-            legacy: 0,
           });
         },
         { timeout: 15_000 }
@@ -697,7 +677,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       );
       expect(review).toHaveBeenCalledTimes(earlierReviewCount);
       expect(providerPost).toHaveBeenCalledOnce();
-      expect(legacyRequest).not.toHaveBeenCalled();
       expect(subscription).not.toHaveBeenCalled();
     } finally {
       publication.mockRestore();
@@ -774,7 +753,7 @@ function expectFxReferenceTools(
       },
     },
   });
-  expectNoLegacyImageTools(tools);
+  expectImageOnlyThroughFx(tools);
 }
 
 function toolNames(tools: unknown) {
@@ -782,10 +761,12 @@ function toolNames(tools: unknown) {
   return (offered ?? []).map(({ function: tool }) => tool.name);
 }
 
-function expectNoLegacyImageTools(tools: unknown) {
-  const names = toolNames(tools);
-  expect(names).not.toContain("generate_image");
-  expect(names).not.toContain("generate_image_from_workspace_reference");
+function expectImageOnlyThroughFx(tools: unknown) {
+  const offered = tools as {
+    function: { parameters?: { properties?: Record<string, unknown> } };
+  }[];
+  for (const { function: tool } of offered)
+    expect(tool.parameters?.properties).not.toHaveProperty("background");
 }
 
 function lastToolResult(request: Record<string, unknown>) {
@@ -856,11 +837,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           Buffer.from(id === libraryId ? referencePng : secondPng, "base64")
         ).buffer,
       }));
-    const legacyRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-      async () => {
-        throw new Error("the legacy image executor was used");
-      }
-    );
     const providerPost = vi.fn<
       (url: string, body: Record<string, unknown>) => Promise<Response>
     >(async () => Response.json({ data: [{ b64_json: generatedPng }] }));
@@ -882,7 +858,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         {
           credentialHome,
           hasKey: (id) => secrets.has(id),
-          imageRequest: legacyRequest,
           network: async () => ({
             prepare: () => async (body) => {
               requests.push(body.toString());
@@ -949,7 +924,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             directory,
             chatOutputs: outputs,
             reviewChatGptImages: false,
-            request: legacyRequest,
             media,
           },
           ...(withLibrary && {
@@ -1079,7 +1053,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       );
       expect(openLibraryReference).toHaveBeenCalledTimes(2);
       expect(providerPost).toHaveBeenCalledTimes(2);
-      expect(legacyRequest).not.toHaveBeenCalled();
 
       for (const request of requests) {
         expect(request).not.toContain(referencePng);
@@ -1191,7 +1164,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       expect(libraryReferences).toHaveBeenCalledTimes(2);
       expect(openLibraryReference).toHaveBeenCalledTimes(2);
       expect(providerPost).toHaveBeenCalledTimes(2);
-      expect(legacyRequest).not.toHaveBeenCalled();
     } finally {
       try {
         await chat?.close();

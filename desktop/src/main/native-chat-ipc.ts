@@ -17,7 +17,6 @@ import {
 import { NativeEditorSvgReplies } from "./native-editor-svg-replies";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
 import { NativeToolImages } from "./native-tool-images";
-import type { DesktopMediaHost } from "./media-host";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeAttachmentBatch } from "./native-attachment-batch";
 import type {
@@ -4121,7 +4120,6 @@ export class NativeChatIpc {
     event: IpcMainInvokeEvent,
     attachmentId: string,
     previewId: unknown,
-    media: Pick<DesktopMediaHost, "readGeneratedImage">,
     chatOutputs?: Pick<NativeChatOutputs, "read">
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
@@ -4133,26 +4131,17 @@ export class NativeChatIpc {
       attachment.session,
       previewId
     );
-    let result;
-    if (image.sha256) {
-      const file = await this.readChatOutput(
-        attachment.session.id,
-        { ...image, sha256: image.sha256 },
-        chatOutputs
-      );
-      result = {
-        bytes: Uint8Array.from(file.bytes).buffer,
-        mimeType: image.mimeType,
-      };
-    } else {
-      result = await media.readGeneratedImage(image);
-    }
+    const { bytes } = await this.readChatOutput(
+      attachment.session.id,
+      image,
+      chatOutputs
+    );
     this.revalidate(owner, attachment);
     if (
       require.call(owner.active.chat, attachment.session, previewId) !== image
     )
       throw new Error("native_chat_generated_image_unavailable");
-    return result;
+    return { bytes: Uint8Array.from(bytes).buffer, mimeType: image.mimeType };
   }
 
   async collectFxResult(

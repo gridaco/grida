@@ -268,7 +268,7 @@ export namespace ipc_admission {
                 pathname === "/desktop/settings" ||
                 pathname === "/desktop/tools"
               );
-            case IPC_CHANNELS.SERVICE_GENERATE_IMAGE:
+            case IPC_CHANNELS.SERVICE_IMAGE_GENERATION:
             case IPC_CHANNELS.SERVICE_GENERATE_VIDEO:
             case IPC_CHANNELS.SERVICE_GENERATE_3D:
             case IPC_CHANNELS.SERVICE_CHECK_RIG:

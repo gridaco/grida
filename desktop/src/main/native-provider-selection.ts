@@ -6,7 +6,6 @@ import {
   type EndpointProviderConfig,
 } from "@grida/ai-host";
 import { bundledModelCatalogue, ChatModels } from "@grida/ai/catalogue";
-import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import fs from "node:fs/promises";
@@ -14,7 +13,6 @@ import { timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import type { NativeAgentLaunch } from "./native-agent-process";
-import { NativeImageGeneration } from "./native-image-generation";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 import { ProviderNetworkPolicy } from "../provider-network-policy";
 
@@ -40,7 +38,6 @@ export namespace NativeProviderSelection {
       | "credentialHome"
       | "configuredEndpointKey"
       | "configuredEndpointId"
-      | "imageGeneration"
       | "llamaCppInputCount"
       | "subagents"
     > & {
@@ -52,8 +49,6 @@ export namespace NativeProviderSelection {
     credentialHome: string;
     hasKey: (id: string) => Promise<boolean>;
     network: () => Promise<NativeProviderNetwork>;
-    imageRequest?: (init: RequestInit) => Promise<Response>;
-    modelCatalogue?: ModelCatalogueSnapshot;
     onOpenAiAuthenticationFailure?: () => void;
   }>;
 
@@ -118,15 +113,6 @@ export namespace NativeProviderSelection {
     const endpoint = builtInEndpoints[providerId];
     const target = `${endpoint}/${isOpenAiProject ? "responses" : "chat/completions"}`;
     const network = await settings.network();
-    const imageGeneration =
-      settings.imageRequest && providerId !== OPENAI_PROJECT_PROVIDER_ID
-        ? NativeImageGeneration.forByok(
-            providerId,
-            endpoint,
-            settings.imageRequest,
-            settings.modelCatalogue
-          )
-        : undefined;
     return {
       provider: isOpenAiProject ? "responses" : "openai-compatible",
       endpoint,
@@ -138,7 +124,6 @@ export namespace NativeProviderSelection {
       credentialHome: home,
       subagents: true,
       ...(binding.reasoning && { reasoning: true as const }),
-      ...(imageGeneration && { imageGeneration }),
       providerNetwork: {
         isCurrent: () => custody.isCurrent(network),
         prepare: (url, headers) => {

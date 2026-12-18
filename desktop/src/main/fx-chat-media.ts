@@ -71,12 +71,11 @@ type ReferenceTransfer = Pick<
   FxHostFileTransfer,
   "files" | "callKey" | "route"
 >;
-type Operation = Readonly<{ capability: HostedCapability; requestId: string }>;
-type MediaType = "image/png" | "image/gif" | "video/mp4";
+type Operation = Readonly<{ requestId: string }>;
 type Journal = Funding &
   Readonly<{
     route: HostedRouteEntry;
-    mediaType: MediaType;
+    mediaType: "video/mp4";
   }>;
 type DirectClaim = Journal | typeof CHAT_OUTPUT_UNAVAILABLE;
 type FxChatRoute = Readonly<{
@@ -1009,7 +1008,8 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal,
     imageCall: boolean,
-    imageWorkflow: boolean
+    imageWorkflow: boolean,
+    preferredProvider?: FxFunding["provider"]
   ) {
     if (signal.aborted) return;
     const command = new FxChatCommand(
@@ -1038,7 +1038,8 @@ export class FxChatMedia {
         hooks,
         AbortSignal.any([signal, lifetime.signal]),
         imageCall,
-        imageWorkflow
+        imageWorkflow,
+        preferredProvider
       );
       try {
         const connection = await session.connect();
@@ -1264,16 +1265,28 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal,
     imageCall: boolean,
-    imageWorkflow: boolean
+    imageWorkflow: boolean,
+    preferredProvider?: FxFunding["provider"]
   ) {
     const snapshot = this.options.catalogue();
     const confirmed = new Set<FxHostFileTransfer>();
     const entries: FxCommandPolicy["routes"][number][] = [];
     const defaults: Record<string, HostedRouteEntry["route"]> = {};
     const bindings: HostedRouteBinding[] = [];
+    const setDefault = (
+      capability: HostedCapability,
+      route: HostedRouteEntry["route"],
+      provider: FxFunding["provider"]
+    ) => {
+      if (provider === preferredProvider || defaults[capability] === undefined)
+        defaults[capability] = route;
+    };
     const hasSubscription = funding.some(
       (source) => source.provider === "chatgpt-subscription"
     );
+    const prefersByok =
+      preferredProvider !== undefined &&
+      preferredProvider !== "chatgpt-subscription";
     for (const source of funding) {
       if (source.provider === "chatgpt-subscription") {
         if (!imageCall || !hooks.checkAuthoredImageTurn) continue;
@@ -1286,32 +1299,41 @@ export class FxChatMedia {
             signal,
           })
         );
-        defaults["image.generate"] = SUBSCRIPTION_IMAGE.route;
+        setDefault("image.generate", SUBSCRIPTION_IMAGE.route, source.provider);
         continue;
       }
       const key = await this.credential(source);
-      const routes = (["image.generate", "video.generate"] as const).flatMap(
-        (capability) => this.eligible(capability, source.provider, snapshot)
-      );
-      for (const route of routes) {
-        const { capability } = route.entry;
+      for (const capability of ["image.generate", "video.generate"] as const) {
+        const routes = this.eligible(capability, source.provider, snapshot);
+        const route =
+          routes.find(
+            ({ model }) =>
+              model ===
+              (capability === "video.generate" ? VIDEO_MODEL : IMAGE_MODEL)
+          ) ?? routes[0];
         if (
-          route.model === VIDEO_MODEL ||
-          (route.model === IMAGE_MODEL && (!hasSubscription || imageWorkflow))
+          route &&
+          (capability === "video.generate" ||
+            !hasSubscription ||
+            imageWorkflow ||
+            prefersByok ||
+            (imageCall && preferredProvider !== undefined))
         )
-          defaults[capability] ??= route.entry.route;
-        const binding = this.commandByokRoute(
-          route,
-          source,
-          key,
-          snapshot,
-          confirmed,
-          command,
-          hooks,
-          signal
-        );
-        entries.push(binding.policy);
-        bindings.push(binding.binding);
+          setDefault(capability, route.entry.route, source.provider);
+        for (const candidate of routes) {
+          const binding = this.commandByokRoute(
+            candidate,
+            source,
+            key,
+            snapshot,
+            confirmed,
+            command,
+            hooks,
+            signal
+          );
+          entries.push(binding.policy);
+          bindings.push(binding.binding);
+        }
       }
     }
     const client = this.client({ fundingId: command.authority }, bindings, {
@@ -1320,6 +1342,18 @@ export class FxChatMedia {
     });
     const first = entries[0]?.funding;
     if (!first) return await client.listen({ authorize: async () => null });
+    // Making alternate providers selectable cannot increase the amount a
+    // workflow may spend without the existing review.
+    const workflowProvider =
+      preferredProvider ??
+      funding.find(({ provider }) => provider !== "chatgpt-subscription")
+        ?.provider;
+    const workflowLimit = Math.max(
+      0,
+      ...entries
+        .filter(({ funding }) => funding?.provider === workflowProvider)
+        .map(({ maxUsd }) => maxUsd)
+    );
     return await command.listen(
       client,
       { ...first, routes: entries, defaults },
@@ -1346,7 +1380,8 @@ export class FxChatMedia {
         },
       },
       signal,
-      "launch"
+      "launch",
+      workflowLimit
     );
   }
 
@@ -1575,14 +1610,13 @@ export class FxChatMedia {
     return { routes: groups.flat() };
   }
 
-  async start(
+  async startVideo(
     scope: SessionBinding,
     funding: Funding,
-    capability: HostedCapability,
     params: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<Reply> {
-    const operation = this.operation(scope, params.callId, capability);
+    const operation = this.videoOperation(scope, params.callId);
     if (!operation || signal.aborted) return UNAVAILABLE;
     return this.exclusive(operation, async () => {
       const before = await this.read(operation);
@@ -1590,7 +1624,7 @@ export class FxChatMedia {
       const snapshot = this.options.catalogue();
       const selection = this.select(
         funding.provider,
-        capability,
+        "video.generate",
         params,
         snapshot
       );
@@ -1601,19 +1635,13 @@ export class FxChatMedia {
         return failure(
           "The media funding selected for this chat is unavailable."
         );
-      const mediaType =
-        request.capability === "video.generate"
-          ? "video/mp4"
-          : request.inputs.output_format === "gif"
-            ? "image/gif"
-            : "image/png";
-      const gif = mediaType === "image/gif";
-      const entry = gif
-        ? { ...route.entry, price: { cap_usd: GIF_IMAGE_MAX_USD } }
-        : route.entry;
-      const retained: Journal = { ...funding, route: entry, mediaType };
+      const retained: Journal = {
+        ...funding,
+        route: route.entry,
+        mediaType: "video/mp4",
+      };
       const binding = this.binding(
-        entry,
+        route.entry,
         funding.provider,
         { key, request },
         snapshot
@@ -1649,7 +1677,7 @@ export class FxChatMedia {
       try {
         result = await client.calls.start(request, {
           requestId: operation.requestId,
-          maxUsd: gif ? GIF_IMAGE_MAX_USD : route.maxUsd,
+          maxUsd: route.maxUsd,
           signal,
         });
       } catch {
@@ -1661,15 +1689,12 @@ export class FxChatMedia {
     });
   }
 
-  async recover(
+  async recoverVideo(
     scope: SessionBinding,
-    capability: unknown,
     callId: unknown,
     signal: AbortSignal
   ): Promise<Reply> {
-    if (capability !== "image.generate" && capability !== "video.generate")
-      return UNAVAILABLE;
-    const operation = this.operation(scope, callId, capability);
+    const operation = this.videoOperation(scope, callId);
     if (!operation || signal.aborted) return UNAVAILABLE;
     return this.exclusive(operation, async () => {
       const retained = await this.read(operation);
@@ -1728,18 +1753,14 @@ export class FxChatMedia {
     if (result.status !== "ok") return UNCERTAIN;
     if (
       result.route !== retained.route.route ||
-      result.capability !== operation.capability
+      result.capability !== "video.generate"
     )
       return UNCERTAIN;
     try {
       signal.throwIfAborted();
-      const output =
-        result.capability === "image.generate"
-          ? result.outputs.image
-          : result.outputs.video;
       const location = await this.client(retained).calls.resolveFile(
         operation.requestId,
-        output,
+        result.outputs.video,
         { signal }
       );
       if (location.status !== "ok" || !location.localPath)
@@ -1966,11 +1987,13 @@ export class FxChatMedia {
               (name) => name.toLowerCase() === selector
             ) || route.label.toLowerCase().startsWith(`${selector} `)
         )
-      : routes.filter(
-          (route) =>
-            route.model ===
-            (capability === "image.generate" ? IMAGE_MODEL : VIDEO_MODEL)
-        );
+      : [
+          routes.find(
+            (route) =>
+              route.model ===
+              (capability === "image.generate" ? IMAGE_MODEL : VIDEO_MODEL)
+          ) ?? routes[0],
+        ].filter((route) => route !== undefined);
     if (matches.length > 1)
       return failure("Choose an exact route from list_media_routes.");
     const [route] = matches;
@@ -2038,10 +2061,9 @@ export class FxChatMedia {
     );
   }
 
-  private operation(
+  private videoOperation(
     scope: SessionBinding,
-    callId: unknown,
-    capability: HostedCapability
+    callId: unknown
   ): Operation | undefined {
     if (
       !this.validScope(scope) ||
@@ -2050,7 +2072,6 @@ export class FxChatMedia {
     )
       return;
     return {
-      capability,
       requestId: createHash("sha256")
         .update(
           JSON.stringify([
@@ -2058,7 +2079,7 @@ export class FxChatMedia {
             scope.sessionId,
             scope.binding,
             callId,
-            capability,
+            "video.generate",
           ])
         )
         .digest("hex")
@@ -2089,7 +2110,7 @@ export class FxChatMedia {
     if (claimed) {
       if (claimed.details === JSON.stringify(CHAT_OUTPUT_UNAVAILABLE))
         return CHAT_OUTPUT_UNAVAILABLE;
-      return this.parse(operation, String(claimed.details));
+      return this.parseVideoJournal(String(claimed.details));
     }
     // Operations recorded by the file-based journal can still be collected.
     let file;
@@ -2112,23 +2133,21 @@ export class FxChatMedia {
         stat.size > JOURNAL_MAX_BYTES
       )
         throw new Error("fx_chat_journal_invalid");
-      return this.parse(operation, await file.readFile("utf8"));
+      return this.parseVideoJournal(await file.readFile("utf8"));
     } finally {
       await file.close();
     }
   }
 
-  private parse(operation: Operation, details: string): Journal {
+  private parseVideoJournal(details: string): Journal {
     const entry = JSON.parse(details) as Journal;
     if (
       (entry.provider !== "vercel" && entry.provider !== "openrouter") ||
       !HASH.test(entry.fundingId) ||
-      entry.route?.capability !== operation.capability ||
+      entry.route?.capability !== "video.generate" ||
       typeof entry.route.route !== "string" ||
       !entry.route.route.endsWith(`@${entry.provider}`) ||
-      (operation.capability === "video.generate"
-        ? entry.mediaType !== "video/mp4"
-        : entry.mediaType !== "image/png" && entry.mediaType !== "image/gif")
+      entry.mediaType !== "video/mp4"
     )
       throw new Error("fx_chat_journal_invalid");
     return entry;

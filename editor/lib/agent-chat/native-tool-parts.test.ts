@@ -123,7 +123,7 @@ describe("native_tool_parts", () => {
     };
     expect(native_tool_parts.isMediaGeneration(pending)).toBe(true);
     expect(native_tool_parts.entry(pending)).toMatchObject({
-      type: "tool-generate_image",
+      type: "tool-image_generation",
       toolCallId: pending.callId,
       state: "input-available",
       input: { prompt },
@@ -136,7 +136,7 @@ describe("native_tool_parts", () => {
       output: { text: "Saved", truncated: false, generatedImage },
     };
     expect(native_tool_parts.entry(completed)).toMatchObject({
-      type: "tool-generate_image",
+      type: "tool-image_generation",
       output: { generatedImage },
     });
     const command = { ...completed, kind: "execute" as const };
@@ -145,6 +145,30 @@ describe("native_tool_parts", () => {
       type: "tool-exec_command",
       output: { output: "Saved" },
     });
+  });
+
+  it("keeps unknown generated activity as ordinary tool text", () => {
+    const activity = {
+      ...call(
+        "unrecognized_tool",
+        { prompt: "A blue compass" },
+        {
+          text: "Saved",
+          truncated: false,
+          generatedImage: { previewId: "opaque-image-preview" },
+        }
+      ),
+      kind: "generate" as const,
+    };
+    expect(native_tool_parts.isMediaGeneration(activity)).toBe(false);
+    expect(native_tool_parts.entry(activity)).toMatchObject({
+      type: "tool-unrecognized_tool",
+      input: { prompt: "A blue compass" },
+      output: { text: "Saved" },
+    });
+    expect(native_tool_parts.entry(activity)).not.toHaveProperty(
+      "output.generatedImage"
+    );
   });
 
   it("reads a command that kept running as a background process", () => {

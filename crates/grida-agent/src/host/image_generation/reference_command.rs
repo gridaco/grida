@@ -9,6 +9,7 @@ use agent_kit_core::tools::{Invocation, InvocationContext, Tool};
 const WORKFLOW: &str = "image-reference";
 const RETAINED: u32 = 16;
 const PLACEABLE: u32 = 32;
+const MAX_INPUT_BYTES: usize = MAX_PROMPT_BYTES * 6 + 2304;
 const SOURCES: [&str; 3] = [
     "attached_image",
     "library_reference_id",
@@ -16,48 +17,57 @@ const SOURCES: [&str; 3] = [
 ];
 
 pub(crate) struct ReferenceWorkflow {
-    chat: Option<CapabilityGrant>,
-    workspace: Option<CapabilityGrant>,
+    // This private host owns the grant for as long as the command can use it.
+    _host: ToolHost,
+    grant: CapabilityGrant,
     schema: Value,
     placeable: bool,
 }
 
 impl ReferenceWorkflow {
-    pub(super) fn from_host(host: &ToolHost, placement: bool) -> Result<Option<Arc<Self>>> {
-        let chat = host.grant(&ToolId::new(TOOL)?).ok();
-        let workspace = host.grant(&ToolId::new(WORKSPACE_TOOL)?).ok();
-        let mut properties = serde_json::Map::new();
-        for grant in [&chat, &workspace].into_iter().flatten() {
-            let InputFormat::Json(schema) = &grant.describe()?.tool.input else {
-                return Err(invalid());
-            };
-            let fields = schema["properties"].as_object().ok_or_else(invalid)?;
-            properties.extend(
-                fields
-                    .iter()
-                    .filter(|(name, _)| *name != "output_format")
-                    .map(|(name, field)| (name.clone(), field.clone())),
-            );
-        }
-        let sources = SOURCES
-            .iter()
-            .filter(|source| properties.contains_key(**source))
-            .map(|source| json!({"required":[source]}))
-            .collect::<Vec<_>>();
-        if sources.is_empty() {
+    pub(super) fn new(dispatch: DispatchImage, mut sources: Sources) -> Result<Option<Arc<Self>>> {
+        if !dispatch.edit_enabled() && !dispatch.reference_workflow_enabled() {
             return Ok(None);
         }
-        properties.insert("workflow".into(), json!({"const": WORKFLOW}));
+        if !dispatch.edit_enabled()
+            && dispatch
+                .owner
+                .hosted_media()
+                .is_some_and(|media| media.image == Some(false))
+        {
+            sources.library = None;
+            sources.attachment = None;
+        }
+        let schema = schema(&sources, dispatch.selects_reference_model());
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let placeable = dispatch.placement_turn.is_some();
+        let id = ToolId::new(WORKFLOW)?;
+        let definition = CapabilityDefinition {
+            tool: ToolDefinition {
+                id: id.clone(),
+                version: 1,
+                description:
+                    "Run the bundled FX image workflow with one exact reference from this turn."
+                        .into(),
+                input: InputFormat::Json(schema.clone()),
+                max_input_bytes: MAX_INPUT_BYTES,
+                max_output_bytes: CHAT_OUTPUT_RESULT_BYTES,
+                recovery: RecoveryKind::Reconcile,
+            },
+            output_schema: generation_output_schema(true, placeable),
+            effect: CapabilityEffect::Mutation,
+        };
+        let executor =
+            Arc::new(ReferenceExecutor { dispatch, sources }) as Arc<dyn CapabilityExecutor>;
+        let host = ToolHost::new([(definition, executor)])?;
+        let grant = host.grant(&id)?;
         Ok(Some(Arc::new(Self {
-            chat,
-            workspace,
-            schema: json!({
-                "type":"object", "properties": properties,
-                "required": ["workflow", "prompt"], "oneOf": sources,
-                "additionalProperties":false,
-                "description":"Run the bundled FX image workflow with one exact reference from this turn."
-            }),
-            placeable: placement,
+            _host: host,
+            grant,
+            schema,
+            placeable,
         })))
     }
 
@@ -77,30 +87,15 @@ impl ReferenceWorkflow {
         });
         schema["properties"]["fx"] = self.schema.clone();
         definition.version += if self.placeable { PLACEABLE } else { RETAINED };
-        definition.max_input_bytes = definition.max_input_bytes.max(MAX_PROMPT_BYTES * 6 + 2304);
+        definition.max_input_bytes = definition.max_input_bytes.max(MAX_INPUT_BYTES);
         definition.max_output_bytes = definition.max_output_bytes.max(CHAT_OUTPUT_RESULT_BYTES);
         definition.description.push_str(" For an image using a current-turn reference, use the fx workflow input by itself. Desktop supplies the approved image privately to FX without running a shell command.");
     }
 
-    fn arguments(&self, value: &ToolArguments) -> Result<(&CapabilityGrant, Value)> {
-        let fields = fields(value).ok_or_else(invalid)?;
-        if fields.contains_key("output_format") {
-            return Err(invalid());
-        }
-        let grant = if fields.contains_key("workspace_reference_id") {
-            self.workspace.as_ref()
-        } else {
-            self.chat.as_ref()
-        }
-        .ok_or_else(invalid)?;
-        let mut inputs = fields.clone();
-        inputs.remove("workflow");
-        Ok((grant, Value::Object(inputs)))
-    }
-
     pub(crate) fn validate(&self, value: &ToolArguments) -> Result<()> {
-        let (grant, inputs) = self.arguments(value)?;
-        grant.validate(&ToolArguments::Json(inputs))
+        let fields = fields(value).ok_or_else(invalid)?;
+        self.grant
+            .validate(&ToolArguments::Json(Value::Object(fields.clone())))
     }
 
     pub(crate) async fn execute(
@@ -109,13 +104,180 @@ impl ReferenceWorkflow {
         context: InvocationContext,
         recover: bool,
     ) -> ToolOutcome {
-        let (grant, inputs) = match self.arguments(invocation.arguments()) {
-            Ok(request) => request,
-            Err(error) => return ToolOutcome::failed(&error.code),
+        let Some(fields) = fields(invocation.arguments()) else {
+            return ToolOutcome::failed(&invalid().code);
         };
-        grant
-            .run_journaled(invocation.id().clone(), inputs, context, recover)
+        self.grant
+            .run_journaled(
+                invocation.id().clone(),
+                Value::Object(fields.clone()),
+                context,
+                recover,
+            )
             .await
+    }
+}
+
+fn schema(sources: &Sources, selects_model: bool) -> Option<Value> {
+    let mut properties = image_properties();
+    if sources.library.is_some() {
+        properties["library_reference_id"] = library_reference_property();
+    }
+    if sources.attachment.is_some() {
+        properties["attached_image"] = attachment_reference_property();
+    }
+    if sources.workspace.is_some() {
+        properties["workspace_reference_id"] = workspace_reference::reference_property();
+    }
+    if selects_model {
+        properties["model"] = if sources.workspace.is_some() {
+            workspace_reference::model_property()
+        } else {
+            reference_model_property()
+        };
+    }
+    let sources = SOURCES
+        .iter()
+        .filter(|source| properties.get(**source).is_some())
+        .map(|source| json!({"required":[source]}))
+        .collect::<Vec<_>>();
+    properties["workflow"] = json!({"const": WORKFLOW});
+    (!sources.is_empty()).then(|| json!({
+        "type":"object", "properties": properties,
+        "required": ["workflow", "prompt"], "oneOf": sources,
+        "additionalProperties":false,
+        "description":"Run the bundled FX image workflow with one exact reference from this turn."
+    }))
+}
+
+struct ReferenceExecutor {
+    dispatch: DispatchImage,
+    sources: Sources,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    workflow: String,
+    prompt: String,
+    background: Option<Background>,
+    model: Option<String>,
+    attached_image: Option<bool>,
+    library_reference_id: Option<String>,
+    workspace_reference_id: Option<OperationId>,
+}
+
+enum Source<'a> {
+    Attachment(&'a AttachmentScope),
+    Library(&'a ReferenceScope, String),
+    Workspace(&'a workspace_reference::Scope, OperationId),
+}
+
+struct Request<'a> {
+    prompt: String,
+    background: Option<Background>,
+    model: Option<String>,
+    source: Source<'a>,
+}
+
+impl ReferenceExecutor {
+    fn parse(&self, value: &Value) -> Result<Request<'_>> {
+        let args: Arguments = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+        if args.workflow != WORKFLOW
+            || !valid_prompt(&args.prompt)
+            || (value.get("model").is_some()
+                && (!self.dispatch.selects_reference_model()
+                    || !args.model.as_deref().is_some_and(hosted::valid_model)))
+        {
+            return Err(invalid());
+        }
+        let source = match (
+            args.attached_image,
+            args.library_reference_id,
+            args.workspace_reference_id,
+        ) {
+            (Some(true), None, None) => {
+                Source::Attachment(self.sources.attachment.as_ref().ok_or_else(invalid)?)
+            }
+            (None, Some(id), None)
+                if Uuid::parse_str(&id).is_ok_and(|uuid| uuid.to_string() == id) =>
+            {
+                Source::Library(self.sources.library.as_ref().ok_or_else(invalid)?, id)
+            }
+            (None, None, Some(id)) => {
+                Source::Workspace(self.sources.workspace.as_ref().ok_or_else(invalid)?, id)
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(Request {
+            prompt: args.prompt,
+            background: args.background,
+            model: args.model,
+            source,
+        })
+    }
+}
+
+impl CapabilityExecutor for ReferenceExecutor {
+    fn validate(&self, arguments: &Value) -> Result<()> {
+        self.parse(arguments).map(|_| ())
+    }
+
+    fn recovery_kind(&self) -> RecoveryKind {
+        RecoveryKind::Reconcile
+    }
+
+    fn invoke(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
+        Box::pin(async move {
+            let outcome = match self.parse(&call.arguments) {
+                Ok(request) => {
+                    let resolved = match request.source {
+                        Source::Attachment(scope) => scope.resolve(&call.cancellation).await,
+                        Source::Library(scope, id) => scope.resolve(id, &call.cancellation).await,
+                        Source::Workspace(scope, id) => scope.resolve(id, &call.cancellation).await,
+                    };
+                    match resolved {
+                        Ok(reference) => {
+                            self.dispatch
+                                .edit(
+                                    &call,
+                                    request.prompt,
+                                    request.model,
+                                    request.background,
+                                    reference,
+                                )
+                                .await
+                        }
+                        Err(error) => ToolOutcome::failed(&error.code),
+                    }
+                }
+                Err(error) => ToolOutcome::failed(&error.code),
+            };
+            CapabilityReply {
+                binding: call.binding,
+                outcome,
+            }
+        })
+    }
+
+    fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
+        Box::pin(async move {
+            let outcome = match self.parse(&call.arguments) {
+                Ok(request) => {
+                    let origin = match request.source {
+                        Source::Attachment(_) => Some(ReferenceOrigin::Attachment),
+                        Source::Library(..) => None,
+                        Source::Workspace(..) => Some(ReferenceOrigin::Workspace),
+                    };
+                    self.dispatch.recover_edit(&call, origin).await
+                }
+                Err(_) => ToolOutcome::uncertain(),
+            };
+            CapabilityReply {
+                binding: call.binding,
+                outcome,
+            }
+        })
     }
 }
 

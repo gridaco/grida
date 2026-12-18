@@ -132,7 +132,9 @@ loading pixels. Legacy inline `{ok, mime, data}` results remain displayable.
 
 Native generations carry a separate retained preview handle and use
 `loadGeneratedMedia(previewId): Promise<Blob>`. Images reuse the raster viewer.
-Video plays inline with playback controls.
+Video plays inline with playback controls. The native adapter renders structured
+FX image edits in a dedicated image row. A retained result without a preview
+handle shows **Preview unavailable**.
 
 ## Questions and replies
 

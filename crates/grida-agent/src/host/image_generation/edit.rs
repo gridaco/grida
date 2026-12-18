@@ -8,10 +8,6 @@ use std::collections::HashMap;
 pub(crate) const CAPABILITY: &str = "co.grida/media/edit-image";
 pub(crate) const REFERENCE_WORKFLOW_CAPABILITY: &str = "co.grida/media/reference-workflow";
 pub(crate) const RECOVERY_CAPABILITY: &str = "co.grida/media/recover-image-edit";
-pub(super) const IMAGE_VERSION_OFFSET: u32 = 48;
-pub(super) const REFERENCE_WORKFLOW_VERSION_OFFSET: u32 = 56;
-pub(super) const WORKSPACE_VERSION_OFFSET: u32 = 8;
-pub(super) const WORKSPACE_REFERENCE_WORKFLOW_VERSION_OFFSET: u32 = 10;
 const MAX_WITNESSES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -172,8 +168,7 @@ impl Check {
                 .operations()
                 .get(&scope.call_id)
                 .is_some_and(OperationState::is_running)
-            && eligible(state, &scope.call_id, &scope.image_binding).as_ref()
-                == Some(&scope.tool_call_id);
+            && eligible(state, &scope.call_id).as_ref() == Some(&scope.tool_call_id);
         let authored = reference_current
             .then(|| super::super::queue_actions::direct_image_request(state, &scope.call_id))
             .flatten();
@@ -346,23 +341,9 @@ impl Host {
     }
 }
 
-fn eligible(
-    state: &TurnState,
-    call_id: &OperationId,
-    image_binding: &BindingId,
-) -> Option<ToolCallId> {
+fn eligible(state: &TurnState, call_id: &OperationId) -> Option<ToolCallId> {
     let operation = state.operations().get(call_id)?;
-    let OperationInput::Tool(invocation) = &operation.record.input else {
-        return None;
-    };
-    let name = invocation.definition().id.as_str();
-    let version = invocation.definition().version;
-    let legacy = matches!((name, version), (TOOL, 49..=64) | (WORKSPACE_TOOL, 11..=14))
-        && operation.record.grants.authority.binding == *image_binding;
-    let fx = reference_command::operation(invocation, &operation.record.grants).is_some();
-    if (!legacy && !fx) || generation_operation(state, operation).is_none() {
-        return None;
-    }
+    generation_operation(operation)?;
     operation.record.source_call.clone()
 }
 
@@ -408,7 +389,7 @@ impl DispatchImage {
             .host
             .store
             .inspect_turn_with(session.clone(), turn.clone(), move |state| {
-                Ok(eligible(state, &operation, &image).map(|tool| EditScope {
+                Ok(eligible(state, &operation).map(|tool| EditScope {
                     session_id: session,
                     turn_id: turn,
                     call_id: operation,

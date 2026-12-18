@@ -89,18 +89,19 @@ save each version you want to keep.
 
 With a saved OpenRouter or Vercel AI Gateway key, describe the image you want in
 a Desktop project chat without the **Plan** badge. Desktop picks a provider for
-images independently of your chat model and prefers OpenRouter when both are
-available. You can choose a provider or turn this off in **Settings → Media
-Providers → Chat image generation**. The agent generates one image and can
-honor an explicit background where the image provider supports it.
+media independently of your chat model. Set your preference in **Settings →
+Media Providers → Preferred media provider**. Desktop prefers that provider
+when it offers a route for the requested media. Otherwise, it can choose
+another compatible provider you configured. You can name a specific provider
+or model for a request. Desktop requires an exact match for that choice.
+Choose **Off** to disable new media generation from chat.
 
 In a source build with the subscription image preview enabled, **Automatic**
 prefers a connected ChatGPT subscription when you ask for one opaque PNG from
 text in a Desktop workspace chat. You can choose **ChatGPT Subscription**
-explicitly under **Chat image generation**. The request uses your ChatGPT plan,
-independently of your chat model. For GIFs, transparency or video,
-Automatic can use a configured provider that supports the request. You can
-also name an available provider or model in the chat.
+explicitly under **Preferred media provider**. Eligible requests use your
+ChatGPT plan, independently of your chat model. For GIFs, transparency or
+video, Desktop can use a configured provider with a compatible route.
 
 To edit one image with ChatGPT Subscription in this preview, attach a PNG of
 at most 256 KiB to your Act message and describe the change. You can also use
@@ -144,10 +145,12 @@ result. If the turn pauses while saving a completed result, reopen the chat and
 resume the turn to recover that result.
 
 **Copy prompt** in the image actions menu is available when Desktop retained
-the prompt. The image is saved with the chat and appears inline when you reopen it.
-Click it to view, copy, or download the original. The agent can use the saved
-path to work with the image. Tools saves its own generations in **Recents**.
-If Desktop could not save the chat image, the turn explains what happened.
+the prompt. Images saved by FX appear inline when you reopen the chat. Click
+one to view, copy, or download the original. The agent can use the saved path
+to work with the image. Results from the retired direct image tools remain as
+transcript entries. Image previews and recovery in chat apply to FX results.
+Tools saves its own generations in **Recents**. If Desktop could not save the
+chat image, the turn explains what happened.
 
 On compatible builds, ask for a specific image model or an animated GIF in
 the same message. The agent can check what the selected provider supports.
@@ -158,8 +161,9 @@ in its editor to see it.
 
 ### Generate a video from chat
 
-In a compatible Desktop build with OpenRouter selected for chat media, describe
-the clip, and name a model such as Wan 3.0 if you want to use it for that call.
+In a compatible Desktop build with an OpenRouter key saved, describe the clip.
+Desktop can choose OpenRouter when your preferred provider has no video route.
+You can also ask for OpenRouter or name a video model such as Wan 3.0.
 Play the saved MP4 inline when it finishes. If the turn ends with a pending
 job, choose **Collect result** on its command to retrieve the same job, even
 after reopening the chat.

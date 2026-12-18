@@ -1,4 +1,5 @@
 import type { NativeChatActivity } from "@grida/desktop-bridge";
+import { chat_vocabulary } from "./chat-vocabulary";
 import type { ToolCallEntry } from "./types";
 
 /**
@@ -11,16 +12,13 @@ import type { ToolCallEntry } from "./types";
  * recognize passes through to the kit's generic card.
  */
 export namespace native_tool_parts {
+  const IMAGE_GENERATION = chat_vocabulary.TOOL_NAMES.image_generation;
+
   /** Native tool names the kit knows under another name. */
   const NAMES: Readonly<Record<string, string>> = {
     search_text: "grep_files",
     read_scoped_file: "read_file",
-    generate_image_from_workspace_reference: "generate_image",
   };
-
-  function isImageGeneration(title: string): boolean {
-    return (NAMES[title] ?? title) === "generate_image";
-  }
 
   function isReferenceCommand(call: NativeChatActivity): boolean {
     return (
@@ -31,16 +29,12 @@ export namespace native_tool_parts {
   }
 
   export function isMediaGeneration(call: NativeChatActivity): boolean {
-    return (
-      isImageGeneration(call.title) ||
-      call.title === "generate_video" ||
-      isReferenceCommand(call)
-    );
+    return call.title === "generate_video" || isReferenceCommand(call);
   }
 
   export function entry(call: NativeChatActivity): ToolCallEntry {
     const reference = isReferenceCommand(call);
-    const tool = reference ? "generate_image" : call.title;
+    const tool = reference ? IMAGE_GENERATION : call.title;
     const name =
       call.source === "provider" && call.kind === "search"
         ? "web_search"
@@ -111,7 +105,7 @@ export namespace native_tool_parts {
   ): unknown {
     if (!output) return undefined;
     const structured = record(output.structured);
-    if (isImageGeneration(tool) && output.generatedImage)
+    if (tool === IMAGE_GENERATION && output.generatedImage)
       return { ...structured, generatedImage: output.generatedImage };
     if (tool === "generate_video" && output.generatedVideo)
       return { ...structured, generatedVideo: output.generatedVideo };

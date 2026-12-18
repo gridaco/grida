@@ -808,8 +808,8 @@ The reference answer carries metadata. Opening a selected item is a separate
 tool call scoped to the accepting turn. The Desktop process fixture selects
 two items and opens only the raster used for image generation. The native
 fixture also checks explicit SVG source inspection and refuses an unrelated
-catalog ID. Legacy image-bearing results retain their existing replay and
-provider call/result correlation.
+catalog ID. Saved image inspection results retain their original provider
+call/result correlation during replay.
 
 ### Paid media, artifact retention, and authority
 
@@ -839,10 +839,10 @@ authority. A declined or stale operation must produce zero provider submissions.
 The [Desktop native media fixture](../../../desktop/src/main/native-media-generation.integration.test.ts)
 sends an accepted attachment through the bundled FX engine with a synthetic
 OpenRouter provider and the subscription preview disabled. New Act turns use
-the reference workflow on `exec_command` without either legacy generation
-tool. The fixture verifies the exact model and bytes on one direct submission
-without a dialog, interrupts publication, reopens the chat, and checks one
-artifact with its original attribution. It also opens selected Library rasters
+the reference workflow on `exec_command`. The fixture verifies the exact model
+and bytes on one direct submission without a dialog, interrupts publication,
+reopens the chat, and checks one artifact with its original attribution. It
+also opens selected Library rasters
 from both the picker and composer through the scoped reader and exercises
 their FX results and saved cards. The
 [workspace fixture](../../../desktop/src/main/native-workspace-image-reference.integration.test.ts)
@@ -850,12 +850,12 @@ replaces the workspace source during a paused turn, reopens it, approves the
 captured path, and verifies the provider received the original pixels. A
 directly named workspace file reaches the same FX path without the dialog.
 
-Fresh turns omit both legacy image tools even when the FX command is absent.
-A resumed turn can reconcile an accepted legacy invocation under its original
-grant and return its recorded result. A proposal that never reached dispatch
-is retired. Retired tools are absent from replacement model requests. Desktop
-coverage also exercises hosted route discovery and video with the FX command
-unavailable.
+The FX reference workflow must use its own private execution grant and preserve
+the public `exec_command` definition, so the same command can resume after
+reopening. Current FX results must retain their previews, receipt recovery and
+placement under the original chat's ownership. Earlier direct image tool
+results remain ordinary transcript entries. Desktop coverage also exercises
+hosted route discovery and video with the FX command unavailable.
 
 The model view distinguishes a retained descriptor from evidence that its
 content can still be resolved. A scratch path is insufficient reason to discard

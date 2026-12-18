@@ -339,27 +339,18 @@ async fn serve_connection(
                             advertised.insert(children.into(), 1.into());
                         }
                     }
-                    if reviewer
-                        && let Some(generation) = initialized_host.image_connection()
-                        && offered(image_capability)
-                    {
+                    if let Some(generation) = initialized_host.image_connection() {
                         let reference = crate::host::image_generation::REFERENCE_CAPABILITY;
                         let references = library_negotiated && offered(reference);
                         let placement = crate::host::image_generation::PLACE_CAPABILITY;
                         let place = offered(placement);
                         let attachment = crate::host::image_generation::ATTACHMENT_CAPABILITY;
-                        let attachments = (image_routes
-                            || routed
-                            || initialized_host.supports_attachment_reference())
-                            && offered(attachment);
+                        let attachments = offered(attachment);
                         let workspace_reference =
                             crate::host::image_generation::WORKSPACE_CAPABILITY;
-                        let workspace_references = (image_routes
-                            || routed
-                            || initialized_host.supports_workspace_image_reference())
-                            && offered(workspace_reference);
+                        let workspace_references = offered(workspace_reference);
                         let hosted_calls = crate::host::image_generation::HOSTED_CALLS_CAPABILITY;
-                        let hosted = image_routes && offered(hosted_calls);
+                        let hosted = offered(hosted_calls);
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         let command_host = hosted && offered(crate::fx_command::CAPABILITY);
                         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -420,9 +411,7 @@ async fn serve_connection(
                             }
                         }
                         advertised.insert(image_capability.into(), 1.into());
-                        if image_routes {
-                            advertised.insert(image_route.into(), 1.into());
-                        }
+                        advertised.insert(image_route.into(), 1.into());
                         if hosted {
                             advertised.insert(hosted_calls.into(), 1.into());
                         }

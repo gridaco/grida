@@ -2083,18 +2083,9 @@ impl TurnPermissions {
         if !allow_writes {
             self.state()?.read_only = true;
         }
-        self.insert_file_tools_with_images(
-            inventory,
-            grants,
-            capture_image,
-            None,
-            image_view,
-            true,
-            false,
-        )
+        self.insert_file_tools_with_images(inventory, grants, capture_image, None, image_view, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_file_tools_with_images(
         self: &Arc<Self>,
         inventory: &mut Inventory,
@@ -2103,7 +2094,6 @@ impl TurnPermissions {
         capture_reference: Option<Arc<ImageCapture>>,
         image_view: crate::file_tools::ImageView,
         include_discovery: bool,
-        fx_reference_workflow: bool,
     ) -> Result<()> {
         let (capture_image, capture_reference) = if self.primary_review {
             (None, None)
@@ -2150,7 +2140,7 @@ impl TurnPermissions {
                 .chain(scoped_read)
                 .chain(write_tools)
                 .chain(files.view_adapter()?)
-                .chain(files.reference_adapter(fx_reference_workflow)?)
+                .chain(files.reference_adapter()?)
             {
                 inventory.insert(tool.clone())?;
                 grants.insert(tool.definition().id.clone(), self.files.clone());
@@ -2238,7 +2228,6 @@ impl TurnPermissions {
             capture_reference,
             image_view,
             true,
-            false,
         )?;
         self.insert_command_tools(inventory, grants, processes, None)
     }

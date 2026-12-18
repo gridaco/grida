@@ -215,7 +215,6 @@ pub struct Master {
     config: MasterConfig,
     provider: Arc<dyn Provider>,
     tools: InventorySnapshot,
-    retired_tools: BTreeSet<ToolId>,
     discovery: Option<discovery::Catalog>,
     authority: MasterAuthority,
     history: Vec<Message>,
@@ -444,7 +443,6 @@ impl Master {
             config,
             provider,
             tools,
-            retired_tools: BTreeSet::new(),
             discovery: None,
             authority,
             history: Vec::new(),
@@ -505,13 +503,6 @@ impl Master {
         self.config.instructions.push_str("\n\n");
         self.config.instructions.push_str(&catalog.instructions());
         self.discovery = Some(catalog);
-        self
-    }
-
-    /// Replay recorded outcomes for retired tools without making them available
-    /// to resume-time proposals or newly prepared inference requests.
-    pub fn with_retired_tools(mut self, tools: BTreeSet<ToolId>) -> Self {
-        self.retired_tools = tools;
         self
     }
 
@@ -1098,12 +1089,7 @@ impl Master {
             }
             let tools = match &self.discovery {
                 Some(_) => {
-                    let mut offered = request
-                        .request()
-                        .tools
-                        .iter()
-                        .filter(|offer| !self.retired_tools.contains(&offer.id))
-                        .collect::<Vec<_>>();
+                    let mut offered = request.request().tools.iter().collect::<Vec<_>>();
                     offered.sort_unstable_by(|left, right| left.id.cmp(&right.id));
                     let ids = offered.iter().map(|offer| offer.id.clone()).collect();
                     let captured = self.tools.select(&ids)?;
@@ -1684,15 +1670,7 @@ impl Master {
                 && continuation
                     .request_position
                     .is_some_and(|after| view.state.input_activity() > after));
-        let retired_offer = request.is_some_and(|request| {
-            request
-                .request()
-                .tools
-                .iter()
-                .any(|offer| self.retired_tools.contains(&offer.id))
-        });
-        let replace_request = new_input || retired_offer;
-        if !replace_request
+        if !new_input
             && !operation.as_ref().is_some_and(paused_before_generation)
             && request.is_none_or(|request| {
                 request.binding().authority == self.authority.inference.authority
@@ -1711,7 +1689,7 @@ impl Master {
             ));
         }
         let refreshed = request
-            .filter(|_| !retired_offer && !(provider_retry && new_input))
+            .filter(|_| !(provider_retry && new_input))
             .map(|request| self.provider.prepare(request.request().clone()))
             .transpose();
         if refreshed.as_ref().is_ok_and(|refreshed| {
@@ -1738,7 +1716,7 @@ impl Master {
             Err(error) => return Ok(RequestRefresh::Rejected(error)),
         };
         if replay
-            && replace_request
+            && new_input
             && let Err(error) = continuation.provider_recovery.resample_changed_input(
                 continuation.step,
                 &view.state,

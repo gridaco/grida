@@ -33,7 +33,6 @@ import { NativeWorkspaceAgents } from "./native-workspace-agents";
 import type { NativeSavedChatDeletionPreview } from "./native-agent-deletion";
 import { NativeEditorSurfaceEndpoints } from "./native-editor-surfaces";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
-import type { DesktopMediaHost } from "./media-host";
 import {
   DesktopAccountSession,
   DesktopGatewayGrantUnavailable,
@@ -1868,15 +1867,21 @@ describe("native chat IPC", () => {
       id: randomUUID(),
       mimeType: "image/png",
       bytes: 67,
+      sha256: "a".repeat(64),
     } as const;
     const result = {
       bytes: new ArrayBuffer(receipt.bytes),
       mimeType: receipt.mimeType,
     };
-    const media = {
-      readGeneratedImage: vi.fn<DesktopMediaHost["readGeneratedImage"]>(
-        async () => result
-      ),
+    const file = {
+      bytes: Buffer.alloc(receipt.bytes),
+      path: "/private/image.png",
+      fileName: "image.png",
+    };
+    const chatOutputs = {
+      read: vi.fn<
+        NonNullable<Parameters<typeof ipc.readGeneratedImage>[3]>["read"]
+      >(async () => file),
     };
     const require = vi.fn<NonNullable<typeof chat.requireGeneratedImage>>(
       (session, token) => {
@@ -1891,7 +1896,7 @@ describe("native chat IPC", () => {
         second.event,
         opened.attachmentId,
         previewId,
-        media
+        chatOutputs
       )
     ).rejects.toThrow("attachment_unavailable");
     await expect(
@@ -1899,60 +1904,43 @@ describe("native chat IPC", () => {
         first.event,
         opened.attachmentId,
         receipt.id,
-        media
+        chatOutputs
       )
     ).rejects.toThrow("generated_image_unavailable");
-    expect(media.readGeneratedImage).not.toHaveBeenCalled();
-
     await expect(
-      ipc.readGeneratedImage(first.event, opened.attachmentId, previewId, media)
-    ).resolves.toBe(result);
-    expect(require).toHaveBeenLastCalledWith(
-      { id: opened.sessionId },
-      previewId
-    );
-    expect(media.readGeneratedImage).toHaveBeenCalledExactlyOnceWith(receipt);
+      ipc.readGeneratedImage(first.event, opened.attachmentId, previewId)
+    ).rejects.toThrow("generated_image_unavailable");
+    expect(chatOutputs.read).not.toHaveBeenCalled();
 
-    const sha256 = "a".repeat(64);
-    const owned = { ...receipt, sha256 };
-    const chatOutputs = {
-      read: vi.fn<
-        NonNullable<Parameters<typeof ipc.readGeneratedImage>[4]>["read"]
-      >(async () => ({
-        bytes: Buffer.alloc(receipt.bytes),
-        path: "/private/image.png",
-        fileName: "image.png",
-      })),
-    };
-    require.mockReturnValue(owned);
     await expect(
       ipc.readGeneratedImage(
         first.event,
         opened.attachmentId,
         previewId,
-        media,
         chatOutputs
       )
     ).resolves.toEqual(result);
+    expect(require).toHaveBeenLastCalledWith(
+      { id: opened.sessionId },
+      previewId
+    );
     expect(chatOutputs.read).toHaveBeenCalledExactlyOnceWith(opened.sessionId, {
       id: receipt.id,
       mediaType: receipt.mimeType,
       bytes: receipt.bytes,
-      sha256,
+      sha256: receipt.sha256,
     });
-    expect(media.readGeneratedImage).toHaveBeenCalledTimes(1);
-    require.mockReturnValue(receipt);
 
-    const reply = Promise.withResolvers<typeof result>();
-    media.readGeneratedImage.mockReturnValueOnce(reply.promise);
+    const reply = Promise.withResolvers<typeof file>();
+    chatOutputs.read.mockReturnValueOnce(reply.promise);
     const pending = ipc.readGeneratedImage(
       first.event,
       opened.attachmentId,
       previewId,
-      media
+      chatOutputs
     );
     first.contents.emit("did-start-navigation", { isMainFrame: true });
-    reply.resolve(result);
+    reply.resolve(file);
     await expect(pending).rejects.toThrow("attachment_unavailable");
   });
 

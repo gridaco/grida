@@ -215,20 +215,12 @@ impl FileTools {
             .transpose()
     }
 
-    pub(crate) fn reference_adapter(
-        self: &Arc<Self>,
-        fx_workflow: bool,
-    ) -> Result<Option<Arc<dyn Tool>>> {
+    pub(crate) fn reference_adapter(self: &Arc<Self>) -> Result<Option<Arc<dyn Tool>>> {
         self.capture_reference
             .as_ref()
             .map(|_| {
                 FileTool::new(self.clone(), Operation::CaptureReference)
-                    .map(|mut tool| {
-                        if fx_workflow {
-                            tool.definition.description = "Capture one explicitly requested PNG in the primary workspace for the FX image workflow. Use its relative path. Pass the returned reference_id as workspace_reference_id in exec_command's fx workflow in this turn. The PNG must be at most 256 KiB.".into();
-                        }
-                        Arc::new(tool) as Arc<dyn Tool>
-                    })
+                    .map(|tool| Arc::new(tool) as Arc<dyn Tool>)
             })
             .transpose()
     }
@@ -289,7 +281,7 @@ impl FileTool {
                 );
                 (
                     CAPTURE_IMAGE_REFERENCE,
-                    "Capture one explicitly requested PNG in the primary workspace for image generation. Use its relative path. Pass the returned reference_id as workspace_reference_id to generate_image_from_workspace_reference in this turn. The PNG must be at most 256 KiB.",
+                    "Capture one explicitly requested PNG in the primary workspace for the FX image workflow. Use its relative path. Pass the returned reference_id as workspace_reference_id in exec_command's fx workflow in this turn. The PNG must be at most 256 KiB.",
                     vec!["path"],
                 )
             }

@@ -1,6 +1,6 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — built workers retain, review, and publish exact media.
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
-import { AuthStore, MediaStore, SecretsStore } from "@grida/daemon/server";
+import { AuthStore, SecretsStore } from "@grida/daemon/server";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -32,7 +32,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
     );
     const credentialHome = path.join(root, "credentials");
     const browserData = path.join(root, "browser");
-    const mediaRoot = path.join(root, "media");
     const fxDirectory = path.join(root, "fx");
     const outputs = new NativeChatOutputs(path.join(root, "outputs"));
     const cwd = path.join(root, "workspace");
@@ -63,17 +62,12 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       const catalog = new NativeWorkspaceCatalog({
         browserData,
         projectsRoot: path.join(root, "projects"),
-        protectedPaths: [credentialHome, mediaRoot],
+        protectedPaths: [credentialHome],
       });
       const workspace = await catalog.openSelected(cwd);
       const grant = await catalog.fileGrant(workspace.id);
       const secrets = new SecretsStore(new AuthStore(root), credentialHome);
       await secrets.set("openrouter", "image-placement-fixture-key");
-      const imageRequest = vi.fn<(init: RequestInit) => Promise<Response>>(
-        async () => {
-          throw new Error("fixture used legacy image generation");
-        }
-      );
       const providerPost = vi.fn<
         (url: string, headers: Headers, bytes: Buffer) => Promise<Response>
       >(async (url, headers, bytes) => {
@@ -115,7 +109,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           {
             credentialHome,
             hasKey: (id) => secrets.has(id),
-            imageRequest,
             network: async () => ({
               prepare: () => async (body) => {
                 const request = JSON.parse(body.toString());
@@ -166,17 +159,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             allowScopedAccess: true,
             protectedPaths: [
               credentialHome,
-              mediaRoot,
               fxDirectory,
               outputs.root,
               resources!,
             ],
-            launchProtectedPaths: [
-              credentialHome,
-              mediaRoot,
-              fxDirectory,
-              resources!,
-            ],
+            launchProtectedPaths: [credentialHome, fxDirectory, resources!],
             generatedOutputRoot: outputs.root,
           },
           imageRouteSettings: {
@@ -186,7 +173,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
             directory: fxDirectory,
             chatOutputs: outputs,
             reviewChatGptImages: false,
-            request: imageRequest,
             media,
           },
           reviewImageReference: async ({ signal }) => ({
@@ -198,7 +184,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           imagePlacement: new NativeImagePlacement(grant, {
             catalog,
             workers,
-            media: new MediaStore(mediaRoot),
             chatOutputs: outputs,
             async review({ relative, signal }) {
               reviewed.push(relative);
@@ -239,7 +224,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       await expect(fs.readFile(destination)).resolves.toEqual(preexisting);
       expect(reviewed).toEqual([relative]);
       expect(providerPost).toHaveBeenCalledOnce();
-      expect(imageRequest).not.toHaveBeenCalled();
 
       await original.close();
       owner = undefined;
@@ -287,7 +271,6 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       await expect(fs.readFile(destination)).resolves.toEqual(PNG);
       expect(reviewed).toEqual([relative, relative]);
       expect(providerPost).toHaveBeenCalledOnce();
-      expect(imageRequest).not.toHaveBeenCalled();
     } finally {
       try {
         await owner?.close();

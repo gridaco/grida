@@ -12,7 +12,7 @@ import {
 import { __unsafe_reset_for_tests } from "@/lib/desktop/chatgpt-subscription";
 import { ChatImageGenerationSettings } from "./chat-image-generation-settings";
 
-const picker = page.getByRole("combobox", { name: "Chat image generation" });
+const picker = page.getByRole("combobox", { name: "Preferred media provider" });
 const subscription = page.getByRole("option", { name: "ChatGPT Subscription" });
 let root: Root;
 let container: HTMLElement;
@@ -50,11 +50,25 @@ it("omits subscription on older hosts while keeping Automatic and BYOK selection
   await expect.element(picker).toHaveValue("auto");
   await expect.element(subscription).not.toBeInTheDocument();
   await expect
-    .element(page.getByText("Chat images are billed to OpenRouter."))
+    .element(
+      page.getByText(
+        "Chooses a configured provider that supports your chat media request."
+      )
+    )
     .toBeInTheDocument();
   await act(() => picker.selectOptions("openrouter"));
   await expect.element(picker).toHaveValue("openrouter");
+  await expect
+    .element(page.getByText(/Prefers OpenRouter for chat media/))
+    .toHaveTextContent("Other media can use a compatible configured provider.");
   expect(set).toHaveBeenCalledExactlyOnceWith("openrouter");
+
+  await act(() => picker.selectOptions("off"));
+  await expect.element(picker).toHaveValue("off");
+  await expect
+    .element(page.getByText("Turns off new media generation in chats."))
+    .toBeInTheDocument();
+  expect(set).toHaveBeenLastCalledWith(null);
 });
 
 it("shows the Automatic subscription preference and retains an explicit choice when the connection is lost", async () => {
@@ -102,10 +116,10 @@ it("shows the Automatic subscription preference and retains an explicit choice w
   await expect
     .element(
       page.getByText(
-        "Experimental. Images in project chats use your ChatGPT plan."
+        /Prefers your ChatGPT plan for eligible images in project chats/
       )
     )
-    .toBeInTheDocument();
+    .toHaveTextContent("Other media can use a compatible configured provider.");
   expect(set).toHaveBeenCalledExactlyOnceWith("chatgpt-subscription");
 
   await act(async () => {

@@ -241,7 +241,6 @@ pub struct Host {
     permissions: Option<Arc<crate::permissions::PermissionProfile>>,
     host_tools: Option<Arc<host_tools::HostTools>>,
     pub(crate) editor_surfaces: crate::editor_surfaces::EditorSurfaces,
-    pub(crate) desktop_image_generation: Option<image_generation::DesktopImageGeneration>,
     active_image_generation: Option<image_generation::DesktopImageGeneration>,
     pub(crate) library_reader: library::Reader,
     subagents_enabled: bool,
@@ -615,11 +614,9 @@ struct StoredPrompt {
     allow_attachment_reference: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_workspace_reference: bool,
-    /// Preserve the accepted inventory on resume, including turns using the earlier tools.
+    /// Preserve the structured FX command inventory on resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fx_reference_command: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    retire_image_tools: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_image_placement: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1103,7 +1100,6 @@ impl Host {
             host_tools: None,
             editor_surfaces: Default::default(),
             library_reader: Default::default(),
-            desktop_image_generation: None,
             active_image_generation: None,
             subagents_enabled: false,
             chat_titles: false,
@@ -2580,14 +2576,6 @@ impl Host {
                     "\n\nDesktop media generation is ready through exec_command. For {requests}, read desktop-fx/generate-media directly with read_skill, then run its command. The executable and media provider are configured. The inline chat preview presents the result. Place a copy in the workspace or open another viewer only when the user asks."
                 ));
             }
-            if generation.offers_edit()
-                && !generation.use_reference_command
-                && !generation.retire_image_tools
-            {
-                prepared.config.instructions.push_str(
-                    "\n\nFor an image edit, use the available reference image tool with the exact attached, Library-selected, or captured workspace PNG. Use the text-only FX command for new artwork without a reference.",
-                );
-            }
             Some((permissions.clone(), owner, authored_image_turn))
         } else {
             None
@@ -2597,10 +2585,12 @@ impl Host {
         if let Some(image) = &mut prepared.image_generation {
             image.select_reference_command();
         }
+        let workspace_capture_id =
+            agent_kit_core::ToolId::new(crate::file_tools::CAPTURE_IMAGE_REFERENCE)?;
         let capture_reference = prepared
             .image_generation
             .as_ref()
-            .filter(|image| image.workspace_reference())
+            .filter(|image| image.use_reference_command && image.workspace_reference())
             .and(execution.retained_inputs.as_ref())
             .map(|images| {
                 images
@@ -2620,10 +2610,6 @@ impl Host {
                     capture_reference,
                     prepared.image_view,
                     include_discovery,
-                    prepared
-                        .image_generation
-                        .as_ref()
-                        .is_some_and(|image| image.use_reference_command),
                 )?;
             } else {
                 // Plan without shell exploration uses only the bounded read tools.
@@ -2653,9 +2639,7 @@ impl Host {
         .transpose()?;
         let mut reference_workflow = None;
         if let Some(image_generation) = prepared.image_generation.take() {
-            let workspace_capture = authority.tools.get(&agent_kit_core::ToolId::new(
-                crate::file_tools::CAPTURE_IMAGE_REFERENCE,
-            )?);
+            let workspace_capture = authority.tools.get(&workspace_capture_id);
             let (image_tools, workflow) = image_generation.bind(
                 self,
                 execution,
@@ -2938,11 +2922,8 @@ impl Host {
                 chats.surface,
             );
         }
-        let mut retired_inventory = Inventory::new();
-        let mut retired_tools = Vec::new();
         for host_tools in host_tools {
             host_tools.insert(&mut inventory, &mut authority.tools)?;
-            host_tools.insert_for_recovery(&mut retired_inventory, &mut retired_tools)?;
         }
         if let Some(goal) = goal_authority {
             goal.insert(&mut inventory, &mut authority.tools)?;
@@ -2984,8 +2965,7 @@ impl Host {
             chats.reconcile(&operations, &tools).await?;
         }
         if !closing && !cancellation_only {
-            let retired = retired_inventory.snapshot(&retired_tools)?;
-            image_generation::reconcile(&operations, &tools, &retired).await?;
+            image_generation::reconcile(&operations, &tools).await?;
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !fresh
@@ -3006,12 +2986,6 @@ impl Host {
         let mut prior = history.messages;
         prior.extend(prepared.guidance);
         let mut master = Master::new(prepared.config, provider.clone(), tools, authority)?
-            .with_retired_tools(
-                image_generation::RETIRED_TOOLS
-                    .into_iter()
-                    .map(agent_kit_core::ToolId::new)
-                    .collect::<Result<_>>()?,
-            )
             .with_history(prior)
             .with_auto_compaction(
                 prepared
@@ -3325,12 +3299,10 @@ impl Host {
                 "act_unavailable_on_plan_host",
             ));
         }
-        let image_owner = if self.has_image_routes() {
-            self.active_image_generation.as_ref()
-        } else {
-            self.desktop_image_generation.as_ref()
-        }
-        .filter(|_| operating_regime.is_act() && !allow_wakeups);
+        let image_owner = self
+            .active_image_generation
+            .as_ref()
+            .filter(|_| operating_regime.is_act() && !allow_wakeups);
         Ok(SubmissionPolicy {
             request_options: RequestOptions::default(),
             selection_revision: None,
@@ -3583,7 +3555,6 @@ impl Host {
             && desktop_image_generation
                 .as_ref()
                 .is_some_and(image_generation::Capture::supports_reference_command);
-        let retire_image_tools = desktop_image_generation.is_some();
         let lifecycle_hooks = if permission_capture.is_some() {
             self.capture_lifecycle_hooks()?
         } else {
@@ -3665,7 +3636,6 @@ impl Host {
                 allow_attachment_reference,
                 allow_workspace_reference,
                 fx_reference_command,
-                retire_image_tools,
                 allow_image_placement,
                 editor_endpoint,
                 editor_tool_catalog,
@@ -4107,7 +4077,6 @@ impl Host {
                         output_directory,
                     )?;
                     image.use_reference_command = stored.fx_reference_command;
-                    image.retire_image_tools = stored.retire_image_tools;
                     image_generation = Some(image);
                     if stored.allow_workspace_reference
                         && (stored.permission_capture.is_none() || !owner.supports_workspace(self))

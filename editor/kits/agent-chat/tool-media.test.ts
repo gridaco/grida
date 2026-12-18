@@ -8,7 +8,6 @@ import {
   mediaImageSrc,
   mediaPath,
   mediaPrompt,
-  mediaReferences,
 } from "./tool-media";
 import type { ToolCallEntry } from "@/lib/agent-chat/types";
 
@@ -30,7 +29,7 @@ function result(
 describe("tool-media — recognition", () => {
   it("recognizes the image tools, and only those", () => {
     const v = result("view_image", { path: "/x.png" }, { ok: true });
-    const g = result("generate_image", { prompt: "a cat" }, { ok: true });
+    const g = result("image_generation", { prompt: "a cat" }, { ok: true });
     const r = result("read_file", { path: "/x" }, { ok: true });
     expect([isViewImageEntry(v), isGenerateImageEntry(g)]).toEqual([
       true,
@@ -82,63 +81,25 @@ describe("tool-media — view_image", () => {
   });
 });
 
-describe("tool-media — generate_image", () => {
+describe("tool-media — generation", () => {
   const ok = result(
-    "generate_image",
-    { prompt: "a wide lighthouse at dusk" },
+    "generate_video",
+    { prompt: "a wide shot of a lighthouse at dusk" },
     {
-      ok: true,
-      path: "/tmp/scratch/image-1.png",
-      mime: "image/jpeg",
-      bytes: 9,
-      data: "BBBB",
+      status: "retained",
+      path: "/tmp/scratch/clip.mp4",
+      generatedVideo: { previewId: "verified-video" },
     }
   );
 
-  it("shows the prompt (input), the SAVED path (output), and the image", () => {
-    expect(mediaPrompt(ok)).toBe("a wide lighthouse at dusk");
-    expect(mediaPath(ok)).toBe("/tmp/scratch/image-1.png"); // from OUTPUT, not input
-    expect(mediaImageSrc(ok)).toBe("data:image/jpeg;base64,BBBB");
-  });
-
-  it("extracts image-to-image references from input", () => {
-    const withRefs = result(
-      "generate_image",
-      {
-        prompt: "make it warmer",
-        references: [
-          "pins/a.png",
-          "https://x/b.jpg",
-          "",
-          123,
-          { path: "/not-a-string.png" },
-        ],
-      },
-      { ok: true }
-    );
-    expect(mediaReferences(withRefs)).toEqual([
-      "pins/a.png",
-      "https://x/b.jpg",
-    ]);
-    expect(
-      mediaReferences(result("generate_image", { prompt: "x" }, { ok: true }))
-    ).toEqual([]);
-  });
-
-  it("no src when bytes absent (model-only path) — prompt + path still show", () => {
-    const noData = result(
-      "generate_image",
-      { prompt: "x" },
-      { ok: true, path: "/tmp/scratch/y.png", mime: "image/png", bytes: 9 }
-    );
-    expect(mediaImageSrc(noData)).toBeUndefined();
-    expect(mediaPrompt(noData)).toBe("x");
-    expect(mediaPath(noData)).toBe("/tmp/scratch/y.png");
+  it("uses the prompt and retained output path for video generation", () => {
+    expect(mediaPrompt(ok)).toBe("a wide shot of a lighthouse at dusk");
+    expect(mediaPath(ok)).toBe("/tmp/scratch/clip.mp4");
   });
 
   it("is pending while in flight (args sent, no result) — drives the pending prompt view", () => {
     const inflight = {
-      type: "tool-generate_image",
+      type: "tool-image_generation",
       toolCallId: "1",
       input: { prompt: "a slow render" },
       state: "input-available",
@@ -148,7 +109,7 @@ describe("tool-media — generate_image", () => {
     expect(mediaPrompt(inflight)).toBe("a slow render");
     // A settled result is not pending.
     expect(
-      isMediaPending(result("generate_image", { prompt: "x" }, { ok: true }))
+      isMediaPending(result("image_generation", { prompt: "x" }, { ok: true }))
     ).toBe(false);
   });
 });

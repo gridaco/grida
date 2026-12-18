@@ -2101,8 +2101,7 @@ export class NativeDesktopAgent {
       const launch = await servicesSidecarClient.nativeBuiltInByok(
         provider,
         model,
-        binding,
-        snapshot
+        binding
       );
       if (offer?.status === "ready" && !(await offer.isCurrent()))
         throw new Error("native_chat_profile_unavailable");
@@ -2112,12 +2111,7 @@ export class NativeDesktopAgent {
       ? ChatModels.resume(snapshot, { provider }, model, retained)
       : ChatModels.resolve(snapshot, { provider }, model);
     if (!binding) throw new Error("native_chat_profile_unavailable");
-    return servicesSidecarClient.nativeBuiltInByok(
-      provider,
-      model,
-      binding,
-      snapshot
-    );
+    return servicesSidecarClient.nativeBuiltInByok(provider, model, binding);
   }
 
   private async subscriptionLaunch(
@@ -2421,6 +2415,9 @@ export class NativeDesktopAgent {
   ) {
     const { id, root, identity } = workspace;
     const useWorkspaceServices = this.selectableProfiles && !nestedProtection;
+    const imageRouteSettings = nestedProtection
+      ? undefined
+      : this.imageRouteSettings;
     const generatedOutputRoot = this.imageRouteSettings?.chatOutputs?.root;
     const library = nestedProtection ? undefined : this.library;
     const accountGeneration = this.accountGeneration;
@@ -2449,7 +2446,7 @@ export class NativeDesktopAgent {
           ) => withLibraryAccount(() => library.openLibraryReference(...args)),
         },
       }),
-      ...(!nestedProtection && { imageRouteSettings: this.imageRouteSettings }),
+      imageRouteSettings,
       ...(!nestedProtection &&
         identity &&
         this.chatRouting && {
@@ -2470,19 +2467,11 @@ export class NativeDesktopAgent {
             ),
         }),
       imagePlacement:
-        identity &&
-        !nestedProtection &&
-        (provider.imageGeneration ||
-          useWorkspaceServices ||
-          this.imageRouteSettings)
+        identity && imageRouteSettings
           ? this.imagePlacement?.({ workspaceId: id, root, identity })
           : undefined,
       reviewImageReference:
-        identity &&
-        !nestedProtection &&
-        (provider.imageGeneration ||
-          useWorkspaceServices ||
-          this.imageRouteSettings)
+        identity && imageRouteSettings
           ? this.reviewImageReference?.({ id, root })
           : undefined,
       subagents: true as const,

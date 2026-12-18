@@ -522,7 +522,6 @@ pub(crate) enum ProviderRoute {
         llama_cpp_input_count: bool,
         #[serde(default)]
         reasoning: bool,
-        image_generation_binding: Option<String>,
     },
     Gateway {
         route_id: Uuid,

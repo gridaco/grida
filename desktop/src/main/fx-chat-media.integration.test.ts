@@ -31,7 +31,6 @@ import { FxExtension } from "./fx-extension";
 import { FxChatMedia } from "./fx-chat-media";
 import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { NativeChatOutputs } from "./native-chat-outputs";
-import { NativeImageGeneration } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
 import type { NativeChatGptHost } from "./native-chatgpt-host";
 
@@ -154,10 +153,23 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         chatOutputs: outputs,
         media,
         reviewChatGptImages,
-        request: async () => {
-          throw new Error("legacy image path used");
-        },
       });
+    }
+
+    function completeHostedVideo() {
+      submit.mockImplementation(async (url) => {
+        expect(url).toBe(OPENROUTER_VIDEOS);
+        return Response.json({ id: "saved-job" }, { status: 202 });
+      });
+      get.mockImplementation(async (url) =>
+        url.endsWith("/content?index=0")
+          ? new Response(video, { headers: { "content-type": "video/mp4" } })
+          : Response.json({
+              id: "saved-job",
+              status: "completed",
+              usage: { cost: 0.5 },
+            })
+      );
     }
 
     const authored = { checkAuthoredImageTurn: async () => true };
@@ -180,7 +192,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       "--json",
     ];
 
-    it("isolates subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
+    it("prefers subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
       const selected = "a".repeat(64);
       let connected = true;
       const imageScope = async () => (connected ? selected : null);
@@ -203,9 +215,23 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         bundledModelCatalogue,
         host
       );
+      const withoutCommand = (await routes.resolve(
+        { sessionId: "subscription" },
+        true,
+        false
+      ))!;
+      expect(withoutCommand).toMatchObject({ media: { video: true } });
       expect(
-        await routes.resolve({ sessionId: "subscription" }, true, false)
-      ).toBeNull();
+        await routes.hosted(FxChatMedia.routesMethod, 0, {
+          sessionId: "subscription",
+          imageBinding: withoutCommand.binding,
+          capability: "video.generate",
+        })
+      ).toMatchObject({
+        routes: expect.arrayContaining([
+          expect.objectContaining({ route: "alibaba/wan-3.0@openrouter" }),
+        ]),
+      });
       const subscription = await routes.resolve(
         { sessionId: "subscription" },
         true,
@@ -213,16 +239,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         true
       );
       expect(subscription).toMatchObject({
-        references: false,
-        media: { video: false },
+        references: true,
+        media: { video: true },
       });
       expect(subscription!.binding).not.toBe(ready!.binding);
-      expect(
-        await routes.hosted(FxChatMedia.routesMethod, 0, {
-          sessionId: "subscription",
-          imageBinding: subscription!.binding,
-        })
-      ).toEqual({ routes: [] });
       const scope = {
         sessionId: "subscription",
         turnId: "turn",
@@ -231,6 +251,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         imageBinding: subscription!.binding,
       };
       const first = (await imageCommand(routes, scope))!;
+      const listed = await runCommand(first, ["nodes", "fx/image.generate@2"]);
+      expect(listed).toContain(subscriptionRoute);
+      expect(listed).toContain(openRouter);
       const second = (await imageCommand(routes, {
         ...scope,
         callId: "competing",
@@ -267,7 +290,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       );
       expect(
         await reopened.resolve({ sessionId: "subscription" }, true, true, true)
-      ).toBeNull();
+      ).toMatchObject({ media: { video: true } });
       const [receipt] = await reopened.recoverCommand(winner, "collect");
       expect(receipt).toMatchObject({
         status: "ok",
@@ -567,47 +590,90 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(generateImage).toHaveBeenCalledTimes(1);
     }, 30_000);
 
-    it("honors a BYOK setting and an inactive preview without consulting subscription funding", async () => {
-      const imageScope = vi
-        .fn<NativeChatGptHost["imageScope"]>()
-        .mockResolvedValue("a".repeat(64));
-      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
-      const host = () => ({ imageScope, generateImage });
-      for (const [index, routes] of [
-        await worker("openrouter", bundledModelCatalogue, host),
-        await worker("auto", bundledModelCatalogue, host, false),
-      ].entries()) {
-        const sessionId = `byok-${index}`;
+    it.each([true, false])(
+      "uses BYOK by default and offers the subscription override only when the preview is %s",
+      async (preview) => {
+        const imageScope = vi
+          .fn<NativeChatGptHost["imageScope"]>()
+          .mockResolvedValue("a".repeat(64));
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+          async () => ({
+            status: "complete",
+            bytes: Buffer.from(PNG, "base64"),
+          })
+        );
+        const routes = await worker(
+          preview ? "openrouter" : "auto",
+          bundledModelCatalogue,
+          () => ({ imageScope, generateImage }),
+          preview
+        );
+        const sessionId = "byok";
         const offer = await routes.resolve({ sessionId }, true, true, true);
-        const attached = (await imageCommand(routes, {
+        const scope = {
           sessionId,
           turnId: "turn",
           toolCallId: "tool",
           callId: "call",
           imageBinding: offer!.binding,
-        }))!;
+        };
+        const attached = (await imageCommand(routes, scope))!;
+        submit.mockResolvedValueOnce(
+          Response.json({ data: [{ b64_json: PNG }] })
+        );
         try {
           const listed = await runCommand(attached, [
             "nodes",
             "fx/image.generate@2",
           ]);
           expect(listed).toContain(openRouter);
-          expect(listed).not.toContain(subscriptionRoute);
-          await expect(
-            runCommand(attached, [
-              ...subscriptionCommand,
-              "--route",
-              subscriptionRoute,
-            ])
-          ).rejects.toThrow(/route/i);
+          expect(listed.includes(subscriptionRoute)).toBe(preview);
+          expect(
+            JSON.parse(
+              await runCommand(attached, [
+                "call",
+                "image.generate",
+                "--prompt",
+                "A blue square",
+                "--live",
+                "--json",
+              ])
+            )
+          ).toMatchObject({ route: openRouter, status: "ok" });
         } finally {
           await attached.close();
         }
-      }
-      expect(imageScope).not.toHaveBeenCalled();
-      expect(generateImage).not.toHaveBeenCalled();
-      expect(submit).not.toHaveBeenCalled();
-    }, 30_000);
+        expect(submit).toHaveBeenCalledOnce();
+        expect(generateImage).not.toHaveBeenCalled();
+
+        const override = (await imageCommand(routes, {
+          ...scope,
+          turnId: "override",
+        }))!;
+        try {
+          const selected = await runCommand(override, [
+            ...subscriptionCommand,
+            "--route",
+            subscriptionRoute,
+          ]).then(
+            (stdout) => ({ result: JSON.parse(stdout) }),
+            (error: Error) => ({ error: error.message })
+          );
+          const unsupported = { error: expect.stringMatching(/route/i) };
+          expect(selected).toMatchObject(
+            preview
+              ? { result: { route: subscriptionRoute, status: "ok" } }
+              : unsupported
+          );
+        } finally {
+          await override.close();
+        }
+        expect(generateImage).toHaveBeenCalledTimes(preview ? 1 : 0);
+        expect(imageScope.mock.calls.length > 0).toBe(preview);
+        expect(submit).toHaveBeenCalledOnce();
+      },
+      30_000
+    );
 
     it.each([null, "rotated"])(
       "refuses a captured subscription that is %s before dispatch",
@@ -1050,7 +1116,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(
         await routes.edit(
           request,
-          { checkReference, reviewAttachment, chatOutputs: outputs },
+          { checkReference, reviewAttachment },
           hooks,
           signal
         )
@@ -1060,7 +1126,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(
         await routes.edit(
           request,
-          { checkReference, reviewAttachment, chatOutputs: outputs },
+          { checkReference, reviewAttachment },
           hooks,
           signal
         )
@@ -1817,14 +1883,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           ])
         ).rejects.toThrow(/route|binding|image\.generate/i);
         expect(submit).not.toHaveBeenCalled();
-        expect(
-          await first.generate(
-            binding,
-            1,
-            { sessionId, callId: "legacy", prompt: "A turning compass" },
-            {}
-          )
-        ).toEqual({ kind: "unavailable" });
       } catch (error) {
         await live!.close();
         throw error;
@@ -1832,8 +1890,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       const invocation = runCommand(live!, [
         "call",
         "video.generate",
-        "--route",
-        "alibaba/wan-3.0@openrouter",
         "--duration",
         "5",
         "--prompt",
@@ -1983,17 +2039,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(submit).toHaveBeenCalledOnce();
     }, 45_000);
 
-    it("restores hosted offers when an ordinary image call populated the binding cache", async () => {
+    it("rediscovers image formats only under the owning chat's hosted binding", async () => {
       const sessionId = "restored-binding";
       const original = await worker();
       const { binding } = (await original.resolve({ sessionId }, true))!;
       original.close();
       const restored = await worker();
       try {
-        // Ordinary reference calls restore their image executor before validating the input.
-        await restored.generate(binding, 1, { sessionId }, {});
         const list = (sessionId: string) =>
-          restored.hosted(FxChatMedia.routesMethod, 2, {
+          restored.hosted(FxChatMedia.routesMethod, 1, {
             imageBinding: binding,
             sessionId,
             capability: "image.generate",
@@ -2003,6 +2057,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           routes: expect.arrayContaining([
             expect.objectContaining({
               route: "openai/gpt-image-2.6-sunburst@openrouter",
+              formats: ["png", "gif"],
             }),
           ]),
         });
@@ -2011,100 +2066,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         restored.close();
       }
     });
-
-    it("starts PNG and animated GIF directly and reopens the same files offline", async () => {
-      submit.mockImplementation(async (url, body) => {
-        expect(url).toBe("https://openrouter.ai/api/v1/images");
-        return Response.json({
-          data: [{ b64_json: body.output_format === "gif" ? GIF : PNG }],
-        });
-      });
-      const first = await worker();
-      const scope = await first.resolve({ sessionId: "chat-image" }, true);
-      expect(scope).toMatchObject({ media: { video: true } });
-      const base = {
-        sessionId: "chat-image",
-        imageBinding: scope!.binding,
-        chatOutput: true,
-        hostedCall: true,
-      };
-      const routes = await first.hosted(FxChatMedia.routesMethod, 0, {
-        ...base,
-        capability: "image.generate",
-      });
-      expect(routes).toMatchObject({
-        routes: expect.arrayContaining([
-          expect.objectContaining({
-            route: "openai/gpt-image-2.6-sunburst@openrouter",
-            formats: ["png", "gif"],
-          }),
-        ]),
-      });
-      const png = await first.hosted(NativeImageGeneration.method, 1, {
-        ...base,
-        callId: "png",
-        prompt: "A blue square",
-      });
-      expect(png).toMatchObject({
-        kind: "retained",
-        mediaType: "image/png",
-        path: expect.stringMatching(/\.png$/),
-      });
-      expect(submit.mock.calls[0]?.[1]).toMatchObject({
-        model: "openai/gpt-image-2.6-sunburst",
-      });
-      const gif = await first.hosted(NativeImageGeneration.method, 2, {
-        ...base,
-        callId: "gif",
-        prompt: "Two blinking pixels",
-        model: "GPT Image 2.6 Flare",
-        outputFormat: "gif",
-      });
-      expect(gif).toMatchObject({
-        kind: "retained",
-        mediaType: "image/gif",
-        path: expect.stringMatching(/\.gif$/),
-      });
-      expect(submit.mock.calls[1]?.[1]).toMatchObject({
-        model: "openai/gpt-image-2.6-flare",
-        output_format: "gif",
-      });
-      expect(await fs.readFile((gif as { path: string }).path, "base64")).toBe(
-        GIF
-      );
-      expect(
-        await first.hosted(NativeImageGeneration.method, 3, {
-          ...base,
-          callId: "bad",
-          prompt: "A square",
-          model: "gpt-unknown",
-        })
-      ).toMatchObject({ kind: "failed" });
-      first.close();
-
-      await keys.remove("openrouter");
-      const second = await worker("vercel", () => {
-        throw new Error("The live catalogue is unavailable");
-      });
-      expect(
-        await second.hosted(FxChatMedia.recoverMethod, 1, {
-          ...base,
-          callId: "gif",
-          capability: "image.generate",
-        })
-      ).toEqual(gif);
-      expect(
-        await second.hosted(FxChatMedia.recoverMethod, 2, {
-          ...base,
-          callId: "gif",
-          sessionId: "another-chat",
-          capability: "image.generate",
-        })
-      ).toEqual({ kind: "unavailable" });
-      expect(submit).toHaveBeenCalledTimes(2);
-      expect(get).not.toHaveBeenCalled();
-      second.close();
-    }, 20_000);
 
     it.each(["status", "deliver"] as const)(
       "bounds a stalled SDK %s subprocess and admits no duplicate",
@@ -2249,7 +2210,7 @@ setInterval(()=>{},1000);`,
       expect(submit).not.toHaveBeenCalled();
     });
 
-    it("restores a video-only hosted binding and admits video without an image executor", async () => {
+    it("restores a video-only hosted binding and defaults to its available route", async () => {
       const catalogue = bundledModelCatalogue();
       const wan = "alibaba/wan-3.0";
       const videoOnly = () => ({
@@ -2257,45 +2218,68 @@ setInterval(()=>{},1000);`,
         visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
       });
       const sessionId = "hosted-video-only";
-      const first = await worker("openrouter", videoOnly);
+      const first = await worker("vercel", videoOnly);
       const { binding } = (await first.resolve({ sessionId }, true))!;
-      const restored = await worker("openrouter", videoOnly);
+      const restored = await worker("vercel", videoOnly);
       const args = { sessionId, imageBinding: binding };
       expect(
         await restored.hosted(FxChatMedia.routesMethod, 1, args)
       ).toMatchObject({ routes: [{ route: wan + "@openrouter" }] });
       expect(
-        await restored.hosted(NativeImageGeneration.method, 2, {
+        await restored.hosted(FxChatMedia.routesMethod, 2, {
           ...args,
-          chatOutput: true,
-          callId: "image",
-          prompt: "Image",
+          capability: "image.generate",
         })
-      ).toEqual({ kind: "unavailable" });
-      submit.mockResolvedValue(
-        Response.json({ id: "saved-job" }, { status: 202 })
-      );
-      get.mockImplementation(async (url) =>
-        url.endsWith("/content?index=0")
-          ? new Response(video, { headers: { "content-type": "video/mp4" } })
-          : Response.json({
-              id: "saved-job",
-              status: "completed",
-              usage: { cost: 0.5 },
-            })
-      );
+      ).toEqual({ routes: [] });
+      completeHostedVideo();
       expect(
         await restored.hosted(FxChatMedia.videoMethod, 3, {
           ...args,
           callId: "video",
-          model: wan,
           prompt: "Video",
         })
       ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
-      expect(submit).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({ model: wan })
+      );
     });
 
-    it("uses the admitted runtime catalogue for PNG dispatch", async () => {
+    it("updates the hosted video fallback when a route becomes available", async () => {
+      const catalogue = bundledModelCatalogue();
+      const wan = "alibaba/wan-3.0";
+      let includeVideo = false;
+      const routes = await worker("vercel", (): typeof catalogue => ({
+        ...catalogue,
+        visual: {
+          ...catalogue.visual!,
+          video: includeVideo ? { [wan]: catalogue.visual!.video[wan]! } : {},
+        },
+      }));
+      const sessionId = "video-catalogue-refresh";
+      const first = (await routes.resolve({ sessionId }, true))!;
+      expect(first.media?.video).toBe(false);
+      includeVideo = true;
+      expect(
+        await routes.resolve({ sessionId, binding: first.binding }, true)
+      ).toMatchObject({ binding: first.binding, media: { video: true } });
+
+      completeHostedVideo();
+      await expect(
+        routes.hosted(FxChatMedia.videoMethod, 1, {
+          sessionId,
+          imageBinding: first.binding,
+          callId: "video",
+          prompt: "A blue paper kite",
+        })
+      ).resolves.toMatchObject({ kind: "retained", mediaType: "video/mp4" });
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({ model: wan })
+      );
+    });
+
+    it("uses the admitted runtime catalogue for an FX PNG request", async () => {
       const live = bundledModelCatalogue();
       const old = { ...live, visual: { ...live.visual!, image: {} } };
       await vi.mocked(bundledModelCatalogue).withImplementation(
@@ -2313,16 +2297,31 @@ setInterval(()=>{},1000);`,
               ],
             })
           );
-          expect(
-            await owner.hosted(NativeImageGeneration.method, 1, {
-              sessionId,
-              imageBinding: binding,
-              chatOutput: true,
-              callId: "image",
-              prompt: "Blue",
-              background: "transparent",
-            })
-          ).toMatchObject({ kind: "retained" });
+          const command = (await owner.openCommand({
+            sessionId,
+            turnId: "turn",
+            callId: "image",
+            toolCallId: "tool",
+            imageBinding: binding,
+          }))!;
+          try {
+            expect(
+              JSON.parse(
+                await runCommand(command, [
+                  "call",
+                  "image.generate",
+                  "--prompt",
+                  "Blue",
+                  "--background",
+                  "transparent",
+                  "--live",
+                  "--json",
+                ])
+              )
+            ).toMatchObject({ status: "ok", route: openRouter });
+          } finally {
+            await command.close();
+          }
           expect(submit.mock.calls[0]?.[1]).toMatchObject({
             background: "transparent",
           });
@@ -2330,69 +2329,67 @@ setInterval(()=>{},1000);`,
       );
     });
 
-    it("keeps an output-capacity refusal terminal across recovery", async () => {
+    it("keeps a hosted video output-capacity refusal terminal across recovery", async () => {
       const owner = await worker();
       const sessionId = "full-chat-output";
       const { binding } = (await owner.resolve({ sessionId }, true))!;
       const input = {
         sessionId,
         imageBinding: binding,
-        chatOutput: true,
-        callId: "image",
-        prompt: "Blue",
+        callId: "video",
+        prompt: "A blue lantern turning",
       };
       const refused = { kind: "chat_output_unavailable" };
       const capacity = vi.spyOn(outputs, "checkCapacity");
       capacity.mockRejectedValueOnce(new Error("private storage detail"));
-      expect(
-        await owner.hosted(NativeImageGeneration.method, 1, input)
-      ).toEqual(refused);
+      expect(await owner.hosted(FxChatMedia.videoMethod, 1, input)).toEqual(
+        refused
+      );
       capacity.mockRestore();
       const reopened = await worker();
       expect(
         await reopened.hosted(FxChatMedia.recoverMethod, 2, {
           ...input,
-          capability: "image.generate",
+          capability: "video.generate",
         })
       ).toEqual(refused);
-      expect(
-        await reopened.hosted(NativeImageGeneration.method, 3, input)
-      ).toEqual(refused);
+      expect(await reopened.hosted(FxChatMedia.videoMethod, 3, input)).toEqual(
+        refused
+      );
       expect(submit).not.toHaveBeenCalled();
-      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      completeHostedVideo();
       expect(
-        await reopened.hosted(NativeImageGeneration.method, 4, {
+        await reopened.hosted(FxChatMedia.videoMethod, 4, {
           ...input,
           callId: "retry",
         })
-      ).toMatchObject({ kind: "retained" });
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
       expect(submit).toHaveBeenCalledOnce();
     });
 
-    it("retries the same direct-call identity after cancellation during preparation", async () => {
+    it("retries a hosted video call after cancellation during preparation", async () => {
       const owner = await worker();
       const sessionId = "cancel-before-start";
       const { binding } = (await owner.resolve({ sessionId }, true))!;
       const input = {
         sessionId,
         imageBinding: binding,
-        chatOutput: true,
-        callId: "image",
-        prompt: "Blue",
+        callId: "video",
+        prompt: "A blue lantern turning",
       };
       const check = vi.spyOn(outputs, "checkCapacity");
       check.mockImplementationOnce(async () => owner.cancel(1));
-      await owner.hosted(NativeImageGeneration.method, 1, input);
+      await owner.hosted(FxChatMedia.videoMethod, 1, input);
       check.mockRestore();
       expect(submit).not.toHaveBeenCalled();
-      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      completeHostedVideo();
       const reopened = await worker();
       expect(
-        await reopened.hosted(NativeImageGeneration.method, 2, input)
-      ).toMatchObject({ kind: "retained" });
+        await reopened.hosted(FxChatMedia.videoMethod, 2, input)
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
       expect(
-        await owner.hosted(NativeImageGeneration.method, 3, input)
-      ).toMatchObject({ kind: "retained" });
+        await owner.hosted(FxChatMedia.videoMethod, 3, input)
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
       expect(submit).toHaveBeenCalledOnce();
     });
 
@@ -2523,34 +2520,210 @@ setInterval(()=>{},1000);`,
       second.close();
     }, 20_000);
 
-    it("keeps the saved Vercel image preference and refuses an unavailable format", async () => {
+    it("prefers Vercel for images and lets explicit OpenRouter routes override it", async () => {
+      let preference: DesktopChatImageGenerationPreference = "vercel";
+      const routes = await worker(() => preference);
+      const sessionId = "preferred-media";
+      const offer = await routes.resolve({ sessionId }, true, true, true);
+      expect(offer).toMatchObject({ media: { video: true } });
+      const command = (await routes.openCommand({
+        sessionId,
+        turnId: "turn",
+        callId: "command",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      }))!;
+      const vercel = "openai/gpt-image-2.6-sunburst@vercel";
+      const flare = "openai/gpt-image-2.6-flare@openrouter";
+      const wan = "alibaba/wan-3.0@openrouter";
+      const veo = "google/veo-3.1@openrouter";
+      submit
+        .mockResolvedValueOnce(Response.json({ images: [PNG] }))
+        .mockResolvedValueOnce(Response.json({ data: [{ b64_json: PNG }] }))
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-wan" }, { status: 202 })
+        )
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-veo" }, { status: 202 })
+        );
+      get.mockImplementation(async (url) =>
+        url.endsWith("/content?index=0")
+          ? new Response(video, { headers: { "content-type": "video/mp4" } })
+          : Response.json({
+              id: new URL(url).pathname.split("/").at(-1),
+              status: "completed",
+            })
+      );
+      const image = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "A blue square",
+        "--live",
+        "--json",
+      ];
+      const videoCall = [
+        "call",
+        "video.generate",
+        "--prompt",
+        "A blue square turns",
+        "--live",
+        "--json",
+      ];
+      try {
+        const imageRoutes = await runCommand(command, [
+          "nodes",
+          "fx/image.generate@2",
+        ]);
+        expect(imageRoutes).toContain(vercel);
+        expect(imageRoutes).toContain(flare);
+        const videoRoutes = await runCommand(command, [
+          "nodes",
+          "fx/video.generate@1",
+        ]);
+        expect(videoRoutes).toContain(wan);
+        expect(JSON.parse(await runCommand(command, image))).toMatchObject({
+          status: "ok",
+          route: vercel,
+        });
+        expect(
+          JSON.parse(await runCommand(command, [...image, "--route", flare]))
+        ).toMatchObject({ status: "ok", route: flare });
+        expect(
+          JSON.parse(
+            await runCommand(command, [
+              ...videoCall,
+              "--route",
+              wan,
+              "--duration",
+              "2",
+            ])
+          )
+        ).toMatchObject({ status: "ok", route: wan });
+        expect(
+          JSON.parse(
+            await runCommand(command, [...videoCall, "--duration", "4"])
+          )
+        ).toMatchObject({ status: "ok", route: veo });
+        preference = null;
+        await expect(
+          runCommand(command, [
+            "call",
+            "image.generate",
+            "--prompt",
+            "Never submit this square",
+            "--live",
+            "--json",
+          ])
+        ).rejects.toThrow(/declined/i);
+      } finally {
+        await command.close();
+      }
+      expect(submit.mock.calls.map(([url]) => url)).toEqual([
+        VERCEL_IMAGES,
+        "https://openrouter.ai/api/v1/images",
+        OPENROUTER_VIDEOS,
+        OPENROUTER_VIDEOS,
+      ]);
+      expect(await routes.resolve({ sessionId }, true, true, true)).toBeNull();
+    }, 20_000);
+
+    it("keeps the workflow spending review threshold when another provider is available", async () => {
+      const routes = await worker("vercel");
+      const sessionId = "preferred-media-spending";
+      const offer = (await routes.resolve({ sessionId }, true, true, true))!;
+      await fs.writeFile(
+        path.join(root, "project", "video.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: video",
+          "title: Workflow video",
+          "steps:",
+          "  turn:",
+          "    uses: fx/video.generate@1",
+          "    route: google/veo-3.1@openrouter",
+          "    with: {prompt: A turning square, duration: 4}",
+          "outputs:",
+          "  video: ${{ steps.turn.outputs.video }}",
+          "",
+        ].join("\n")
+      );
+      const authorizeSpend = vi.fn<
+        NonNullable<FxCommandHooks["authorizeSpend"]>
+      >(async () => undefined);
+      const command = (await routes.openCommand(
+        {
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        },
+        { authorizeSpend }
+      ))!;
+      try {
+        await expect(
+          runCommand(command, ["run", "video.yaml", "--live", "--no-view"])
+        ).rejects.toThrow(/declined/i);
+      } finally {
+        await command.close();
+      }
+      expect(authorizeSpend).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "workflow" })
+      );
+      expect(submit).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it("keeps the saved Vercel route in FX and refuses an unavailable format", async () => {
       submit.mockImplementation(async (url) => {
         expect(url).toBe(VERCEL_IMAGES);
         return Response.json({ images: [PNG] });
       });
       const first = await worker("vercel");
-      const scope = await first.resolve({ sessionId: "chat-vercel" }, true);
-      expect(scope).toMatchObject({ media: { video: false } });
-      const input = {
+      const vercelRoute = "openai/gpt-image-2.6-sunburst@vercel";
+      const scope = await first.resolve(
+        { sessionId: "chat-vercel" },
+        true,
+        true
+      );
+      const command = (await first.openCommand({
         sessionId: "chat-vercel",
+        turnId: "turn",
+        callId: "image",
+        toolCallId: "tool",
         imageBinding: scope!.binding,
-        chatOutput: true,
-        prompt: "A blue square",
-      };
-      expect(
-        await first.hosted(NativeImageGeneration.method, 1, {
-          ...input,
-          callId: "gif",
-          outputFormat: "gif",
-        })
-      ).toMatchObject({ kind: "failed" });
-      expect(submit).not.toHaveBeenCalled();
-      expect(
-        await first.hosted(NativeImageGeneration.method, 2, {
-          ...input,
-          callId: "png",
-        })
-      ).toMatchObject({ kind: "retained", mediaType: "image/png" });
+      }))!;
+      const args = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "A blue square",
+        "--live",
+        "--json",
+      ];
+      try {
+        const refusal = await runCommand(command, [
+          ...args,
+          "--output-format",
+          "gif",
+        ]).then(
+          () => null,
+          (error: Error) => JSON.parse(error.message)
+        );
+        expect(refusal).toMatchObject({
+          status: "refused",
+          route: vercelRoute,
+          artifact: null,
+          error: { code: "invalid_input" },
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(JSON.parse(await runCommand(command, args))).toMatchObject({
+          status: "ok",
+          route: vercelRoute,
+        });
+      } finally {
+        await command.close();
+      }
       expect(submit).toHaveBeenCalledOnce();
       first.close();
     }, 20_000);

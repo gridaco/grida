@@ -371,10 +371,14 @@ async function fixture(root) {
       } else {
         assert.match(body.model, /^openai\//);
       }
-      const offers = (name) =>
-        body.tools?.some(
-          (entry) => (subscription ? entry.name : entry.function?.name) === name
-        );
+      const offered = (body.tools ?? []).map((entry) =>
+        subscription ? entry : entry.function
+      );
+      const offers = (name) => offered.some((entry) => entry?.name === name);
+      assert(
+        !offered.some((entry) => entry?.parameters?.properties?.background),
+        "Image generation must use the packaged FX command"
+      );
       const result = (id, name) => {
         if (subscription)
           return body.input?.find(
@@ -395,7 +399,8 @@ async function fixture(root) {
       };
       let next;
       let answer = "Fixture image";
-      if (phase === "generate" && offers(commandName)) {
+      if (phase === "generate") {
+        assert(offers(commandName), "Expected the packaged FX command tool");
         assert(!offers("generate_video") && !offers("list_media_routes"));
         const instructions = subscription
           ? body.instructions
@@ -406,21 +411,6 @@ async function fixture(root) {
           offers("read_skill") &&
             JSON.stringify(instructions)?.includes("desktop-fx/generate-media")
         );
-        const image = body.tools
-          .map((entry) => (subscription ? entry : entry.function))
-          .find((entry) => entry?.name === "generate_image");
-        if (image) {
-          const needsReference = (shape) =>
-            shape.required?.some(
-              (name) =>
-                name === "attached_image" || name === "library_reference_id"
-            );
-          assert(
-            needsReference(image.parameters) ||
-              image.parameters.oneOf?.every(needsReference),
-            "Workspace image generation must require an explicit reference"
-          );
-        }
         const script = [
           "set -eu",
           'test "$GRIDA_FX_HOST" = broker:3',
@@ -960,10 +950,10 @@ try {
   assert.deepEqual(imageSettings.availableProviders.sort(), expectedProviders);
 
   await click(settings, '[role="tab"]', "Media Providers");
-  await until("the Automatic chat image provider setting", () =>
+  await until("the Automatic media provider setting", () =>
     settings.evaluate(`(() => {
       const setting = [...document.querySelectorAll('label')].find(
-        label => label.textContent.trim() === 'Chat image generation'
+        label => label.textContent.trim() === 'Preferred media provider'
       )?.control;
       return setting?.selectedOptions[0]?.textContent.trim() === 'Automatic';
     })()`)

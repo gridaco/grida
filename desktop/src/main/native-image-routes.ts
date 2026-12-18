@@ -3,7 +3,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { catalog, VisualModels } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
@@ -31,31 +30,23 @@ const PROVIDERS = ["openrouter", "vercel"] as const;
 const MAX_ROUTES = 256;
 type ImageRoute = {
   sessionId: string;
-  funding?: FxByokFunding;
-  commandFunding?: readonly FxFunding[];
-  image?: NativeImageGeneration;
-  media?: {
+  funding: readonly FxFunding[];
+  videoFunding?: FxByokFunding;
+  preferredProvider?: FxFunding["provider"];
+  media: {
     video: boolean;
     image?: false;
     edit?: true;
     referenceWorkflow?: true;
   };
   editFunding?: FxSubscriptionFunding;
-  referenceOwners?: readonly NativeImageGeneration[];
 };
-
-function imageOwners(route: ImageRoute): ReadonlySet<NativeImageGeneration> {
-  const owners = new Set(route.referenceOwners);
-  if (route.image) owners.add(route.image);
-  return owners;
-}
 
 export type ImageRouteSettings = Readonly<{
   provider: () => DesktopChatImageGenerationPreference;
   catalogue: () => ModelCatalogueSnapshot;
   providerHome: string;
   directory: string;
-  request: (init: RequestInit) => Promise<Response>;
   chatOutputs?: NativeChatOutputs | null;
   media?: FxChatMedia;
   reviewChatGptImages?: boolean;
@@ -69,7 +60,6 @@ export class NativeImageRoutes {
   private readonly store: ProviderCredentialStore;
   private readonly routes = new Map<string, ImageRoute>();
   private readonly hostedCalls = new Map<number | string, AbortController>();
-  private readonly resolving = new Map<number | string, symbol>();
   private closed = false;
   private salt?: Promise<Buffer>;
 
@@ -78,18 +68,15 @@ export class NativeImageRoutes {
   }
 
   static async availableProviders(settings: ImageRouteSettings) {
-    if (settings.chatOutputs === null) return [];
-    const snapshot = settings.catalogue();
+    const { media } = settings;
+    if (!media || settings.chatOutputs === null) return [];
     const store = new ProviderCredentialStore({ home: settings.providerHome });
     const ready: ImageGenerationProvider[] = [];
     for (const provider of PROVIDERS) {
+      const offer = media.offer(provider, media.commandAvailable);
       if (
-        (settings.media?.offer(provider, true) ||
-          VisualModels.image(
-            snapshot,
-            catalog.image.desktop_chat_default_id,
-            provider
-          )) &&
+        offer &&
+        (media.commandAvailable || offer.video) &&
         (await store.read(provider).catch(() => null))?.trim()
       )
         ready.push(provider);
@@ -139,143 +126,100 @@ export class NativeImageRoutes {
       return null;
 
     const selected = this.settings.provider();
+    const mediaHost = this.settings.media;
+    if (!mediaHost || !hosted || selected === null) return null;
+
     const snapshot = this.settings.catalogue();
-    if (
-      commandHost &&
-      hosted &&
-      authored &&
-      this.settings.reviewChatGptImages &&
-      (selected === "auto" || selected === "chatgpt-subscription")
-    ) {
-      const [subscription, editFunding] = await Promise.all([
-        this.settings.media?.subscriptionFunding(),
-        edit ? this.settings.media?.subscriptionEditFunding() : undefined,
-      ]);
-      const alternatives =
-        selected === "auto"
-          ? (
-              await Promise.all(
-                PROVIDERS.map((provider) =>
-                  this.captureByok(
-                    sessionId,
-                    provider,
-                    snapshot,
-                    hosted,
-                    commandHost
-                  )
-                )
-              )
-            ).filter((route) => route !== undefined)
-          : [];
-      const primary = alternatives[0];
-      const commandFunding = [
-        ...(subscription ? [subscription] : []),
-        ...alternatives.map(({ route }) => route.funding),
-      ];
-      if (this.closed || this.settings.provider() !== selected) return null;
-      const id = createHash("sha256")
-        .update(
-          JSON.stringify([
-            "desktop-fx-media-choice-v1",
+    const preferredProvider = selected === "auto" ? undefined : selected;
+    const allowSubscription =
+      commandHost && authored && this.settings.reviewChatGptImages;
+    const [subscription, editFunding, captures] = await Promise.all([
+      allowSubscription ? mediaHost.subscriptionFunding() : undefined,
+      allowSubscription && edit
+        ? mediaHost.subscriptionEditFunding()
+        : undefined,
+      Promise.all(
+        PROVIDERS.map((provider) =>
+          this.captureByok(
             sessionId,
-            commandFunding,
-            ...(editFunding ? [editFunding] : []),
-          ])
+            provider,
+            snapshot,
+            mediaHost.offer(provider, commandHost),
+            binding,
+            commandHost
+          )
         )
-        .digest("hex");
-      if (
-        (commandFunding.length || editFunding) &&
-        (!binding || binding === id)
-      ) {
-        const media = {
-          video: alternatives.some(({ route }) => route.media?.video),
-          ...(editFunding && { edit: true as const }),
-          ...(referenceWorkflow &&
-            alternatives.some(
-              ({ route, references }) =>
-                references && route.funding.provider === "openrouter"
-            ) && { referenceWorkflow: true as const }),
-          ...(!subscription &&
-            !alternatives.some(
-              ({ route }) => route.media && route.media.image !== false
-            ) && { image: false as const }),
-        };
-        const referenceOwners = alternatives.flatMap(({ route, references }) =>
-          references && route.image ? [route.image] : []
-        );
-        const reference = referenceOwners[0];
-        return this.retain(id, {
-          ...primary?.route,
-          image: reference ?? primary?.route.image,
+      ),
+    ]);
+    if (this.closed || this.settings.provider() !== selected) return null;
+
+    const alternatives = captures.filter((route) => route !== undefined);
+    const funding = [
+      ...(subscription ? [subscription] : []),
+      ...alternatives.map((route) => route.funding),
+    ];
+    const id = createHash("sha256")
+      .update(
+        JSON.stringify([
+          "desktop-fx-media-choice-v1",
           sessionId,
-          editFunding,
-          referenceOwners,
-          commandFunding,
-          media,
-        })
-          ? { binding: id, references: !!reference || !!editFunding, media }
-          : null;
-      }
-      if (!binding) return null;
-    }
-    const candidates =
-      binding || selected === "auto"
-        ? PROVIDERS
-        : selected === "openrouter" || selected === "vercel"
-          ? [selected]
-          : [];
-    for (const provider of candidates) {
-      const captured = await this.captureByok(
-        sessionId,
-        provider,
-        snapshot,
-        hosted,
-        commandHost,
-        binding
-      );
-      if (!captured || (binding && captured.id !== binding)) continue;
-      const route: ImageRoute = captured.route;
-      if (
-        referenceWorkflow &&
-        captured.references &&
-        route.media &&
-        provider === "openrouter"
-      ) {
-        route.media = { ...route.media, referenceWorkflow: true };
-      }
-      if (this.closed || (!binding && this.settings.provider() !== selected))
-        return null;
-      if (!this.retain(captured.id, route)) return null;
-      return {
-        binding: captured.id,
-        references: captured.references,
-        ...(route.media && { media: route.media }),
-      };
-    }
-    return null;
+          funding,
+          ...(editFunding ? [editFunding] : []),
+          ...(preferredProvider ? [preferredProvider] : []),
+        ])
+      )
+      .digest("hex");
+
+    // Retained turns can still name a single captured provider binding.
+    const single =
+      binding && binding !== id
+        ? alternatives.find((route) => route.id === binding)
+        : undefined;
+    if (binding && binding !== id && !single) return null;
+    if (!funding.length && !editFunding) return null;
+    const sources = single ? [single] : alternatives;
+    const videoFunding = sources.find((route) => route.media.video)?.funding;
+    const references = sources.some((route) => route.references);
+    const hasEdit = !single && !!editFunding;
+    const media = {
+      video: !!videoFunding,
+      ...(hasEdit && { edit: true as const }),
+      ...(referenceWorkflow &&
+        sources.some(
+          (route) => route.references && route.funding.provider === "openrouter"
+        ) && { referenceWorkflow: true as const }),
+      ...((single || !subscription) &&
+        !sources.some((route) => route.media.image !== false) && {
+          image: false as const,
+        }),
+    };
+    const resolvedBinding = binding ?? id;
+    if (!this.routes.has(resolvedBinding) && this.routes.size >= MAX_ROUTES)
+      this.routes.delete(this.routes.keys().next().value!);
+    this.routes.set(resolvedBinding, {
+      sessionId,
+      videoFunding,
+      editFunding: hasEdit ? editFunding : undefined,
+      funding: single ? [single.funding] : funding,
+      preferredProvider,
+      media,
+    });
+    return {
+      binding: resolvedBinding,
+      references: references || hasEdit,
+      media,
+    };
   }
 
   private async captureByok(
     sessionId: string,
     provider: ImageGenerationProvider,
     snapshot: ModelCatalogueSnapshot,
-    hosted: boolean,
-    commandHost: boolean,
-    binding?: string
+    media: ReturnType<FxChatMedia["offer"]>,
+    binding: unknown,
+    commandHost: boolean
   ) {
-    const media =
-      hosted || commandHost
-        ? this.settings.media?.offer(provider, commandHost)
-        : undefined;
-    if (
-      !media &&
-      !VisualModels.image(
-        snapshot,
-        catalog.image.desktop_chat_default_id,
-        provider
-      )
-    )
-      return;
+    if (!media) return;
     const key = (await this.store.read(provider).catch(() => null))?.trim();
     if (!key) return;
     const salt = await (this.salt ??= imageFundingSalt(
@@ -284,35 +228,14 @@ export class NativeImageRoutes {
       this.salt = undefined;
       throw error;
     }));
-    const identify = (key: string) =>
-      FxChatProvider.fundingId(salt, provider, key);
-    const fundingId = identify(key);
-    const owner = NativeImageGeneration.forByok(
-      provider,
-      undefined,
-      this.settings.request,
-      snapshot,
-      {
-        sessionId,
-        fundingId,
-        prove: async () => {
-          const current = (
-            await this.store.read(provider).catch(() => null)
-          )?.trim();
-          if (!current || identify(current) !== fundingId) return;
-          const nonce = randomBytes(16).toString("hex");
-          return {
-            nonce,
-            proof: createHash("sha256")
-              .update(`grida-desktop-image-key-v1\0${nonce}\0${current}`)
-              .digest("hex"),
-          };
-        },
-      }
-    );
-    // A command can be funded when only a different image model or video is available.
+    const fundingId = FxChatProvider.fundingId(salt, provider, key);
+    const owner = NativeImageGeneration.forByok(provider, snapshot, {
+      sessionId,
+      fundingId,
+    });
+    // Reopen exact command-only bindings created before the funding group.
     const commandBinding =
-      (commandHost || media?.image === false) && media
+      binding && (commandHost || media.image === false)
         ? createHash("sha256")
             .update(
               JSON.stringify([
@@ -324,45 +247,19 @@ export class NativeImageRoutes {
             )
             .digest("hex")
         : undefined;
-    const commandOnly: boolean =
-      commandBinding !== undefined &&
-      (media?.image === false || binding === commandBinding);
-    const id: string | undefined = commandOnly
-      ? commandBinding
-      : owner?.binding;
-    if (!id) return;
-    const admitted =
-      commandOnly && media
-        ? { video: media.video, image: false as const }
-        : media;
+    const commandOnly =
+      commandBinding !== undefined && binding === commandBinding;
     return {
-      id,
-      references: !commandOnly && owner?.supportsReference === true,
-      route: {
-        sessionId,
-        funding: { provider, fundingId },
-        image: commandOnly ? undefined : owner,
-        media: admitted,
-      },
+      id: commandOnly ? commandBinding : owner?.binding,
+      references:
+        !commandOnly &&
+        media.image !== false &&
+        owner?.supportsReference === true,
+      funding: { provider, fundingId },
+      media: commandOnly
+        ? { video: media.video, image: false as const }
+        : media,
     };
-  }
-
-  private retain(id: string, route: ImageRoute) {
-    const existing = this.routes.get(id);
-    if (existing) {
-      if (route.media) existing.media = route.media;
-      return true;
-    }
-    if (this.routes.size >= MAX_ROUTES) {
-      const unused = [...this.routes].find(([, route]) =>
-        [...imageOwners(route)].every((owner) => owner.unused)
-      );
-      if (!unused) return false;
-      this.routes.delete(unused[0]);
-      for (const owner of imageOwners(unused[1])) owner.close();
-    }
-    this.routes.set(id, route);
-    return true;
   }
 
   get commandAvailable() {
@@ -402,13 +299,16 @@ export class NativeImageRoutes {
       signal.aborted
     )
       return;
+    const generationEnabled = () => this.settings.provider() !== null;
+    const funding = generationEnabled() ? (captured?.funding ?? []) : [];
     return await this.settings.media?.openCommand(
       scope,
-      captured?.commandFunding ?? (captured?.funding ? [captured.funding] : []),
-      hooks,
+      funding,
+      { ...hooks, allowNewGeneration: generationEnabled },
       signal,
       authored && imageCall,
-      authored && imageWorkflow
+      authored && imageWorkflow,
+      captured?.preferredProvider
     );
   }
 
@@ -497,18 +397,19 @@ export class NativeImageRoutes {
     this.hostedCalls.set(id, controller);
     try {
       if (method === FxChatMedia.recoverMethod)
-        return await media.recover(scope, capability, callId, signal);
+        return capability === "video.generate"
+          ? await media.recoverVideo(scope, callId, signal)
+          : { kind: "unavailable" };
+      if (this.settings.provider() === null)
+        return method === FxChatMedia.routesMethod
+          ? { routes: [] }
+          : { kind: "unavailable" };
       let captured = this.routes.get(imageBinding);
-      if (!captured || (captured.sessionId === sessionId && !captured.media)) {
+      if (!captured) {
         await this.resolve({ sessionId, binding: imageBinding }, true);
         captured = this.routes.get(imageBinding);
       }
-      if (
-        !captured?.media ||
-        !captured.funding ||
-        captured.sessionId !== sessionId ||
-        signal.aborted
-      )
+      if (!captured || captured.sessionId !== sessionId || signal.aborted)
         return method === FxChatMedia.routesMethod
           ? { routes: [] }
           : { kind: "unavailable" };
@@ -520,33 +421,24 @@ export class NativeImageRoutes {
       if (method === FxChatMedia.routesMethod) {
         if (capability !== undefined && !permits(capability))
           return { routes: [] };
-        const { routes } = await media.routes(
-          scope,
-          captured.funding,
-          capability
+        const views = await Promise.all(
+          captured.funding
+            .filter(
+              (source): source is FxByokFunding =>
+                source.provider !== "chatgpt-subscription"
+            )
+            .map((source) => media.routes(scope, source, capability))
         );
-        return { routes: routes.filter((route) => permits(route.capability)) };
+        return {
+          routes: views.flatMap(({ routes }) =>
+            routes.filter((route) => permits(route.capability))
+          ),
+        };
       }
-      const isImage = method === NativeImageGeneration.method;
-      if (!isImage && method !== FxChatMedia.videoMethod)
+      const funding = captured.videoFunding;
+      if (method !== FxChatMedia.videoMethod || !admitted.video || !funding)
         return { kind: "unavailable" };
-      if (!permits(isImage ? "image.generate" : "video.generate"))
-        return { kind: "unavailable" };
-      if (
-        isImage &&
-        (value.chatOutput !== true ||
-          value.referencePng !== undefined ||
-          value.referenceOrigin !== undefined ||
-          value.referencePath !== undefined)
-      )
-        return { kind: "unavailable" };
-      return await media.start(
-        scope,
-        captured.funding,
-        isImage ? "image.generate" : "video.generate",
-        value,
-        signal
-      );
+      return await media.startVideo(scope, funding, value, signal);
     } catch {
       return method === FxChatMedia.routesMethod
         ? { routes: [] }
@@ -567,6 +459,7 @@ export class NativeImageRoutes {
     const { scope, reference, prompt, model, background } = value;
     const recovered = await media.recoverEdit(scope, hooks, signal);
     if (recovered) return recovered;
+    if (this.settings.provider() === null) return { kind: "unavailable" };
     let captured = this.routes.get(scope.imageBinding);
     if (!captured) {
       await this.resolve(
@@ -586,13 +479,24 @@ export class NativeImageRoutes {
       model === "chatgpt-subscription" ||
       model === "gpt-image-2" ||
       model === SUBSCRIPTION_EDIT_ROUTE;
+    const byok =
+      !explicitlySubscription &&
+      captured.funding.find(
+        (entry): entry is FxByokFunding => entry.provider === "openrouter"
+      );
+    const workflow =
+      byok && media.selectReferenceWorkflow({ prompt, model, background });
     const subscriptionCompatible =
       reference.originalPng !== false && background !== "transparent";
     const subscriptionSelected =
       subscriptionCompatible &&
       captured.editFunding &&
       this.settings.reviewChatGptImages &&
-      (model === undefined || explicitlySubscription);
+      (explicitlySubscription ||
+        (model === undefined &&
+          (!captured.preferredProvider ||
+            captured.preferredProvider === "chatgpt-subscription" ||
+            !workflow)));
     const current =
       subscriptionSelected && (await media.subscriptionEditFunding());
     const liveSubscription =
@@ -600,16 +504,6 @@ export class NativeImageRoutes {
       current.fundingId === captured.editFunding?.fundingId &&
       (await hooks.checkAuthoredImageTurn?.());
     if (signal.aborted) return { kind: "unavailable" };
-    const byok =
-      !liveSubscription &&
-      !explicitlySubscription &&
-      (
-        captured.commandFunding ?? (captured.funding ? [captured.funding] : [])
-      ).find(
-        (entry): entry is FxByokFunding => entry.provider === "openrouter"
-      );
-    const workflow =
-      byok && media.selectReferenceWorkflow({ prompt, model, background });
     const selected = liveSubscription
       ? { funding: current, model: "gpt-image-2", workflow: undefined }
       : byok &&
@@ -636,7 +530,7 @@ export class NativeImageRoutes {
         : source?.kind === "workspace"
           ? authority.reviewWorkspace
           : undefined;
-    const preference = this.settings.provider();
+    const preference = captured.preferredProvider ?? "auto";
     const preferenceStillCurrent = () =>
       !this.closed &&
       !signal.aborted &&
@@ -650,9 +544,7 @@ export class NativeImageRoutes {
       | undefined;
     try {
       const userAuthorized =
-        source !== undefined &&
-        (preference === "auto" || preference === selected.funding.provider) &&
-        (await checkUserAuthorization());
+        source !== undefined && (await checkUserAuthorization());
       if (
         this.closed ||
         signal.aborted ||
@@ -681,7 +573,10 @@ export class NativeImageRoutes {
       const checkApproval = () => {
         approval?.check();
         // The dispatch claim checks again after the asynchronous witness.
-        if (userAuthorized && !preferenceStillCurrent())
+        if (
+          this.settings.provider() === null ||
+          (userAuthorized && !preferenceStillCurrent())
+        )
           throw new Error("fx_image_reference_preference_changed");
       };
       const checkTransfer = async (
@@ -746,58 +641,16 @@ export class NativeImageRoutes {
     );
   }
 
-  async generate(
-    binding: unknown,
-    id: number | string,
-    params: Record<string, unknown>,
-    authority: GenerationAuthority
-  ) {
-    if (
-      this.closed ||
-      typeof binding !== "string" ||
-      !/^[0-9a-f]{64}$/.test(binding)
-    )
-      return { kind: "unavailable" as const };
-    const retained = this.routes.get(binding)?.image;
-    if (retained) return await retained.generate(id, params, authority);
-    if (this.resolving.has(id) || this.resolving.size >= MAX_ROUTES)
-      return { kind: "unavailable" as const };
-    const lookup = Symbol();
-    this.resolving.set(id, lookup);
-    try {
-      const resolved = await this.resolve({
-        sessionId: params.sessionId,
-        binding,
-      }).catch(() => null);
-      if (!resolved || this.resolving.get(id) !== lookup)
-        return { kind: "unavailable" as const };
-      const route = this.routes.get(binding)?.image;
-      return route
-        ? await route.generate(id, params, authority)
-        : { kind: "unavailable" as const };
-    } finally {
-      if (this.resolving.get(id) === lookup) this.resolving.delete(id);
-    }
-  }
-
   cancel(id: unknown) {
     if (typeof id === "number" || typeof id === "string") {
-      this.resolving.delete(id);
       this.hostedCalls.get(id)?.abort();
-    }
-    for (const route of this.routes.values()) {
-      for (const owner of imageOwners(route)) owner.cancel(id);
     }
   }
 
   close() {
     this.closed = true;
-    this.resolving.clear();
     for (const controller of this.hostedCalls.values()) controller.abort();
     this.hostedCalls.clear();
-    for (const route of this.routes.values()) {
-      for (const owner of imageOwners(route)) owner.close();
-    }
     this.routes.clear();
   }
 }

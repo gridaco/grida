@@ -53,6 +53,7 @@ export type FxCommandActivity = Readonly<{
 }>;
 export type FxCommandHooks = Readonly<{
   onActivity?: () => void;
+  allowNewGeneration?: () => boolean;
   checkAuthoredImageTurn?: () => Promise<boolean>;
   authorizeFiles?: (
     transfer: FxHostFileTransfer,
@@ -724,18 +725,16 @@ export class FxChatCommand {
     policy: FxCommandPolicy,
     hooks: FxCommandHooks,
     signal: AbortSignal,
-    mode: "launch" | "status" | "collect"
+    mode: "launch" | "status" | "collect",
+    workflowLimit = 0
   ) {
-    const commandLimit = Math.max(
-      0,
-      ...policy.routes.map((route) => route.maxUsd)
-    );
     let authorized = 0;
     return await client.listen({
       authorize: async (operation) => {
         if (
           mode !== "launch" ||
           signal.aborted ||
+          hooks.allowNewGeneration?.() === false ||
           !OPERATION.test(operation.id)
         )
           return null;
@@ -756,7 +755,7 @@ export class FxChatCommand {
         )
           return null;
         let maximum =
-          operation.kind === "workflow" ? commandLimit : route?.maxUsd;
+          operation.kind === "workflow" ? workflowLimit : route?.maxUsd;
         const high = operation.forecast.highUsd;
         if (
           maximum === undefined ||
@@ -781,6 +780,7 @@ export class FxChatCommand {
           await this.outputs.existing(this.scope.sessionId)
         );
         signal.throwIfAborted();
+        if (hooks.allowNewGeneration?.() === false) return null;
         if (
           !this.authorize(
             operation.id,

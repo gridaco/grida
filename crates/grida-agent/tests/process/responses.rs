@@ -950,8 +950,6 @@ mod subscription_history {
                         }
                         let direct = regime == "act" && !network;
                         for (name, expected) in [
-                            ("generate_image", false),
-                            ("generate_image_from_workspace_reference", false),
                             ("generate_video", direct && video),
                             ("list_media_routes", direct),
                         ] {
@@ -1216,10 +1214,6 @@ mod subscription_history {
 
     fn assert_fx_attachment_offer(request: &Value, expected: bool) {
         let tools = request["tools"].as_array().unwrap();
-        assert!(tools.iter().all(|tool| {
-            tool["name"] != "generate_image"
-                && tool["name"] != "generate_image_from_workspace_reference"
-        }));
         assert_eq!(
             tools.iter().any(|tool| {
                 tool["name"] == "exec_command"
@@ -1253,17 +1247,8 @@ mod subscription_history {
             vec![
                 Reply::Choose(Box::new(|request| {
                     let tools = request["tools"].as_array().unwrap();
-                    for (name, expected) in [
-                        ("generate_video", true),
-                        ("list_media_routes", true),
-                        ("generate_image", false),
-                        ("generate_image_from_workspace_reference", false),
-                    ] {
-                        assert_eq!(
-                            tools.iter().any(|tool| tool["name"] == name),
-                            expected,
-                            "{tools:?}"
-                        );
+                    for name in ["generate_video", "list_media_routes"] {
+                        assert!(tools.iter().any(|tool| tool["name"] == name), "{tools:?}");
                     }
                     Reply::Tool(
                         "generate_video",
@@ -1326,13 +1311,8 @@ mod subscription_history {
         initial_capabilities.push("fx/command-host");
         let mut first = Worker::start(&fixture, FIRST, Some('c'), vec![Reply::Choose(Box::new(|request| {
             let offers = request["tools"].as_array().unwrap();
-            for (name, expected) in [
-                ("list_media_routes", true),
-                ("generate_video", true),
-                ("generate_image", false),
-                ("generate_image_from_workspace_reference", false),
-            ] {
-                assert_eq!(offers.iter().any(|tool| tool["name"] == name), expected, "{offers:?}");
+            for name in ["list_media_routes", "generate_video"] {
+                assert!(offers.iter().any(|tool| tool["name"] == name), "{offers:?}");
             }
             Reply::Tool("generate_video", r#"{"prompt":"A turning lantern","model":"WAN","duration":5,"resolution":"720p"}"#)
         }))], &initial_capabilities).await;

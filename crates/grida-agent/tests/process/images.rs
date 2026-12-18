@@ -1866,17 +1866,18 @@ fn assert_gateway_png(request: &Value, data: &str) {
     );
     if let Some(tools) = request["tools"].as_array() {
         assert!(
-            tools.iter().all(|tool| !matches!(
-                tool["function"]["name"].as_str(),
-                Some(
-                    "view_image"
-                        | "design_search"
-                        | "generate_image"
-                        | "place_generated_image"
-                        | "capture_image_reference"
-                        | "generate_image_from_workspace_reference"
-                )
-            )),
+            tools.iter().all(|tool| {
+                let function = &tool["function"];
+                !matches!(
+                    function["name"].as_str(),
+                    Some(
+                        "view_image"
+                            | "design_search"
+                            | "place_generated_image"
+                            | "capture_image_reference"
+                    )
+                ) && function.pointer("/parameters/properties/fx").is_none()
+            }),
             "{tools:?}"
         );
     }

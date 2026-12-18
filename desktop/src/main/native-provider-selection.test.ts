@@ -56,7 +56,6 @@ it.runIf(sharedCustody)(
           credentialHome: home,
           hasKey: async (id) => (await store.read(id)) !== null,
           network: async () => ({ prepare }),
-          imageRequest: vi.fn<(init: RequestInit) => Promise<Response>>(),
           onOpenAiAuthenticationFailure: authenticationFailed,
         },
         {
@@ -74,7 +73,6 @@ it.runIf(sharedCustody)(
         model: "openai/fixture",
         wireModel: "wire-fixture",
       });
-      expect(launch).not.toHaveProperty("imageGeneration");
       const headers = new Headers({ authorization: "Bearer project-key" });
       const egress = launch.providerNetwork;
       const responses = `${endpoint}/responses`;

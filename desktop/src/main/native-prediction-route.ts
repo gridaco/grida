@@ -112,7 +112,6 @@ export namespace NativePredictionRoute {
       model: nano,
       wireModel: binding.wireModel,
       imageInput: binding.imageInput,
-      imageGeneration: undefined,
       maxOutputTokens: binding.maxOutputTokens,
       reasoning: binding.reasoning || undefined,
     };

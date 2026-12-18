@@ -25,8 +25,8 @@ describes its current inventory and permissions.
 
 For canvas-specific tools (scene-graph search, specialized inserts,
 canvas exec / lint / format, resource lookup), see
-[`tools-canvas.md`](./tools-canvas.md). For image-generation tools,
-see [`tools-image.md`](./tools-image.md).
+[`tools-canvas.md`](./tools-canvas.md). For the canvas image generation and
+enhancement proposal, see [Image Tools](./tools-image.md).
 
 ## Embedded tool profile
 
@@ -260,4 +260,4 @@ tool_search({
 - [Agent RFC / Visual perception](../agent/vision.md) — the read/view split `view_image` binds.
 - [Agent RFC / Environments](../agent/environments.md) — which capabilities each environment exposes.
 - [Canvas Tools](./tools-canvas.md) — canvas-only tool surface.
-- [Image Tools](./tools-image.md) — image-generation tool surface.
+- [Image Tools](./tools-image.md) — proposal for generating and enhancing canvas assets.

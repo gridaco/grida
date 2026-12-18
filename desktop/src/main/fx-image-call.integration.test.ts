@@ -243,7 +243,6 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         modelId: panelModel,
         quality: "max",
       });
-      expect(panelRequest?.chat).toBeUndefined();
       const [panelTarget, , panelBytes] = upstream.mock.calls[0];
       expect(panelTarget).toBe(providers.openrouter.imageUrl);
       expect(JSON.parse(panelBytes.toString())).toMatchObject({
@@ -268,11 +267,6 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           fx!.generate({
             ...panelRequest!,
             operationId: "16b66b62d0d9411f953b6de08cd21be6",
-            modelId: chatModel,
-            bindingId: chatModel,
-            chat: true,
-            quality: undefined,
-            size: undefined,
             signal: AbortSignal.timeout(1000),
             ...input,
           })
@@ -328,11 +322,6 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           }
         );
         const protectedPaths = [credentialHome, directory, resources!];
-        const legacyImage = vi.fn<(init: RequestInit) => Promise<Response>>(
-          async () => {
-            throw new Error("the retained legacy image executor was used");
-          }
-        );
         const start = async () => {
           chatMedia = await FxChatMedia.open({
             resourcesPath: fxResources,
@@ -355,7 +344,6 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
               directory,
               chatOutputs,
               reviewChatGptImages: false,
-              request: legacyImage,
               media: chatMedia,
             },
             resourcesPath: resources!,
@@ -391,11 +379,16 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           { timeout: 10_000 }
         );
         expect(transcript).toHaveLength(2);
-        const offered = transcript[0].tools as { function: { name: string } }[];
+        const offered = transcript[0].tools as {
+          function: {
+            name: string;
+            parameters?: { properties?: Record<string, unknown> };
+          };
+        }[];
         const names = offered.map(({ function: tool }) => tool.name);
         expect(names).toContain("exec_command");
-        expect(names).not.toContain("generate_image");
-        expect(names).not.toContain("generate_image_from_workspace_reference");
+        for (const { function: tool } of offered)
+          expect(tool.parameters?.properties).not.toHaveProperty("background");
 
         async function readOutput(
           worker: NativeAgentChat,
@@ -449,7 +442,6 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           first.saved.fileName,
         ]);
         expect(transcript).toHaveLength(2);
-        expect(legacyImage).not.toHaveBeenCalled();
         expect(execute).toHaveBeenCalledTimes(panelExecutionAttempts);
         expect(upstream).toHaveBeenCalledTimes(dispatches + 1);
         const [target, , bodyBytes] = upstream.mock.calls[dispatches];

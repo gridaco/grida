@@ -60,9 +60,7 @@ pub fn classify(tool: &ToolId) -> Activity {
             ActivityKind::Edit
         }
         "exec_command" | "write_stdin" | "before_completion_command" => ActivityKind::Execute,
-        "generate_image" | "generate_image_from_workspace_reference" | "generate_video" => {
-            ActivityKind::Generate
-        }
+        "generate_video" => ActivityKind::Generate,
         "review"
         | "delegate_review"
         | "collect_review"
@@ -161,7 +159,7 @@ mod tests {
         assert_eq!(kind("exec_command").kind, ActivityKind::Execute);
         assert_eq!(kind("write_stdin").kind, ActivityKind::Execute);
         assert_eq!(kind("svg_replace_selected_text").kind, ActivityKind::Edit);
-        assert_eq!(kind("generate_image").kind, ActivityKind::Generate);
+        assert_eq!(kind("generate_video").kind, ActivityKind::Generate);
         assert_eq!(kind("question").kind, ActivityKind::Ask);
         for tool in [
             crate::delegation::SPAWN,

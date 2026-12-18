@@ -33,7 +33,7 @@ it.runIf(hasNativeResources)(
   () =>
     withWorkspaceReferenceFixture(
       "without FX",
-      async ({ first, chat, requests, review, providerPost, image }) => {
+      async ({ first, chat, requests, review, providerPost }) => {
         const accepted = await first.submit(
           chat,
           "edit-workspace-image-without-fx",
@@ -45,7 +45,6 @@ it.runIf(hasNativeResources)(
         expectGenerationInventory(requests[0]);
         expect(review).not.toHaveBeenCalled();
         expect(providerPost).not.toHaveBeenCalled();
-        expect(image).not.toHaveBeenCalled();
       }
     ),
   55_000
@@ -64,7 +63,6 @@ it.runIf(hasNativeResources)(
         generationRequest,
         review,
         providerPost,
-        image,
         outputs,
       }) => {
         const accepted = await first.submit(
@@ -84,7 +82,6 @@ it.runIf(hasNativeResources)(
         });
         expect(review).not.toHaveBeenCalled();
         expect(providerPost).toHaveBeenCalledOnce();
-        expect(image).not.toHaveBeenCalled();
         await verifyFxResult(first, chat, outputs);
       }
     ),
@@ -109,7 +106,6 @@ it.runIf(hasNativeResources)(
         reopen,
         review,
         providerPost,
-        image,
         outputs,
       }) => {
         const accepted = await first.submitWithLibrarySelection(
@@ -145,7 +141,6 @@ it.runIf(hasNativeResources)(
           kind: "skipped",
         });
         await fs.writeFile(sourcePath, Buffer.from(replacement, "base64"));
-        expect(image).not.toHaveBeenCalled();
         expect(providerPost).not.toHaveBeenCalled();
 
         const reopened = await reopen();
@@ -169,7 +164,6 @@ it.runIf(hasNativeResources)(
           source: { kind: "workspace", path: source },
         });
         expect(requests).toHaveLength(staleRequest);
-        expect(image).not.toHaveBeenCalled();
         expect(providerPost).toHaveBeenCalledOnce();
         await verifyFxResult(reopened, restored, outputs);
 
@@ -179,7 +173,6 @@ it.runIf(hasNativeResources)(
           "failed"
         );
         expect(review).toHaveBeenCalledOnce();
-        expect(image).not.toHaveBeenCalled();
         expect(providerPost).toHaveBeenCalledOnce();
         const text = await submitWhenIdle(reopened, restored, {
           id: "prompt-only-fx",
@@ -191,7 +184,6 @@ it.runIf(hasNativeResources)(
         );
         expect(providerPost).toHaveBeenCalledTimes(2);
         expect(review).toHaveBeenCalledOnce();
-        expect(image).not.toHaveBeenCalled();
       }
     ),
   55_000
@@ -203,7 +195,6 @@ type ProviderPost = (
   headers: Headers,
   bytes: Buffer
 ) => Promise<Response>;
-type LegacyImageRequest = (input: RequestInit) => Promise<Response>;
 
 async function withWorkspaceReferenceFixture(
   scenario: "without FX" | "agent-selected" | "user-selected",
@@ -220,7 +211,6 @@ async function withWorkspaceReferenceFixture(
     textRequest: number;
     review: ImageReferenceReview;
     providerPost: ProviderPost;
-    image: LegacyImageRequest;
     outputs: NativeChatOutputs;
   }) => Promise<void>
 ) {
@@ -276,9 +266,6 @@ async function withWorkspaceReferenceFixture(
       close: () => {},
     };
   });
-  const image = vi.fn<LegacyImageRequest>(async () => {
-    throw new Error("fresh workspace turns must use FX for image generation");
-  });
   let owner: NativeAgentChat | undefined;
   let media: FxChatMedia | undefined;
   let referenceId: string;
@@ -323,7 +310,6 @@ async function withWorkspaceReferenceFixture(
           {
             credentialHome: credentials,
             hasKey: (id) => secrets.has(id),
-            imageRequest: image,
             network: async () => ({
               prepare: () => async (body) => {
                 const request = JSON.parse(body.toString());
@@ -388,7 +374,6 @@ async function withWorkspaceReferenceFixture(
             directory,
             chatOutputs: outputs,
             reviewChatGptImages: false,
-            request: image,
             media,
           },
         }),
@@ -414,7 +399,6 @@ async function withWorkspaceReferenceFixture(
       textRequest,
       review,
       providerPost,
-      image,
       outputs,
     });
   } finally {
@@ -510,12 +494,25 @@ function expectGenerationInventory(
   request: Record<string, unknown>,
   ...requiredTools: string[]
 ) {
-  const names = (request.tools as { function: { name: string } }[]).map(
-    ({ function: { name } }) => name
-  );
-  expect(names).not.toContain("generate_image");
-  expect(names).not.toContain("generate_image_from_workspace_reference");
+  const tools = (
+    request.tools as {
+      function: {
+        name: string;
+        description: string;
+        parameters?: { properties?: Record<string, unknown> };
+      };
+    }[]
+  ).map((item) => item.function);
+  const names = tools.map((tool) => tool.name);
+  const capture = tools.filter((tool) => tool.name === captureTool);
+  expect(
+    capture.map((tool) =>
+      tool.description.includes("workspace_reference_id in exec_command")
+    )
+  ).toEqual(requiredTools.includes(captureTool) ? [true] : []);
   expect(names).toEqual(expect.arrayContaining(requiredTools));
+  for (const tool of tools)
+    expect(tool.parameters?.properties).not.toHaveProperty("background");
 }
 
 function tool(name: string, args: object) {
