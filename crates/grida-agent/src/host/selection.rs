@@ -660,15 +660,33 @@ impl Host {
         operation: ChangeId,
     ) -> Result<()> {
         let _admission = self.configuration_admission.lock().await;
-        let cwd = canonical_workspace(&cwd)?;
+        self.acknowledge_chat_selection_locked(&cwd, &session, &operation, None)
+    }
+
+    pub(super) fn acknowledge_chat_selection_locked(
+        &self,
+        cwd: &Path,
+        session: &SessionId,
+        operation: &ChangeId,
+        delivery_intent: Option<Fingerprint>,
+    ) -> Result<()> {
+        let cwd = canonical_workspace(cwd)?;
         let store = SelectionStore::new(self)?;
-        let Some(mut ledger) = store.read(&session)? else {
+        let Some(mut ledger) = store.read(session)? else {
             return Ok(());
         };
         ledger.require_scope(&cwd)?;
-        ledger.pending.remove(&operation);
+        if let Some(intent) = delivery_intent
+            && !ledger
+                .pending
+                .get(operation)
+                .is_some_and(|pending| pending.delivery_intent == Some(intent))
+        {
+            return Ok(());
+        }
+        ledger.pending.remove(operation);
         if ledger.retired && ledger.pending.is_empty() {
-            store.remove(&session)
+            store.remove(session)
         } else {
             store.write(&ledger)
         }

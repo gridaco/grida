@@ -207,8 +207,14 @@ function videoRates(
     const tiers = optionalRecord(pricing.usd_per_second);
     const rates = Object.entries(tiers ?? {}).flatMap(([resolution, value]) => {
       const tier = optionalRecord(value);
-      const audio = positiveNumber(tier?.audio);
-      const silent = positiveNumber(tier?.silent);
+      if (!tier) return [];
+      const audio = positiveNumber(tier.audio);
+      const silent = positiveNumber(tier.silent);
+      if (
+        (Object.hasOwn(tier, "audio") && audio === undefined) ||
+        (Object.hasOwn(tier, "silent") && silent === undefined)
+      )
+        return [];
       return audio || silent
         ? [[resolution, Object.freeze({ audio, silent })] as const]
         : [];

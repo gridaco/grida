@@ -297,7 +297,7 @@ fn workspace_operand(text: &str) -> Option<(&str, &str)> {
         return crate::file_tools::workspace_reference_path(path).then_some((path, remainder));
     }
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
-    let path = text[..end].trim_end_matches(['.', ',', '?', '!']);
+    let path = &text[..end];
     (!path.is_empty()).then_some((path, &text[end..]))
 }
 
@@ -526,7 +526,8 @@ mod tests {
                 "Edit `assets/source.png` and make it blue",
                 "assets/source.png",
             ),
-            ("Could you recolor source.png?", "source.png"),
+            ("Could you recolor `source.png`?", "source.png"),
+            ("Could you recolor source.png?", "source.png?"),
             (
                 "Generate an image using \"/work/a folder/source.png\".",
                 "/work/a folder/source.png",
@@ -538,7 +539,7 @@ mod tests {
             ),
             (
                 "Edit source.png.bak, using source.png as context.",
-                "source.png.bak",
+                "source.png.bak,",
             ),
         ] {
             assert_eq!(workspace_edit_target(request), Some(path));

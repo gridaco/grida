@@ -323,8 +323,12 @@ impl Prepared {
         let connection = self.owner.connection.0.lock().unwrap();
         let desktop = connection
             .as_ref()
-            .filter(|desktop| desktop.command_host)
             .ok_or_else(|| problem(ErrorKind::Unavailable, "fx_command_host_unavailable"))?;
+        // The saved flag is part of the turn's binding. A reconnect can still
+        // recover hosted calls while no longer offering the command broker.
+        if !desktop.command_host {
+            return Ok(None);
+        }
         Ok(Some((
             crate::fx_command::CommandHost::new(
                 desktop.client.clone(),

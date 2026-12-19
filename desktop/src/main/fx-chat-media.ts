@@ -1569,7 +1569,8 @@ export class FxChatMedia {
     scope: SessionBinding,
     funding: Funding,
     params: Record<string, unknown>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    allowNewGeneration: () => boolean
   ): Promise<Reply> {
     const operation = this.videoOperation(scope, params.callId);
     if (!operation || signal.aborted) return UNAVAILABLE;
@@ -1598,7 +1599,7 @@ export class FxChatMedia {
       const binding = this.binding(
         route.entry,
         funding.provider,
-        { key, request },
+        { key, request, admitPost: async () => allowNewGeneration },
         snapshot
       );
       const client = this.client(funding, [binding]);
@@ -1610,6 +1611,7 @@ export class FxChatMedia {
         claim = CHAT_OUTPUT_UNAVAILABLE;
       }
       signal.throwIfAborted();
+      if (!allowNewGeneration()) return UNAVAILABLE;
       // The synchronous durable claim and FX entry share one event-loop turn.
       // Cancellation during preparation leaves no claim, and competing hosts
       // can only inspect the operation claimed for this request ID.

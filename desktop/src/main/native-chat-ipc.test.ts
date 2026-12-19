@@ -4612,7 +4612,7 @@ describe("native chat IPC", () => {
     });
   });
 
-  it("reattaches a chat after its Welcome subscription worker retires and waits for an explicit replacement", async () => {
+  it("reattaches a chat after its exact subscription worker retires outside the picker catalogue", async () => {
     const { first, chat } = setup();
     const original = "a".repeat(64);
     const replacement = "b".repeat(64);
@@ -4654,17 +4654,9 @@ describe("native chat IPC", () => {
         select,
         list: async () => ({
           choices: offers.map(profile),
-          saved: [
-            {
-              ...profile(original),
-              available: offers.includes(original),
-              ...(offers.includes(replacement) && {
-                subscriptionIssue: "unverifiedAccount",
-                currentSubscriptionProfileId: replacement,
-              }),
-            },
-          ],
+          saved: offers.map((id) => ({ ...profile(id), available: true })),
         }),
+        isSavedSubscription: async (_, id) => id === original,
       }
     );
     await expect(
@@ -4681,9 +4673,8 @@ describe("native chat IPC", () => {
     await expect(ipc.status(first.event, true)).resolves.toBe("native-ready");
     expect(ensure).toHaveBeenCalledOnce();
     expect((await ipc.profiles(first.event))?.saved[0]).toMatchObject({
-      id: original,
-      available: false,
-      subscriptionIssue: "unverifiedAccount",
+      id: replacement,
+      available: true,
     });
     expect(select.mock.calls.map(([, choice]) => choice)).toEqual([
       { kind: "new", id: original },

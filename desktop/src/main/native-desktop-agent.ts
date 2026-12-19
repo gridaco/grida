@@ -1254,6 +1254,21 @@ export class NativeDesktopAgent {
     );
   }
 
+  async isSavedSubscription(workspaceId: string, profileId: string) {
+    return this.withWorkspace(workspaceId, async (workspace, check) => {
+      const directory = await this.store.workspaceDirectory(
+        workspace.id,
+        workspace.root
+      );
+      const saved = await NativeChatProfiles.read(directory);
+      check();
+      return saved.some(
+        ({ id, providerId }) =>
+          id === profileId && providerId === CHATGPT_PROVIDER_ID
+      );
+    });
+  }
+
   private subscriptionPreferences() {
     return NativeChatProfiles.readSubscriptionPreferences(
       this.store.catalogRegistryDirectory
@@ -1639,15 +1654,20 @@ export class NativeDesktopAgent {
       workspace.id,
       workspace.root
     );
-    const saved =
-      selection.kind !== "new"
-        ? (await NativeChatProfiles.read(directory)).find(
-            ({ id }) => id === selection.id
-          )
-        : undefined;
+    const receipts =
+      selection.kind !== "new" ? await NativeChatProfiles.read(directory) : [];
     const matchesSelection = ({ id }: NativeChatProfiles.Saved) =>
       id === selection.id;
+    const saved = receipts.find(matchesSelection);
     let profile = saved;
+    if (!profile && selection.kind === "saved") {
+      const historical = receipts.find(
+        ({ providerId, modelId }) =>
+          providerId === CHATGPT_PROVIDER_ID &&
+          NativeChatProfiles.subscriptionPreference(modelId) === selection.id
+      );
+      if (historical) profile = { ...historical, id: selection.id };
+    }
     if (!profile && selection.kind !== "saved") {
       const { choices, openAiIssue } = await this.availableProfiles(
         workspace.id

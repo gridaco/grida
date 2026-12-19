@@ -1579,6 +1579,8 @@ app.on("ready", async () => {
       native_chat_profiles: native.selectableProfiles
         ? {
             list: (workspaceId) => native.profiles(workspaceId),
+            isSavedSubscription: (workspaceId, profileId) =>
+              native.isSavedSubscription(workspaceId, profileId),
             turnCapabilities: (workspaceId, profileId, model) =>
               native.turnCapabilities(workspaceId, profileId, model),
             select: (workspaceId, selection, requireCurrent) =>

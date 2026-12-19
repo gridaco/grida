@@ -2448,6 +2448,13 @@ mod subscription_history {
         let session = prepared["result"]["threadId"].as_str().unwrap();
         assert!(first.requests.is_empty());
         first.close().await;
+        let ledger_path = std::fs::read_dir(fixture.state.join("chat-selections"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let prepared_ledger = std::fs::read(&ledger_path).unwrap();
 
         let mut reopened = Worker::start(
             &fixture,
@@ -2504,7 +2511,9 @@ mod subscription_history {
         assert!(receipt["result"]["preparedRoute"].is_null());
 
         reopened.catalog_route = Some(descriptor(&scope, selector));
-        let accepted = reopened.request("_co.grida/chat/commit", mutation).await;
+        let accepted = reopened
+            .request("_co.grida/chat/commit", mutation.clone())
+            .await;
         assert_eq!(accepted["result"]["status"], "accepted", "{accepted}");
         assert_eq!(
             reopened.idle(session).await["latest"]["status"],
@@ -2527,6 +2536,34 @@ mod subscription_history {
             reopened.retained_resolutions
         );
         reopened.close().await;
+
+        // Restore the prepared ledger alone to model an interruption between
+        // SQLite input acceptance and acknowledgment of the selection marker.
+        // The accepted input and its exact receipt remain in the database.
+        std::fs::write(ledger_path, prepared_ledger).unwrap();
+        let mut retry = Worker::start(&fixture, FIRST, Some('d'), vec![], capabilities).await;
+        retry.load(&fixture, session).await;
+        let settings = retry
+            .request(
+                "_co.grida/session/selection",
+                json!({"cwd":cwd,"sessionId":session}),
+            )
+            .await;
+        assert_eq!(settings["result"]["deliveryPending"], true);
+        let replay = retry.request("_co.grida/chat/receipt", mutation).await;
+        assert_eq!(replay["result"], accepted["result"], "{replay}");
+        let migration = retry
+            .request(
+                "_co.grida/session/selection/update",
+                json!({
+                    "cwd":cwd,"sessionId":session,"expectedRevision":1,"operationId":"migrate",
+                    "selection":selected,"migration":true
+                }),
+            )
+            .await;
+        assert_eq!(migration["result"]["revision"], 2, "{migration}");
+        assert!(retry.requests.is_empty());
+        retry.close().await;
     }
 
     #[tokio::test]

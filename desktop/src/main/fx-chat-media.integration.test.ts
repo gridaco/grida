@@ -1354,6 +1354,62 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       20_000
     );
 
+    it.each([
+      { kind: "attachment", id: "input/reference" },
+      { kind: "workspace", id: "workspace/reference", path: "reference.png" },
+    ] as const)(
+      "reviews the destination when the selected $kind uses a different provider",
+      async (reference) => {
+        const routes = await worker("vercel");
+        const sessionId = `reference-destination-${reference.kind}`;
+        const { binding } = (await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          true,
+          true,
+          true
+        ))!;
+        const signal = new AbortController().signal;
+        const review = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({ kind: "declined" }));
+        expect(
+          await routes.edit(
+            {
+              scope: {
+                sessionId,
+                turnId: "turn",
+                callId: "reference",
+                toolCallId: "tool",
+                imageBinding: binding,
+              },
+              prompt: "Recolor the selected PNG",
+              reference: {
+                ...reference,
+                png: PNG,
+                sha256: createHash("sha256")
+                  .update(Buffer.from(PNG, "base64"))
+                  .digest("hex"),
+              },
+            },
+            {
+              checkReference: async () => true,
+              checkUserAuthorizedReference: async () => true,
+              reviewAttachment: review,
+              reviewWorkspace: review,
+            },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "reference_declined" });
+        expect(review).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ provider: "openrouter", signal })
+        );
+        expect(submit).not.toHaveBeenCalled();
+      }
+    );
+
     it("refuses a directly supplied reference if the media preference changes before submission", async () => {
       let preference: DesktopChatImageGenerationPreference = "openrouter";
       const routes = await worker(() => preference);
@@ -2659,6 +2715,45 @@ setInterval(()=>{},1000);`,
       expect(
         await owner.hosted(FxChatMedia.videoMethod, 3, input)
       ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
+      expect(submit).toHaveBeenCalledOnce();
+    });
+
+    it("does not start a hosted video if media is switched off during preparation", async () => {
+      let preference: DesktopChatImageGenerationPreference = "openrouter";
+      const owner = await worker(() => preference);
+      const sessionId = "disable-media-before-start";
+      const { binding } = (await owner.resolve({ sessionId }, true))!;
+      const input = {
+        sessionId,
+        imageBinding: binding,
+        callId: "video",
+        prompt: "A blue lantern turning",
+      };
+      const check = vi.spyOn(outputs, "checkCapacity");
+      check.mockImplementationOnce(async () => {
+        preference = null;
+      });
+      expect(await owner.hosted(FxChatMedia.videoMethod, 1, input)).toEqual({
+        kind: "unavailable",
+      });
+      check.mockRestore();
+      expect(submit).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+
+      preference = "openrouter";
+      completeHostedVideo();
+      const result = await owner.hosted(FxChatMedia.videoMethod, 2, input);
+      expect(result).toMatchObject({
+        kind: "retained",
+        mediaType: "video/mp4",
+      });
+      preference = null;
+      expect(
+        await owner.hosted(FxChatMedia.recoverMethod, 3, {
+          ...input,
+          capability: "video.generate",
+        })
+      ).toEqual(result);
       expect(submit).toHaveBeenCalledOnce();
     });
 

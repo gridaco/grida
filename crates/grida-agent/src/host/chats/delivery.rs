@@ -498,6 +498,32 @@ impl Host {
         mutation.accepted(space, view, follow).map(Some)
     }
 
+    /// Acceptance already committed even if the previous worker stopped before
+    /// acknowledging the delivery's settings. Retire only that exact marker.
+    async fn acknowledge_delivered_locked(
+        &self,
+        mutation: &Mutation,
+        space: &Workspace,
+    ) -> Result<Option<Value>> {
+        let Some(receipt) = self.delivered(mutation, space).await? else {
+            return Ok(None);
+        };
+        if receipt["settings"] == "applied"
+            && self
+                .acknowledge_chat_selection_locked(
+                    &space.cwd,
+                    &mutation.destination()?,
+                    &mutation.settings()?,
+                    Some(mutation.intent()?),
+                )
+                .is_err()
+        {
+            // A private ledger write cannot undo a durably accepted input.
+            eprintln!("grida-agent: delivery selection acknowledgment is pending");
+        }
+        Ok(Some(receipt))
+    }
+
     pub(crate) async fn chat_receipt(&self, mutation: &Mutation) -> Result<Value> {
         let space = mutation.check(self)?;
         let _guard = self.configuration_admission.lock().await;
@@ -507,7 +533,7 @@ impl Host {
             }
             result => result?,
         };
-        if let Some(value) = self.delivered(mutation, &space).await? {
+        if let Some(value) = self.acknowledge_delivered_locked(mutation, &space).await? {
             return Ok(value);
         }
         mutation.selection_result(&space, &mutation.delivery_selection(&space)?)
@@ -592,7 +618,7 @@ impl Host {
         space: &Workspace,
         view: &SessionView,
     ) -> Result<ControlFlow<Value, Option<PendingDelivery>>> {
-        if let Some(receipt) = self.delivered(mutation, space).await? {
+        if let Some(receipt) = self.acknowledge_delivered_locked(mutation, space).await? {
             return Ok(Break(receipt));
         }
         let settings = match mutation.delivery_selection(space)? {
@@ -715,16 +741,11 @@ impl Host {
             let result = host
                 .dispatch_chat(&mutation, &space, settings.as_ref())
                 .await;
-            if let Some(receipt) = host.delivered(&mutation, &space).await? {
-                if let Some(setting) = settings {
-                    host.acknowledge_chat_selection(
-                        space.cwd.clone(),
-                        session,
-                        setting.receipt.operation_id,
-                    )
-                    .await?;
+            {
+                let _guard = host.configuration_admission.lock().await;
+                if let Some(receipt) = host.acknowledge_delivered_locked(&mutation, &space).await? {
+                    return Ok(receipt);
                 }
-                return Ok(receipt);
             }
             let error = result
                 .err()

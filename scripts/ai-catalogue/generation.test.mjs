@@ -171,6 +171,26 @@ test("V2 intersects exact duration bounds and choices and keeps opaque SKUs out 
   assert.deepEqual(binding.videoUsdPerSecond, { "720p": { unspecified: 0.1 } });
 });
 
+test("V2 rejects a video price tier with any invalid declared mode", () => {
+  const next = structuredClone(publicModels);
+  const model = "google/gemini-omni-1.2-flash";
+  next["video.models"][model].providers.openrouter.pricing.usd_per_second = {
+    "360p": { audio: 0.02 },
+    "480p": { silent: 0.03 },
+    "720p": { audio: "0.4", silent: 0.2 },
+    "1080p": { audio: 0.4, silent: null },
+    "4K": { audio: 0.6, silent: 0.5 },
+  };
+  const binding = parseModelCatalogue(release, next, publicAgents).visual.video[
+    model
+  ].bindings.openrouter;
+  assert.deepEqual(binding.videoUsdPerSecond, {
+    "360p": { audio: 0.02, silent: undefined },
+    "480p": { audio: undefined, silent: 0.03 },
+    "4K": { audio: 0.6, silent: 0.5 },
+  });
+});
+
 test("V2 projects complete still-image rates without mixing prices of different units", () => {
   const { image } = parseModelCatalogue(
     release,

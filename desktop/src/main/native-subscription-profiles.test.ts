@@ -1669,6 +1669,34 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         subscriptionIssue: "disconnected",
       });
       expect(await NativeChatProfiles.read(stateDir)).toEqual([receipt]);
+      expect(await f.agent.isSavedSubscription(f.workspace.id, exact)).toBe(
+        true
+      );
+      expect(
+        await f.agent.isSavedSubscription(f.workspace.id, offered.id)
+      ).toBe(false);
+      expect(await f.reconnect(subscriptionExchange())).toMatchObject({
+        ready: true,
+      });
+      const catalogue = await f.agent.profiles(f.workspace.id);
+      expect(catalogue.saved).toContainEqual(
+        expect.objectContaining({ id: offered.id, available: true })
+      );
+      expect(catalogue.saved).not.toContainEqual(
+        expect.objectContaining({ id: exact })
+      );
+      await expect(
+        f.agent.selectProfile(
+          f.workspace.id,
+          { kind: "saved", id: exact },
+          () => {}
+        )
+      ).rejects.toThrow("native_chat_profile_changed");
+      await f.agent.selectProfile(
+        f.workspace.id,
+        { kind: "saved", id: offered.id },
+        () => {}
+      );
       expect(f.dispatch).not.toHaveBeenCalled();
     } finally {
       await f.close();

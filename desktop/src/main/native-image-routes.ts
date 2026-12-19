@@ -439,7 +439,13 @@ export class NativeImageRoutes {
       const funding = captured.videoFunding;
       if (method !== FxChatMedia.videoMethod || !admitted.video || !funding)
         return { kind: "unavailable" };
-      return await media.startVideo(scope, funding, value, signal);
+      return await media.startVideo(
+        scope,
+        funding,
+        value,
+        signal,
+        () => !this.closed && this.settings.provider() !== null
+      );
     } catch {
       return method === FxChatMedia.routesMethod
         ? { routes: [] }
@@ -532,11 +538,14 @@ export class NativeImageRoutes {
           ? authority.reviewWorkspace
           : undefined;
     const preference = captured.preferredProvider ?? "auto";
+    const recipientAuthorized =
+      preference === "auto" || preference === selected.funding.provider;
     const preferenceStillCurrent = () =>
       !this.closed &&
       !signal.aborted &&
       this.settings.provider() === preference;
     const checkUserAuthorization = async () =>
+      recipientAuthorized &&
       preferenceStillCurrent() &&
       (await authority.checkUserAuthorizedReference?.()) === true &&
       preferenceStillCurrent();

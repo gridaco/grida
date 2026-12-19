@@ -374,6 +374,8 @@ export type NativeChatProfileOwner = Readonly<{
     model: string
   ): Promise<NativeChatTurnCapabilities>;
   list(workspaceId: string): Promise<Omit<NativeChatProfileCatalog, "active">>;
+  /** The exact saved worker identity may be absent from the picker catalogue. */
+  isSavedSubscription?(workspaceId: string, id: string): Promise<boolean>;
   select(
     workspaceId: string,
     selection: NativeChatProfileSelection,
@@ -964,12 +966,11 @@ export class NativeChatIpc {
           ].includes("code" in error ? String(error.code) : error.message)
         )
           throw error;
-        const catalogue = await profiles
-          .list(workspaceId)
-          .catch(() => undefined);
+        retiredSubscription =
+          (await profiles
+            .isSavedSubscription?.(workspaceId, selected.id)
+            .catch(() => false)) ?? false;
         check();
-        const saved = catalogue?.saved.find(({ id }) => id === selected.id);
-        retiredSubscription = !!saved?.subscriptionModelId;
         if (!retiredSubscription) throw error;
         // The frame's retired worker can no longer attach the transcript.
         // Saved selections and accepted work keep their original binding.
