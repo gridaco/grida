@@ -11,7 +11,7 @@ default for a single opaque PNG from text.
 
 ```sh
 grida-fx call image.generate --prompt '…' --live --json
-grida-fx call video.generate --prompt '…' --live --json
+grida-fx call video.generate --prompt '…' --duration 5 --resolution 720p --live --json
 ```
 
 Supply the visual brief. If the user specifies a provider, model or a capability
@@ -23,7 +23,9 @@ Choose OpenRouter for GIF when available and add `--output-format gif`.
 Choose a supported BYOK route for transparent output and add
 `--background transparent`. If the requested provider or model is unavailable,
 report that outcome before making a generation request.
-For a five-second widescreen video, add `--duration 5 --aspect-ratio 16:9`.
+Set a duration and resolution for video so FX can estimate the requested clip.
+For an explicitly selected route, use options that route supports. Pass
+`--aspect-ratio 16:9` for widescreen when the route supports it.
 Leave off `--out` to get the chat-owned file. If the user asks for a workspace
 copy, copy the returned file to that destination.
 

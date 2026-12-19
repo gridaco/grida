@@ -23,7 +23,7 @@ export type ChatGptAuthStart = {
  * Session IDs use the canonical model and execution uses the agent selector.
  */
 /* generated:chatgpt-subscription:start */
-// Bundled selectors from agents.json and canonical text cards: @grida/ai-models@2.20261214.0.
+// Bundled selectors from agents.json and canonical text cards: @grida/ai-models@2.20261219.0.
 export const CHATGPT_SUBSCRIPTION_MODEL_IDS = [
   "openai/gpt-6.2-sol",
   "openai/gpt-5.6-luna",

@@ -1137,6 +1137,223 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(checkReference).toHaveBeenCalledTimes(2);
     });
 
+    it("discovers a catalogue image route, generates a PNG and refuses unsupported GIF before dispatch", async () => {
+      const routes = await worker();
+      const sessionId = "catalogue-image";
+      const offer = (await routes.resolve({ sessionId }, true, true, true))!;
+      const command = (await imageCommand(routes, {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer.binding,
+      }))!;
+      const model = "black-forest-labs/flux.2-pro";
+      const route = `${model}@openrouter`;
+      const prompt = "Make a copper square";
+      const args = [
+        "call",
+        "image.generate",
+        "--route",
+        route,
+        "--prompt",
+        prompt,
+        "--live",
+        "--json",
+      ];
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      try {
+        expect(
+          await runCommand(command, ["nodes", "fx/image.generate@2"])
+        ).toContain(route);
+        const refusal = await runCommand(command, [
+          ...args,
+          "--output-format",
+          "gif",
+        ]).then(
+          () => null,
+          (error: Error) => JSON.parse(error.message)
+        );
+        expect(refusal).toMatchObject({
+          status: "refused",
+          route,
+          artifact: null,
+          error: { code: "invalid_input" },
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(JSON.parse(await runCommand(command, args))).toMatchObject({
+          status: "ok",
+          route,
+          forecast: { low_usd: 0.03, high_usd: 0.03, unpriced_calls: 0 },
+        });
+      } finally {
+        await command.close();
+      }
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        "https://openrouter.ai/api/v1/images",
+        expect.objectContaining({ model, prompt, n: 1 })
+      );
+      const [activity] = routes.commandActivity(sessionId, "turn", "tool");
+      expect(activity).toMatchObject({
+        status: "ok",
+        provider: "openrouter",
+        outputs: [{ name: "image", mediaType: "image/png" }],
+      });
+      expect(await fs.readFile(activity!.outputs![0]!.path)).toEqual(
+        Buffer.from(PNG, "base64")
+      );
+    }, 20_000);
+
+    it.each([
+      { kind: "attachment", id: "input/reference" },
+      { kind: "workspace", id: "workspace/reference", path: "reference.png" },
+      { kind: "library", id: "e88dbc19-8d34-4ef4-9c64-9db495f8405c" },
+    ] as const)(
+      "sends the approved $kind PNG through the exact catalogue reference variant",
+      async (reference) => {
+        const canonical = "bfl/flux-2-pro";
+        const referenceBinding = "black-forest-labs/flux.2-pro/edit";
+        const snapshot = bundledModelCatalogue();
+        const visual = snapshot.visual!;
+        const model = visual.image[canonical]!;
+        const binding = model.bindings.openrouter!;
+        const catalogue = {
+          ...snapshot,
+          visual: {
+            ...visual,
+            image: {
+              ...visual.image,
+              [canonical]: {
+                ...model,
+                bindings: {
+                  ...model.bindings,
+                  openrouter: {
+                    ...binding,
+                    references: {
+                      ...binding.references!,
+                      id: referenceBinding,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        const routes = await worker("openrouter", () => catalogue);
+        const sessionId = `catalogue-${reference.kind}-reference`;
+        const offer = (await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          false,
+          true,
+          true
+        ))!;
+        expect(offer.media?.referenceWorkflow).toBe(true);
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "edit",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        };
+        const png = TRANSPARENT_PNG;
+        const bytes = Buffer.from(png, "base64");
+        const workspaceFile =
+          reference.kind === "workspace"
+            ? path.join(root, "project", reference.path)
+            : undefined;
+        if (workspaceFile) await fs.writeFile(workspaceFile, bytes);
+        const checkReference = vi.fn<() => Promise<boolean>>(async () =>
+          workspaceFile
+            ? (await fs.readFile(workspaceFile)).equals(bytes)
+            : true
+        );
+        const signal = new AbortController().signal;
+        const checkApproval = vi.fn<() => void>();
+        const review = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({
+          kind: "approved",
+          signal,
+          check: checkApproval,
+          close: () => {},
+        }));
+        const prompt = "Recolor the reference square";
+        submit.mockResolvedValueOnce(
+          Response.json({ data: [{ b64_json: PNG }] })
+        );
+        const result = await routes.edit(
+          {
+            scope,
+            prompt,
+            model: canonical,
+            background: "auto",
+            reference: {
+              ...reference,
+              png,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+            },
+          },
+          {
+            checkReference,
+            libraryReference: reference.kind === "library",
+            reviewAttachment: review,
+            reviewWorkspace: review,
+          },
+          {},
+          signal
+        );
+        expect(result).toMatchObject({
+          kind: "retained",
+          mediaType: "image/png",
+        });
+        expect(review.mock.calls).toEqual(
+          reference.kind === "library"
+            ? []
+            : [
+                [
+                  {
+                    model: canonical,
+                    provider: "openrouter",
+                    signal,
+                    source:
+                      reference.kind === "workspace"
+                        ? { kind: reference.kind, path: reference.path }
+                        : { kind: reference.kind },
+                  },
+                ],
+              ]
+        );
+        const dispatch = submit.mock.invocationCallOrder[0]!;
+        expect(checkReference.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+          dispatch
+        );
+        expect(
+          checkApproval.mock.invocationCallOrder.some(
+            (order) => order < dispatch
+          )
+        ).toBe(reference.kind !== "library");
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          "https://openrouter.ai/api/v1/images",
+          expect.objectContaining({
+            model: referenceBinding,
+            prompt,
+            n: 1,
+            input_references: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64," + png },
+              },
+            ],
+          })
+        );
+      },
+      20_000
+    );
+
     it("refuses a directly supplied reference if the media preference changes before submission", async () => {
       let preference: DesktopChatImageGenerationPreference = "openrouter";
       const routes = await worker(() => preference);
@@ -1813,13 +2030,18 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       45_000
     );
 
-    it("discovers a video-only funding route and recovers its interrupted CLI call after restart", async () => {
+    it("refreshes video-only CLI routes and collects the original job after restart", async () => {
       const catalogue = bundledModelCatalogue();
       const wan = "alibaba/wan-3.0";
-      const first = await worker("openrouter", () => ({
+      const omni = "google/gemini-omni-1.2-flash";
+      let currentVideo: NonNullable<typeof catalogue.visual>["video"] = {
+        [wan]: catalogue.visual!.video[wan]!,
+      };
+      const currentCatalogue = () => ({
         ...catalogue,
-        visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
-      }));
+        visual: { image: {}, video: currentVideo },
+      });
+      const first = await worker("openrouter", currentCatalogue);
       const sessionId = "cli-video";
       expect(await first.resolve({ sessionId }, true)).toMatchObject({
         media: { image: false, video: true },
@@ -1903,9 +2125,41 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         await live!.close();
       }
       await invocation.catch(() => undefined);
-      const second = await worker("vercel", () => {
-        throw new Error("Cannot consult the current catalogue");
-      });
+      currentVideo = { [omni]: catalogue.visual!.video[omni]! };
+      const fresh = (await first.openCommand({
+        ...scope,
+        turnId: "next-turn",
+        toolCallId: "next-tool",
+        callId: "next-operation",
+      }))!;
+      try {
+        const routes = await runCommand(fresh, ["nodes", "video.generate"]);
+        expect(routes).toContain(`${omni}@openrouter`);
+        expect(routes).not.toContain(`${wan}@openrouter`);
+        expect(
+          JSON.parse(
+            await runCommand(fresh, [
+              "call",
+              "video.generate",
+              "--prompt",
+              "A folded paper boat",
+              "--duration",
+              "5",
+              "--resolution",
+              "720p",
+              "--dry-run",
+              "--json",
+            ])
+          )
+        ).toMatchObject({
+          status: "planned",
+          route: `${omni}@openrouter`,
+          forecast: { high_usd: 0.34752 },
+        });
+      } finally {
+        await fresh.close();
+      }
+      const second = await worker("vercel", currentCatalogue);
       await keys.set("openrouter", "rotated");
       await expect
         .poll(
@@ -1944,10 +2198,25 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         )
       ).toMatchObject([{ status: "recoverable" }]);
       expect(get).toHaveBeenCalledTimes(1);
+      const collected = await second.recoverCommand(
+        saved!,
+        "collect",
+        {},
+        undefined,
+        id
+      );
+      expect(collected).toMatchObject([
+        { id, status: "ok", outputs: [{ mediaType: "video/mp4" }] },
+      ]);
+      const [file] = collected[0]!.outputs!;
+      expect(await fs.readFile(file!.path)).toEqual(Buffer.from(video));
       expect(
         await second.recoverCommand(saved!, "collect", {}, undefined, id)
-      ).toMatchObject([
-        { status: "ok", outputs: [{ mediaType: "video/mp4" }] },
+      ).toEqual(collected);
+      expect(get.mock.calls.map(([url]) => url)).toEqual([
+        `${OPENROUTER_VIDEOS}/synthetic-job`,
+        `${OPENROUTER_VIDEOS}/synthetic-job`,
+        `${OPENROUTER_VIDEOS}/synthetic-job/content?index=0`,
       ]);
       expect(await fs.readdir(outputs.directory(sessionId))).toHaveLength(1);
       expect(submit).toHaveBeenCalledTimes(1);
@@ -2654,27 +2923,164 @@ setInterval(()=>{},1000);`,
     }, 20_000);
 
     it.each([
+      { resolution: "480p", usd: 0.25 },
+      { resolution: "720p", usd: 0.5 },
+      { resolution: "1080p", usd: 1 },
+    ])(
+      "forecasts five seconds of Wan at $resolution and dispatches its exact options",
+      async ({ resolution, usd }) => {
+        const routes = await worker();
+        const sessionId = "wan-video-options";
+        const offer = (await routes.resolve({ sessionId }, true, true))!;
+        const command = (await routes.openCommand({
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        }))!;
+        const model = "alibaba/wan-3.0";
+        const route = `${model}@openrouter`;
+        const prompt = "A square of folded paper turns";
+        const args = [
+          "call",
+          "video.generate",
+          "--route",
+          route,
+          "--prompt",
+          prompt,
+          "--duration",
+          "5",
+          "--resolution",
+          resolution,
+          "--aspect-ratio",
+          "4:3",
+          "--json",
+        ];
+        const forecast = { low_usd: usd, high_usd: usd, unpriced_calls: 0 };
+        completeHostedVideo();
+        try {
+          expect(
+            JSON.parse(await runCommand(command, [...args, "--dry-run"]))
+          ).toMatchObject({ status: "planned", route, forecast });
+          expect(submit).not.toHaveBeenCalled();
+          expect(
+            JSON.parse(await runCommand(command, [...args, "--live"]))
+          ).toMatchObject({ status: "ok", route, forecast });
+        } finally {
+          await command.close();
+        }
+        expect(submit).toHaveBeenCalledExactlyOnceWith(OPENROUTER_VIDEOS, {
+          model,
+          prompt,
+          duration: 5,
+          resolution,
+          aspect_ratio: "4:3",
+        });
+      },
+      20_000
+    );
+
+    it("keeps a video route with no trusted per-second price out of Desktop FX", async () => {
+      const catalogue = bundledModelCatalogue();
+      const wan = "alibaba/wan-3.0";
+      const model = catalogue.visual!.video[wan]!;
+      const routes = await worker("openrouter", () => ({
+        ...catalogue,
+        visual: {
+          image: catalogue.visual!.image,
+          video: {
+            ...catalogue.visual!.video,
+            [wan]: {
+              ...model,
+              bindings: {
+                ...model.bindings,
+                openrouter: {
+                  ...model.bindings.openrouter!,
+                  videoUsdPerSecond: undefined,
+                },
+              },
+            },
+          },
+        },
+      }));
+      const sessionId = "unpriced-video-route";
+      const offer = (await routes.resolve({ sessionId }, true, true))!;
+      const command = (await routes.openCommand({
+        sessionId,
+        turnId: "turn",
+        callId: "command",
+        toolCallId: "tool",
+        imageBinding: offer.binding,
+      }))!;
+      try {
+        const listed = await runCommand(command, ["nodes", "video.generate"]);
+        expect(listed).toContain("google/gemini-omni-1.2-flash@openrouter");
+        expect(listed).not.toContain(`${wan}@openrouter`);
+        await expect(
+          runCommand(command, [
+            "call",
+            "video.generate",
+            "--route",
+            `${wan}@openrouter`,
+            "--prompt",
+            "A square of folded paper turns",
+            "--duration",
+            "5",
+            "--resolution",
+            "720p",
+            "--live",
+            "--json",
+          ])
+        ).rejects.toThrow(/route|binding/i);
+      } finally {
+        await command.close();
+      }
+      expect(submit).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it.each([
       {
         request: "a one-second video using the default model",
-        options: ["--duration", "1"],
+        options: [],
         route: "google/gemini-omni-1.2-flash@openrouter",
+        duration: "1",
         reason:
           /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/,
       },
       {
-        request: "a 480p video using an explicit Wan route",
+        request: "a 1440p video using an explicit Wan route",
         options: [
           "--route",
           "alibaba/wan-3.0@openrouter",
           "--resolution",
-          "480p",
+          "1440p",
         ],
         route: "alibaba/wan-3.0@openrouter",
-        reason: /Wan 3\.0 supports 720p or 1080p/,
+        reason: /Wan 3\.0.*resolutions?/i,
+      },
+      {
+        request: "a video using an unsupported Wan aspect ratio",
+        options: [
+          "--route",
+          "alibaba/wan-3.0@openrouter",
+          "--aspect-ratio",
+          "2:1",
+        ],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /aspect ratio/i,
+      },
+      {
+        request: "a video after its captured OpenRouter key was rotated",
+        options: ["--route", "alibaba/wan-3.0@openrouter"],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /original media funding is unavailable/i,
+        rotateKey: true,
       },
     ])(
       "explains why it refused $request without submitting",
-      async ({ options, route, reason }) => {
+      async ({ options, route, reason, duration = "5", rotateKey }) => {
         const routes = await worker();
         const sessionId = "invalid-video-options";
         const offer = await routes.resolve({ sessionId }, true, true, true);
@@ -2686,11 +3092,14 @@ setInterval(()=>{},1000);`,
           imageBinding: offer!.binding,
         }))!;
         try {
+          if (rotateKey) await keys.set("openrouter", "different-funding");
           const result = await runCommand(command, [
             "call",
             "video.generate",
             "--prompt",
             "A yellow ball makes one quick bounce",
+            "--duration",
+            duration,
             ...options,
             "--live",
             "--json",
@@ -2710,6 +3119,104 @@ setInterval(()=>{},1000);`,
         } finally {
           await command.close();
         }
+      },
+      20_000
+    );
+
+    it.each([
+      {
+        action: "refuses unsupported provider options",
+        duration: 5,
+        providerOptions: { openrouter: { motion_strength: 1 } },
+        refusal: /booked \$0\.00[\s\S]*provider options/i,
+      },
+      {
+        action: "allows spending at the existing review threshold",
+        duration: 16,
+      },
+      {
+        action: "requires approval above the existing review threshold",
+        duration: 17,
+        refusal: /declined/i,
+        reviewUsd: 3.4,
+      },
+    ])(
+      "$action for a Wan workflow",
+      async ({ duration, providerOptions, refusal, reviewUsd }) => {
+        const routes = await worker();
+        const sessionId = "wan-workflow";
+        const offer = (await routes.resolve({ sessionId }, true, true))!;
+        const inputs = {
+          prompt: "A turning square",
+          duration,
+          resolution: "1080p",
+          provider_options: providerOptions,
+        };
+        await fs.writeFile(
+          path.join(root, "project", "video.yaml"),
+          [
+            "fx: workflow/v1",
+            "id: video",
+            "title: Workflow video",
+            "steps:",
+            "  turn:",
+            "    uses: fx/video.generate@1",
+            "    route: alibaba/wan-3.0@openrouter",
+            `    with: ${JSON.stringify(inputs)}`,
+            "outputs:",
+            "  video: ${{ steps.turn.outputs.video }}",
+            "",
+          ].join("\n")
+        );
+        const authorizeSpend = vi.fn<
+          NonNullable<FxCommandHooks["authorizeSpend"]>
+        >(async () => undefined);
+        completeHostedVideo();
+        const command = (await routes.openCommand(
+          {
+            sessionId,
+            turnId: "turn",
+            callId: "command",
+            toolCallId: "tool",
+            imageBinding: offer.binding,
+          },
+          { authorizeSpend }
+        ))!;
+        const error = await runCommand(command, [
+          "run",
+          "video.yaml",
+          "--live",
+          "--no-view",
+        ])
+          .then(
+            () => undefined,
+            (error: Error) => error
+          )
+          .finally(() => command.close());
+        expect(error === undefined).toBe(refusal === undefined);
+        expect(error?.message ?? "").toMatch(refusal ?? /^$/);
+        expect(
+          submit.mock.calls.map(([url, body]) => ({
+            url,
+            model: body.model,
+            duration: body.duration,
+          }))
+        ).toEqual(
+          refusal
+            ? []
+            : [{ url: OPENROUTER_VIDEOS, model: "alibaba/wan-3.0", duration }]
+        );
+        expect(get).toHaveBeenCalledTimes(refusal ? 0 : 2);
+        expect(
+          authorizeSpend.mock.calls.map(([operation]) => ({
+            kind: operation.kind,
+            highUsd: operation.forecast.highUsd,
+          }))
+        ).toEqual(
+          reviewUsd === undefined
+            ? []
+            : [{ kind: "workflow", highUsd: reviewUsd }]
+        );
       },
       20_000
     );

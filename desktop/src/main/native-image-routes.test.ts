@@ -25,7 +25,10 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         providerHome: root,
         media: {
           commandAvailable: true,
-          offer: (provider) => ({ video: provider === "openrouter" }),
+          offer: (provider) => ({
+            video: provider === "openrouter",
+            references: provider === "openrouter",
+          }),
         } satisfies Pick<
           FxChatMedia,
           "commandAvailable" | "offer"

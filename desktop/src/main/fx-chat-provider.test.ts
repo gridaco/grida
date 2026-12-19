@@ -1,4 +1,13 @@
 import type { setTimeout as waitFor } from "node:timers/promises";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+import {
+  adapter,
+  type Adapter,
+  AdapterCall,
+  Fx,
+  type HostedCapabilityRequest,
+  type HostedRouteEntry,
+} from "@grida/fx";
 import { afterEach, expect, it, vi } from "vitest";
 import { FxChatProvider, OPENROUTER_VIDEOS } from "./fx-chat-provider";
 
@@ -14,6 +23,141 @@ afterEach(() => {
   vi.useRealTimers();
   wait.mockReset();
 });
+
+const REFERENCE_BINDING = "black-forest-labs/flux.2-pro/edit";
+
+it.each([
+  {
+    name: "dispatches the OpenRouter text binding",
+    provider: "openrouter",
+    wireModel: "black-forest-labs/flux.2-pro",
+    referenceBinding: undefined,
+    url: "https://openrouter.ai/api/v1/images",
+    accepted: true,
+  },
+  {
+    name: "dispatches the exact OpenRouter reference variant",
+    provider: "openrouter",
+    wireModel: "black-forest-labs/flux.2-pro",
+    referenceBinding: REFERENCE_BINDING,
+    url: "https://openrouter.ai/api/v1/images",
+    accepted: true,
+  },
+  {
+    name: "refuses a captured reference variant that differs from the catalogue",
+    provider: "openrouter",
+    wireModel: "black-forest-labs/flux.2-pro",
+    referenceBinding: "unexpected/binding",
+    url: "https://openrouter.ai/api/v1/images",
+    accepted: false,
+  },
+  {
+    name: "checks the exact Vercel model header against the binding",
+    provider: "vercel",
+    wireModel: "bfl/flux-2-pro-image",
+    referenceBinding: undefined,
+    url: "https://ai-gateway.vercel.sh/v4/ai/image-model",
+    accepted: true,
+  },
+] as const)(
+  "$name",
+  async ({ provider, wireModel, url, referenceBinding, accepted }) => {
+    const modelId = "bfl/flux-2-pro";
+    const png = "iVBORw0KGgo=";
+    const prompt = "Make a blue square";
+    const route: HostedRouteEntry = {
+      capability: "image.generate",
+      model_id: modelId,
+      route: `${wireModel}@${provider}`,
+    };
+    const request: HostedCapabilityRequest = {
+      capability: "image.generate",
+      route: route.route,
+      inputs: { prompt, output_format: "png" },
+    };
+    const call = new AdapterCall<"image.generate", undefined>({
+      adapter: { path: "fixture", attribute: "image" },
+      attempt: 1,
+      base_url: url,
+      call_id: "call",
+      capability: "image.generate",
+      files: {},
+      key: "key",
+      request: request.inputs,
+      route: { id: route.route, model: wireModel, provider, contract: {} },
+      take: [1],
+    });
+    const catalogue: ModelCatalogueSnapshot = {
+      version: "2.20261220.0",
+      text: {},
+      agents: {},
+      visual: {
+        video: {},
+        image: {
+          [modelId]: {
+            id: modelId,
+            label: "Flux 2 Pro",
+            deprecated: false,
+            transparentBackground: false,
+            bindings: {
+              [provider]: {
+                id: wireModel,
+                endpoints: [],
+                deprecated: false,
+                pricingType: "per_image_flat",
+                scalarTokenPricing: false,
+                ...(referenceBinding && {
+                  references: { id: REFERENCE_BINDING, max: 1 },
+                }),
+              },
+            },
+          },
+        },
+      },
+    };
+    const dispatch = vi.fn<Parameters<typeof FxChatProvider.bind>[4]>(
+      async () =>
+        Response.json(
+          provider === "openrouter"
+            ? { data: [{ b64_json: png }] }
+            : { images: [png] }
+        )
+    );
+    const image: Adapter = FxChatProvider.bind(
+      { Fx, adapter },
+      route,
+      provider,
+      async () => ({
+        request,
+        ...(referenceBinding && {
+          references: [`data:image/png;base64,${png}`],
+          referenceBinding,
+        }),
+      }),
+      dispatch,
+      "synthetic-key",
+      catalogue
+    );
+    expect(await image.send!(call)).toMatchObject(
+      accepted
+        ? { outcome: "answered", files: { image: { kind: "image/png" } } }
+        : { outcome: "refused" }
+    );
+    const calls = dispatch.mock.calls.map(([url, method, , body, headers]) => ({
+      url,
+      method,
+      model:
+        provider === "vercel"
+          ? headers?.get("ai-model-id")
+          : JSON.parse(body!.toString()).model,
+    }));
+    expect(calls).toEqual(
+      accepted
+        ? [{ url, method: "POST", model: referenceBinding ?? wireModel }]
+        : []
+    );
+  }
+);
 
 it("keeps collecting the original video through a temporary error and more than 80 seconds of generation", async () => {
   vi.useFakeTimers();

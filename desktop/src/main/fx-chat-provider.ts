@@ -19,6 +19,10 @@ const REFUSED = {
   outcome: "refused",
   reason: "The original media funding is unavailable",
 } as const;
+const ROUTE_UNAVAILABLE = {
+  outcome: "refused",
+  reason: "The selected media route is unavailable",
+} as const;
 const UNREACHABLE = {
   outcome: "unreachable",
   reason:
@@ -45,10 +49,12 @@ export namespace FxChatProvider {
       { digest: string; kind: string; size: number }
     >;
   };
-  export type Inputs = (
-    call: Call
-  ) => Promise<
-    | { request: HostedCapabilityRequest; references?: readonly string[] }
+  export type Inputs = (call: Call) => Promise<
+    | {
+        request: HostedCapabilityRequest;
+        references?: readonly string[];
+        referenceBinding?: string;
+      }
     | { outcome: "refused"; reason: string }
     | undefined
   >;
@@ -72,7 +78,10 @@ export namespace FxChatProvider {
       typeof source === "function"
         ? source(call)
         : source && { request: source };
-    const model = route.model_id;
+    const suffix = `@${provider}`;
+    const wireModel = route.route.endsWith(suffix)
+      ? route.route.slice(0, -suffix.length)
+      : undefined;
     if (route.capability === "video.generate") {
       return sdk.adapter({
         version: 1,
@@ -81,12 +90,14 @@ export namespace FxChatProvider {
           const input = await inputs(call);
           if (input && "outcome" in input) return input;
           const request = input?.request;
+          if (request?.capability !== "video.generate") return REFUSED;
           if (
-            request?.capability !== "video.generate" ||
-            call.route.id !== request.route ||
-            !model
+            provider !== "openrouter" ||
+            !wireModel ||
+            call.route.id !== route.route ||
+            request.route !== route.route
           )
-            return REFUSED;
+            return ROUTE_UNAVAILABLE;
           const { prompt, duration, resolution } = request.inputs;
           const response = await dispatch(
             OPENROUTER_VIDEOS,
@@ -94,7 +105,7 @@ export namespace FxChatProvider {
             call.signal,
             Buffer.from(
               JSON.stringify({
-                model: model,
+                model: wireModel,
                 prompt,
                 duration,
                 aspect_ratio: request.inputs.aspect_ratio ?? "16:9",
@@ -132,13 +143,14 @@ export namespace FxChatProvider {
       async send(call) {
         const input = await inputs(call);
         if (input && "outcome" in input) return input;
-        const { request, references } = input ?? {};
+        const { request, references, referenceBinding } = input ?? {};
+        if (request?.capability !== "image.generate") return REFUSED;
         if (
-          request?.capability !== "image.generate" ||
-          call.route.id !== request.route ||
-          !model
+          !wireModel ||
+          call.route.id !== route.route ||
+          request.route !== route.route
         )
-          return REFUSED;
+          return ROUTE_UNAVAILABLE;
         const { prompt, output_format, background } = request.inputs;
         const url =
           provider === "openrouter" ? OPENROUTER_IMAGES : VERCEL_IMAGES;
@@ -149,11 +161,12 @@ export namespace FxChatProvider {
         };
         try {
           if (output_format === "gif") {
-            if (references?.length) return REFUSED;
+            if (provider !== "openrouter" || references?.length)
+              return ROUTE_UNAVAILABLE;
             const response = await send(
               Buffer.from(
                 JSON.stringify({
-                  model: model,
+                  model: wireModel,
                   prompt,
                   n: 1,
                   output_format,
@@ -188,6 +201,11 @@ export namespace FxChatProvider {
             };
           }
           if (!catalogue) return REFUSED;
+          const modelId = route.model_id;
+          if (!modelId) return ROUTE_UNAVAILABLE;
+          const binding = references?.length
+            ? (referenceBinding ?? wireModel)
+            : wireModel;
           const image = await new ImageClient({
             keys: { get: (id) => (id === provider ? key : null) },
             runtime_catalogue: async () => catalogue,
@@ -199,7 +217,7 @@ export namespace FxChatProvider {
                   outgoing.method !== "POST" ||
                   outgoing.headers.get("authorization") !== `Bearer ${key}` ||
                   (provider === "vercel" &&
-                    (outgoing.headers.get("ai-model-id") !== model ||
+                    (outgoing.headers.get("ai-model-id") !== binding ||
                       outgoing.headers.get(
                         "ai-image-model-specification-version"
                       ) !== "4"))
@@ -220,12 +238,12 @@ export namespace FxChatProvider {
               },
             }),
           }).resolve({
-            model_id: model,
+            model_id: modelId,
             provider,
             background,
             references: !!references?.length,
           });
-          if (image.binding_id !== model) return REFUSED;
+          if (image.binding_id !== binding) return ROUTE_UNAVAILABLE;
           const {
             images: [file],
           } = await image.generate({

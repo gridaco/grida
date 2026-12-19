@@ -96,6 +96,11 @@ another compatible provider you configured. You can name a specific provider
 or model for a request. Desktop requires an exact match for that choice.
 Choose **Off** to disable new media generation from chat.
 
+Desktop uses compatible catalogue bindings for still images. GIF remains
+available on the OpenRouter GPT Image 2.6 Sunburst and Flare routes. Ask for
+an available model or run `grida-fx nodes image.generate` in the attached
+chat command to see its routes.
+
 In a source build with the subscription image preview enabled, **Automatic**
 prefers a connected ChatGPT subscription when you ask for one opaque PNG from
 text in a Desktop workspace chat. You can choose **ChatGPT Subscription**
@@ -163,9 +168,13 @@ in its editor to see it.
 
 In a compatible Desktop build with an OpenRouter key saved, describe the clip.
 Desktop can choose OpenRouter when your preferred provider has no video route.
-With OpenRouter, Desktop defaults to Gemini Omni 1.2 Flash when that route is
-available. You can also name a video model such as Wan 3.0. An unsupported
-duration or resolution is reported before the request reaches the provider.
+Desktop defaults to Gemini Omni 1.2 Flash when available. You can also name a
+video model such as Wan 3.0 and specify its duration, resolution, and aspect
+ratio. Include the duration and resolution for a more precise estimate. For
+example, ask for a five-second Wan clip at 720p in 4:3. FX 0.15 estimates an
+unspecified duration at the route's maximum, so some routes need an explicit
+duration to fit the spending limit. Unsupported options are refused before
+the request reaches the provider.
 Play the saved MP4 inline when it finishes. If the turn ends with a pending
 job, choose **Collect result** on its command to retrieve the same job, even
 after reopening the chat.

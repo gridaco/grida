@@ -96,6 +96,115 @@ test("new public text, image and video IDs reach the V2 seed without expanding i
   );
 });
 
+test("V2 keeps exact OpenRouter video inputs and only supported per-second prices", () => {
+  const { video } = parseModelCatalogue(
+    release,
+    publicModels,
+    publicAgents
+  ).visual;
+  const wan = video["alibaba/wan-3.0"].bindings.openrouter;
+  assert.deepEqual(wan.endpoints[0].videoParameters.resolutions, [
+    "480p",
+    "720p",
+    "1080p",
+  ]);
+  assert.deepEqual(wan.endpoints[0].videoParameters.aspectRatios, [
+    "16:9",
+    "4:3",
+    "1:1",
+    "3:4",
+    "9:16",
+  ]);
+  assert.deepEqual(
+    wan.endpoints[0].videoParameters.duration.values,
+    Array.from({ length: 29 }, (_, i) => i + 2)
+  );
+  assert.deepEqual(wan.videoUsdPerSecond, {
+    "480p": { unspecified: 0.05 },
+    "720p": { unspecified: 0.1 },
+    "1080p": { unspecified: 0.2 },
+  });
+
+  const omni = video["google/gemini-omni-1.2-flash"].bindings.openrouter;
+  const omniInputs = omni.endpoints[0].videoParameters;
+  assert.equal(omniInputs.duration.min, 3);
+  assert.equal(omniInputs.duration.max, 15);
+  assert.equal(omniInputs.resolutions, undefined);
+  assert.equal(omniInputs.aspectRatios, undefined);
+  assert.equal(omni.videoUsdPerSecond["720p"].audio, 0.069504);
+  const veo = video["google/veo-3.1"].bindings.openrouter;
+  assert.deepEqual(veo.endpoints[0].videoParameters.duration.values, [4, 6, 8]);
+  assert.deepEqual(video["google/veo-3.1"].options.aspect_ratios, [
+    "16:9",
+    "9:16",
+  ]);
+  assert.equal(
+    video["bytedance/seedance-2.0"].bindings.openrouter.videoUsdPerSecond,
+    undefined
+  );
+});
+
+test("V2 intersects exact duration bounds and choices and keeps opaque SKUs out of prices", () => {
+  const next = structuredClone(publicModels);
+  const wan = next["video.models"]["alibaba/wan-3.0"].providers.openrouter;
+  wan.endpoints[0].parameters.duration = {
+    type: "integer",
+    minimum: 4,
+    maximum: 8,
+    enum: [2, 4, 6, 8, 10],
+  };
+  wan.pricing.skus = {
+    duration_seconds_480p: "not-a-price",
+    duration_seconds_720p: "0.1",
+    duration_seconds_2160p: "0.9",
+    video_tokens_1080p: "0.00017",
+    cents_per_image_input: "4",
+  };
+  const binding = parseModelCatalogue(release, next, publicAgents).visual.video[
+    "alibaba/wan-3.0"
+  ].bindings.openrouter;
+  assert.deepEqual(binding.endpoints[0].videoParameters.duration, {
+    min: 4,
+    max: 8,
+    values: [4, 6, 8],
+  });
+  assert.deepEqual(binding.videoUsdPerSecond, { "720p": { unspecified: 0.1 } });
+});
+
+test("V2 projects complete still-image rates without mixing prices of different units", () => {
+  const { image } = parseModelCatalogue(
+    release,
+    publicModels,
+    publicAgents
+  ).visual;
+  const flux2 = image["bfl/flux-2-max"].bindings;
+  assert.deepEqual(flux2.openrouter.imageUsdPerImage, {
+    low: 0.07,
+    high: 0.07,
+  });
+  assert.equal(flux2.fal.imageUsdPerImage, undefined);
+  const flux3 = image["bfl/flux-3-image"].bindings;
+  assert.deepEqual(flux3.openrouter.imageUsdPerImage, {
+    low: 0.041,
+    high: 0.607,
+  });
+  assert.equal(
+    image["openai/gpt-image-2.6-sunburst"].bindings.openrouter.imageUsdPerImage,
+    undefined
+  );
+
+  const next = structuredClone(publicModels);
+  next["image.models"]["bfl/flux-3-image"].providers.openrouter.pricing.tiers[
+    "4k"
+  ] = "invalid";
+  assert.equal(
+    parseModelCatalogue(release, next, publicAgents).visual.image[
+      "bfl/flux-3-image"
+    ].bindings.openrouter.imageUsdPerImage,
+    undefined
+  );
+});
+
 test("native OpenRouter PNG uses exact binding facts independently of the installed SDK", () => {
   const model = structuredClone(
     publicModels["text.catalog"]["openai/gpt-6.2-sol"]

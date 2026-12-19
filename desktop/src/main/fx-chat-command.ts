@@ -577,7 +577,8 @@ export class FxChatCommand {
     policy: FxCommandPolicy,
     edit: EditInput,
     hooks: FxCommandHooks,
-    signal: AbortSignal
+    signal: AbortSignal,
+    price?: { low_usd: number; high_usd: number }
   ) {
     const { stage } = edit;
     const byok = stage !== undefined;
@@ -590,8 +591,9 @@ export class FxChatCommand {
       maxUsd === undefined ||
       !Number.isFinite(maxUsd) ||
       maxUsd < 0 ||
-      operation.forecast.highUsd !== maxUsd ||
-      operation.forecast.lowUsd !== maxUsd ||
+      operation.forecast.highUsd !== (price?.high_usd ?? maxUsd) ||
+      operation.forecast.lowUsd !== (price?.low_usd ?? maxUsd) ||
+      operation.forecast.highUsd > maxUsd ||
       operation.forecast.unpricedCalls !== 0 ||
       operation.ceilingUsd !== maxUsd ||
       (byok &&

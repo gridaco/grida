@@ -1,5 +1,5 @@
 {
-  "version": "2.20261214.0",
+  "version": "2.20261219.0",
   "text": {
     "anthropic/claude-fable-5": {
       "id": "anthropic/claude-fable-5",
@@ -725,6 +725,159 @@
       "contextWindow": 1048576,
       "outputLimit": 65536
     },
+    "meta/muse-ember-1.1": {
+      "id": "meta/muse-ember-1.1",
+      "label": "Muse Ember 1.1",
+      "bindings": {
+        "meta": {
+          "wireModel": "muse-ember-1.1",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 524288
+        },
+        "openrouter": {
+          "wireModel": "meta/muse-ember-1.1",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576
+        },
+        "vercel": {
+          "wireModel": "meta/muse-ember-1.1",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 1048576
+        },
+        "vertex": {
+          "wireModel": "muse-ember-1.1",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 524288
+        },
+        "cloudflare": {
+          "wireModel": "meta/muse-ember-1.1",
+          "tools": false,
+          "reasoning": false,
+          "imageInput": false
+        }
+      },
+      "tools": true,
+      "imageInputMimes": [],
+      "contextWindow": 1048576,
+      "outputLimit": 524288
+    },
+    "meta/muse-spark-1.3": {
+      "id": "meta/muse-spark-1.3",
+      "label": "Muse Spark 1.3",
+      "bindings": {
+        "meta": {
+          "wireModel": "muse-spark-1.3",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576
+        },
+        "openrouter": {
+          "wireModel": "meta/muse-spark-1.3",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 943718
+        },
+        "vercel": {
+          "wireModel": "meta/muse-spark-1.3",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 1048576
+        },
+        "vertex": {
+          "wireModel": "muse-spark-1.3",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576
+        },
+        "cloudflare": {
+          "wireModel": "meta/muse-spark-1.3",
+          "tools": false,
+          "reasoning": false,
+          "imageInput": false
+        },
+        "opencode": {
+          "wireModel": "muse-spark-1.3",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 131072
+        }
+      },
+      "tools": true,
+      "imageInputMimes": [],
+      "contextWindow": 1048576
+    },
+    "meta/muse-wonder-1.0": {
+      "id": "meta/muse-wonder-1.0",
+      "label": "Muse Wonder 1.0",
+      "bindings": {
+        "meta": {
+          "wireModel": "muse-wonder-1.0",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576
+        },
+        "openrouter": {
+          "wireModel": "meta/muse-wonder",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 943718
+        },
+        "vercel": {
+          "wireModel": "meta/muse-wonder-1.0",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 1048576
+        },
+        "vertex": {
+          "wireModel": "muse-wonder-1.0",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576
+        },
+        "cloudflare": {
+          "wireModel": "meta/muse-wonder-1.0",
+          "tools": false,
+          "reasoning": false,
+          "imageInput": false
+        },
+        "opencode": {
+          "wireModel": "muse-wonder-1.0",
+          "tools": true,
+          "reasoning": true,
+          "imageInput": true,
+          "contextWindow": 1048576,
+          "outputLimit": 131072
+        }
+      },
+      "tools": true,
+      "imageInputMimes": [],
+      "contextWindow": 1048576
+    },
     "openai/gpt-5.5": {
       "id": "openai/gpt-5.5",
       "label": "GPT-5.5",
@@ -1330,6 +1483,10 @@
               "max": 3
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.075
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1364,6 +1521,10 @@
             "id": "bfl/flux-2-max",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.07,
+              "high": 0.07
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1375,6 +1536,10 @@
               "max": 8
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.07,
+              "high": 0.07
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1436,6 +1601,10 @@
             "id": "bfl/flux-2-pro",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.03,
+              "high": 0.03
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1447,6 +1616,10 @@
               "max": 8
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.03,
+              "high": 0.03
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1512,6 +1685,10 @@
               "max": 10
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.041,
+              "high": 0.607
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1523,6 +1700,10 @@
               "max": 10
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.041,
+              "high": 0.607
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1534,6 +1715,10 @@
               "max": 10
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.041,
+              "high": 0.607
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1592,6 +1777,10 @@
             "id": "bfl/flux-kontext-max",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.08,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1599,6 +1788,10 @@
             "id": "fal-ai/flux-pro/kontext/max",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.08,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1606,6 +1799,10 @@
             "id": "flux-kontext-max",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.08,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -1629,6 +1826,10 @@
             "id": "bfl/flux-kontext-pro",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1636,6 +1837,10 @@
             "id": "fal-ai/flux-pro/kontext",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1643,6 +1848,10 @@
             "id": "flux-kontext-pro",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -1666,6 +1875,10 @@
             "id": "bfl/flux-pro-1.1",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1673,6 +1886,10 @@
             "id": "flux-pro-1.1",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1703,6 +1920,10 @@
             "id": "bytedance/seedream-4.5",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1714,6 +1935,10 @@
               "max": 14
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1721,6 +1946,10 @@
             "id": "fal-ai/bytedance/seedream/v4.5/text-to-image",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1728,6 +1957,10 @@
             "id": "seedream-4-5-251128",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -1747,6 +1980,10 @@
             "id": "bytedance/seedream-5.0-lite",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1758,6 +1995,10 @@
               "max": 14
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1774,6 +2015,10 @@
               }
             ],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1781,6 +2026,10 @@
             "id": "seedream-5-0-lite-260128",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1815,6 +2064,10 @@
             "id": "bytedance/seedream-5.0-pro",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1826,6 +2079,10 @@
               "max": 14
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.045,
+              "high": 0.045
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -1842,6 +2099,10 @@
               }
             ],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.0675,
+              "high": 0.0675
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -2268,6 +2529,10 @@
               "max": 5
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.008,
+              "high": 0.22
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -2302,6 +2567,10 @@
             "id": "meta/muse-image-1.0",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.01,
+              "high": 0.01
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -2322,6 +2591,10 @@
               "max": 10
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.01,
+              "high": 0.01
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -2351,6 +2624,66 @@
                 "input": "multi_image"
               }
             ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          }
+        }
+      },
+      "meta/muse-image-2.0": {
+        "id": "meta/muse-image-2.0",
+        "label": "Muse Image 2",
+        "vendor": "meta",
+        "shortDescription": "Generates images from text and edits or combines up to ten reference images.",
+        "options": {},
+        "releaseDate": "2026-12-16",
+        "deprecated": false,
+        "transparentBackground": false,
+        "bindings": {
+          "meta": {
+            "id": "muse-image-2.0",
+            "endpoints": [
+              {
+                "id": "/v1/images/generations",
+                "input": "text"
+              },
+              {
+                "id": "/v1/images/edits",
+                "input": "multi_image"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "fal": {
+            "id": "meta/muse-image-2",
+            "endpoints": [
+              {
+                "id": "meta/muse-image-2",
+                "input": "text"
+              },
+              {
+                "id": "meta/muse-image-2/edit",
+                "input": "multi_image"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "openrouter": {
+            "id": "meta/muse-image-2",
+            "endpoints": [],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "vercel": {
+            "id": "meta/muse-image-2.0",
+            "endpoints": [],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "opencode": {
+            "id": "muse-image-2.0",
+            "endpoints": [],
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -3104,6 +3437,10 @@
             "id": "recraft/recraft-v3",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3111,6 +3448,10 @@
             "id": "recraft/recraft-v3",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3118,6 +3459,10 @@
             "id": "fal-ai/recraft/v3/text-to-image",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3125,6 +3470,10 @@
             "id": "recraftv3",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.04
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -3148,6 +3497,10 @@
             "id": "recraft/recraft-v4.1",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3159,6 +3512,10 @@
               "max": 1
             },
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3171,6 +3528,10 @@
               }
             ],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3178,6 +3539,10 @@
             "id": "recraftv4_1",
             "endpoints": [],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.035,
+              "high": 0.035
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3221,6 +3586,10 @@
               }
             ],
             "pricingType": "per_image_flat",
+            "imageUsdPerImage": {
+              "low": 0.25,
+              "high": 0.25
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -3247,6 +3616,10 @@
             "id": "spacexai/grok-imagine-image-2.0",
             "endpoints": [],
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3258,6 +3631,10 @@
               "max": 3
             },
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3274,6 +3651,10 @@
               }
             ],
             "pricingType": "per_image_tiered",
+            "imageUsdPerImage": {
+              "low": 0.04,
+              "high": 0.08
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3342,11 +3723,41 @@
             "endpoints": [
               {
                 "id": "alibaba/wan-3.0/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "duration": {
+                    "min": 2,
+                    "max": 30
+                  },
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": [
+                    "adaptive",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               },
               {
                 "id": "alibaba/wan-3.0/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 2,
+                    "max": 30
+                  },
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": [
+                    "adaptive",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3376,10 +3787,31 @@
             "endpoints": [
               {
                 "id": "alibaba/wan-3.0",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [
+                      2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+                      18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+                    ]
+                  },
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": ["16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               }
             ],
             "pricingType": "provider_skus",
+            "videoUsdPerSecond": {
+              "480p": {
+                "unspecified": 0.05
+              },
+              "720p": {
+                "unspecified": 0.1
+              },
+              "1080p": {
+                "unspecified": 0.2
+              }
+            },
             "scalarTokenPricing": false,
             "deprecated": false
           },
@@ -3419,7 +3851,21 @@
             "endpoints": [
               {
                 "id": "flux-3-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["hd", "fhd", "qhd", "uhd"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "2:1",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16",
+                    "9:21"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second_by_mode",
@@ -3432,11 +3878,37 @@
             "endpoints": [
               {
                 "id": "blackforestlabs/flux-3/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "2:1",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               },
               {
                 "id": "blackforestlabs/flux-3/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "2:1",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3457,7 +3929,16 @@
             "endpoints": [
               {
                 "id": "black-forest-labs/flux-3-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [
+                      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+                    ]
+                  },
+                  "resolutions": ["720p", "1080p", "2K", "4K"],
+                  "aspectRatios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               }
             ],
             "pricingType": "provider_skus",
@@ -3470,7 +3951,24 @@
             "endpoints": [
               {
                 "id": "bfl/flux-3-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [
+                      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+                    ]
+                  },
+                  "resolutions": ["hd", "fhd"],
+                  "aspectRatios": [
+                    "21:9",
+                    "2:1",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "scalarTokenPricing": false,
@@ -3486,6 +3984,111 @@
               {
                 "id": "video.bfl.flux-3-video.image",
                 "input": "image"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          }
+        }
+      },
+      "bfl/flux-3.1-video": {
+        "id": "bfl/flux-3.1-video",
+        "label": "FLUX 3.1 Video",
+        "vendor": "black-forest-labs",
+        "shortDescription": "Generate or edit video with synchronized sound from a prompt, opening frame or mixed references.",
+        "options": {
+          "min_duration": 5,
+          "max_duration": 20
+        },
+        "releaseDate": "2026-12-09",
+        "deprecated": false,
+        "transparentBackground": false,
+        "bindings": {
+          "bfl": {
+            "id": "flux-3.1-video",
+            "endpoints": [
+              {
+                "id": "flux-3.1-video",
+                "input": "text"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "fal": {
+            "id": "blackforestlabs/flux-3.1/text-to-video",
+            "endpoints": [
+              {
+                "id": "blackforestlabs/flux-3.1/text-to-video",
+                "input": "text"
+              },
+              {
+                "id": "blackforestlabs/flux-3.1/image-to-video",
+                "input": "image"
+              },
+              {
+                "id": "blackforestlabs/flux-3.1/reference-to-video",
+                "input": "text"
+              },
+              {
+                "id": "blackforestlabs/flux-3.1/fast/text-to-video",
+                "input": "text"
+              },
+              {
+                "id": "blackforestlabs/flux-3.1/fast/image-to-video",
+                "input": "image"
+              },
+              {
+                "id": "blackforestlabs/flux-3.1/fast/reference-to-video",
+                "input": "text"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "openrouter": {
+            "id": "black-forest-labs/flux-3-1-video",
+            "endpoints": [
+              {
+                "id": "black-forest-labs/flux-3-1-video",
+                "input": "text"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "vercel": {
+            "id": "bfl/flux-3.1-video",
+            "endpoints": [],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "grida": {
+            "id": "bfl/flux-3.1-video",
+            "endpoints": [
+              {
+                "id": "video.bfl.flux-3.1-video.quality.text",
+                "input": "text"
+              },
+              {
+                "id": "video.bfl.flux-3.1-video.quality.image",
+                "input": "image"
+              },
+              {
+                "id": "video.bfl.flux-3.1-video.quality.references",
+                "input": "text"
+              },
+              {
+                "id": "video.bfl.flux-3.1-video.fast.text",
+                "input": "text"
+              },
+              {
+                "id": "video.bfl.flux-3.1-video.fast.image",
+                "input": "image"
+              },
+              {
+                "id": "video.bfl.flux-3.1-video.fast.references",
+                "input": "text"
               }
             ],
             "scalarTokenPricing": false,
@@ -3513,11 +4116,35 @@
             "endpoints": [
               {
                 "id": "bytedance/seedance-2.0/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["480p", "720p", "1080p", "4k"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               },
               {
                 "id": "bytedance/seedance-2.0/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["480p", "720p", "1080p", "4k"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3552,7 +4179,22 @@
             "endpoints": [
               {
                 "id": "bytedance/seedance-2.0",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                  },
+                  "resolutions": ["480p", "720p", "1080p", "4K"],
+                  "aspectRatios": [
+                    "1:1",
+                    "3:4",
+                    "9:16",
+                    "4:3",
+                    "16:9",
+                    "21:9",
+                    "9:21"
+                  ]
+                }
               }
             ],
             "pricingType": "provider_skus",
@@ -3596,11 +4238,27 @@
             "endpoints": [
               {
                 "id": "bytedance/seedance-2.5/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": ["auto"]
+                }
               },
               {
                 "id": "bytedance/seedance-2.5/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": [
+                    "auto",
+                    "21:9",
+                    "16:9",
+                    "4:3",
+                    "1:1",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3638,7 +4296,17 @@
             "endpoints": [
               {
                 "id": "bytedance/seedance-2.5",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [
+                      4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                      20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+                    ]
+                  },
+                  "resolutions": ["480p", "720p"],
+                  "aspectRatios": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"]
+                }
               }
             ],
             "pricingType": "provider_skus",
@@ -3680,11 +4348,18 @@
             "endpoints": [
               {
                 "id": "minimax/h3-max/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["480P", "768P", "1080P"],
+                  "aspectRatios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               },
               {
                 "id": "minimax/h3-max/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["480P", "768P", "1080P"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3708,7 +4383,14 @@
             "endpoints": [
               {
                 "id": "MiniMax-H3-Max",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 5,
+                    "max": 15
+                  },
+                  "resolutions": ["480P", "768P"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3729,7 +4411,14 @@
             "endpoints": [
               {
                 "id": "minimax/minimax-h3-max",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                  },
+                  "resolutions": ["480p", "768p"],
+                  "aspectRatios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3773,11 +4462,27 @@
             "endpoints": [
               {
                 "id": "google/gemini-omni-flash/v1.1/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 3,
+                    "max": 10
+                  },
+                  "resolutions": ["360p", "720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               },
               {
                 "id": "google/gemini-omni-flash/v1.1/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "duration": {
+                    "min": 3,
+                    "max": 10
+                  },
+                  "resolutions": ["360p", "720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3842,11 +4547,43 @@
             "endpoints": [
               {
                 "id": "google/gemini-omni-flash/v1.2/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 3,
+                    "max": 15
+                  },
+                  "resolutions": ["360p", "720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               },
               {
                 "id": "google/gemini-omni-flash/v1.2/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "duration": {
+                    "min": 3,
+                    "max": 15
+                  },
+                  "resolutions": ["360p", "720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
+              },
+              {
+                "id": "google/gemini-omni-flash/v1.2/reference-to-video",
+                "input": "text"
+              },
+              {
+                "id": "google/gemini-omni-flash/v1.2/edit",
+                "input": "video"
+              },
+              {
+                "id": "google/gemini-omni-flash/v1.2/extend",
+                "input": "video"
+              },
+              {
+                "id": "google/gemini-omni-flash/v1.2/upscale",
+                "input": "video"
               }
             ],
             "pricingType": "per_second",
@@ -3870,7 +4607,18 @@
           "openrouter": {
             "id": "google/gemini-omni-1.2-flash",
             "input": "text-or-image",
-            "endpoints": [],
+            "endpoints": [
+              {
+                "id": "google/gemini-omni-1.2-flash",
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 3,
+                    "max": 15
+                  }
+                }
+              }
+            ],
             "pricingType": "per_second",
             "videoUsdPerSecond": {
               "360p": {
@@ -3955,11 +4703,19 @@
             "endpoints": [
               {
                 "id": "fal-ai/veo3.1",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               },
               {
                 "id": "fal-ai/veo3.1/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p", "4k"],
+                  "aspectRatios": ["auto", "16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -3983,7 +4739,17 @@
           "openrouter": {
             "id": "google/veo-3.1",
             "input": "text-or-image",
-            "endpoints": [],
+            "endpoints": [
+              {
+                "id": "google/veo-3.1",
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [4, 6, 8]
+                  }
+                }
+              }
+            ],
             "pricingType": "per_second",
             "videoUsdPerSecond": {
               "720p": {
@@ -4073,11 +4839,19 @@
             "endpoints": [
               {
                 "id": "fal-ai/veo3.1/fast",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p", "4k"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               },
               {
                 "id": "fal-ai/veo3.1/fast/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p", "4k"],
+                  "aspectRatios": ["auto", "16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4121,7 +4895,14 @@
             "endpoints": [
               {
                 "id": "google/veo-3.1-fast",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [4, 6, 8]
+                  },
+                  "resolutions": ["720p", "1080p", "4K"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "provider_skus",
@@ -4183,11 +4964,19 @@
             "endpoints": [
               {
                 "id": "fal-ai/veo3.1/lite",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               },
               {
                 "id": "fal-ai/veo3.1/lite/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "resolutions": ["720p", "1080p"],
+                  "aspectRatios": ["auto", "16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4224,7 +5013,14 @@
             "endpoints": [
               {
                 "id": "google/veo-3.1-lite",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [8, 4, 6]
+                  },
+                  "resolutions": ["720p", "1080p"],
+                  "aspectRatios": ["16:9", "9:16"]
+                }
               }
             ],
             "pricingType": "provider_skus",
@@ -4243,6 +5039,78 @@
                 "input": "text"
               }
             ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          }
+        }
+      },
+      "meta/muse-video-2.0": {
+        "id": "meta/muse-video-2.0",
+        "label": "Muse Video 2",
+        "vendor": "meta",
+        "shortDescription": "Generates, edits, and continues video with synchronized audio.",
+        "options": {
+          "aspect_ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+          "min_duration": 4,
+          "max_duration": 30
+        },
+        "releaseDate": "2026-12-16",
+        "deprecated": false,
+        "transparentBackground": false,
+        "bindings": {
+          "meta": {
+            "id": "muse-video-2.0",
+            "endpoints": [
+              {
+                "id": "/v1/videos",
+                "input": "text"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "fal": {
+            "id": "meta/muse-video-2/text-to-video",
+            "endpoints": [
+              {
+                "id": "meta/muse-video-2/text-to-video",
+                "input": "text"
+              },
+              {
+                "id": "meta/muse-video-2/image-to-video",
+                "input": "image"
+              },
+              {
+                "id": "meta/muse-video-2/reference-to-video",
+                "input": "text"
+              },
+              {
+                "id": "meta/muse-video-2/continue-video",
+                "input": "video"
+              },
+              {
+                "id": "meta/muse-video-2/video-to-video",
+                "input": "video"
+              }
+            ],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "openrouter": {
+            "id": "meta/muse-video-2",
+            "endpoints": [],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "vercel": {
+            "id": "meta/muse-video-2.0",
+            "endpoints": [],
+            "scalarTokenPricing": false,
+            "deprecated": false
+          },
+          "opencode": {
+            "id": "muse-video-2.0",
+            "endpoints": [],
             "scalarTokenPricing": false,
             "deprecated": false
           }
@@ -4267,7 +5135,14 @@
             "endpoints": [
               {
                 "id": "MiniMax-H3",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 4,
+                    "max": 15
+                  },
+                  "resolutions": ["768P", "2K"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4288,11 +5163,26 @@
             "endpoints": [
               {
                 "id": "minimax/h3/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 5,
+                    "max": 15
+                  },
+                  "resolutions": ["480P", "768P", "2K", "4K"],
+                  "aspectRatios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               },
               {
                 "id": "minimax/h3/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "duration": {
+                    "min": 5,
+                    "max": 15
+                  },
+                  "resolutions": ["480P", "768P", "2K", "4K"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4319,7 +5209,14 @@
             "endpoints": [
               {
                 "id": "minimax/minimax-h3",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                  },
+                  "resolutions": ["2k", "768p"],
+                  "aspectRatios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4390,11 +5287,34 @@
             "endpoints": [
               {
                 "id": "xai/grok-imagine-video/v1.5/image-to-video",
-                "input": "image"
+                "input": "image",
+                "videoParameters": {
+                  "duration": {
+                    "min": 1,
+                    "max": 15
+                  },
+                  "resolutions": ["480p", "720p", "1080p"]
+                }
               },
               {
                 "id": "xai/grok-imagine-video/v1.5/text-to-video",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "min": 1,
+                    "max": 15
+                  },
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": [
+                    "16:9",
+                    "4:3",
+                    "3:2",
+                    "1:1",
+                    "2:3",
+                    "3:4",
+                    "9:16"
+                  ]
+                }
               }
             ],
             "pricingType": "per_second",
@@ -4424,7 +5344,24 @@
             "endpoints": [
               {
                 "id": "x-ai/grok-imagine-video-1.5",
-                "input": "text"
+                "input": "text",
+                "videoParameters": {
+                  "duration": {
+                    "values": [
+                      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+                    ]
+                  },
+                  "resolutions": ["480p", "720p", "1080p"],
+                  "aspectRatios": [
+                    "16:9",
+                    "9:16",
+                    "1:1",
+                    "4:3",
+                    "3:4",
+                    "3:2",
+                    "2:3"
+                  ]
+                }
               }
             ],
             "pricingType": "provider_skus",

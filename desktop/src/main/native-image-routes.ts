@@ -144,7 +144,7 @@ export class NativeImageRoutes {
             sessionId,
             provider,
             snapshot,
-            mediaHost.offer(provider, commandHost),
+            mediaHost.offer(provider, commandHost, snapshot),
             binding,
             commandHost
           )
@@ -215,11 +215,12 @@ export class NativeImageRoutes {
     sessionId: string,
     provider: ImageGenerationProvider,
     snapshot: ModelCatalogueSnapshot,
-    media: ReturnType<FxChatMedia["offer"]>,
+    offer: ReturnType<FxChatMedia["offer"]>,
     binding: unknown,
     commandHost: boolean
   ) {
-    if (!media) return;
+    if (!offer) return;
+    const { references, ...media } = offer;
     const key = (await this.store.read(provider).catch(() => null))?.trim();
     if (!key) return;
     const salt = await (this.salt ??= imageFundingSalt(
@@ -254,7 +255,7 @@ export class NativeImageRoutes {
       references:
         !commandOnly &&
         media.image !== false &&
-        owner?.supportsReference === true,
+        (commandHost ? references : owner?.supportsReference === true),
       funding: { provider, fundingId },
       media: commandOnly
         ? { video: media.video, image: false as const }
