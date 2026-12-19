@@ -89,25 +89,29 @@ save each version you want to keep.
 
 With a saved OpenRouter or Vercel AI Gateway key, describe the image you want in
 a Desktop project chat without the **Plan** badge. Desktop picks a provider for
-images independently of your chat model and prefers OpenRouter when both are
-available. You can choose a provider or turn this off in **Settings → Media
-Providers → Chat image generation**. The agent generates one image and can
-honor an explicit background where the image provider supports it.
+media independently of your chat model. Set your preference in **Settings →
+Media Providers → Preferred media provider**. Desktop prefers that provider
+when it offers a route for the requested media. Otherwise, it can choose
+another compatible provider you configured. You can name a specific provider
+or model for a request. Desktop requires an exact match for that choice.
+Choose **Off** to disable new media generation from chat.
+
+Desktop uses compatible catalogue bindings for still images. GIF remains
+available on the OpenRouter GPT Image 2.6 Sunburst and Flare routes. Ask for
+an available model or run `grida-fx nodes image.generate` in the attached
+chat command to see its routes.
 
 In a source build with the subscription image preview enabled, **Automatic**
 prefers a connected ChatGPT subscription when you ask for one opaque PNG from
 text in a Desktop workspace chat. You can choose **ChatGPT Subscription**
-explicitly under **Chat image generation**. The request uses your ChatGPT plan,
-independently of your chat model. For GIFs, transparency or video,
-Automatic can use a configured provider that supports the request. You can
-also name an available provider or model in the chat.
+explicitly under **Preferred media provider**. Eligible requests use your
+ChatGPT plan, independently of your chat model. For GIFs, transparency or
+video, Desktop can use a configured provider with a compatible route.
 
 To edit one image with ChatGPT Subscription in this preview, attach a PNG of
 at most 256 KiB to your Act message and describe the change. You can also use
-an original PNG selected from the Library or ask the agent to capture a PNG
-in your workspace. Approve the transfer for an attachment or workspace PNG
-after checking the source and provider. For Library, your selection authorizes
-that exact PNG. The edited result is one opaque PNG saved in the chat.
+an original PNG selected from the Library or directly request an edit to a PNG
+in your workspace. The edited result is one opaque PNG saved in the chat.
 
 The collapsible image row shows the provider and elapsed time while it runs.
 Desktop saves the verified image with the conversation. Expand the row to
@@ -115,32 +119,43 @@ preview the image, then open **Image actions** to view it full size or copy
 the prompt. If a submission is unconfirmed, check the original request before
 asking for another image.
 
-Ask the agent to find Library references. When it pauses to ask you to choose,
-open the picker, refine the suggested search, and select the items you want to
-use. The tool card records your choices. In a supported chat with OpenRouter
-as the image provider, the agent can use a selected raster image as a
-reference. Choose **Skip** to continue without references. Closing the picker
-leaves the request open, and **Retry answer** resends the same selection after
-an unconfirmed reply.
+Add Library images in the composer and ask the agent to use one in the same
+message. You can also ask the agent to find Library references. When it pauses
+for your choice, open the picker, refine the search, and select the items you
+want to use. The tool card records your choices. Choose **Skip** to continue
+without picker references. Closing the picker leaves the request open, and
+**Retry answer** resends the same selection after an unconfirmed reply. In a
+supported chat with OpenRouter as the image provider, either selection can
+authorize a raster reference for generation.
 
 With OpenRouter as the image provider and a chat model that accepts images, you
 can also attach one unchanged PNG of at most 256 KiB and ask the agent to
 generate an image using it. Resized, converted or animated inputs do not
-automatically become generator references. Desktop asks before sending the
-attachment to OpenRouter for generation. If you cancel, nothing is sent to the
-image provider. Attach the PNG again to use it in a later turn.
+automatically become generator references. That request sends the exact PNG
+through the configured provider without a second prompt. Desktop asks before
+sending a reference that the agent selected or before sending it to a different
+provider. Attach the PNG again to use it in a later turn.
 
 With OpenRouter as the image provider, ask the agent to use a workspace PNG,
 for example “Generate an image using `assets/reference.png`.” Use a regular PNG
-of at most 256 KiB. Desktop shows the source path before sending it. If the file
-changes while the task is paused, continuing uses the version captured
-earlier; ask again to use the updated file.
+of at most 256 KiB. A direct request naming the file can send the captured PNG
+through the configured provider without a second prompt. If the agent picks
+the file, Desktop shows the source path and provider for confirmation. If the
+file changes while the task is paused, continuing uses the version captured
+earlier. Ask again to use the updated file.
+
+In eligible Desktop chats, these OpenRouter reference requests run through
+the bundled FX image workflow. The image row shows the provider and retained
+result. If the turn pauses while saving a completed result, reopen the chat and
+resume the turn to recover that result.
 
 **Copy prompt** in the image actions menu is available when Desktop retained
-the prompt. The image is saved with the chat and appears inline when you reopen it.
-Click it to view, copy, or download the original. The agent can use the saved
-path to work with the image. Tools saves its own generations in **Recents**.
-If Desktop could not save the chat image, the turn explains what happened.
+the prompt. Images saved by FX appear inline when you reopen the chat. Click
+one to view, copy, or download the original. The agent can use the saved path
+to work with the image. Results from the retired direct image tools remain as
+transcript entries. Image previews and recovery in chat apply to FX results.
+Tools saves its own generations in **Recents**. If Desktop could not save the
+chat image, the turn explains what happened.
 
 On compatible builds, ask for a specific image model or an animated GIF in
 the same message. The agent can check what the selected provider supports.
@@ -151,8 +166,15 @@ in its editor to see it.
 
 ### Generate a video from chat
 
-In a compatible Desktop build with OpenRouter selected for chat media, describe
-the clip, and name a model such as Wan 3.0 if you want to use it for that call.
+In a compatible Desktop build with an OpenRouter key saved, describe the clip.
+Desktop can choose OpenRouter when your preferred provider has no video route.
+Desktop defaults to Gemini Omni 1.2 Flash when available. You can also name a
+video model such as Wan 3.0 and specify its duration, resolution, and aspect
+ratio. Include the duration and resolution for a more precise estimate. For
+example, ask for a five-second Wan clip at 720p in 4:3. FX estimates an
+unspecified duration at the route's maximum, so some routes need an explicit
+duration to fit the spending limit. Unsupported options are refused before
+the request reaches the provider.
 Play the saved MP4 inline when it finishes. If the turn ends with a pending
 job, choose **Collect result** on its command to retrieve the same job, even
 after reopening the chat.

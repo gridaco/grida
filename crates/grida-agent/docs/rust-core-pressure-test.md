@@ -182,10 +182,40 @@ available to retry. Keep independent forks and authored files. The archived
 chat retains its identity and history. If a writer holds a lease the host
 does not own, archive refuses before cancellation.
 
+After an explicit archive leaves a saved child active, repeat the original
+request and verify it returns the exact partial receipt and leaves the child
+active. A fresh idle-only request at the parent's current revision refuses a
+busy or unverifiable child. When the family is idle, a fresh request archives
+the remaining child and preserves the already archived parent's revision.
+
+Archive and restore a chat with more retained named children than deletion
+can review. Verify all eligible children move, an idle-only archive refuses
+while a child beyond the first batch is busy, and deletion still enforces its
+preflight limit. Compare the complete changed and failed lists on exact retry,
+including after reopen. Independent forks remain in their original bucket.
+An archive request that would exceed the supported receipt size refuses before
+stopping work or changing placement. A large partial outcome still reports
+the full failure count when its model-facing result can show only a preview.
+
+When a legacy request renames and archives a chat together, fail the catalog
+transaction during child placement. The parent title and the placement of the
+parent and children stay unchanged. Remove the fault and repeat the request at
+the same revision. The parent title and eligible family placements take effect
+together. A recoverable child failure still reports a partial result, and an
+ordinary rename leaves placement alone.
+
+When another client archives the terminal's current chat while a send is
+unconfirmed, the terminal keeps the original request in memory. **F9** offers
+restoration of that chat, and **F7** becomes available after restoration. Verify
+the terminal stays in the same chat and the retry retains the original request
+identity and draft.
+
 The completed-history fork keeps the source live while excluding its
 unsettled turn, pending inputs, and streamed output. Its destination starts
-with no execution. A committed operation is recoverable after restart. The
-historical message-anchor fork keeps its separate cut semantics.
+with no execution. A committed operation is recoverable after restart.
+Recovering a fork receipt serializes with selection edits so an acknowledged
+choice and receipt survive recovery. The historical message-anchor fork
+keeps its separate cut semantics.
 
 Deletion requires exact target confirmation in both clients. A cancellation,
 automatic suggestion, stale review, unresolved work or foreign ownership
@@ -203,7 +233,12 @@ and [delivery race](../tests/process/chats/history.rs) exercise tool routing
 and intent against a synthetic provider. The [native retirement tests](../tests/process/deletion.rs)
 cover scoped child shutdown, subtree preflight, and stable deletion
 receipts. The [store catalog tests](../../agent-kit-store-sqlite/tests/catalog.rs)
-cover partial outcomes and retry after a newer edit. Desktop and terminal
+cover partial outcomes and retry after a newer edit. The native host fixtures
+exercise [conditional retry after partial archive](../src/host/lifecycle.rs),
+[large families](../src/host/catalog/organization/large_family.rs), and
+[legacy combined edits](../src/host/catalog/organization.rs). The
+[Desktop activity formatter test](../../../editor/lib/agent-chat/chat-operations.test.ts)
+checks the failure count with a shortened list of details. Desktop and terminal
 interaction checks must separately observe draft and focus preservation,
 exact confirmation, archived discovery, and failure recovery.
 
@@ -773,8 +808,8 @@ The reference answer carries metadata. Opening a selected item is a separate
 tool call scoped to the accepting turn. The Desktop process fixture selects
 two items and opens only the raster used for image generation. The native
 fixture also checks explicit SVG source inspection and refuses an unrelated
-catalog ID. Legacy image-bearing results retain their existing replay and
-provider call/result correlation.
+catalog ID. Saved image inspection results retain their original provider
+call/result correlation during replay.
 
 ### Paid media, artifact retention, and authority
 
@@ -791,6 +826,36 @@ completion, artifact retention, and presentation have separate outcomes. A
 master can retry storage or presentation using an existing result, while a new
 generation is a new operation. If the bytes are no longer available, the record
 must say so. [Generated-media persistence](../../../packages/grida-ai-host/src/http/routes/generated-media-persistence.ts).
+
+Desktop reference generation keeps the selected raster or captured PNG tied
+to the accepting turn and the captured provider. Library selection grants one
+selected raster. A directly supplied attachment or a workspace PNG named as
+the source of a direct edit authorizes transfer through the configured
+provider. Agent-selected files and other destinations require review. A change
+to the workspace source after capture leaves the original snapshot available
+for that operation. Bytes that fail retained identity checks supply no transfer
+authority. A declined or stale operation must produce zero provider submissions.
+
+The [Desktop native media fixture](../../../desktop/src/main/native-media-generation.integration.test.ts)
+sends an accepted attachment through the bundled FX engine with a synthetic
+OpenRouter provider and the subscription preview disabled. New Act turns use
+the reference workflow on `exec_command`. The fixture verifies the exact model
+and bytes on one direct submission without a dialog, interrupts publication,
+reopens the chat, and checks one artifact with its original attribution. It
+also opens selected Library rasters
+from both the picker and composer through the scoped reader and exercises
+their FX results and saved cards. The
+[workspace fixture](../../../desktop/src/main/native-workspace-image-reference.integration.test.ts)
+replaces the workspace source during a paused turn, reopens it, approves the
+captured path, and verifies the provider received the original pixels. A
+directly named workspace file reaches the same FX path without the dialog.
+
+The FX reference workflow must use its own private execution grant and preserve
+the public `exec_command` definition, so the same command can resume after
+reopening. Current FX results must retain their previews, receipt recovery and
+placement under the original chat's ownership. Earlier direct image tool
+results remain ordinary transcript entries. Desktop coverage also exercises
+hosted route discovery and video with the FX command unavailable.
 
 The model view distinguishes a retained descriptor from evidence that its
 content can still be resolved. A scratch path is insufficient reason to discard
@@ -1890,17 +1955,24 @@ The Gateway scope-change case verifies new Goal funding, old exact receipts,
 retained spending and unavailable foreign-scope billing refresh. Explicit Stop
 cases settle accepted work with a changed model or credential without dispatch.
 The [Desktop subscription cases](../../../desktop/src/main/native-subscription-profiles.test.ts)
-exercise account renewal with a synthetic authenticated provider and the native
-executable. A fresh composer or terminal delivery can use a renewed sign-in for
-the same verified principal, workspace and offered model, including from a
-cold recipient. Exact delivery reads and recovery continue to use the accepted
-connection and selector. Distinct principals in the same workspace, different
-workspaces and ambiguous proof require explicit selection. Keep coverage for
-token refresh, withdrawn models and stale offers, pre-existing profiles with
-and without provable lineage, restart, forks, Home defaults and concurrent
-changes to selection, attachment or credential generation. The
+use synthetic authenticated accounts and the native executable. An old
+profile receipt preserves the subscription model, effort, speed and visible
+history across a sign-in by a different person in a different workspace. The
+fixture inspects the actual provider route and credential used by one
+explicit Send, checks that private continuation stays with its original
+account, and reopens the migrated chat without a second dispatch.
+Fresh terminal delivery uses the recipient's current preference. The
+[prepared delivery process case](../tests/process/responses.rs) records its
+exact connection and selector on preparation, reopens the target with a
+different launch, and checks that a different scope or remapped selector
+produces zero provider requests. The original route admits one request with
+the captured speed. Automatic migration cannot supersede the pending
+receipt. Keep coverage for token refresh, withdrawn models and stale offers,
+Home defaults, forks, accepted queued turns and Goal continuations, and
+concurrent changes to selection, attachment or credential generation. The
 [Chromium picker cases](../../../editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx)
-check the single available model row, preserved draft and explicit replacement.
+check the single available model row, preserved draft, and an explicit Send
+without an account prompt.
 The host's
 preparation unit cases cover pending controls, title requests and unattached
 queued sessions. Every provider response is synthetic; live provider entitlement

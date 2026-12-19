@@ -142,7 +142,7 @@ const FLOATING_BOTTOM_SURFACE_GUTTER_CLASS = "h-full min-h-0 pt-1.5 pr-3 pb-3";
 const FLOATING_UTILITY_SURFACE_CLASS =
   "relative h-full min-h-0 overflow-hidden rounded-lg border border-border/60 bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-8px_rgb(0_0_0/0.12)]";
 const RESIZE_GUTTER_CLASS = `z-20 w-1.5 cursor-col-resize bg-transparent after:w-3 aria-[orientation=horizontal]:h-1.5 aria-[orientation=horizontal]:cursor-row-resize aria-[orientation=horizontal]:after:h-3 ${RESIZE_HANDLE_HIGHLIGHT_CLASS}`;
-const DOCKED_PANE_RESIZE_HANDLE_CLASS = `desktop-no-drag z-20 -mx-1.5 w-3 cursor-col-resize bg-transparent after:w-3 ${RESIZE_HANDLE_HIGHLIGHT_CLASS}`;
+const DOCKED_PANE_RESIZE_HANDLE_CLASS = `desktop-no-drag-overlay z-20 -mx-1.5 w-3 cursor-col-resize bg-transparent after:w-3 ${RESIZE_HANDLE_HIGHLIGHT_CLASS}`;
 // Bottom utility panel (VSCode-style). Collapsible: dragging it under
 // its min snaps it closed, and ctrl+` collapse/expand keeps the shell
 // process alive (the panel content stays mounted at zero height).

@@ -143,7 +143,7 @@ jobs:
           test -d "$GRIDA_DESKTOP_TEST_NATIVE_RESOURCES"
           pnpm exec vitest run src/main/film-command.packaged.test.ts
 
-      - name: Verify chat recovery and tool bindings with the packaged native host
+      - name: Verify window chrome, chat recovery, and tool bindings
         if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
         shell: bash
         run: |
@@ -155,6 +155,7 @@ jobs:
           pnpm exec install-electron
           # Electron fixtures share the macOS desktop and assert window focus.
           pnpm exec vitest run --maxWorkers 1 \
+            renderer/window-chrome.electron.test.ts \
             src/main/bundled-renderer-assets.electron.test.ts \
             src/bridge/workspace-cleanup.electron.test.ts \
             src/main/browser-automation.electron.test.ts \

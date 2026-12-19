@@ -242,7 +242,7 @@ export function DesktopCanvasShell({
   return (
     <div
       ref={deckRef}
-      className="desktop-native-drag-scroll-viewport flex h-full flex-col bg-background text-foreground"
+      className="flex h-full flex-col bg-background text-foreground"
     >
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         <ResizablePanel

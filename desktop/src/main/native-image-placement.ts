@@ -1,8 +1,6 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — approved, create-only placement of retained media.
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { MediaStore } from "@grida/daemon/server";
 import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import type { WorkspaceReviewReceipt } from "./native-workspace-review";
@@ -21,8 +19,7 @@ type ImagePlacementReview = (input: {
 type Dependencies = {
   catalog: Pick<NativeWorkspaceCatalog, "fileGrant" | "withWriteGrant">;
   workers: Pick<WorkspaceFileWorkers, "publish">;
-  media: Pick<MediaStore, "read">;
-  chatOutputs?: Pick<NativeChatOutputs, "read">;
+  chatOutputs: Pick<NativeChatOutputs, "read">;
   review: ImagePlacementReview;
 };
 type Reply = {
@@ -118,12 +115,15 @@ export class NativeImagePlacement {
         async (grant) => {
           this.requireWorkspace(grant);
           check();
-          const bytes = await this.original(input);
+          const { bytes } = await this.deps.chatOutputs.read(
+            input.sessionId,
+            input.artifact
+          );
           check();
           const result = await this.deps.workers.publish(
             grant,
             input.relative,
-            Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+            bytes,
             expectedParent,
             input.artifact.sha256,
             publicationSignal,
@@ -149,26 +149,6 @@ export class NativeImagePlacement {
       approval?.close();
       this.active = undefined;
     }
-  }
-
-  private async original(input: NonNullable<ReturnType<typeof placement>>) {
-    const { artifact } = input;
-    if (artifact.source === "chat") {
-      if (!this.deps.chatOutputs)
-        throw new Error("workspace_image_unavailable");
-      return (await this.deps.chatOutputs.read(input.sessionId, artifact))
-        .bytes;
-    }
-    const { item, bytes } = await this.deps.media.read(artifact.id);
-    if (
-      item.id !== artifact.id ||
-      item.media_type !== artifact.mediaType ||
-      item.byte_size !== artifact.bytes ||
-      bytes.byteLength !== artifact.bytes ||
-      createHash("sha256").update(bytes).digest("hex") !== artifact.sha256
-    )
-      throw new Error("workspace_image_unavailable");
-    return bytes;
   }
 
   private requireWorkspace(grant: WorkspaceMediaGrant) {
@@ -214,7 +194,7 @@ function placement(value: unknown, commandOutput: boolean) {
     !input ||
     Object.keys(input).length !== 5 ||
     !artifact ||
-    Object.keys(artifact).length !== (artifact.source === undefined ? 4 : 5)
+    Object.keys(artifact).length !== 5
   )
     return undefined;
   const { sessionId, turnId, callId, path: relative } = input;
@@ -236,13 +216,9 @@ function placement(value: unknown, commandOutput: boolean) {
     typeof id !== "string" ||
     !MEDIA_ID.test(id) ||
     typeof mediaType !== "string" ||
-    (!(commandOutput && source === "chat") &&
-      !mediaType.startsWith("image/")) ||
-    (!(
-      commandOutput &&
-      source === "chat" &&
-      mediaType === "application/octet-stream"
-    ) &&
+    source !== "chat" ||
+    (!commandOutput && !mediaType.startsWith("image/")) ||
+    (!(commandOutput && mediaType === "application/octet-stream") &&
       !MIME_EXTENSIONS.get(mediaType)?.includes(
         path.posix.extname(relative).toLowerCase()
       )) ||
@@ -251,8 +227,7 @@ function placement(value: unknown, commandOutput: boolean) {
     bytes < 1 ||
     bytes > MAX_BYTES ||
     typeof sha256 !== "string" ||
-    !SHA256.test(sha256) ||
-    (source !== undefined && source !== "chat")
+    !SHA256.test(sha256)
   )
     return undefined;
   return {
@@ -260,7 +235,7 @@ function placement(value: unknown, commandOutput: boolean) {
     turnId,
     callId,
     relative,
-    artifact: { id, mediaType, bytes, sha256, source },
+    artifact: { id, mediaType, bytes, sha256 },
   };
 }
 

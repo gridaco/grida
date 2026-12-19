@@ -393,12 +393,12 @@ describe("toolDisplay", () => {
 
     expect(
       toolDisplay.describe(
-        tool("2", "generate_image", {
+        tool("2", "image_generation", {
           prompt: "A small luminous square logo mark",
         })
       )
     ).toMatchObject({
-      action: "generate_image",
+      action: "image_generation",
       title: "Generated image",
       detail: "A small luminous square logo mark",
     });
@@ -449,8 +449,10 @@ describe("toolDisplay", () => {
   it("summarizes parallel image generation as the work being done", () => {
     expect(
       toolDisplay.summarize([
-        runningTool("1", "generate_image", { prompt: "A product still life" }),
-        runningTool("2", "generate_image", { prompt: "An editorial poster" }),
+        runningTool("1", "image_generation", {
+          prompt: "A product still life",
+        }),
+        runningTool("2", "image_generation", { prompt: "An editorial poster" }),
       ])
     ).toBe("Generating 2 images");
   });

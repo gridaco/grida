@@ -151,7 +151,7 @@ export const IPC_CHANNELS = {
   SERVICE_VISUAL_MODELS: "grida:service:visual-models",
   SERVICE_LIST_ENDPOINTS: "grida:service:list-endpoints",
   SERVICE_ENDPOINT_LOCATION: "grida:service:endpoint-location",
-  SERVICE_GENERATE_IMAGE: "grida:service:generate-image",
+  SERVICE_IMAGE_GENERATION: "grida:service:generate-image",
   SERVICE_GENERATE_VIDEO: "grida:service:generate-video",
   SERVICE_GENERATE_3D: "grida:service:generate-3d",
   SERVICE_CHECK_RIG: "grida:service:check-rig",

@@ -389,17 +389,34 @@ impl CapabilityGrant {
         let Ok(arguments) = json_arguments(invocation.arguments()) else {
             return ToolOutcome::failed("host_capability_requires_json");
         };
+        self.run_journaled(
+            invocation.id().clone(),
+            arguments.clone(),
+            context,
+            reconcile,
+        )
+        .await
+    }
+
+    /// Use the caller's committed operation for a capability composed into another tool.
+    pub(crate) async fn run_journaled(
+        &self,
+        operation: OperationId,
+        arguments: Value,
+        context: InvocationContext,
+        reconcile: bool,
+    ) -> ToolOutcome {
         match self
             .dispatch(
-                invocation.definition().version,
-                arguments.clone(),
+                self.definition().version,
+                arguments,
                 context.cancellation,
                 context
                     .deadline
                     .unwrap_or_else(|| Instant::now() + MAX_CALL_DURATION),
                 context.max_output_bytes,
                 Some(JournalCall {
-                    operation: invocation.id().clone(),
+                    operation,
                     reconcile,
                 }),
             )

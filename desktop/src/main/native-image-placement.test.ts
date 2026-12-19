@@ -3,8 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { MediaStore } from "@grida/daemon/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeImagePlacement } from "./native-image-placement";
 import {
   WorkspaceWriteUnverified,
@@ -32,6 +32,7 @@ afterEach(async () => {
 async function setup() {
   const bytes = Buffer.from("retained synthetic image");
   const id = randomUUID();
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   const rootInfo = await fs.stat(root, { bigint: true });
   const grant = {
     workspaceId: "selected",
@@ -51,16 +52,14 @@ async function setup() {
     check: () => signal.signal.throwIfAborted(),
     close,
   });
-  const read = vi.fn<MediaStore["read"]>(async (_id) => ({
-    bytes,
-    item: {
-      id,
-      byte_size: bytes.length,
-      media_type: "image/png",
-      file_name: "image-1.png",
-      created_at: 1,
-    },
-  }));
+  const read = vi.fn<NativeChatOutputs["read"]>(async (_session, receipt) => {
+    if (receipt.sha256 !== sha256) throw new Error("chat output unavailable");
+    return {
+      bytes,
+      path: "/private/chat/image.png",
+      fileName: "image.png",
+    };
+  });
   const publish = vi
     .fn<WorkspaceFileWorkers["publish"]>()
     .mockResolvedValue({ status: "published" });
@@ -73,7 +72,7 @@ async function setup() {
       withWriteGrant: async (workspaceId, write) =>
         await write(await fileGrant(workspaceId)),
     },
-    media: { read },
+    chatOutputs: { read },
     workers: { publish },
     review,
   });
@@ -84,9 +83,10 @@ async function setup() {
     path: "assets/generated.png",
     artifact: {
       id,
+      source: "chat",
       mediaType: "image/png",
       bytes: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sha256,
     },
   };
   return {
@@ -104,7 +104,7 @@ async function setup() {
 }
 
 it("reviews the selected destination and passes the captured parent and exact bytes to the native writer", async () => {
-  const { placement, input, bytes, grant, publish, review, close } =
+  const { placement, input, bytes, grant, publish, review, close, read } =
     await setup();
   const parent = await fs.stat(path.join(root, "assets"), { bigint: true });
   expect(await placement.place(1, input)).toEqual({ kind: "published" });
@@ -112,6 +112,12 @@ it("reviews the selected destination and passes the captured parent and exact by
     workspace: grant,
     relative: input.path,
     signal: expect.any(AbortSignal),
+  });
+  expect(read).toHaveBeenCalledExactlyOnceWith(input.sessionId, {
+    id: input.artifact.id,
+    mediaType: input.artifact.mediaType,
+    bytes: input.artifact.bytes,
+    sha256: input.artifact.sha256,
   });
   expect(publish).toHaveBeenCalledWith(
     grant,
@@ -131,17 +137,39 @@ it("reviews the selected destination and passes the captured parent and exact by
   expect(publish).toHaveBeenCalledOnce();
 });
 
-it("withholds review and reads for an invalid destination or changed workspace", async () => {
+it("withholds review and reads for a missing source, invalid destination or changed workspace", async () => {
   const { placement, input, grant, fileGrant, review, read, publish } =
     await setup();
   expect(
     await placement.place(1, { ...input, path: "assets/../generated.png" })
+  ).toEqual({ kind: "unavailable" });
+  expect(
+    await placement.place(1, {
+      ...input,
+      artifact: { ...input.artifact, source: undefined },
+    })
   ).toEqual({ kind: "unavailable" });
   fileGrant.mockResolvedValueOnce({ ...grant, root: path.dirname(root) });
   expect(await placement.place(2, input)).toEqual({ kind: "unavailable" });
   expect(review).not.toHaveBeenCalled();
   expect(read).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
+});
+
+it("places a retained binary file only from the FX command hook", async () => {
+  const { placement, input, publish, read } = await setup();
+  const output = {
+    ...input,
+    path: "assets/generated.dat",
+    artifact: { ...input.artifact, mediaType: "application/octet-stream" },
+  };
+  expect(await placement.place(1, output)).toEqual({ kind: "unavailable" });
+  expect(read).not.toHaveBeenCalled();
+  const { signal } = new AbortController();
+  expect(await placement.place(1, output, signal)).toEqual({
+    kind: "published",
+  });
+  expect(publish).toHaveBeenCalledOnce();
 });
 
 it("withholds the write after decline, a changed artifact, or revoked review", async () => {

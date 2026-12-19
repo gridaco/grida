@@ -1,8 +1,8 @@
 {
   "fx-guide": {
     "repo": "gridaco/fx",
-    "ref": "v0.15.0",
-    "commit": "6aa0b2cd4c20a9e050242b7a59498ca91f4eff76"
+    "ref": "v0.16.0",
+    "commit": "23f89e68b3547d4564d51179caec2d418b8114ae"
   },
   "fx-wg": {
     "repo": "gridaco/fx",

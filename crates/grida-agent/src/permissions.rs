@@ -7,6 +7,7 @@ use crate::file_tools::{
     write_request,
 };
 use crate::goal_verification::ReadVerification;
+use crate::host::image_generation::{ReferenceWorkflow, has_fx_input};
 use crate::processes::{
     AuthorizedProcess, CommandFileInput, CommandNetwork, CommandToolMode, EXEC_COMMAND,
     ExecArguments, ProcessScope, ProcessSessions, ProcessTools, SESSION_LIFETIME,
@@ -1334,6 +1335,7 @@ impl PermissionProfile {
                 authority: authority.clone(),
                 grants: vec![GrantId::new("workspace-file-read")?],
             },
+            reference_workflow: OnceLock::new(),
             commands: GrantSelection {
                 authority: authority.clone(),
                 grants: vec![GrantId::new("workspace-command")?],
@@ -1825,6 +1827,7 @@ pub struct TurnPermissions {
     allow_external_file_read: bool,
     primary_review: bool,
     files: GrantSelection,
+    reference_workflow: OnceLock<Arc<ReferenceWorkflow>>,
     commands: GrantSelection,
     /// Input to and output from the chat's processes. Offered with commands
     /// and needing no approval of its own.
@@ -1912,7 +1915,9 @@ impl TurnPermissions {
             else {
                 continue;
             };
-            if invocation.definition().id.as_str() != EXEC_COMMAND {
+            if invocation.definition().id.as_str() != EXEC_COMMAND
+                || has_fx_input(invocation.arguments())
+            {
                 continue;
             }
             let command = ExecArguments::parse_for_mode(
@@ -2081,7 +2086,7 @@ impl TurnPermissions {
         self.insert_file_tools_with_images(inventory, grants, capture_image, None, image_view, true)
     }
 
-    fn insert_file_tools_with_images(
+    pub(crate) fn insert_file_tools_with_images(
         self: &Arc<Self>,
         inventory: &mut Inventory,
         grants: &mut BTreeMap<ToolId, GrantSelection>,
@@ -2224,34 +2229,14 @@ impl TurnPermissions {
             image_view,
             true,
         )?;
-        self.insert_command_tools(inventory, grants, processes)
+        self.insert_command_tools(inventory, grants, processes, None)
     }
 
-    /// Compose the current workspace inventory. Profiles explicitly issued
-    /// without command access keep their bounded file discovery tools.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn insert_workspace_tools(
-        self: &Arc<Self>,
-        inventory: &mut Inventory,
-        grants: &mut BTreeMap<ToolId, GrantSelection>,
-        processes: &Arc<ProcessSessions>,
-        capture_image: Option<Arc<ImageCapture>>,
-        capture_reference: Option<Arc<ImageCapture>>,
-        image_view: crate::file_tools::ImageView,
-        regime: OperatingRegime,
-    ) -> Result<Option<Arc<CommandSupervisor>>> {
+    pub(crate) fn workspace_tool_discovery(&self, regime: OperatingRegime) -> Result<bool> {
         if self.primary_review || self.plan != (regime == OperatingRegime::Plan) {
             return Err(denied());
         }
-        self.insert_file_tools_with_images(
-            inventory,
-            grants,
-            capture_image,
-            capture_reference,
-            image_view,
-            !self.primary_supports_shell(),
-        )?;
-        self.insert_command_tools(inventory, grants, processes)
+        Ok(!self.primary_supports_shell())
     }
 
     fn primary_supports_shell(&self) -> bool {
@@ -2280,11 +2265,22 @@ impl TurnPermissions {
         }
     }
 
-    fn insert_command_tools(
+    fn supports_model_commands(&self) -> bool {
+        !self.primary_review
+            && self.profile.command.is_some()
+            && !self.profile.hooks_only
+            && self.profile.directories.values().any(|rule| {
+                rule.command_read != AccessRule::Deny
+                    || (!self.plan && rule.command_read_write != AccessRule::Deny)
+            })
+    }
+
+    pub(crate) fn insert_command_tools(
         self: &Arc<Self>,
         inventory: &mut Inventory,
         grants: &mut BTreeMap<ToolId, GrantSelection>,
         processes: &Arc<ProcessSessions>,
+        reference_workflow: Option<Arc<ReferenceWorkflow>>,
     ) -> Result<Option<Arc<CommandSupervisor>>> {
         if self.primary_review {
             return Ok(None);
@@ -2292,12 +2288,15 @@ impl TurnPermissions {
         let Some(command) = self.profile.command.as_ref() else {
             return Ok(None);
         };
-        let model_commands = !self.profile.hooks_only
-            && self.profile.directories.values().any(|rule| {
-                rule.command_read != AccessRule::Deny
-                    || (!self.plan && rule.command_read_write != AccessRule::Deny)
-            });
-        if model_commands {
+        if self.supports_model_commands() {
+            if let Some(workflow) = &reference_workflow {
+                if self.plan || self.state()?.read_only {
+                    return Err(denied());
+                }
+                self.reference_workflow
+                    .set(workflow.clone())
+                    .map_err(|_| denied())?;
+            }
             let owner = self.clone();
             let tools = ProcessTools::authorized(
                 command.sandbox.clone(),
@@ -2307,6 +2306,7 @@ impl TurnPermissions {
                 self.command_tool_mode(),
                 self.command_file_input(),
                 Arc::new(move |invocation| owner.process_authority(invocation)),
+                reference_workflow,
             )?;
             let [exec, write] = tools.tools();
             grants.insert(exec.definition().id.clone(), self.commands.clone());
@@ -3051,6 +3051,23 @@ impl ToolGate for TurnPermissions {
             if self.binding.get() != Some(context.operations.view().state.binding()) {
                 return Err(denied());
             }
+            if admission.invocation.definition().id.as_str() == EXEC_COMMAND
+                && has_fx_input(admission.invocation.arguments())
+            {
+                if admission.grants != self.commands
+                    || admission.operation != *admission.invocation.id()
+                    || self.plan
+                    || self.primary_review
+                    || self.state()?.read_only
+                {
+                    return Err(denied());
+                }
+                self.reference_workflow
+                    .get()
+                    .ok_or_else(denied)?
+                    .validate(admission.invocation.arguments())?;
+                return Ok(ToolDecision::Permit);
+            }
             if admission.grants == self.processes {
                 // Process input follows the command grant: it reaches only
                 // this chat's processes and needs no approval of its own.
@@ -3139,6 +3156,43 @@ impl AuthorityValidator for TurnPermissions {
                     return Err(denied());
                 }
                 return Ok(());
+            }
+            if request.selection == self.commands
+                && let Some(workflow) = self.reference_workflow.get()
+                && !self.state()?.ready.contains_key(&request.operation)
+            {
+                let binding = self.binding.get().cloned().ok_or_else(denied)?;
+                let workflow = workflow.clone();
+                self.store
+                    .inspect_turn_with(
+                        binding.session.clone(),
+                        binding.turn.clone(),
+                        move |state| {
+                            if state.binding() != &binding || !state.controls().admits_work() {
+                                return Err(denied());
+                            }
+                            let recorded = state
+                                .operations()
+                                .get(&request.operation)
+                                .ok_or_else(denied)?;
+                            let OperationInput::Tool(invocation) = &recorded.record.input else {
+                                return Err(denied());
+                            };
+                            if recorded.record.grants != request.selection
+                                || invocation.definition().id.as_str() != EXEC_COMMAND
+                                || invocation.fingerprint() != request.action
+                            {
+                                return Err(denied());
+                            }
+                            workflow.validate(invocation.arguments())
+                        },
+                    )
+                    .await?;
+                return if self.state()?.read_only {
+                    Err(denied())
+                } else {
+                    Ok(())
+                };
             }
             let (approval, captured) = {
                 let state = self.state()?;

@@ -297,7 +297,14 @@ export namespace ChatOperations {
     if (partial) {
       display.title += " with exceptions";
       const failed = rows(result.failures);
-      display.summary = `${count(failed.length)} unavailable`;
+      const { failedCount } = result;
+      const total =
+        typeof failedCount === "number" &&
+        Number.isSafeInteger(failedCount) &&
+        failedCount >= failed.length
+          ? failedCount
+          : failed.length;
+      display.summary = `${count(total)} unavailable`;
       display.rows = failed.map((child) =>
         target(
           { threadId: child.threadId },

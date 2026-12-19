@@ -14,6 +14,7 @@ export namespace chat_vocabulary {
     write_stdin: "write_stdin",
     todo_write: "todo_write",
     view_image: "view_image",
+    image_generation: "image_generation",
     design_search: "design_search",
     surface_open: "surface_open",
     surface_list_open: "surface_list_open",

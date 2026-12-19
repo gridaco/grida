@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { catalog, VisualModels } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import type {
@@ -22,6 +21,7 @@ import {
   FxChatCommand,
   FxChatJournal,
   FxReconciliationBusy,
+  EDIT_STAGE,
   type FxByokFunding,
   type FxCommandPolicy,
   type FxCommandHooks,
@@ -31,6 +31,13 @@ import {
   type FxSubscriptionFunding,
 } from "./fx-chat-command";
 import { FxChatProvider } from "./fx-chat-provider";
+import {
+  defaultFxChatRoute,
+  eligibleFxChatRoutes,
+  IMAGE_MODEL,
+  STILL_IMAGE_MAX_USD,
+  type FxChatRoute,
+} from "./fx-chat-media-routes";
 import { boundedFile } from "./native-agent-files";
 import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeChatOutputs } from "./native-chat-outputs";
@@ -49,38 +56,26 @@ const UNAVAILABLE = { kind: "unavailable" } as const;
 const CHAT_OUTPUT_UNAVAILABLE = { kind: "chat_output_unavailable" } as const;
 const UNCERTAIN = { kind: "uncertain" } as const;
 const UNRETAINED = { kind: "generated_unretained" } as const;
-const IMAGE_MODEL = catalog.image.desktop_chat_default_id;
-const SUNBURST = "openai/gpt-image-2.6-sunburst";
-const FLARE = "openai/gpt-image-2.6-flare";
-const VEO = "google/veo-3.1";
-const VIDEO_MODEL = catalog.video.default_id ?? VEO;
-// Preserve the existing Sunburst per-image ceiling. GIF requests use four frames.
-const STILL_IMAGE_MAX_USD = 0.76;
-const GIF_IMAGE_MAX_USD = STILL_IMAGE_MAX_USD * 4;
 
 type SessionBinding = Readonly<{ sessionId: string; binding: string }>;
 type Funding = FxByokFunding;
-type Operation = Readonly<{ capability: HostedCapability; requestId: string }>;
-type MediaType = "image/png" | "image/gif" | "video/mp4";
+type ReferenceInput = { prompt: string; reference: Buffer; digest: string };
+type ReferenceSelection = {
+  route: FxChatRoute;
+  request: HostedCapabilityRequest;
+  snapshot: ModelCatalogueSnapshot;
+};
+type ReferenceTransfer = Pick<
+  FxHostFileTransfer,
+  "files" | "callKey" | "route"
+>;
+type Operation = Readonly<{ requestId: string }>;
 type Journal = Funding &
   Readonly<{
     route: HostedRouteEntry;
-    mediaType: MediaType;
+    mediaType: "video/mp4";
   }>;
 type DirectClaim = Journal | typeof CHAT_OUTPUT_UNAVAILABLE;
-type FxChatRoute = Readonly<{
-  entry: HostedRouteEntry;
-  model: string;
-  label: string;
-  maxUsd: number;
-  formats: readonly ("png" | "gif" | "mp4")[];
-  video?: Readonly<{
-    min: number;
-    max: number;
-    duration: number;
-    resolution: "720p" | "1080p";
-  }>;
-}>;
 type Reply =
   | typeof UNAVAILABLE
   | typeof CHAT_OUTPUT_UNAVAILABLE
@@ -196,7 +191,17 @@ export class FxChatMedia {
     const journal = path.join(directory, "chat-media");
     await fs.mkdir(journal, { recursive: true, mode: 0o700 });
     await requirePrivateDirectory(journal);
-    await removeAbandonedEditStages(journal);
+    const commands = await FxChatJournal.open(journal);
+    try {
+      await removeAbandonedEditStages(
+        journal,
+        undefined,
+        commands.editStages(undefined, true)
+      );
+    } catch (error) {
+      commands.db.close();
+      throw error;
+    }
     return new FxChatMedia(
       options,
       sdk,
@@ -204,7 +209,7 @@ export class FxChatMedia {
       directory,
       journal,
       salt,
-      await FxChatJournal.open(journal)
+      commands
     );
   }
 
@@ -223,14 +228,14 @@ export class FxChatMedia {
     if (fundingId) return { provider: "chatgpt-subscription", fundingId };
   }
 
-  reserveEditIntent(scope: FxCommandScope) {
+  reserveEditIntent(scope: FxCommandScope, byok = false) {
     if (!this.commandAvailable || this.deleting.has(scope.sessionId))
       return false;
     return new FxChatCommand(
       this.commands,
       scope,
       this.options.outputs
-    ).reserveEditIntent();
+    ).reserveEditIntent(byok);
   }
 
   declineEditIntent(scope: FxCommandScope) {
@@ -245,7 +250,7 @@ export class FxChatMedia {
   async startEdit(
     scope: FxCommandScope,
     funding: FxSubscriptionFunding,
-    input: { prompt: string; reference: Buffer; digest: string },
+    input: ReferenceInput,
     hooks: FxCommandHooks,
     signal: AbortSignal
   ): Promise<NativeImageReply> {
@@ -420,6 +425,250 @@ export class FxChatMedia {
     }
   }
 
+  selectReferenceWorkflow(input: {
+    prompt: string;
+    model?: string;
+    background?: "auto" | "opaque" | "transparent";
+  }): ReferenceSelection | undefined {
+    const provider = "openrouter";
+    const snapshot = this.options.catalogue();
+    const selection = this.select(
+      provider,
+      "image.generate",
+      { ...input, model: input.model === provider ? undefined : input.model },
+      snapshot,
+      true
+    );
+    if ("kind" in selection) return;
+    return { ...selection, snapshot };
+  }
+
+  async startReferenceWorkflow(
+    scope: FxCommandScope,
+    funding: FxByokFunding,
+    input: ReferenceInput & { background?: "auto" | "opaque" | "transparent" },
+    { route, request, snapshot }: ReferenceSelection,
+    hooks: FxCommandHooks & {
+      checkReference: () => Promise<boolean>;
+      checkApproval: () => void;
+    },
+    signal: AbortSignal
+  ): Promise<NativeImageReply> {
+    const command = new FxChatCommand(
+      this.commands,
+      scope,
+      this.options.outputs
+    );
+    const lease = this.begin(command);
+    if (!lease) return UNCERTAIN;
+    signal = AbortSignal.any([signal, lease.abort.signal]);
+    let stage: string | undefined;
+    try {
+      const { prompt, reference, digest, background } = input;
+      const capability = "image.generate";
+      const image = route.image;
+      if (
+        funding.provider !== "openrouter" ||
+        !image?.reference ||
+        createHash("sha256").update(reference).digest("hex") !== digest
+      )
+        return UNAVAILABLE;
+      const entry: HostedRouteEntry = {
+        ...route.entry,
+        route: `${image.reference.binding_id}@openrouter`,
+        price: image.price,
+        features: route.entry.features?.filter(
+          (feature) => feature !== "gif_output"
+        ),
+      };
+      const referenceBinding = image.reference.binding_id;
+      const key = await this.credential(funding);
+      if (!key || !(await hooks.checkReference()) || signal.aborted)
+        return UNAVAILABLE;
+      await this.options.outputs.prepare(scope.sessionId);
+      stage = await fs.mkdtemp(
+        path.join(
+          this.journalDirectory,
+          `image-edit-${process.pid}-${sessionDigest(scope.sessionId)}-`
+        )
+      );
+      const source = path.join(stage, "reference.png");
+      const target = path.join(stage, "generate.yaml");
+      const stageMatches = async () =>
+        (
+          await boundedFile(source, reference.length, true).catch(
+            () => undefined
+          )
+        )?.equals(reference) === true;
+      const options = { mode: 0o600, flag: "wx" } as const;
+      await Promise.all([
+        fs.writeFile(path.join(stage, "fx.yaml"), "fx: project/v1\n", options),
+        fs.writeFile(source, reference, options),
+        fs.writeFile(
+          target,
+          JSON.stringify({
+            fx: "workflow/v1",
+            id: "chat-image-reference",
+            title: "Generate one image with a reference",
+            inputs: {
+              reference: { type: "file", kind: "image" },
+              prompt: { type: "string" },
+            },
+            steps: {
+              generate: {
+                uses: "fx/image.generate@1",
+                route: entry.route,
+                with: {
+                  prompt: "${{ inputs.prompt }}",
+                  references: ["${{ inputs.reference }}"],
+                  ...(background && { background }),
+                },
+              },
+            },
+            outputs: { edited: "${{ steps.generate.outputs.image }}" },
+          }),
+          options
+        ),
+      ]);
+      let confirmed: FxHostFileTransfer | undefined;
+      let claim: (() => boolean) | undefined;
+      const client = this.client(
+        funding,
+        [
+          this.binding(
+            entry,
+            funding.provider,
+            {
+              key,
+              signal,
+              request: async (call) => {
+                const transfer = confirmed;
+                const references = call.request.references;
+                confirmed = undefined;
+                if (
+                  !transfer ||
+                  call.key !== transfer.callKey ||
+                  call.route.id !== entry.route ||
+                  call.request.prompt !== prompt ||
+                  (call.request.output_format ?? "png") !== "png" ||
+                  call.request.background !== (background ?? "auto") ||
+                  !Array.isArray(references) ||
+                  references.length !== 1 ||
+                  references[0] !== call.files.get(digest)
+                )
+                  return;
+                const data = await this.approvedReference(call, transfer);
+                if (!data?.equals(reference)) return;
+                claim = () => {
+                  hooks.checkApproval();
+                  return command.claimEditDispatch(
+                    call.key,
+                    digest,
+                    data.length
+                  );
+                };
+                return {
+                  request: { ...request, route: entry.route },
+                  referenceBinding,
+                  references: [
+                    "data:image/png;base64," + data.toString("base64"),
+                  ],
+                };
+              },
+              admitPost: async () =>
+                (await stageMatches()) &&
+                (await hooks.checkReference()) &&
+                !signal.aborted
+                  ? claim
+                  : undefined,
+            },
+            snapshot
+          ),
+        ],
+        { authority: command.authority, defaults: {} }
+      );
+      const plan = await client.workflows.prepare(target, {
+        cwd: stage,
+        inputs: { reference: source, prompt },
+        maxUsd: STILL_IMAGE_MAX_USD,
+        signal,
+      });
+      const planId = plan.hostPlanId;
+      if (
+        !plan.ok ||
+        !planId ||
+        plan.forecast.unpricedCalls !== 0 ||
+        plan.forecast.lowUsd !== image.price.low_usd ||
+        plan.forecast.highUsd !== image.price.high_usd
+      )
+        return UNAVAILABLE;
+      const policy: FxCommandPolicy = {
+        ...funding,
+        routes: [{ entry, maxUsd: STILL_IMAGE_MAX_USD, funding }],
+        defaults: {},
+      };
+      const stageName = path.basename(stage);
+      await client.workflows
+        .run(plan, {
+          live: true,
+          maxUsd: STILL_IMAGE_MAX_USD,
+          signal,
+          onAuthorize: (operation) =>
+            command.authorizeEdit(
+              operation,
+              planId,
+              policy,
+              { digest, size: reference.length, prompt, stage: stageName },
+              hooks,
+              signal,
+              image.price
+            ),
+          onAccepted: (receipt) => command.accept(receipt, hooks, signal),
+          authorizeFiles: async (transfer) => {
+            const [file] = transfer.files;
+            if (
+              transfer.capability !== capability ||
+              transfer.route !== entry.route ||
+              transfer.files.length !== 1 ||
+              !file ||
+              file.kind !== "image/png" ||
+              file.digest !== digest ||
+              file.size !== reference.length ||
+              !(await stageMatches()) ||
+              !(await hooks.checkReference()) ||
+              signal.aborted ||
+              !command.authorizeEditFile(
+                transfer.id,
+                transfer.callKey,
+                digest,
+                file.size
+              )
+            )
+              return false;
+            confirmed = transfer;
+            return true;
+          },
+          onDelivery: (delivery) =>
+            this.publishEdit(command, delivery, hooks, signal),
+        })
+        .catch(() => undefined);
+      return await this.editResult(command, hooks, signal);
+    } catch {
+      command.settleUnpublishedEdit(hooks);
+      return command.editOperation()?.dispatched ? UNCERTAIN : UNAVAILABLE;
+    } finally {
+      try {
+        if (stage) {
+          if (command.editOperation()?.stage === path.basename(stage))
+            await this.removeFinishedEditStage(command);
+          else await fs.rm(stage, { recursive: true, force: true });
+        }
+      } finally {
+        lease.finish();
+      }
+    }
+  }
+
   private editBinding(
     send?: (call: AdapterCall<"image.edit", undefined>) => Promise<SendOutcome>
   ): HostedRouteBinding<"image.edit"> {
@@ -497,13 +746,21 @@ export class FxChatMedia {
     if (!entry || !policy) return UNAVAILABLE;
     if (signal.aborted) {
       command.settleUnpublishedEdit(hooks);
+      await this.removeFinishedEditStage(command);
       return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
     }
     signal = AbortSignal.any([
       signal,
       AbortSignal.timeout(mode === "collect" ? 310_000 : 10_000),
     ]);
-    const client = this.client(policy, [this.editBinding()], {
+    const binding =
+      policy.provider === "chatgpt-subscription"
+        ? this.editBinding()
+        : this.binding(
+            policy.routes[0]!.entry as HostedRouteEntry,
+            policy.provider
+          );
+    const client = this.client(policy, [binding], {
       authority: command.authority,
       defaults: {},
     });
@@ -519,7 +776,7 @@ export class FxChatMedia {
         mode,
         hooks,
         signal,
-        () => false,
+        () => entry.prepared,
         entry.id
       );
       if (result?.status === "ok" && result.outputs?.length === 1) {
@@ -531,40 +788,25 @@ export class FxChatMedia {
       // The app's dispatch journal still governs an interrupted receipt read.
     } finally {
       await session?.close().catch(() => undefined);
+      if (mode === "collect") command.settleUnpublishedEdit(hooks);
+      await this.removeFinishedEditStage(command);
     }
-    if (mode === "collect") command.settleUnpublishedEdit(hooks);
     return entry.dispatched ? UNCERTAIN : UNAVAILABLE;
   }
 
-  async startNativeReference(
-    scope: FxCommandScope,
-    outputId: string,
-    generate: (signal: AbortSignal) => Promise<NativeImageReply>,
-    signal: AbortSignal
-  ): Promise<NativeImageReply> {
-    const command = new FxChatCommand(
-      this.commands,
-      scope,
-      this.options.outputs
-    );
-    const prior = command.nativeReference();
-    if (prior) return await this.nativeReferenceResult(scope, prior);
-    const lease = this.begin(command);
-    if (!lease) return UNCERTAIN;
+  private async removeFinishedEditStage(command: FxChatCommand) {
+    const operation = command.editOperation();
+    if (!operation?.stage || !operation.terminal) return;
     try {
-      signal = AbortSignal.any([signal, lease.abort.signal]);
-      if (
-        signal.aborted ||
-        command.policy() ||
-        !command.reserveNativeReference(outputId)
-      )
-        return UNAVAILABLE;
-      const reply = await generate(signal).catch(() => UNCERTAIN);
-      command.settleNativeReference(reply.kind);
-      return reply;
-    } finally {
-      lease.finish();
+      await fs.rm(path.join(this.journalDirectory, operation.stage), {
+        recursive: true,
+        force: true,
+      });
+    } catch {
+      // The saved stage can be cleaned up on a later open.
+      return;
     }
+    command.clearEditStage(operation.stage);
   }
 
   private async nativeReferenceResult(
@@ -634,6 +876,12 @@ export class FxChatMedia {
       );
       for (const lease of active) lease.abort.abort();
       await Promise.all(active.map((lease) => lease.done));
+      for (const stage of this.commands.editStages(sessionId)) {
+        await fs.rm(path.join(this.journalDirectory, stage), {
+          recursive: true,
+          force: true,
+        });
+      }
       await removeAbandonedEditStages(this.journalDirectory, sessionId);
       this.commands.forget(sessionId);
     } finally {
@@ -744,7 +992,8 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal,
     imageCall: boolean,
-    imageWorkflow: boolean
+    imageWorkflow: boolean,
+    preferredProvider?: FxFunding["provider"]
   ) {
     if (signal.aborted) return;
     const command = new FxChatCommand(
@@ -773,7 +1022,8 @@ export class FxChatMedia {
         hooks,
         AbortSignal.any([signal, lifetime.signal]),
         imageCall,
-        imageWorkflow
+        imageWorkflow,
+        preferredProvider
       );
       try {
         const connection = await session.connect();
@@ -999,16 +1249,28 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal,
     imageCall: boolean,
-    imageWorkflow: boolean
+    imageWorkflow: boolean,
+    preferredProvider?: FxFunding["provider"]
   ) {
     const snapshot = this.options.catalogue();
     const confirmed = new Set<FxHostFileTransfer>();
     const entries: FxCommandPolicy["routes"][number][] = [];
     const defaults: Record<string, HostedRouteEntry["route"]> = {};
     const bindings: HostedRouteBinding[] = [];
+    const setDefault = (
+      capability: HostedCapability,
+      route: HostedRouteEntry["route"],
+      provider: FxFunding["provider"]
+    ) => {
+      if (provider === preferredProvider || defaults[capability] === undefined)
+        defaults[capability] = route;
+    };
     const hasSubscription = funding.some(
       (source) => source.provider === "chatgpt-subscription"
     );
+    const prefersByok =
+      preferredProvider !== undefined &&
+      preferredProvider !== "chatgpt-subscription";
     for (const source of funding) {
       if (source.provider === "chatgpt-subscription") {
         if (!imageCall || !hooks.checkAuthoredImageTurn) continue;
@@ -1021,32 +1283,36 @@ export class FxChatMedia {
             signal,
           })
         );
-        defaults["image.generate"] = SUBSCRIPTION_IMAGE.route;
+        setDefault("image.generate", SUBSCRIPTION_IMAGE.route, source.provider);
         continue;
       }
       const key = await this.credential(source);
-      const routes = (["image.generate", "video.generate"] as const).flatMap(
-        (capability) => this.eligible(capability, source.provider, snapshot)
-      );
-      for (const route of routes) {
-        const { capability } = route.entry;
+      for (const capability of ["image.generate", "video.generate"] as const) {
+        const routes = this.eligible(capability, source.provider, snapshot);
+        const route = defaultFxChatRoute(routes, capability);
         if (
-          route.model === VIDEO_MODEL ||
-          (route.model === IMAGE_MODEL && (!hasSubscription || imageWorkflow))
+          route &&
+          (capability === "video.generate" ||
+            !hasSubscription ||
+            imageWorkflow ||
+            prefersByok ||
+            (imageCall && preferredProvider !== undefined))
         )
-          defaults[capability] ??= route.entry.route;
-        const binding = this.commandByokRoute(
-          route,
-          source,
-          key,
-          snapshot,
-          confirmed,
-          command,
-          hooks,
-          signal
-        );
-        entries.push(binding.policy);
-        bindings.push(binding.binding);
+          setDefault(capability, route.entry.route, source.provider);
+        for (const candidate of routes) {
+          const binding = this.commandByokRoute(
+            candidate,
+            source,
+            key,
+            snapshot,
+            confirmed,
+            command,
+            hooks,
+            signal
+          );
+          entries.push(binding.policy);
+          bindings.push(binding.binding);
+        }
       }
     }
     const client = this.client({ fundingId: command.authority }, bindings, {
@@ -1055,6 +1321,18 @@ export class FxChatMedia {
     });
     const first = entries[0]?.funding;
     if (!first) return await client.listen({ authorize: async () => null });
+    // Making alternate providers selectable cannot increase the amount a
+    // workflow may spend without the existing review.
+    const workflowProvider =
+      preferredProvider ??
+      funding.find(({ provider }) => provider !== "chatgpt-subscription")
+        ?.provider;
+    const workflowLimit = Math.max(
+      0,
+      ...entries
+        .filter(({ funding }) => funding?.provider === workflowProvider)
+        .map(({ maxUsd }) => maxUsd)
+    );
     return await command.listen(
       client,
       { ...first, routes: entries, defaults },
@@ -1081,7 +1359,8 @@ export class FxChatMedia {
         },
       },
       signal,
-      "launch"
+      "launch",
+      workflowLimit
     );
   }
 
@@ -1095,85 +1374,49 @@ export class FxChatMedia {
     hooks: FxCommandHooks,
     signal: AbortSignal
   ) {
-    const gif = route.formats.includes("gif");
-    const reference =
-      route.entry.capability === "image.generate" &&
-      VisualModels.image(snapshot, route.model, funding.provider, true)
-        ?.binding_id === route.model;
-    const entry: HostedRouteEntry = {
-      ...route.entry,
-      ...(route.entry.capability === "image.generate" && {
-        price: gif
-          ? {
-              low_usd: STILL_IMAGE_MAX_USD,
-              high_usd: GIF_IMAGE_MAX_USD,
-              by: "output_format",
-              tiers: {
-                png: {
-                  low_usd: STILL_IMAGE_MAX_USD,
-                  high_usd: STILL_IMAGE_MAX_USD,
-                },
-                gif: {
-                  low_usd: GIF_IMAGE_MAX_USD,
-                  high_usd: GIF_IMAGE_MAX_USD,
-                },
-              },
-            }
-          : { usd: STILL_IMAGE_MAX_USD },
-        features: [
-          ...(route.entry.features ?? []),
-          "text_to_image",
-          ...(reference ? ["image_input"] : []),
-        ],
-        ...(reference && { max_input_pictures: 1 }),
-      }),
-    };
+    const { entry } = route;
+    const reference = route.image?.reference;
     const request: FxChatProvider.Inputs = async (call) => {
       if (signal.aborted || call.route.id !== entry.route) return;
       const raw = call.request;
       if (raw.provider_options && Object.keys(raw.provider_options).length)
-        return;
-      const selection = this.select(
-        funding.provider,
-        entry.capability,
+        return refuseInput(
+          "Provider options are unavailable on the selected media route."
+        );
+      if (entry.capability === "video.generate" && call.files.size)
+        return refuseInput(
+          "The selected video route accepts a text prompt without reference files."
+        );
+      if (
+        call.files.size &&
+        entry.capability === "image.generate" &&
+        !reference
+      )
+        return refuseInput(
+          "The selected image route does not support references."
+        );
+      const selection = this.mediaRequest(
+        route,
         {
-          model: entry.route,
           prompt: raw.prompt,
           outputFormat: raw.output_format ?? undefined,
           background: raw.background ?? undefined,
-          duration: raw.duration ?? undefined,
-          resolution: raw.resolution ?? undefined,
+          duration: raw.duration,
+          resolution: raw.resolution,
+          aspectRatio: raw.aspect_ratio,
         },
-        snapshot
+        call.files.size > 0
       );
-      if ("kind" in selection) return;
-      if (selection.request.capability === "video.generate") {
-        if (
-          call.files.size ||
-          (raw.aspect_ratio != null &&
-            raw.aspect_ratio !== "16:9" &&
-            raw.aspect_ratio !== "9:16")
-        )
-          return;
-        return {
-          request: {
-            ...selection.request,
-            inputs: {
-              ...selection.request.inputs,
-              ...(typeof raw.aspect_ratio === "string" && {
-                aspect_ratio: raw.aspect_ratio,
-              }),
-            },
-          },
-        };
-      }
+      if ("kind" in selection) return refuseInput(selection.reason);
+      if (selection.request.capability === "video.generate")
+        return { request: selection.request };
       const size = raw.size;
       if (
         size != null &&
         size !== "auto" &&
         (typeof size !== "string" || !/^\d{2,5}x\d{2,5}$/.test(size))
       )
-        return;
+        return refuseInput("Use auto or a width by height for the image size.");
       const request = {
         ...selection.request,
         inputs: {
@@ -1189,28 +1432,20 @@ export class FxChatMedia {
           call.files.has(approved.files[0]!.digest)
       );
       if (transfer) confirmed.delete(transfer);
-      const file = transfer?.files[0];
-      const dispatched = file && call.files.get(file.digest);
-      if (
-        !reference ||
-        !file ||
-        transfer?.route !== entry.route ||
-        call.files.size !== 1 ||
-        dispatched?.digest !== file.digest ||
-        dispatched.size !== file.size ||
-        dispatched.kind !== file.kind ||
-        request.inputs.output_format === "gif"
-      )
-        return;
-      const data = await boundedFile(file.localPath, file.size, false);
-      if (
-        data.length !== file.size ||
-        !data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
-        createHash("sha256").update(data).digest("hex") !== file.digest
-      )
-        return;
+      if (!reference || !transfer)
+        return refuseInput(
+          "The image reference needs approval for this request."
+        );
+      const data = await this.approvedReference(call, transfer).catch(
+        () => undefined
+      );
+      if (!data)
+        return refuseInput(
+          "The approved image reference is unavailable or has changed."
+        );
       return {
         request,
+        referenceBinding: reference.binding_id,
         references: ["data:image/png;base64," + data.toString("base64")],
       };
     };
@@ -1223,7 +1458,7 @@ export class FxChatMedia {
             signal,
             request: async (call) => {
               const inputs = await request(call);
-              if (inputs)
+              if (inputs && "request" in inputs)
                 command.notePrompt(
                   inputs.request.capability,
                   inputs.request.inputs.prompt,
@@ -1240,18 +1475,53 @@ export class FxChatMedia {
       policy: {
         entry,
         funding,
-        maxUsd: gif ? GIF_IMAGE_MAX_USD : route.maxUsd,
+        maxUsd: route.maxUsd,
       },
     };
   }
 
-  offer(provider: ImageGenerationProvider, commandHost: boolean) {
-    const images = this.eligible("image.generate", provider);
-    const image = images.some((route) => route.model === IMAGE_MODEL);
-    const video = this.eligible("video.generate", provider).length > 0;
-    if (image) return { video };
-    if (video || (commandHost && this.commandAvailable && images.length))
-      return { video, image: false as const };
+  private async approvedReference(
+    call: Parameters<FxChatProvider.Inputs>[0],
+    transfer: ReferenceTransfer
+  ) {
+    const [file] = transfer.files;
+    const dispatched = file && call.files.get(file.digest);
+    if (
+      !file ||
+      transfer.callKey !== call.key ||
+      transfer.route !== call.route.id ||
+      transfer.files.length !== 1 ||
+      call.files.size !== 1 ||
+      dispatched?.digest !== file.digest ||
+      dispatched.size !== file.size ||
+      dispatched.kind !== file.kind
+    )
+      return;
+    const data = await boundedFile(file.localPath, file.size, false);
+    if (
+      data.length === file.size &&
+      data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) &&
+      createHash("sha256").update(data).digest("hex") === file.digest
+    )
+      return data;
+  }
+
+  offer(
+    provider: ImageGenerationProvider,
+    commandHost: boolean,
+    snapshot = this.options.catalogue()
+  ) {
+    const images = this.eligible("image.generate", provider, snapshot);
+    const commands = commandHost && this.commandAvailable;
+    const image = commands
+      ? images.length > 0
+      : images.some((route) => route.model === IMAGE_MODEL);
+    const references =
+      commands && images.some((route) => route.image?.reference);
+    const video =
+      this.eligible("video.generate", provider, snapshot).length > 0;
+    if (image) return { video, references };
+    if (video) return { video, image: false as const, references: false };
   }
 
   async routes(scope: SessionBinding, funding: Funding, capability: unknown) {
@@ -1295,14 +1565,13 @@ export class FxChatMedia {
     return { routes: groups.flat() };
   }
 
-  async start(
+  async startVideo(
     scope: SessionBinding,
     funding: Funding,
-    capability: HostedCapability,
     params: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<Reply> {
-    const operation = this.operation(scope, params.callId, capability);
+    const operation = this.videoOperation(scope, params.callId);
     if (!operation || signal.aborted) return UNAVAILABLE;
     return this.exclusive(operation, async () => {
       const before = await this.read(operation);
@@ -1310,7 +1579,7 @@ export class FxChatMedia {
       const snapshot = this.options.catalogue();
       const selection = this.select(
         funding.provider,
-        capability,
+        "video.generate",
         params,
         snapshot
       );
@@ -1321,19 +1590,13 @@ export class FxChatMedia {
         return failure(
           "The media funding selected for this chat is unavailable."
         );
-      const mediaType =
-        request.capability === "video.generate"
-          ? "video/mp4"
-          : request.inputs.output_format === "gif"
-            ? "image/gif"
-            : "image/png";
-      const gif = mediaType === "image/gif";
-      const entry = gif
-        ? { ...route.entry, price: { cap_usd: GIF_IMAGE_MAX_USD } }
-        : route.entry;
-      const retained: Journal = { ...funding, route: entry, mediaType };
+      const retained: Journal = {
+        ...funding,
+        route: route.entry,
+        mediaType: "video/mp4",
+      };
       const binding = this.binding(
-        entry,
+        route.entry,
         funding.provider,
         { key, request },
         snapshot
@@ -1369,7 +1632,7 @@ export class FxChatMedia {
       try {
         result = await client.calls.start(request, {
           requestId: operation.requestId,
-          maxUsd: gif ? GIF_IMAGE_MAX_USD : route.maxUsd,
+          maxUsd: route.maxUsd,
           signal,
         });
       } catch {
@@ -1381,15 +1644,12 @@ export class FxChatMedia {
     });
   }
 
-  async recover(
+  async recoverVideo(
     scope: SessionBinding,
-    capability: unknown,
     callId: unknown,
     signal: AbortSignal
   ): Promise<Reply> {
-    if (capability !== "image.generate" && capability !== "video.generate")
-      return UNAVAILABLE;
-    const operation = this.operation(scope, callId, capability);
+    const operation = this.videoOperation(scope, callId);
     if (!operation || signal.aborted) return UNAVAILABLE;
     return this.exclusive(operation, async () => {
       const retained = await this.read(operation);
@@ -1448,18 +1708,14 @@ export class FxChatMedia {
     if (result.status !== "ok") return UNCERTAIN;
     if (
       result.route !== retained.route.route ||
-      result.capability !== operation.capability
+      result.capability !== "video.generate"
     )
       return UNCERTAIN;
     try {
       signal.throwIfAborted();
-      const output =
-        result.capability === "image.generate"
-          ? result.outputs.image
-          : result.outputs.video;
       const location = await this.client(retained).calls.resolveFile(
         operation.requestId,
-        output,
+        result.outputs.video,
         { signal }
       );
       if (location.status !== "ok" || !location.localPath)
@@ -1500,6 +1756,7 @@ export class FxChatMedia {
       key: string;
       request?: HostedCapabilityRequest | FxChatProvider.Inputs;
       signal?: AbortSignal;
+      admitPost?: () => Promise<(() => boolean) | undefined>;
     },
     snapshot?: ModelCatalogueSnapshot
   ): HostedRouteBinding {
@@ -1527,12 +1784,15 @@ export class FxChatMedia {
           outbound.set("authorization", `Bearer ${rawKey.trim()}`);
           if (body) outbound.set("content-type", "application/json");
           const network = await this.options.network();
+          const claim = await live.admitPost?.();
+          if (live.admitPost && !claim) return null;
           let pending: Promise<Response | null> | undefined;
           const allowed = await this.keys.admit(provider, rawKey, () => {
             if (signal.aborted) return false;
-            if (method === "POST" && body)
-              pending = network.prepare(url, outbound)?.(body, signal);
-            else if (method === "GET" && provider === "openrouter")
+            if (method === "POST" && body) {
+              const send = network.prepare(url, outbound);
+              if (send && (!claim || claim())) pending = send(body, signal);
+            } else if (method === "GET" && provider === "openrouter")
               pending = network.getOpenRouterVideo?.(url, outbound, signal);
             void pending?.catch(() => {});
             return !!pending;
@@ -1579,114 +1839,42 @@ export class FxChatMedia {
     capability: HostedCapability,
     provider: ImageGenerationProvider,
     snapshot = this.options.catalogue()
-  ): FxChatRoute[] {
-    if (capability === "image.generate") {
-      return [SUNBURST, FLARE].flatMap((model) => {
-        const candidate = VisualModels.image(snapshot, model, provider);
-        if (!candidate || candidate.binding_id !== model) return [];
-        const gif = provider === "openrouter";
-        const alpha = candidate.native_background === true;
-        const maxUsd = STILL_IMAGE_MAX_USD;
-        const formats = gif ? (["png", "gif"] as const) : (["png"] as const);
-        return [
-          {
-            entry: {
-              capability,
-              route: `${model}@${provider}`,
-              model_id: model,
-              price: { cap_usd: maxUsd },
-              features: [
-                "png_output",
-                ...(gif ? ["gif_output"] : []),
-                ...(alpha ? ["alpha", "opaque_background"] : []),
-              ],
-            },
-            model,
-            label:
-              model === SUNBURST
-                ? "GPT Image 2.6 Sunburst"
-                : "GPT Image 2.6 Flare",
-            maxUsd,
-            formats,
-          },
-        ];
-      });
-    }
-    if (provider !== "openrouter") return [];
-    const candidates = [
-      {
-        model: VEO,
-        label: "Veo 3.1",
-        min: 4,
-        max: 8,
-        duration: 8,
-        perSecond: 0.4,
-      },
-      {
-        model: "alibaba/wan-3.0",
-        label: "Wan 3.0",
-        min: 2,
-        max: 10,
-        duration: 5,
-        perSecond: 0.2,
-      },
-    ] as const;
-    return candidates.flatMap(
-      ({ model, label, min, max, duration, perSecond }) => {
-        const candidate = VisualModels.video(snapshot, model, provider);
-        if (!candidate || candidate.binding_id !== model) return [];
-        return [
-          {
-            entry: {
-              capability,
-              route: `${model}@${provider}`,
-              model_id: model,
-              features: ["text_to_video"],
-              price: { usd: perSecond, unit: "second", max_units: max },
-            },
-            model,
-            label,
-            maxUsd: perSecond * max,
-            formats: ["mp4"] as const,
-            video: { min, max, duration, resolution: "720p" as const },
-          },
-        ];
-      }
-    );
+  ) {
+    return eligibleFxChatRoutes(snapshot, capability, provider);
   }
 
   private select(
     provider: ImageGenerationProvider,
     capability: HostedCapability,
     params: Record<string, unknown>,
-    snapshot: ModelCatalogueSnapshot
+    snapshot: ModelCatalogueSnapshot,
+    references = false
   ) {
-    const { prompt, model, outputFormat, background, duration, resolution } =
-      params;
+    const { model } = params;
     if (
-      typeof prompt !== "string" ||
-      !prompt.isWellFormed() ||
-      !prompt.trim() ||
-      Buffer.byteLength(prompt) > 8192 ||
-      (model !== undefined &&
-        (typeof model !== "string" || !model.trim() || model.length > 256))
+      model !== undefined &&
+      (typeof model !== "string" || !model.trim() || model.length > 256)
     )
       return failure("Provide a prompt and an available model.");
-    const routes = this.eligible(capability, provider, snapshot);
+    const routes = this.eligible(capability, provider, snapshot).filter(
+      (route) => !references || route.image?.reference
+    );
     const selector =
       typeof model === "string" ? model.trim().toLowerCase() : undefined;
     const matches = selector
       ? routes.filter(
           (route) =>
-            [route.model, route.entry.route, route.label].some(
-              (name) => name.toLowerCase() === selector
-            ) || route.label.toLowerCase().startsWith(`${selector} `)
+            [
+              route.model,
+              route.entry.route,
+              route.label,
+              ...(references && route.image?.reference
+                ? [`${route.image.reference.binding_id}@${provider}`]
+                : []),
+            ].some((name) => name.toLowerCase() === selector) ||
+            route.label.toLowerCase().startsWith(`${selector} `)
         )
-      : routes.filter(
-          (route) =>
-            route.model ===
-            (capability === "image.generate" ? IMAGE_MODEL : VIDEO_MODEL)
-        );
+      : [defaultFxChatRoute(routes, capability)];
     if (matches.length > 1)
       return failure("Choose an exact route from list_media_routes.");
     const [route] = matches;
@@ -1694,12 +1882,40 @@ export class FxChatMedia {
       return failure(
         "That model is unavailable with the chat’s captured media provider."
       );
+    return this.mediaRequest(route, params, references);
+  }
+
+  private mediaRequest(
+    route: FxChatRoute,
+    params: Record<string, unknown>,
+    references = false
+  ) {
+    const {
+      prompt,
+      outputFormat,
+      background,
+      duration,
+      resolution,
+      aspectRatio,
+    } = params;
+    if (
+      typeof prompt !== "string" ||
+      !prompt.isWellFormed() ||
+      !prompt.trim() ||
+      Buffer.byteLength(prompt) > 8192
+    )
+      return failure("Provide a prompt and an available model.");
+    const { capability } = route.entry;
     let request: HostedCapabilityRequest;
     if (capability === "image.generate") {
       const format = outputFormat ?? "png";
+      const transparent = references
+        ? route.image?.reference?.native_background
+        : route.entry.features?.includes("alpha");
       if (
         (format !== "gif" && format !== "png") ||
-        !route.formats.includes(format)
+        !route.formats.includes(format) ||
+        (references && format !== "png")
       )
         return failure(
           "That image format is unavailable on the selected route."
@@ -1711,7 +1927,7 @@ export class FxChatMedia {
           background !== "transparent") ||
         (background !== undefined &&
           background !== "auto" &&
-          (format === "gif" || !route.entry.features?.includes("alpha")))
+          (format === "gif" || !transparent))
       )
         return failure("That background is unavailable on the selected route.");
       request = {
@@ -1725,21 +1941,40 @@ export class FxChatMedia {
       };
     } else {
       if (!route.video) return failure("That route does not support video.");
-      const seconds = duration ?? route.video.duration;
-      const size = resolution ?? route.video.resolution;
+      const { min, max, durations, resolutions, aspectRatios, defaults } =
+        route.video;
+      const seconds = duration ?? defaults.duration;
+      const size = resolution ?? defaults.resolution;
+      const ratio = aspectRatio ?? defaults.aspectRatio;
       if (
         typeof seconds !== "number" ||
         !Number.isSafeInteger(seconds) ||
-        seconds < route.video.min ||
-        seconds > route.video.max ||
-        (route.model === VEO && seconds % 2 !== 0) ||
-        (size !== "720p" && size !== "1080p")
+        seconds < min ||
+        seconds > max ||
+        (durations && !durations.includes(seconds))
       )
-        return failure("Choose a supported duration and either 720p or 1080p.");
+        return failure(
+          durations
+            ? `${route.label} supports durations of ${durations.join(", ")} seconds.`
+            : `${route.label} supports durations from ${min} to ${max} seconds.`
+        );
+      if (typeof size !== "string" || !resolutions.includes(size))
+        return failure(
+          `${route.label} supports these resolutions: ${resolutions.join(", ")}.`
+        );
+      if (typeof ratio !== "string" || !aspectRatios.includes(ratio))
+        return failure(
+          `${route.label} supports these aspect ratios: ${aspectRatios.join(", ")}.`
+        );
       request = {
         capability,
         route: route.entry.route,
-        inputs: { prompt, duration: seconds, resolution: size },
+        inputs: {
+          prompt,
+          duration: seconds,
+          resolution: size,
+          aspect_ratio: ratio,
+        },
       };
     }
     return { request, route };
@@ -1754,10 +1989,9 @@ export class FxChatMedia {
     );
   }
 
-  private operation(
+  private videoOperation(
     scope: SessionBinding,
-    callId: unknown,
-    capability: HostedCapability
+    callId: unknown
   ): Operation | undefined {
     if (
       !this.validScope(scope) ||
@@ -1766,7 +2000,6 @@ export class FxChatMedia {
     )
       return;
     return {
-      capability,
       requestId: createHash("sha256")
         .update(
           JSON.stringify([
@@ -1774,7 +2007,7 @@ export class FxChatMedia {
             scope.sessionId,
             scope.binding,
             callId,
-            capability,
+            "video.generate",
           ])
         )
         .digest("hex")
@@ -1805,7 +2038,7 @@ export class FxChatMedia {
     if (claimed) {
       if (claimed.details === JSON.stringify(CHAT_OUTPUT_UNAVAILABLE))
         return CHAT_OUTPUT_UNAVAILABLE;
-      return this.parse(operation, String(claimed.details));
+      return this.parseVideoJournal(String(claimed.details));
     }
     // Operations recorded by the file-based journal can still be collected.
     let file;
@@ -1828,23 +2061,21 @@ export class FxChatMedia {
         stat.size > JOURNAL_MAX_BYTES
       )
         throw new Error("fx_chat_journal_invalid");
-      return this.parse(operation, await file.readFile("utf8"));
+      return this.parseVideoJournal(await file.readFile("utf8"));
     } finally {
       await file.close();
     }
   }
 
-  private parse(operation: Operation, details: string): Journal {
+  private parseVideoJournal(details: string): Journal {
     const entry = JSON.parse(details) as Journal;
     if (
       (entry.provider !== "vercel" && entry.provider !== "openrouter") ||
       !HASH.test(entry.fundingId) ||
-      entry.route?.capability !== operation.capability ||
+      entry.route?.capability !== "video.generate" ||
       typeof entry.route.route !== "string" ||
       !entry.route.route.endsWith(`@${entry.provider}`) ||
-      (operation.capability === "video.generate"
-        ? entry.mediaType !== "video/mp4"
-        : entry.mediaType !== "image/png" && entry.mediaType !== "image/gif")
+      entry.mediaType !== "video/mp4"
     )
       throw new Error("fx_chat_journal_invalid");
     return entry;
@@ -1855,23 +2086,26 @@ function failure(reason: string) {
   return { kind: "failed" as const, reason };
 }
 
+function refuseInput(reason: string) {
+  return { outcome: "refused" as const, reason };
+}
+
 function sessionDigest(sessionId: string) {
   return createHash("sha256").update(sessionId).digest("hex");
 }
 
 async function removeAbandonedEditStages(
   directory: string,
-  sessionId?: string
+  sessionId?: string,
+  retained: readonly string[] = []
 ) {
   const entries = await fs.opendir(directory);
   for await (const entry of entries) {
-    const match =
-      /^image-edit-([1-9][0-9]{0,9})-([0-9a-f]{64})-[A-Za-z0-9]{6}$/.exec(
-        entry.name
-      );
+    const match = EDIT_STAGE.exec(entry.name);
     if (
       !entry.isDirectory() ||
       !match ||
+      retained.includes(entry.name) ||
       (sessionId && match[2] !== sessionDigest(sessionId))
     )
       continue;

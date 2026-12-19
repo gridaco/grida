@@ -624,7 +624,9 @@ export class NativeWorkspaceAgents {
         ...launch,
         cwd: workspace.root,
         ...(launch.lookupProviderRoute &&
-          profile && { inputRouteConnectionId: profile.id }),
+          profile && {
+            inputRouteConnectionId: launch.inputRouteConnectionId ?? profile.id,
+          }),
       };
       return profile
         ? this.store.startWorkspace(workspace.id, options, profile.id)

@@ -3,6 +3,7 @@
 use super::output::{self, Standing};
 use super::{Entry, Io, ProcessAccess, ProcessSessions, RETAINED_OUTPUT_BYTES};
 use crate::command::{CommandAccess, CommandLimits, valid_path};
+use crate::host::image_generation::{ReferenceWorkflow, has_fx_input};
 use crate::waiting;
 use agent_kit_core::inference::InputFormat;
 use agent_kit_core::messages::{OutcomeStatus, ToolArguments};
@@ -198,6 +199,9 @@ struct Recorded {
 
 struct ExecCommand {
     definition: ToolDefinition,
+    shell_input_limit: usize,
+    shell_output_limit: usize,
+    reference_workflow: Option<Arc<ReferenceWorkflow>>,
     shared: Arc<Shared>,
 }
 
@@ -231,9 +235,11 @@ impl ProcessTools {
             session,
             CommandToolMode::Fixed,
             CommandFileInput::None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn authorized(
         sandbox: Arc<Sandbox>,
         limits: CommandLimits,
@@ -242,6 +248,7 @@ impl ProcessTools {
         mode: CommandToolMode,
         file_input: CommandFileInput,
         resolve: Arc<ResolveProcess>,
+        reference_workflow: Option<Arc<ReferenceWorkflow>>,
     ) -> Result<Self> {
         Self::with_authority(
             sandbox,
@@ -251,9 +258,11 @@ impl ProcessTools {
             session,
             mode,
             file_input,
+            reference_workflow,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_authority(
         sandbox: Arc<Sandbox>,
         authority: Authority,
@@ -262,6 +271,7 @@ impl ProcessTools {
         session: SessionId,
         mode: CommandToolMode,
         file_input: CommandFileInput,
+        reference_workflow: Option<Arc<ReferenceWorkflow>>,
     ) -> Result<Self> {
         if !(1..=64 * 1024).contains(&limits.max_input_bytes)
             || !(1..=64 * 1024).contains(&limits.max_output_bytes)
@@ -288,9 +298,16 @@ impl ProcessTools {
             session,
             recorded: Mutex::default(),
         });
+        let mut definition = exec_definition(mode, file_input, limits)?;
+        if let Some(workflow) = &reference_workflow {
+            workflow.extend(&mut definition);
+        }
         Ok(Self {
             exec: Arc::new(ExecCommand {
-                definition: exec_definition(mode, file_input, limits)?,
+                definition,
+                shell_input_limit: limits.max_input_bytes,
+                shell_output_limit: limits.max_output_bytes,
+                reference_workflow,
                 shared: shared.clone(),
             }),
             write: Arc::new(WriteStdin {
@@ -800,7 +817,7 @@ impl ExecCommand {
     fn parse_arguments(&self, arguments: &ToolArguments) -> Result<ExecArguments> {
         ExecArguments::parse_for_mode(
             arguments,
-            self.definition.max_input_bytes,
+            self.shell_input_limit,
             self.shared.mode,
             self.shared.file_input,
         )
@@ -816,9 +833,7 @@ impl ExecCommand {
         if let Err(error) = arguments.check_retry_scope(shared.mode) {
             return ToolOutcome::failed(&error.code);
         }
-        let maximum = context
-            .max_output_bytes
-            .min(self.definition.max_output_bytes);
+        let maximum = context.max_output_bytes.min(self.shell_output_limit);
         let budget = output_budget(arguments.max_output_tokens, maximum);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut fx_host = None;
@@ -1316,6 +1331,11 @@ impl Tool for ExecCommand {
     }
 
     fn validate(&self, arguments: &ToolArguments) -> Result<()> {
+        if has_fx_input(arguments) {
+            let workflow = self.reference_workflow.as_ref().ok_or_else(invalid)?;
+            json_arguments(arguments, self.definition.max_input_bytes)?;
+            return workflow.validate(arguments);
+        }
         self.parse_arguments(arguments).map(|_| ())
     }
 
@@ -1327,6 +1347,12 @@ impl Tool for ExecCommand {
         Box::pin(async move {
             if invocation.definition() != &self.definition {
                 return ToolOutcome::failed("command_definition_changed");
+            }
+            if has_fx_input(invocation.arguments()) {
+                let Some(workflow) = &self.reference_workflow else {
+                    return ToolOutcome::failed("fx_reference_workflow_unavailable");
+                };
+                return workflow.execute(&invocation, context, false).await;
             }
             let outcome = self.run(&invocation, &context).await;
             self.shared.record(&invocation, &context.attempt, &outcome);
@@ -1342,6 +1368,15 @@ impl Tool for ExecCommand {
         context: InvocationContext,
     ) -> BoxFuture<'_, ToolOutcome> {
         Box::pin(async move {
+            if has_fx_input(recovery.invocation.arguments()) {
+                if recovery.invocation.definition() != &self.definition {
+                    return ToolOutcome::uncertain();
+                }
+                let Some(workflow) = &self.reference_workflow else {
+                    return ToolOutcome::uncertain();
+                };
+                return workflow.execute(&recovery.invocation, context, true).await;
+            }
             self.shared
                 .recorded(&recovery.invocation, &context.attempt)
                 .unwrap_or_else(ToolOutcome::uncertain)

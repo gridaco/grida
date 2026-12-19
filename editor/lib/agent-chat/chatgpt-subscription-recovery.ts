@@ -7,19 +7,15 @@ export namespace ChatGptSubscriptionRecovery {
   export type Progress = "signingIn" | "checking";
   export type Issue =
     | Exclude<NativeChatProfileCatalog["subscriptionIssue"], undefined>
-    | "unverifiedAccount"
+    | "chooseModel"
     | "modelNotOffered";
 
   export type Notice = Readonly<{
     kind: Progress | Issue;
-    currentProfileId?: string;
   }>;
 
   export function isSubscription(choice?: NativeChatProfileChoice): boolean {
-    return (
-      !!choice?.subscriptionModelId ||
-      choice?.connection === "ChatGPT Subscription"
-    );
+    return !!choice?.subscriptionModelId;
   }
 
   export function forChoice(
@@ -35,8 +31,10 @@ export namespace ChatGptSubscriptionRecovery {
     if (available !== false && (saved?.available || offered)) return;
     if (saved?.subscriptionIssue)
       return {
-        kind: saved.subscriptionIssue,
-        currentProfileId: saved.currentSubscriptionProfileId,
+        kind:
+          saved.subscriptionIssue === "unverifiedAccount"
+            ? "chooseModel"
+            : saved.subscriptionIssue,
       };
     if (profiles?.subscriptionIssue)
       return { kind: profiles.subscriptionIssue };
@@ -65,12 +63,6 @@ export namespace ChatGptSubscriptionRecovery {
     const saved = profiles?.saved.find(({ id }) => id === profileId);
     if (saved && (isSubscription(saved) || !isSubscription(previous)))
       return profiles;
-    const replacement =
-      previous.subscriptionModelId &&
-      profiles?.choices.find(
-        ({ subscriptionModelId }) =>
-          subscriptionModelId === previous.subscriptionModelId
-      );
     return {
       ...(profiles ?? { active: null, choices: [], saved: [] }),
       saved: [
@@ -78,13 +70,8 @@ export namespace ChatGptSubscriptionRecovery {
         {
           ...previous,
           available: false,
-          subscriptionIssue: replacement
-            ? "unverifiedAccount"
-            : isSubscription(previous)
-              ? profiles?.subscriptionIssue
-              : undefined,
-          currentSubscriptionProfileId: replacement
-            ? replacement.id
+          subscriptionIssue: isSubscription(previous)
+            ? (profiles?.subscriptionIssue ?? "modelNotOffered")
             : undefined,
         },
       ],

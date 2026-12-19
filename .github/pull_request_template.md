@@ -4,11 +4,19 @@
 
 ## What changed?
 
-<!-- Describe the change and link any related issue. -->
+<!-- Describe the change. -->
 
 ## Why?
 
 <!-- Explain the problem or motivation. -->
+
+## Related issues
+
+<!--
+Link the original issue when there is one. Use `Closes #<issue-number>` or
+`Fixes #<issue-number>` when this PR completes the issue and targets the
+default branch. Use `Refs #<issue-number>` for partial work or context.
+-->
 
 ## Verification
 

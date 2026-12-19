@@ -299,6 +299,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn conditional_archive_moves_an_idle_child_after_partial_archive() {
+        retry_partial_archive(false).await;
+    }
+
+    #[tokio::test]
+    async fn conditional_archive_refuses_a_queued_child_after_partial_archive() {
+        retry_partial_archive(true).await;
+    }
+
+    async fn retry_partial_archive(queue_child: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let state = cwd.join("state");
+        let host = fixture_host(&state, "fixture").with_subagents();
+        let parent = host.new_session(cwd.clone()).await.unwrap();
+        let child = host
+            .create_subagent(
+                parent.clone(),
+                ChangeId::new("create-child").unwrap(),
+                "Child".into(),
+                1,
+            )
+            .await
+            .unwrap();
+        let connection = rusqlite::Connection::open(state.join(DATABASE_FILE)).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_child_archive BEFORE UPDATE OF bucket ON sessions
+                 WHEN OLD.id = '{}' BEGIN SELECT RAISE(ABORT, 'fixture child failure'); END;",
+                child.as_str(),
+            ))
+            .unwrap();
+        let original = ChangeId::new("original-archive").unwrap();
+        let archive = || {
+            host.organize_saved_chat_identified(
+                cwd.clone(),
+                parent.clone(),
+                0,
+                SavedChatOrganization::Archive,
+                original.clone(),
+            )
+        };
+        let partial = archive().await.unwrap();
+        assert!(is_archived(&partial.record.entry));
+        assert_eq!(partial.changed, std::slice::from_ref(&parent));
+        assert_eq!(partial.failed.len(), 1);
+        assert_eq!(partial.failed[0].session_id, child);
+        let active_child = host.store.catalog_entry(child.clone()).await.unwrap();
+        assert!(!is_archived(&active_child));
+        connection
+            .execute_batch("DROP TRIGGER refuse_child_archive")
+            .unwrap();
+
+        let replay = archive().await.unwrap();
+        assert_eq!(replay.record.entry, partial.record.entry);
+        assert_eq!(replay.changed, partial.changed);
+        assert_eq!(
+            serde_json::to_value(&replay.failed).unwrap(),
+            serde_json::to_value(&partial.failed).unwrap()
+        );
+        assert_eq!(
+            host.store.catalog_entry(child.clone()).await.unwrap(),
+            active_child
+        );
+
+        let queued = Submission {
+            id: ChangeId::new("accepted-child-input").unwrap(),
+            payload: encode(
+                "grida.agent.subagent.message",
+                1,
+                &serde_json::json!({"parent": parent, "text": "Retained fixture message"}),
+            )
+            .unwrap(),
+        };
+        if queue_child {
+            host.store
+                .submit(child.clone(), queued.clone())
+                .await
+                .unwrap();
+        }
+        let stale = host
+            .organize_saved_chat(
+                cwd.clone(),
+                parent.clone(),
+                0,
+                SavedChatOrganization::ArchiveIfIdle,
+            )
+            .await;
+        assert_eq!(
+            stale.err().unwrap().code,
+            "session_catalog_revision_changed"
+        );
+        let fresh = host
+            .organize_saved_chat_identified(
+                cwd,
+                parent.clone(),
+                partial.record.entry.revision,
+                SavedChatOrganization::ArchiveIfIdle,
+                ChangeId::new("fresh-conditional-archive").unwrap(),
+            )
+            .await;
+        if queue_child {
+            let Err(error) = fresh else {
+                panic!("fresh conditional archive accepted a queued child");
+            };
+            assert_eq!(error.code, "session_archive_requires_idle");
+            assert_eq!(
+                host.store.catalog_entry(child.clone()).await.unwrap(),
+                active_child
+            );
+            let view = host.store.inspect(child).await.unwrap();
+            assert_eq!(view.queued[0].input, queued);
+        } else {
+            let fresh = fresh.unwrap();
+            assert_eq!(fresh.record.entry, partial.record.entry);
+            assert_eq!(fresh.changed, std::slice::from_ref(&child));
+            assert!(fresh.failed.is_empty());
+            assert!(is_archived(&host.store.catalog_entry(child).await.unwrap()));
+        }
+        assert_eq!(
+            host.store.catalog_entry(parent).await.unwrap(),
+            partial.record.entry
+        );
+        host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn archive_refuses_a_suspended_lease_it_does_not_own() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();

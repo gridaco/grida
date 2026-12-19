@@ -1,4 +1,5 @@
 import type { NativeChatActivity } from "@grida/desktop-bridge";
+import { chat_vocabulary } from "./chat-vocabulary";
 import type { ToolCallEntry } from "./types";
 
 /**
@@ -11,33 +12,43 @@ import type { ToolCallEntry } from "./types";
  * recognize passes through to the kit's generic card.
  */
 export namespace native_tool_parts {
+  const IMAGE_GENERATION = chat_vocabulary.TOOL_NAMES.image_generation;
+
   /** Native tool names the kit knows under another name. */
   const NAMES: Readonly<Record<string, string>> = {
     search_text: "grep_files",
     read_scoped_file: "read_file",
-    generate_image_from_workspace_reference: "generate_image",
   };
 
-  function isImageGeneration(title: string): boolean {
-    return (NAMES[title] ?? title) === "generate_image";
+  function isReferenceCommand(call: NativeChatActivity): boolean {
+    return (
+      call.title === "exec_command" &&
+      call.kind === "generate" &&
+      call.source === undefined
+    );
   }
 
-  export function isMediaGeneration(title: string): boolean {
-    return isImageGeneration(title) || title === "generate_video";
+  export function isMediaGeneration(call: NativeChatActivity): boolean {
+    return call.title === "generate_video" || isReferenceCommand(call);
   }
 
   export function entry(call: NativeChatActivity): ToolCallEntry {
+    const reference = isReferenceCommand(call);
+    const tool = reference ? IMAGE_GENERATION : call.title;
     const name =
       call.source === "provider" && call.kind === "search"
         ? "web_search"
-        : (NAMES[call.title] ?? call.title);
-    const input = normalizeInput(call.title, record(call.input));
+        : (NAMES[tool] ?? tool);
+    const args = record(call.input);
+    const input = reference
+      ? { prompt: record(args.fx).prompt }
+      : normalizeInput(tool, args);
     const base = {
       type: `tool-${name}`,
       toolCallId: call.callId,
       ...(call.fxOperations?.length && { fxOperations: call.fxOperations }),
       input,
-      ...(call.title === "exec_command" &&
+      ...(tool === "exec_command" &&
         call.commandActions?.length && {
           commandActivity: {
             actions: call.commandActions,
@@ -51,7 +62,7 @@ export namespace native_tool_parts {
       return {
         ...base,
         state: "output-available",
-        output: normalizeOutput(call.title, call.output),
+        output: normalizeOutput(tool, call.output),
       } as ToolCallEntry;
     return {
       ...base,
@@ -94,7 +105,7 @@ export namespace native_tool_parts {
   ): unknown {
     if (!output) return undefined;
     const structured = record(output.structured);
-    if (isImageGeneration(tool) && output.generatedImage)
+    if (tool === IMAGE_GENERATION && output.generatedImage)
       return { ...structured, generatedImage: output.generatedImage };
     if (tool === "generate_video" && output.generatedVideo)
       return { ...structured, generatedVideo: output.generatedVideo };

@@ -1,14 +1,13 @@
 //! GRIDA-SEC-004 — one hosted image edit uses an exact current-turn reference.
 use super::*;
-use agent_kit_core::Fingerprint;
-use agent_kit_core::ToolCallId;
+use agent_kit_core::messages::{Content, Message};
+use agent_kit_core::{Fingerprint, ToolCallId};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 pub(crate) const CAPABILITY: &str = "co.grida/media/edit-image";
+pub(crate) const REFERENCE_WORKFLOW_CAPABILITY: &str = "co.grida/media/reference-workflow";
 pub(crate) const RECOVERY_CAPABILITY: &str = "co.grida/media/recover-image-edit";
-pub(super) const IMAGE_VERSION_OFFSET: u32 = 48;
-pub(super) const WORKSPACE_VERSION_OFFSET: u32 = 8;
 const MAX_WITNESSES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -78,6 +77,8 @@ pub(crate) struct CheckReply {
     pub(crate) current: bool,
     #[serde(default)]
     pub(crate) reference_current: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) user_authorized_reference: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -156,7 +157,7 @@ impl Check {
         &self.scope.session_id
     }
 
-    fn committed_current(&self, state: &TurnState) -> CheckReply {
+    fn committed_current(&self, state: &TurnState) -> (CheckReply, Option<String>) {
         let scope = &self.scope;
         let reference_current = state.binding().session == scope.session_id
             && state.binding().turn == scope.turn_id
@@ -167,21 +168,137 @@ impl Check {
                 .operations()
                 .get(&scope.call_id)
                 .is_some_and(OperationState::is_running)
-            && eligible(state, &scope.call_id, &scope.image_binding).as_ref()
-                == Some(&scope.tool_call_id);
-        let current = reference_current
-            && super::super::queue_actions::direct_image_request(state, &scope.call_id)
+            && eligible(state, &scope.call_id).as_ref() == Some(&scope.tool_call_id);
+        let authored = reference_current
+            .then(|| super::super::queue_actions::direct_image_request(state, &scope.call_id))
+            .flatten();
+        let current = authored.is_some()
             && (state.binding().epoch == 1
                 || (self.reference.kind == SourceKind::Library
                     && super::super::library::picker_authorizes_reference(
                         state,
                         &self.reference.id,
                     )));
-        CheckReply {
-            current,
-            reference_current,
+        let selected =
+            authored.and_then(|(message, projected)| self.selected_reference(message, projected));
+        (
+            CheckReply {
+                current,
+                reference_current,
+                user_authorized_reference: matches!(selected, Some(SelectedReference::Exact)),
+            },
+            match selected {
+                Some(SelectedReference::Absolute(path)) => Some(path.to_owned()),
+                _ => None,
+            },
+        )
+    }
+
+    fn selected_reference<'a>(
+        &self,
+        message: &'a Message,
+        projected: &Message,
+    ) -> Option<SelectedReference<'a>> {
+        match self.reference.kind {
+            SourceKind::Attachment => (self.has_attachment(message)
+                && self.has_attachment(projected))
+            .then_some(SelectedReference::Exact),
+            SourceKind::Workspace => {
+                let path = self.reference.path.as_deref()?;
+                message.content.iter().find_map(|part| {
+                    let Content::Text(text) = part else {
+                        return None;
+                    };
+                    let target = workspace_edit_target(text)?;
+                    if target.starts_with('/') {
+                        Some(SelectedReference::Absolute(target))
+                    } else {
+                        (target.strip_prefix("./").unwrap_or(target) == path)
+                            .then_some(SelectedReference::Exact)
+                    }
+                })
+            }
+            SourceKind::Library => None,
         }
     }
+
+    fn has_attachment(&self, message: &Message) -> bool {
+        message.content.iter().any(|part| {
+            matches!(part, Content::Media(media) if super::super::images::asset_ref(media).is_ok_and(|asset| {
+                asset.owner() == &self.scope.session_id
+                    && asset.id().as_str() == self.reference.id
+                    && Fingerprint::from_bytes(*asset.digest()).to_hex() == self.reference.sha256
+            }))
+        })
+    }
+}
+
+enum SelectedReference<'a> {
+    Exact,
+    Absolute(&'a str),
+}
+
+/// Recognize a direct command with a literal source operand. Other wording
+/// can still use the normal transfer review. Mere mentions do not opt in.
+fn workspace_edit_target(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let text = ["please ", "can you ", "could you ", "would you "]
+        .iter()
+        .find_map(|prefix| strip_command_prefix(text, prefix))
+        .unwrap_or(text);
+    if let Some(args) = [
+        "edit ",
+        "recolor ",
+        "recolour ",
+        "modify ",
+        "generate an image using ",
+        "generate an image from ",
+        "create an image using ",
+        "create an image from ",
+    ]
+    .iter()
+    .find_map(|prefix| strip_command_prefix(text, prefix))
+    {
+        return workspace_operand(args).map(|(path, _)| path);
+    }
+    let (path, remainder) = workspace_operand(strip_command_prefix(text, "use ")?)?;
+    [
+        "as a reference",
+        "as the reference",
+        "as an image reference",
+        "as the image reference",
+    ]
+    .iter()
+    .any(|suffix| {
+        strip_command_prefix(remainder.trim_start(), suffix).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|ch| ch.is_whitespace() || matches!(ch, '.' | ',' | '?' | '!'))
+        })
+    })
+    .then_some(path)
+}
+
+fn strip_command_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
+fn workspace_operand(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    if let Some(quote @ ('`' | '"' | '\'')) = text.chars().next() {
+        return text[1..]
+            .split_once(quote)
+            .filter(|(path, _)| !path.is_empty());
+    }
+    if let Some(link) = text.strip_prefix('[') {
+        let (_, target) = link.split_once("](<./")?;
+        let (path, remainder) = target.split_once("> \"Workspace file\")")?;
+        return crate::file_tools::workspace_reference_path(path).then_some((path, remainder));
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let path = text[..end].trim_end_matches(['.', ',', '?', '!']);
+    (!path.is_empty()).then_some((path, &text[end..]))
 }
 
 impl Host {
@@ -196,18 +313,22 @@ impl Host {
         let inspected = self
             .store
             .inspect_with_current(check.scope.session_id.clone(), move |state| {
-                Ok(state.map_or_else(CheckReply::default, |state| {
-                    committed.committed_current(state)
-                }))
+                Ok(state.map_or_else(Default::default, |state| committed.committed_current(state)))
             })
             .await;
-        let Ok((_, current)) = inspected else {
+        let Ok((view, (mut current, absolute))) = inspected else {
             return CheckReply::default();
         };
         if current.reference_current
             && self.image_edit_active(&check.scope).await
             && connection.1.admits(&check)
         {
+            if let (Some(path), Some(absolute)) = (check.reference.path.as_deref(), absolute)
+                && let Ok(configuration) = super::super::session_configuration(&view)
+            {
+                current.user_authorized_reference =
+                    configuration.cwd.join(path).as_os_str() == absolute.as_str();
+            }
             current
         } else {
             CheckReply::default()
@@ -220,23 +341,9 @@ impl Host {
     }
 }
 
-fn eligible(
-    state: &TurnState,
-    call_id: &OperationId,
-    image_binding: &BindingId,
-) -> Option<ToolCallId> {
+fn eligible(state: &TurnState, call_id: &OperationId) -> Option<ToolCallId> {
     let operation = state.operations().get(call_id)?;
-    let OperationInput::Tool(invocation) = &operation.record.input else {
-        return None;
-    };
-    let name = invocation.definition().id.as_str();
-    let version = invocation.definition().version;
-    if !matches!((name, version), (TOOL, 49..=56) | (WORKSPACE_TOOL, 11..=12))
-        || operation.record.grants.authority.binding != *image_binding
-        || generation_operation(state, operation).is_none()
-    {
-        return None;
-    }
+    generation_operation(operation)?;
     operation.record.source_call.clone()
 }
 
@@ -245,6 +352,14 @@ impl DispatchImage {
         self.use_command
             && self.hosted.is_some()
             && self.owner.hosted_media().is_some_and(|media| media.edit)
+    }
+
+    pub(super) fn reference_workflow_enabled(&self) -> bool {
+        self.hosted.is_some()
+            && self
+                .owner
+                .hosted_media()
+                .is_some_and(|media| media.reference_workflow)
     }
 
     fn edit_client(&self, recover: bool) -> Option<ConnectionTo<Client>> {
@@ -274,7 +389,7 @@ impl DispatchImage {
             .host
             .store
             .inspect_turn_with(session.clone(), turn.clone(), move |state| {
-                Ok(eligible(state, &operation, &image).map(|tool| EditScope {
+                Ok(eligible(state, &operation).map(|tool| EditScope {
                     session_id: session,
                     turn_id: turn,
                     call_id: operation,
@@ -356,7 +471,11 @@ impl DispatchImage {
         )
     }
 
-    pub(super) async fn recover_edit(&self, call: &CapabilityCall) -> ToolOutcome {
+    pub(super) async fn recover_edit(
+        &self,
+        call: &CapabilityCall,
+        origin: Option<ReferenceOrigin>,
+    ) -> ToolOutcome {
         let (Some(scope), Some(client)) = (self.edit_scope(call).await, self.edit_client(true))
         else {
             return ToolOutcome::uncertain();
@@ -368,7 +487,7 @@ impl DispatchImage {
             .await;
         reply.outcome(
             self.placement_turn.as_ref(),
-            None,
+            origin,
             self.output_directory.as_deref(),
         )
     }
@@ -393,10 +512,45 @@ mod tests {
         let previous: CheckReply = serde_json::from_value(json!({"current": true})).unwrap();
         assert!(previous.current);
         assert!(!previous.reference_current);
+        assert!(!previous.user_authorized_reference);
         assert_eq!(
             serde_json::to_value(CheckReply::default()).unwrap(),
             json!({"current": false, "referenceCurrent": false})
         );
+    }
+
+    #[test]
+    fn workspace_edit_commands_identify_only_the_literal_first_source() {
+        for (request, path) in [
+            (
+                "Edit `assets/source.png` and make it blue",
+                "assets/source.png",
+            ),
+            ("Could you recolor source.png?", "source.png"),
+            (
+                "Generate an image using \"/work/a folder/source.png\".",
+                "/work/a folder/source.png",
+            ),
+            ("Use source.png as the reference.", "source.png"),
+            (
+                "Edit [source.png](<./assets/source.png> \"Workspace file\") and make it blue.",
+                "assets/source.png",
+            ),
+            (
+                "Edit source.png.bak, using source.png as context.",
+                "source.png.bak",
+            ),
+        ] {
+            assert_eq!(workspace_edit_target(request), Some(path));
+        }
+        for request in [
+            "Don't edit source.png.",
+            "Explain how to edit source.png.",
+            "I have source.png in my workspace.",
+            "Use source.png for your write-up.",
+        ] {
+            assert_eq!(workspace_edit_target(request), None);
+        }
     }
 
     #[test]

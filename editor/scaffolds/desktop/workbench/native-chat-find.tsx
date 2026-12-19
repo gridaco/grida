@@ -269,7 +269,7 @@ export function NativeChatFind({
       role="search"
       aria-label="Find in chat"
       ref={panel}
-      className="desktop-no-drag absolute top-2 right-3 z-10 w-[min(340px,calc(100%-1.5rem))] rounded-[20px] border bg-muted text-sm text-foreground shadow-lg"
+      className="absolute top-2 right-3 z-10 w-[min(340px,calc(100%-1.5rem))] rounded-[20px] border bg-muted text-sm text-foreground shadow-lg"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {

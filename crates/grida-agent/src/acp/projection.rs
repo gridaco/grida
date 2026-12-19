@@ -930,7 +930,12 @@ pub(super) fn activity_update(
     image_owner: Option<&agent_kit_core::SessionId>,
     library_picks: Option<&[library::Reference]>,
 ) -> (SessionUpdate, Value) {
-    let classified = activity::classify(&call.tool);
+    let reference_command = call.tool.as_str() == crate::processes::EXEC_COMMAND
+        && crate::host::image_generation::is_reference_command_input(&call.arguments);
+    let mut classified = activity::classify(&call.tool);
+    if reference_command {
+        classified.kind = ActivityKind::Generate;
+    }
     let (status, label) = match outcome {
         Outcome::Running => (ToolCallStatus::InProgress, "running"),
         Outcome::Finished(OutcomeStatus::Succeeded) => (ToolCallStatus::Completed, "succeeded"),
@@ -990,10 +995,7 @@ pub(super) fn activity_update(
                 output["structured"] = display;
             }
             if output.get("structured").is_none()
-                && matches!(
-                    call.tool.as_str(),
-                    "generate_image" | "generate_image_from_workspace_reference" | "generate_video"
-                )
+                && classified.kind == ActivityKind::Generate
                 && let Some(receipt) = result.structured.as_ref().and_then(generated_image_preview)
             {
                 output["structured"] = receipt;
@@ -1338,6 +1340,60 @@ mod attachment_tests {
         assert_eq!(preview["sha256"], digest);
         assert_eq!(preview["bytes"], result["bytes"]);
         assert!(preview.get("path").is_none());
+    }
+
+    #[test]
+    fn only_the_structured_reference_command_projects_as_image_generation() {
+        let message = MessageId::new("message").unwrap();
+        let id = agent_kit_core::ToolCallId::new("call").unwrap();
+        let fx = json!({
+            "workflow": "image-reference", "prompt": "Change the sky",
+            "attached_image": true,
+        });
+        let result = ToolResult {
+            call: id.clone(),
+            status: OutcomeStatus::Succeeded,
+            content: Vec::new(),
+            structured: Some(json!({
+                "status": "retained", "id": "image-1", "media_type": "image/png",
+                "path": format!("/outputs/{}.png", "x".repeat(4000)),
+                "bytes": 68, "sha256": "9".repeat(64),
+            })),
+            truncated: false,
+        };
+        for (arguments, expected_activity) in [
+            (json!({ "fx": fx }), "generate"),
+            (json!({ "cmd": "ls", "access": "read" }), "execute"),
+            (json!({ "cmd": "ls", "fx": fx }), "execute"),
+        ] {
+            let call = ToolCall {
+                id: id.clone(),
+                tool: agent_kit_core::ToolId::new(crate::processes::EXEC_COMMAND).unwrap(),
+                arguments: ToolArguments::Json(arguments.clone()),
+            };
+            let (update, attribution) = activity_update(
+                &message,
+                &call,
+                Outcome::Finished(OutcomeStatus::Succeeded),
+                Some(&result),
+                json!({}),
+                None,
+                None,
+            );
+            assert_eq!(attribution["activity"], expected_activity);
+            let SessionUpdate::ToolCall(update) = update else {
+                panic!("tool call expected");
+            };
+            assert_eq!(update.title, "exec_command");
+            assert_eq!(update.raw_input, Some(arguments));
+            let output = update.raw_output.unwrap();
+            if expected_activity == "generate" {
+                assert_eq!(output["structured"]["source"], "chat");
+                assert!(output["structured"].get("path").is_none());
+            } else {
+                assert!(output.get("structured").is_none());
+            }
+        }
     }
 
     fn media(id: &str, media_type: &str, locator: &str) -> Content {

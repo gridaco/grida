@@ -281,7 +281,7 @@ impl FileTool {
                 );
                 (
                     CAPTURE_IMAGE_REFERENCE,
-                    "Capture one explicitly requested PNG in the primary workspace for image generation. Use its relative path. Pass the returned reference_id as workspace_reference_id to generate_image_from_workspace_reference in this turn. The PNG must be at most 256 KiB.",
+                    "Capture one explicitly requested PNG in the primary workspace for the FX image workflow. Use its relative path. Pass the returned reference_id as workspace_reference_id in exec_command's fx workflow in this turn. The PNG must be at most 256 KiB.",
                     vec!["path"],
                 )
             }

@@ -74,10 +74,11 @@ place. If setup still cannot be confirmed, the requested change waits rather
 than creating another chat or guessing whether the message was accepted.
 
 When a selected connection is unavailable, its choice stays visible until you
-restore it or explicitly choose another one. A saved ChatGPT choice requires
-the same subscription connection; signing out and reconnecting requires a new
-choice. An older chat whose original connection cannot be identified asks you
-to choose one rather than borrowing another chat's settings.
+restore it or explicitly choose another one. A ChatGPT Subscription choice
+remembers the model, effort, and response speed. When you send a new message,
+Grida checks that choice against the ChatGPT account connected in Settings.
+An older chat whose original connection cannot be identified asks you to choose
+a model.
 
 A selected file or nested deck window keeps its fixed model and inherits the
 last chosen effort when starting a new chat. This does not change the saved
@@ -193,12 +194,9 @@ retrying if a settings change succeeded but the message failed.
   in the composer or picker, or sign in from **Settings → LLM Providers → ChatGPT
   Subscription**. You can cancel while the browser sign-in is pending. An open
   picker checks the available models as soon as Desktop finishes connecting.
-- If you reconnect to the same verified ChatGPT account and workspace and
-  the model is still offered, Desktop keeps the saved choice and confirms the
-  reconnection. If Desktop can’t verify the original account and workspace,
-  choose **Use current account** when it offers the
-  saved model, or choose another model. If the model list is temporarily
-  unavailable, choose **Retry** to check again.
+- After you reconnect, Desktop keeps the saved choice when the currently
+  connected account offers that model. If the account lacks the model, choose
+  another one. If the model list is temporarily unavailable, choose **Retry**.
 - You can keep editing your draft while you reconnect. Your draft and history
   stay in the chat. Send when you’re ready. Previously accepted work keeps
   its original connection.

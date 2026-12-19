@@ -515,7 +515,12 @@ impl App {
             && matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::F(2..=7))
             && key.modifiers.is_empty()
         {
-            self.status = "Restore this chat from F9 Chats before sending.".into();
+            self.status = if self.pending.is_some() {
+                "Restore this chat with F9 before retrying."
+            } else {
+                "Restore this chat from F9 Chats before sending."
+            }
+            .into();
             return None;
         }
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)

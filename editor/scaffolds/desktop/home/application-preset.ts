@@ -6,10 +6,10 @@
 
 import type { ComponentType } from "react";
 import {
+  ClapperboardIcon,
   HouseIcon,
-  ImageIcon,
+  LibraryIcon,
   PresentationIcon,
-  VideoIcon,
   WorkflowIcon,
 } from "lucide-react";
 import imageArt from "./artwork/image.svg";
@@ -69,6 +69,15 @@ export namespace ApplicationPreset {
         "Start anywhere. Describe an idea or drop a reference — Grida drafts the first version for you.",
     },
     {
+      id: "video",
+      label: "Videos",
+      icon: ClapperboardIcon,
+      composerQuestion: "",
+      description: "Create and edit video projects.",
+      art: videoArt,
+      reducedMotionArt: `${videoArt}#still`,
+    },
+    {
       id: "slides",
       label: "Slides",
       composerTooltip: "Create a slide deck",
@@ -81,16 +90,6 @@ export namespace ApplicationPreset {
       promptPrefix: "Create an editable slide deck.",
     },
     {
-      id: "image",
-      label: "Images",
-      composerTooltip: "Generate an image",
-      icon: ImageIcon,
-      composerQuestion: "What image should we make",
-      description: "Generate images from a prompt.",
-      art: imageArt,
-      reducedMotionArt: `${imageArt}#still`,
-    },
-    {
       id: "workflows",
       label: "Workflows",
       composerTooltip: "Create a workflow",
@@ -101,13 +100,14 @@ export namespace ApplicationPreset {
       reducedMotionArt: `${workflowsArt}#still`,
     },
     {
-      id: "video",
-      label: "Videos",
-      icon: VideoIcon,
-      composerQuestion: "",
-      description: "Create and edit video projects.",
-      art: videoArt,
-      reducedMotionArt: `${videoArt}#still`,
+      id: "image",
+      label: "Images",
+      composerTooltip: "Generate an image",
+      icon: LibraryIcon,
+      composerQuestion: "What image should we make",
+      description: "Generate images from a prompt.",
+      art: imageArt,
+      reducedMotionArt: `${imageArt}#still`,
     },
   ];
 

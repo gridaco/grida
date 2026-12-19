@@ -154,6 +154,7 @@ it("links saved lifecycle outcomes from their verified result and explains parti
     )
   );
   expect(partial.title).toBe("Restored chat with exceptions");
+  expect(partial.summary).toBe("1 chat unavailable");
   expect(partial.target?.reference?.session).toBe("lighting");
   expect(
     partial.rows.map((item) => [item.name, item.status, item.reference])
@@ -162,6 +163,25 @@ it("links saved lifecycle outcomes from their verified result and explains parti
     call("archive_thread", target, undefined, "running")
   );
   expect(requested.target?.reference).toBeUndefined();
+});
+
+it("reports the full number of failed archive changes when details are shortened", () => {
+  const result = {
+    ...target,
+    status: "partial",
+    targetStatus: "archived",
+    truncated: true,
+    failures: [{ threadId: "lighting-preview", error: "session_missing" }],
+  };
+  const describe = (failedCount: number) =>
+    ChatOperations.describe(
+      call("archive_thread", {}, { ...result, failedCount })
+    );
+  expect(describe(129)).toMatchObject({
+    summary: "129 chats unavailable",
+    rows: [{ name: "lighting-preview", status: "Unavailable" }],
+  });
+  expect(describe(0).summary).toBe("1 chat unavailable");
 });
 
 it("describes permanent deletion without linking the retired chat", () => {

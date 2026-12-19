@@ -150,7 +150,7 @@ export function ConversationNavigator({
           aria-valuetext={`Turn ${index + 1} of ${entries.length}. ${entry.request}`}
           aria-busy={pendingKey !== undefined}
           className={cn(
-            "desktop-no-drag pointer-events-auto max-h-full w-9 cursor-pointer overflow-x-hidden overflow-y-auto overscroll-y-contain rounded-md outline-none [overflow-anchor:none] [scrollbar-width:none] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            "pointer-events-auto max-h-full w-9 cursor-pointer overflow-x-hidden overflow-y-auto overscroll-y-contain rounded-md outline-none [overflow-anchor:none] [scrollbar-width:none] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             entries.length > count &&
               "scroll-fade-y [--scroll-fade-reveal:10px] [--scroll-fade-size:min(20%,2rem)]"
           )}

@@ -58,7 +58,7 @@ export function ChatPaneResizeHandle({
       hidden={hidden}
       disabled={hidden}
       className={cn(
-        "desktop-no-drag z-20 bg-transparent after:pointer-events-none focus-visible:ring-0 focus-visible:ring-offset-0",
+        "desktop-no-drag-overlay z-20 bg-transparent after:pointer-events-none focus-visible:ring-0 focus-visible:ring-offset-0",
         RESIZE_HANDLE_HIGHLIGHT_CLASS,
         styles.chatSeparator
       )}

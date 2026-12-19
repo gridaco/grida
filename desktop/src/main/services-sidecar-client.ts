@@ -1,5 +1,4 @@
 import type { ChatModels } from "@grida/ai/catalogue";
-import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai/providers";
 /**
  * GRIDA-SEC-004 — main-process client for the services sidecar.
@@ -67,10 +66,6 @@ export namespace servicesSidecarClient {
 
   export function writeSelectedDocument(docId: string, content: string) {
     return client().files.write(docId, content);
-  }
-
-  export function generateRetainedImage(init: RequestInit) {
-    return client().fetch("/images/generate", init);
   }
 
   /** Main-owned transport methods bound to the current sidecar launch. */
@@ -316,8 +311,7 @@ export namespace servicesSidecarClient {
   export function nativeBuiltInByok(
     providerId: string,
     modelId: string,
-    binding?: ChatModels.Binding,
-    modelCatalogue?: ModelCatalogueSnapshot
+    binding?: ChatModels.Binding
   ) {
     const transport = client();
     return NativeProviderSelection.builtInByok(
@@ -326,8 +320,6 @@ export namespace servicesSidecarClient {
       {
         ...nativeAgentByokSettings(providerId === OPENAI_PROJECT_PROVIDER_ID),
         hasKey: transport.secrets.has,
-        imageRequest: (init) => transport.fetch("/images/generate", init),
-        modelCatalogue,
       },
       binding
     );

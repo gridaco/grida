@@ -12,8 +12,7 @@ export type NativeGeneratedImageReceipt = Readonly<{
   id: string;
   mimeType: MimeType;
   bytes: number;
-  /** Present for a chat-owned output. Older receipts resolve through Recents. */
-  sha256?: string;
+  sha256: string;
 }>;
 
 export type NativeGeneratedVideoReceipt = Readonly<{
@@ -44,9 +43,32 @@ function isImageMime(value: unknown): value is MimeType {
   );
 }
 
+function chatOutputReceipt(
+  id: unknown,
+  mimeType: unknown,
+  bytes: unknown,
+  sha256: unknown
+): Receipt | undefined {
+  if (
+    typeof id !== "string" ||
+    !MEDIA_ID.test(id) ||
+    !(mimeType === "video/mp4" || isImageMime(mimeType)) ||
+    typeof bytes !== "number" ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 12 ||
+    bytes >
+      (mimeType === "video/mp4"
+        ? NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES
+        : NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES) ||
+    typeof sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(sha256)
+  )
+    return;
+  return { id, mimeType, bytes, sha256 };
+}
+
 /** Purpose-scoped preview grants for the retained outcomes published by a worker. */
 export class NativeGeneratedMedia {
-  static readonly maxLegacyImageBytes = 20 * 1024 * 1024;
   private readonly previews = new Map<string, Preview>();
   private readonly identities = new Map<string, string>();
 
@@ -55,13 +77,13 @@ export class NativeGeneratedMedia {
     turnId: string,
     callId: string,
     tool: string,
-    value: unknown
+    value: unknown,
+    referenceCommand = false
   ): { previewId: string } | undefined {
     const video = tool === "generate_video";
+    const fxReference = tool === "exec_command" && referenceCommand;
     if (
-      (!video &&
-        tool !== "generate_image" &&
-        tool !== "generate_image_from_workspace_reference") ||
+      (!video && !fxReference) ||
       !value ||
       typeof value !== "object" ||
       Array.isArray(value)
@@ -76,40 +98,15 @@ export class NativeGeneratedMedia {
       sha256,
       source,
     } = value as Record<string, unknown>;
-    const chatOutput = typeof path === "string" || source === "chat";
-    if (
-      video ? mimeType !== "video/mp4" || !chatOutput : !isImageMime(mimeType)
-    )
-      return;
     if (
       status !== "retained" ||
-      typeof id !== "string" ||
-      !MEDIA_ID.test(id) ||
-      typeof bytes !== "number" ||
-      !Number.isSafeInteger(bytes) ||
-      bytes < 12 ||
-      bytes >
-        (video
-          ? NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES
-          : chatOutput
-            ? NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES
-            : NativeGeneratedMedia.maxLegacyImageBytes) ||
+      video !== (mimeType === "video/mp4") ||
       (path !== undefined && typeof path !== "string") ||
-      (chatOutput &&
-        (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)))
+      (path === undefined && source !== "chat")
     )
       return;
-    const digest =
-      chatOutput && typeof sha256 === "string" ? sha256 : undefined;
-    let receipt: Receipt;
-    if (mimeType === "video/mp4" && digest) {
-      receipt = { id, mimeType, bytes, sha256: digest };
-    } else if (isImageMime(mimeType)) {
-      receipt = { id, mimeType, bytes, ...(digest && { sha256: digest }) };
-    } else {
-      return;
-    }
-
+    const receipt = chatOutputReceipt(id, mimeType, bytes, sha256);
+    if (!receipt) return;
     return this.register(
       sessionId,
       JSON.stringify([sessionId, turnId, callId]),
@@ -124,26 +121,17 @@ export class NativeGeneratedMedia {
     operation: string,
     file: { id: string; mediaType: string; bytes: number; sha256: string }
   ) {
-    if (
-      !MEDIA_ID.test(file.id) ||
-      !/^[a-f0-9]{64}$/.test(file.sha256) ||
-      !Number.isSafeInteger(file.bytes) ||
-      file.bytes < 12
-    )
-      return;
-    const mimeType = file.mediaType;
-    if (
-      !(mimeType === "video/mp4" || isImageMime(mimeType)) ||
-      file.bytes >
-        (mimeType === "video/mp4"
-          ? NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES
-          : NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES)
-    )
-      return;
+    const receipt = chatOutputReceipt(
+      file.id,
+      file.mediaType,
+      file.bytes,
+      file.sha256
+    );
+    if (!receipt) return;
     return this.register(
       sessionId,
       JSON.stringify([sessionId, turnId, callId, operation, file.id]),
-      { id: file.id, mimeType, bytes: file.bytes, sha256: file.sha256 }
+      receipt
     );
   }
 

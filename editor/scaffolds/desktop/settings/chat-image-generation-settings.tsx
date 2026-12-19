@@ -55,7 +55,7 @@ export function ChatImageGenerationSettings({
   if (!settings)
     return loadError ? (
       <p role="alert" className="text-sm text-destructive">
-        Couldn’t load chat image generation settings.
+        Couldn’t load the preferred media provider.
       </p>
     ) : null;
 
@@ -76,11 +76,9 @@ export function ChatImageGenerationSettings({
   const subscription = settings.chatgptSubscription;
   const usesSubscription = settings.provider === "chatgpt-subscription";
   const selectedProvider =
-    settings.provider === "auto"
-      ? settings.availableProviders[0]
-      : usesSubscription
-        ? undefined
-        : settings.provider;
+    settings.provider === "openrouter" || settings.provider === "vercel"
+      ? settings.provider
+      : undefined;
   const selectedUnavailable =
     (usesSubscription && !subscription?.ready) ||
     (selectedProvider != null &&
@@ -89,24 +87,28 @@ export function ChatImageGenerationSettings({
     ([provider]) => provider === selectedProvider
   )?.[1];
   let description: string | undefined;
-  if (usesSubscription)
+  if (settings.provider === null)
+    description = "Turns off new media generation in chats.";
+  else if (usesSubscription)
     description = subscription?.ready
-      ? "Experimental. Images in project chats use your ChatGPT plan."
+      ? "Prefers your ChatGPT plan for eligible images in project chats. Other media can use a compatible configured provider."
       : "ChatGPT Subscription is unavailable. Check your connection in LLM Providers.";
   else if (selectedUnavailable)
     description = "The selected provider is unavailable.";
   else if (settings.provider === "auto" && subscription?.ready)
     description =
       "Automatic prefers your ChatGPT plan for text-to-image PNGs in eligible project chats. Other requests use a compatible saved provider.";
-  else if (selectedLabel)
-    description = `Chat images are billed to ${selectedLabel}.`;
   else if (settings.provider === "auto")
-    description = "Save a provider key to enable chat images.";
+    description = settings.availableProviders.length
+      ? "Chooses a configured provider that supports your chat media request."
+      : "Save a provider key to enable media generation in chats.";
+  else if (selectedLabel)
+    description = `Prefers ${selectedLabel} for chat media it supports. Other media can use a compatible configured provider.`;
 
   return (
     <SettingsGroup className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
       <div>
-        <Label htmlFor={id}>Chat image generation</Label>
+        <Label htmlFor={id}>Preferred media provider</Label>
         {description && (
           <p
             id={`${id}-description`}
@@ -119,8 +121,8 @@ export function ChatImageGenerationSettings({
         {(loadError || saveError) && (
           <p role="alert" className="mt-1 text-sm text-destructive">
             {saveError
-              ? "Couldn’t save the chat image provider. Check its connection and try again."
-              : "Couldn’t refresh chat image generation settings."}
+              ? "Couldn’t save the preferred media provider. Check its connection and try again."
+              : "Couldn’t refresh the preferred media provider."}
           </p>
         )}
         {subscription && !subscription.ready && !usesSubscription && (

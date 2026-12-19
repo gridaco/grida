@@ -8,6 +8,8 @@ use crate::supervised_provider::{ProviderRoute, RetainedModel, RoutePurpose, Sup
 pub(super) struct Selection {
     connection_id: Option<String>,
     model: ModelId,
+    #[serde(flatten)]
+    retained: Option<RetainedModel>,
 }
 
 impl From<&ChatSelection> for Selection {
@@ -15,7 +17,44 @@ impl From<&ChatSelection> for Selection {
         Self {
             connection_id: choice.connection_id.clone(),
             model: choice.model.clone(),
+            retained: None,
         }
+    }
+}
+
+impl Selection {
+    fn subscription_preference_id(model: &ModelId) -> Result<String> {
+        Ok(Fingerprint::of(&("desktop-chatgpt-preference-v1", model))?.to_hex())
+    }
+
+    fn is_subscription_preference(&self) -> bool {
+        self.connection_id.as_ref().is_some_and(|id| {
+            Self::subscription_preference_id(&self.model).is_ok_and(|expected| *id == expected)
+        })
+    }
+
+    pub(super) fn override_model(choice: &mut ChatSelection, model: &ModelId) -> Result<()> {
+        if Self::from(&*choice).is_subscription_preference() {
+            choice.connection_id = Some(Self::subscription_preference_id(model)?);
+        }
+        choice.model = model.clone();
+        Ok(())
+    }
+}
+
+/// The private binding retained between delivery preparation and acceptance.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PreparedSubscription {
+    route: Selection,
+    configuration: Fingerprint,
+    principal: PrincipalId,
+    scope: ScopeId,
+}
+
+impl PreparedSubscription {
+    pub(super) fn route(&self) -> &Selection {
+        &self.route
     }
 }
 
@@ -27,7 +66,6 @@ pub(super) struct Routes {
     image_routes: bool,
     launch: Arc<Execution>,
     tools: Option<Arc<host_tools::HostTools>>,
-    image_generation: Option<image_generation::DesktopImageGeneration>,
     media: image_generation::ImageConnection,
 }
 
@@ -36,6 +74,17 @@ fn route_changed() -> Error {
 }
 
 impl Host {
+    pub(super) fn captured_selection_route(
+        &self,
+        snapshot: Option<&SelectionSnapshot>,
+    ) -> Option<Selection> {
+        let selection = Selection::from(snapshot?.selection.as_ref()?);
+        selection
+            .is_subscription_preference()
+            .then(|| self.selected_route.clone())
+            .flatten()
+    }
+
     /// Supply the launch model's verified context capacity.
     pub fn with_model_context_window(mut self, window: NonZeroU64) -> Result<Self> {
         let execution = self
@@ -64,12 +113,7 @@ impl Host {
                 image_routes,
                 launch: self.execution.clone().ok_or_else(route_changed)?,
                 tools: self.host_tools.clone(),
-                image_generation: self.desktop_image_generation.clone(),
-                media: self
-                    .desktop_image_generation
-                    .as_ref()
-                    .map(|owner| owner.connection.clone())
-                    .unwrap_or_default(),
+                media: image_generation::ImageConnection::default(),
             })
             .map_err(|_| problem(ErrorKind::Conflict, "provider_supervisor_attached"))
     }
@@ -77,13 +121,8 @@ impl Host {
     pub(crate) fn image_connection(&self) -> Option<image_generation::ImageConnection> {
         self.routes
             .get()
-            .filter(|routes| routes.input_routes || routes.image_routes)
+            .filter(|routes| routes.image_routes)
             .map(|routes| routes.media.clone())
-            .or_else(|| {
-                self.desktop_image_generation
-                    .as_ref()
-                    .map(|owner| owner.connection.clone())
-            })
     }
 
     pub(super) fn has_image_routes(&self) -> bool {
@@ -137,14 +176,54 @@ impl Host {
         };
         let view = self.store.inspect(session.clone()).await?;
         let selection = self.selected_provider(&view, revision)?;
-        let host = self.resolve_route(Some((&selection).into())).await?;
+        self.foreground_on(&view, &selection, context, None).await
+    }
+
+    /// Revalidate a prepared delivery's route while taking effort and speed
+    /// from the same revision-checked durable preference as ordinary input.
+    pub(super) async fn for_prepared_delivery(
+        &self,
+        view: &SessionView,
+        selection: &ChatSelection,
+        context: &SubmissionContext,
+        prepared: &PreparedSubscription,
+    ) -> Result<(Self, RequestOptions)> {
+        self.foreground_on(view, selection, context, Some(prepared))
+            .await
+    }
+
+    async fn foreground_on(
+        &self,
+        view: &SessionView,
+        selection: &ChatSelection,
+        context: &SubmissionContext,
+        prepared: Option<&PreparedSubscription>,
+    ) -> Result<(Self, RequestOptions)> {
+        let host = match prepared {
+            Some(prepared) => {
+                if prepared.route.model != selection.model {
+                    return Err(route_changed());
+                }
+                let host = self.resolve_route(Some(prepared.route.clone())).await?;
+                let execution = host.execution()?;
+                let live = &execution.authority.inference.authority;
+                if prepared.configuration != execution.configuration
+                    || prepared.principal != live.principal
+                    || prepared.scope != live.scope
+                {
+                    return Err(route_changed());
+                }
+                host
+            }
+            None => self.resolve_route(Some(selection.into())).await?,
+        };
         let mut options = RequestOptions {
             speed: selection.speed,
             web_search: context.web_search,
             ..RequestOptions::default()
         };
         if !options.is_default() {
-            let config = session_configuration(&view)?;
+            let config = session_configuration(view)?;
             if config.side.is_some() || config.subagent.is_some() || config.worker.is_some() {
                 return Err(problem(
                     ErrorKind::Unsupported,
@@ -158,7 +237,7 @@ impl Host {
                 .ok_or_else(|| problem(ErrorKind::Unsupported, "chat_turn_options_unsupported"))?;
             let offer = routes
                 .supervisor
-                .turn_capabilities(host.route_id, selection.model)
+                .turn_capabilities(host.route_id, selection.model.clone())
                 .await?;
             options = offer.resolve(options)?;
             if !options.is_default()
@@ -174,6 +253,31 @@ impl Host {
             }
         }
         Ok((host, options))
+    }
+
+    pub(super) async fn prepare_delivery_route(
+        &self,
+        choice: &ChatSelection,
+    ) -> Result<PreparedSubscription> {
+        let desired = Selection::from(choice);
+        let host = self.resolve_route(Some(desired)).await?;
+        let execution = host.execution()?;
+        let live = &execution.authority.inference.authority;
+        let mut route = host.selected_route.clone().ok_or_else(route_changed)?;
+        route.retained = execution
+            .model_binding
+            .as_ref()
+            .map(|binding| binding.retained(choice.speed));
+        Ok(PreparedSubscription {
+            route,
+            configuration: execution.configuration,
+            principal: live.principal.clone(),
+            scope: live.scope.clone(),
+        })
+    }
+
+    pub(super) fn requires_delivery_route_capture(&self, choice: &ChatSelection) -> bool {
+        self.has_routes() && Selection::from(choice).is_subscription_preference()
     }
 
     /// Choose a route for a new derived session before taking admission. The
@@ -205,7 +309,18 @@ impl Host {
         if !self.has_routes() {
             return Ok(self.clone());
         }
-        self.resolve_for(selection, None, None).await
+        let retained = selection.as_ref().and_then(|route| route.retained.clone());
+        let host = self.resolve_for(selection, None, None).await?;
+        if let Some(retained) = retained
+            && !host
+                .execution()?
+                .model_binding
+                .as_ref()
+                .is_some_and(|binding| retained.matches(binding))
+        {
+            return Err(route_changed());
+        }
+        Ok(host)
     }
 
     /// An optional model request inherits the completed turn's credential
@@ -227,6 +342,7 @@ impl Host {
         let selection = self.selected_route.clone().unwrap_or_else(|| Selection {
             connection_id: None,
             model: source.config.model.clone(),
+            retained: None,
         });
         let local = matches!(&source.authorization.credential, Credential::Http(http) if http.is_loopback());
         let target = grida_agent_master::prediction::model(&selection.model, local)?;
@@ -243,7 +359,6 @@ impl Host {
         let mut host = self.clone();
         host.execution = Some(routes.launch.clone());
         host.host_tools = routes.tools.clone();
-        host.desktop_image_generation = routes.image_generation.clone();
         host.selected_route = selection.clone();
         host.route_id = None;
         let Some(selection) = selection else {
@@ -255,10 +370,33 @@ impl Host {
                 source_route_id: self.route_id,
             });
         let expected_model = prediction_model.unwrap_or_else(|| selection.model.clone());
+        let preference = selection.is_subscription_preference();
+        let retained_model = if purpose.is_none() {
+            retained.or(selection.retained.clone())
+        } else {
+            None
+        };
         let descriptor = routes
             .supervisor
-            .resolve(selection.connection_id, selection.model, purpose, retained)
+            .resolve(
+                selection.connection_id.clone(),
+                selection.model,
+                purpose,
+                retained_model,
+            )
             .await?;
+        if preference
+            && !matches!(
+                descriptor,
+                ProviderRoute::Chatgpt {
+                    captured_connection_id: Some(_),
+                    wire_model: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(route_changed());
+        }
         let retained = routes.launch.retained_inputs.clone();
         let limit = |value: Option<u64>| -> Result<u64> {
             let value = value.unwrap_or(4096);
@@ -291,17 +429,11 @@ impl Host {
                 compatible_output_limit_field,
                 llama_cpp_input_count,
                 reasoning,
-                image_generation_binding,
             } if model == expected_model => {
                 let supervisor = routes
                     .supervisor
                     .routed(route_id, configured_endpoint_key.as_deref())?
                     .with_model_binding(wire_model, image_input)?;
-                let image_endpoint = protocol == ProviderProtocol::OpenAiCompatible
-                    && matches!(
-                        endpoint.as_str(),
-                        "https://openrouter.ai/api/v1" | "https://ai-gateway.vercel.sh/v1"
-                    );
                 let execution = Execution::new(
                     self.state_dir.as_deref().ok_or_else(route_changed)?,
                     ProviderOptions {
@@ -318,20 +450,6 @@ impl Host {
                     Some(supervisor),
                     retained.clone(),
                 )?;
-                host.desktop_image_generation = match (
-                    image_generation_binding,
-                    &execution.authorization.credential,
-                ) {
-                    (Some(binding), Credential::Http(transport)) if image_endpoint => {
-                        Some(image_generation::DesktopImageGeneration::new(
-                            &binding,
-                            Some(route_id),
-                            transport.clone(),
-                            routes.media.clone(),
-                        )?)
-                    }
-                    _ => None,
-                };
                 (route_id, execution, context_window_tokens)
             }
             ProviderRoute::Gateway {
@@ -348,7 +466,6 @@ impl Host {
                     &scope,
                     routes.supervisor.routed(route_id, None)?,
                 )?);
-                host.desktop_image_generation = None;
                 let mut execution = Execution::new_gg(
                     GgOptions {
                         model,
@@ -364,6 +481,7 @@ impl Host {
                 (route_id, execution, context_window_tokens)
             }
             ProviderRoute::Chatgpt {
+                captured_connection_id,
                 wire_model,
                 image_input,
                 route_id,
@@ -372,6 +490,27 @@ impl Host {
                 scope,
                 context_window_tokens,
             } if model == expected_model => {
+                if let Some(id) = captured_connection_id {
+                    let resolved =
+                        Fingerprint::of(&("desktop-chatgpt-model-chat-v1", &scope, &model))?
+                            .to_hex();
+                    if id != resolved
+                        || !preference && selection.connection_id.as_deref() != Some(id.as_str())
+                    {
+                        return Err(route_changed());
+                    }
+                    host.selected_route = Some(Selection {
+                        connection_id: Some(id),
+                        model: model.clone(),
+                        retained: wire_model.clone().map(|selector| {
+                            SupervisedModel {
+                                selector,
+                                image_input,
+                            }
+                            .retained(ResponseSpeed::Standard)
+                        }),
+                    });
+                }
                 let connection = Arc::new(crate::chatgpt_subscription::SupervisedChatGpt::new(
                     &endpoint,
                     &model,
@@ -381,7 +520,6 @@ impl Host {
                         .routed(route_id, None)?
                         .with_model_binding(wire_model, image_input)?,
                 )?);
-                host.desktop_image_generation = None;
                 (
                     route_id,
                     Execution::new_chatgpt(model, connection, retained.clone())?,
@@ -424,11 +562,16 @@ impl Host {
             request_options: RequestOptions,
             selection: Option<SelectionSnapshot>,
             inherited_route: Option<Selection>,
+            execution_route: Option<Selection>,
         }
         let capture: Capture = decode_input(input)?;
         let selection = capture
-            .selection
-            .and_then(|s| s.selection.as_ref().map(Selection::from))
+            .execution_route
+            .or_else(|| {
+                capture
+                    .selection
+                    .and_then(|s| s.selection.as_ref().map(Selection::from))
+            })
             .or(capture.inherited_route);
         let retained = capture
             .model_binding

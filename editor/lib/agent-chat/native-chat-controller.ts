@@ -2965,11 +2965,6 @@ export class NativeChatController {
     if (
       previous.available &&
       !notice &&
-      !profiles?.saved.some(
-        ({ id, renewedSubscriptionProfileId }) =>
-          renewedSubscriptionProfileId &&
-          (id === profileId || renewedSubscriptionProfileId === profileId)
-      ) &&
       !this.subscriptionSettling &&
       !this.view.subscriptionSelectionFailed
     )
@@ -3028,6 +3023,23 @@ export class NativeChatController {
     if (!state || !this.owns(scope)) return;
     this.presentSelection(scope, state);
     this.save();
+
+    const profileId = state.selection?.profileId;
+    if (state.available || !profileId) return;
+    // A catalog read can finish before Main knows the saved choice. Read it
+    // again when that choice is missing so the picker can explain how to recover.
+    void (this.profileRead?.done ?? Promise.resolve()).then(() => {
+      const profiles = this.view.profiles;
+      if (
+        this.owns(scope) &&
+        scope.selection === state &&
+        profiles &&
+        !profiles.choices.some(({ id }) => id === profileId) &&
+        !profiles.saved.some(({ id }) => id === profileId)
+      ) {
+        void this.readProfiles();
+      }
+    });
   }
 
   private async readSelection(scope: Scope, target: NativeChatSelectionTarget) {
@@ -13876,13 +13888,19 @@ export namespace NativeChatController {
           let profiles = await (requested ? read(requested) : read());
           if (this.request !== request) return;
           const current = this.state.profileId;
-          const renewed =
+          const migrated =
             requested?.profileId === current
               ? profiles?.saved.find(({ id }) => id === current)
-                  ?.renewedSubscriptionProfileId
+                  ?.subscriptionPreferenceId
+              : undefined;
+          const preferred =
+            migrated &&
+            (profiles?.choices.some(({ id }) => id === migrated) ||
+              profiles?.saved.some(({ id }) => id === migrated))
+              ? migrated
               : undefined;
           const profileId = this.explicit
-            ? (renewed ?? current)
+            ? (preferred ?? current)
             : profiles?.newChatDefault
               ? profiles.newChatDefault.profileId
               : NativeChatController.recommendedProfile(profiles);
@@ -13898,7 +13916,7 @@ export namespace NativeChatController {
           }
           const reconnected =
             this.subscriptionRecovering &&
-            (profileId === current || profileId === renewed) &&
+            (profileId === current || profileId === preferred) &&
             ChatGptSubscriptionRecovery.isSubscription(
               profiles?.choices.find(({ id }) => id === profileId)
             );

@@ -1245,11 +1245,15 @@ function ToolCallView({
       </ImageToolRow>
     );
   }
+  const generationProvider =
+    singleOperation && fxGenerationProvider(singleOperation);
   const title =
-    generationTitle ??
-    (description.detail
-      ? `${description.title} · ${description.detail}`
-      : description.title);
+    generationTitle && generationProvider
+      ? `${generationTitle} · ${generationProvider}`
+      : (generationTitle ??
+        (description.detail
+          ? `${description.title} · ${description.detail}`
+          : description.title));
   // design_search renders its result as a thumbnail gallery (the gather step),
   // open by default — the point is to SEE the references, not unfold a JSON row.
   if (isDesignSearchEntry(entry)) {
@@ -1520,7 +1524,7 @@ function iconForAction(action: ToolDisplayDescription["action"]): LucideIcon {
     case "pick_references":
       return ImagesIcon;
     case "view_image":
-    case "generate_image":
+    case "image_generation":
       return ImageIcon;
     case "generate_video":
       return SparklesIcon;

@@ -110,6 +110,67 @@ describe("native_tool_parts", () => {
     expect(part).not.toHaveProperty("output.process_id");
   });
 
+  it("keeps the FX reference image card before and after a retained receipt", () => {
+    const prompt = "Change only the sky";
+    const pending: NativeChatActivity = {
+      ...call(
+        "exec_command",
+        { fx: { workflow: "image-reference", prompt, attached_image: true } },
+        undefined,
+        "running"
+      ),
+      kind: "generate",
+    };
+    expect(native_tool_parts.isMediaGeneration(pending)).toBe(true);
+    expect(native_tool_parts.entry(pending)).toMatchObject({
+      type: "tool-image_generation",
+      toolCallId: pending.callId,
+      state: "input-available",
+      input: { prompt },
+    });
+    expect(native_tool_parts.entry(pending)).not.toHaveProperty("input.fx");
+    const generatedImage = { previewId: "verified-image" };
+    const completed: NativeChatActivity = {
+      ...pending,
+      outcome: "succeeded",
+      output: { text: "Saved", truncated: false, generatedImage },
+    };
+    expect(native_tool_parts.entry(completed)).toMatchObject({
+      type: "tool-image_generation",
+      output: { generatedImage },
+    });
+    const command = { ...completed, kind: "execute" as const };
+    expect(native_tool_parts.isMediaGeneration(command)).toBe(false);
+    expect(native_tool_parts.entry(command)).toMatchObject({
+      type: "tool-exec_command",
+      output: { output: "Saved" },
+    });
+  });
+
+  it("keeps unknown generated activity as ordinary tool text", () => {
+    const activity = {
+      ...call(
+        "unrecognized_tool",
+        { prompt: "A blue compass" },
+        {
+          text: "Saved",
+          truncated: false,
+          generatedImage: { previewId: "opaque-image-preview" },
+        }
+      ),
+      kind: "generate" as const,
+    };
+    expect(native_tool_parts.isMediaGeneration(activity)).toBe(false);
+    expect(native_tool_parts.entry(activity)).toMatchObject({
+      type: "tool-unrecognized_tool",
+      input: { prompt: "A blue compass" },
+      output: { text: "Saved" },
+    });
+    expect(native_tool_parts.entry(activity)).not.toHaveProperty(
+      "output.generatedImage"
+    );
+  });
+
   it("reads a command that kept running as a background process", () => {
     expect(
       native_tool_parts.commandResult(

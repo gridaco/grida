@@ -1156,3 +1156,177 @@ async fn picker_organizes_and_confirms_exact_archived_chat_without_switching_or_
             .unwrap();
     result.unwrap();
 }
+
+#[tokio::test]
+async fn an_external_archive_leaves_the_original_pending_send_recoverable() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const SESSION: &str = "019e60fc-0518-7c21-9596-980fe97225bc";
+    const INPUT: &str = "019e60fc-0518-7c21-9596-980fe97225bd";
+    const DRAFT: &str = "Keep the cobalt sky.";
+    let payload = json!({
+        "sessionId": SESSION, "inputId": INPUT, "prompt": [{"type": "text", "text": DRAFT}],
+    });
+    let (local, remote) = tokio::io::duplex(8192);
+    let (read, write) = tokio::io::split(local);
+    let transport = ByteStreams::new(write.compat_write(), read.compat());
+    let original_payload = payload.clone();
+    let peer = async move {
+        let (read, mut write) = tokio::io::split(remote);
+        let mut requests = BufReader::new(read).lines();
+        let mut archived = false;
+        let mut submissions = 0;
+        let mut restores = 0;
+        while let Some(line) = requests.next_line().await.unwrap() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let params = &request["params"];
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => {
+                    json!({"protocolVersion":1,"agentCapabilities":{"_meta":params["clientCapabilities"]["_meta"]}})
+                }
+                "session/new" => json!({"sessionId":SESSION}),
+                "_co.grida/session/submit" => {
+                    assert!(!archived, "there must be no send while archived");
+                    assert_eq!(params, &original_payload);
+                    submissions += 1;
+                    if submissions == 1 {
+                        archived = true;
+                        let error = json!({
+                            "jsonrpc":"2.0", "id": request["id"],
+                            "error": {"code": -32603, "message": "The reply was lost"}
+                        });
+                        write
+                            .write_all(format!("{error}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    assert_eq!(restores, 1);
+                    json!({"sessionId":SESSION,"inputId":INPUT})
+                }
+                "_co.grida/session/catalog-entry" => {
+                    assert_eq!(params["sessionId"], SESSION);
+                    json!({"sessionId":SESSION,"archived":archived,"catalogRevision":2})
+                }
+                "_co.grida/chat/query" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["query"]["action"], "read");
+                    assert_eq!(params["query"]["threadId"], SESSION);
+                    assert_eq!(params["query"]["metadataOnly"], true);
+                    json!({"cwd":FIRST_FOLDER,"ownerId":"mine","threadId":SESSION,"archived":archived})
+                }
+                "_co.grida/chat/lifecycle" => {
+                    assert_eq!(params["cwd"], FIRST_FOLDER);
+                    assert_eq!(params["ownerId"], "mine");
+                    assert_eq!(params["threadId"], SESSION);
+                    match params["action"].as_str().unwrap() {
+                        "inspect" => assert!(archived),
+                        "restore" => {
+                            assert!(archived);
+                            assert_eq!(params["catalogRevision"], 2);
+                            restores += 1;
+                            archived = false;
+                        }
+                        _ => panic!("Unexpected lifecycle action: {request}"),
+                    }
+                    json!({
+                        "cwd":FIRST_FOLDER,"ownerId":"mine","threadId":SESSION,
+                        "title":"Lighting", "archived":archived,
+                        "catalogRevision": if archived { 2 } else { 3 },
+                        "changed": if archived { vec![] } else { vec![SESSION] },
+                        "failed": [], "requestId":params["requestId"]
+                    })
+                }
+                _ => panic!("Unexpected session work: {request}"),
+            };
+            let response = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+            write
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        assert_eq!(submissions, 2);
+        assert_eq!(restores, 1);
+    };
+
+    async fn finish(app: &mut App, session: &mut Session, jobs: &mut Jobs) {
+        let done = jobs.next().await.expect("expected foreground operation");
+        match done {
+            Completed::Navigation(result) => app.navigated(session, jobs, result),
+            done => app.completed(done),
+        }
+        assert!(jobs.is_empty());
+    }
+
+    let client = Client
+        .v1()
+        .connect_with(transport, async move |connection| {
+            let mut session = Session::attach(
+                connection,
+                FIRST_FOLDER.into(),
+                None,
+                vec![FIRST_FOLDER.into()],
+            )
+            .await?;
+            let mut app = App {
+                settings: InputSettings::Launch,
+                ..App::default()
+            };
+            let mut jobs = Jobs::new();
+            app.send(
+                &session,
+                &jobs,
+                Mutation {
+                    id: INPUT.into(),
+                    method: "submit",
+                    params: payload.clone(),
+                    queue_action: None,
+                    draft: Some(protocol::SubmittedDraft {
+                        revision: 1,
+                        text: DRAFT.into(),
+                    }),
+                },
+                false,
+            );
+            finish(&mut app, &mut session, &mut jobs).await;
+            app.state.ordinary = "A different draft.".into();
+            app.chats.observe_catalog(&session, &jobs);
+            finish(&mut app, &mut session, &mut jobs).await;
+            assert!(app.archived);
+            assert!(app.navigation_blocked());
+            assert!(
+                app.key(SESSION, Rect::default(), KeyCode::F(7).into())
+                    .is_none()
+            );
+            assert!(app.navigate(&session, &jobs, KeyCode::F(9).into()));
+            finish(&mut app, &mut session, &mut jobs).await;
+            let prompt = text(&app, 70, 20);
+            assert!(prompt.contains("U Restore"));
+            assert!(!prompt.contains("V View") && !prompt.contains("Permanently delete"));
+            for key in [KeyCode::Enter, KeyCode::F(10), KeyCode::Char('n')] {
+                assert!(app.navigate(&session, &jobs, key.into()));
+                assert!(jobs.is_empty(), "unexpected operation during recovery");
+            }
+            assert!(app.navigate(&session, &jobs, KeyCode::Char('u').into()));
+            finish(&mut app, &mut session, &mut jobs).await;
+            assert!(!app.archived);
+            assert!(app.navigation_blocked());
+            assert!(!text(&app, 70, 20).contains("V View"));
+            assert!(app.navigate(&session, &jobs, KeyCode::Esc.into()));
+            let resend = app
+                .key(SESSION, Rect::default(), KeyCode::F(7).into())
+                .expect("original pending send is still recoverable");
+            assert_eq!(resend.params, payload);
+            assert_eq!(resend.draft.as_ref().unwrap().text, DRAFT);
+            app.send(&session, &jobs, resend, true);
+            finish(&mut app, &mut session, &mut jobs).await;
+            assert!(!app.navigation_blocked());
+            assert_eq!(app.state.ordinary, "A different draft.");
+            assert_eq!(session.id, SESSION);
+            Ok(())
+        });
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    result.unwrap();
+}

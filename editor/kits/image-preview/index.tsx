@@ -140,7 +140,7 @@ export function FullscreenImagePreview({
                 : "Loading image…"}
             </p>
           )}
-          <div className="desktop-no-drag absolute right-3 top-3 z-10 flex items-center gap-0.5 rounded-md border border-white/10 bg-black/55 p-1 text-white shadow-sm backdrop-blur-md">
+          <div className="desktop-no-drag-overlay absolute right-3 top-3 z-10 flex items-center gap-0.5 rounded-md border border-white/10 bg-black/55 p-1 text-white shadow-sm backdrop-blur-md">
             {allowTransfer && (
               <>
                 <Button

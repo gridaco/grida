@@ -247,7 +247,6 @@ impl Host {
             host_tools: None,
             editor_surfaces: Default::default(),
             library_reader: Default::default(),
-            desktop_image_generation: None,
             active_image_generation: None,
             subagents_enabled: false,
             sponsorship_enabled: false,

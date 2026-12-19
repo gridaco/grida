@@ -168,11 +168,7 @@ impl DispatchImage {
         reply
     }
 
-    pub(super) async fn recover(
-        &self,
-        call: &CapabilityCall,
-        capability: MediaCapability,
-    ) -> ToolOutcome {
+    async fn recover_video(&self, call: &CapabilityCall) -> ToolOutcome {
         let (Some(call_id), Some(client)) = (call.operation.clone(), self.hosted_client()) else {
             return ToolOutcome::uncertain();
         };
@@ -180,22 +176,18 @@ impl DispatchImage {
             session_id: self.session.clone(),
             image_binding: self.owner.binding.clone(),
             call_id,
-            capability,
+            capability: MediaCapability::Video,
         };
         let reply = self
             .hosted_reply(call, true, async {
                 client.send_request(request).block_task().await
             })
             .await;
-        let placement = self
-            .placement_turn
-            .as_ref()
-            .filter(|_| capability == MediaCapability::Image);
         reply.outcome_for(
-            placement,
+            None,
             None,
             self.output_directory.as_deref(),
-            capability,
+            MediaCapability::Video,
         )
     }
 }
@@ -237,7 +229,7 @@ pub(super) fn video_tool(
             max_output_bytes: CHAT_OUTPUT_RESULT_BYTES,
             recovery: RecoveryKind::Reconcile,
         },
-        output_schema: generation_output_schema(false, true, false),
+        output_schema: generation_output_schema(false, false),
         effect: CapabilityEffect::Mutation,
     };
     Ok((definition, Arc::new(Video(dispatch))))
@@ -291,7 +283,7 @@ impl CapabilityExecutor for Video {
 
     fn recover(&self, call: CapabilityCall) -> BoxFuture<'_, CapabilityReply> {
         Box::pin(async move {
-            let outcome = self.0.recover(&call, MediaCapability::Video).await;
+            let outcome = self.0.recover_video(&call).await;
             CapabilityReply {
                 binding: call.binding,
                 outcome,
