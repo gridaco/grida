@@ -19,7 +19,8 @@
 }
 
 /* A portaled panel or control overlapping the title bar uses one exclusion
- * for its visible bounds. Its scrolling contents need no native rectangles.
+ * for its visible bounds. Reset inheritance before declaring the exclusion
+ * so children with their own overlay rule still get their own bounds.
  */
 .desktop-no-drag-overlay,
 :where(
@@ -33,6 +34,10 @@
   [data-slot="context-menu-content"],
   [data-slot="context-menu-sub-content"]
 ) {
+  :where(&) > * {
+    -webkit-app-region: initial;
+  }
+
   -webkit-app-region: no-drag;
 }
 
