@@ -123,7 +123,7 @@ describe("estimateContextBreakdown", () => {
         role: "assistant",
         parts: [
           {
-            type: "tool-generate_image",
+            type: "tool-image_generation",
             input: { prompt: "A poster" },
             output: image,
           },
@@ -140,7 +140,7 @@ describe("estimateContextBreakdown", () => {
         role: "assistant",
         parts: [
           {
-            type: "tool-generate_image",
+            type: "tool-image_generation",
             input: { prompt: "A poster" },
             output: { ...image, data: "A".repeat(4_000_000) },
           },

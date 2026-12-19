@@ -23,9 +23,9 @@ import type { GGDiscoveryStore } from "@grida/ai";
  * gates + meters there), never in this process.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { crc32 } from "node:zlib";
+import { createHash, randomBytes } from "node:crypto";
 import type { Hono } from "hono";
+import { accepts } from "hono/accepts";
 import { ImageClient } from "@grida/ai";
 import type { MediaPersistence, SecretsStore } from "@grida/daemon/server";
 import type { ModelCatalogStore } from "../../providers/model-catalog";
@@ -39,7 +39,6 @@ import type { ProviderHttp } from "../../providers/http";
 import type { ImageGeneratedImage } from "../../protocol/images";
 import { OPENAI_PROJECT_PROVIDER_ID } from "../../protocol/provider-ids";
 import {
-  ChatImageOutput,
   RetainedImageOperation,
   type RetainedImageExecution,
 } from "../../providers/retained-image-execution";
@@ -52,21 +51,6 @@ const IMAGE_PROVIDERS = [
   OPENAI_PROJECT_PROVIDER_ID,
   "gg",
 ] as const satisfies readonly ImageClient.Provider[];
-const RETAINED_IMAGE_TYPE = "application/vnd.grida.retained-image+json";
-const RETAINED_IMAGE_FIELDS = new Set([
-  "model_id",
-  "binding_id",
-  "prompt",
-  "provider",
-  "background",
-  "credential",
-  "n",
-  "reference_png",
-  "receipt_sha256",
-]);
-const MAX_REFERENCE_BYTES = 256 * 1024;
-const MAX_REFERENCE_PIXELS = 4 * 1024 * 1024;
-const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const RETAINED_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -101,6 +85,16 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
   } = deps;
 
   app.post("/images/generate", async (c) => {
+    if (
+      c.req.header("accept") &&
+      !accepts(c, {
+        header: "Accept",
+        supports: ["application/json", "application/*", "*/*"],
+        default: "",
+      })
+    )
+      return c.json({ error: "image generation returns JSON" }, 406);
+
     const r = await body(c, {
       model_id: v.string,
       prompt: v.string,
@@ -128,57 +122,11 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       quality,
       background,
     } = r.data;
-    const accept = c.req.header("accept");
-    const chatOutput = accept === ChatImageOutput.accept;
-    const retainedOnly = chatOutput || accept === RETAINED_IMAGE_TYPE;
-    let imageKeys: Pick<SecretsStore, "_getKey"> = secrets;
-    let chatCredential: ReturnType<typeof retainedCredential>;
-    let requiredBinding: string | undefined;
-    let reference: string | undefined;
-    let digestReceipt = false;
-    if (retainedOnly) {
-      const request = await c.req.json<Record<string, unknown>>();
-      const credential = retainedCredential(request.credential);
-      reference = retainedReference(request.reference_png);
-      digestReceipt = request.receipt_sha256 === true;
-      if (
-        (provider !== "openrouter" && provider !== "vercel") ||
-        !credential ||
-        (request.reference_png !== undefined && !reference) ||
-        (request.receipt_sha256 !== undefined && !digestReceipt) ||
-        typeof request.binding_id !== "string" ||
-        !request.binding_id ||
-        request.binding_id.length > 256 ||
-        (n ?? 1) !== 1 ||
-        !prompt.trim() ||
-        Buffer.byteLength(prompt) > 8 * 1024 ||
-        Object.keys(request).some((field) => !RETAINED_IMAGE_FIELDS.has(field))
-      )
-        return c.json({ error: "invalid retained image request" }, 400);
-      chatCredential = credential;
-      requiredBinding = request.binding_id;
-      const keyProof = Buffer.from(credential.proof, "hex");
-      imageKeys = {
-        async _getKey(id) {
-          if (id !== provider) return null;
-          const key = (await secrets._getKey(id))?.trim();
-          if (!key) return null;
-          const proof = createHash("sha256")
-            .update("grida-desktop-image-key-v1\0")
-            .update(credential.nonce)
-            .update("\0")
-            .update(key)
-            .digest();
-          return timingSafeEqual(proof, keyProof) ? key : null;
-        },
-      };
-    }
-
     let resolved;
     try {
       resolved = await resolveImageModel(
         {
-          secrets: imageKeys,
+          secrets,
           gg,
           gg_base_url,
           provider_http,
@@ -189,7 +137,6 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         model_id,
         {
           ...(provider ? { explicit: provider } : {}),
-          ...(reference && { references: true }),
           background,
         }
       );
@@ -202,8 +149,6 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       }
       return c.json({ error: "image generation failed", model_id }, 502);
     }
-    if (requiredBinding && resolved.binding_id !== requiredBinding)
-      return c.json({ error: "image model unavailable" }, 400);
 
     const size =
       width && height
@@ -211,12 +156,9 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         : undefined;
 
     const execution = deps.retained_image_execution;
-    const requestedOperationId = c.req.header(RetainedImageOperation.header);
-    const operationId = execution ? requestedOperationId : undefined;
-    if (
-      (chatOutput || operationId !== undefined) &&
-      !RetainedImageOperation.isId(requestedOperationId)
-    )
+    const operationId =
+      execution && c.req.header(RetainedImageOperation.header);
+    if (operationId !== undefined && !RetainedImageOperation.isId(operationId))
       return c.json({ error: "invalid image operation" }, 400);
 
     let generation;
@@ -227,9 +169,7 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       if (
         operationId &&
         execution &&
-        (provider === "openrouter" ||
-          (retainedOnly && provider === "vercel")) &&
-        !reference &&
+        provider === "openrouter" &&
         (n ?? 1) === 1 &&
         aspect_ratio === undefined &&
         seed === undefined &&
@@ -247,13 +187,11 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
           modelId: resolved.model_id,
           bindingId: resolved.binding_id,
           provider,
-          ...(chatCredential && { chat: true as const }),
           prompt,
           ...(size && { size }),
           ...(quality && { quality }),
           ...(background && { background }),
-          credential:
-            chatCredential ?? (await captureCredential(imageKeys, provider)),
+          credential: await captureCredential(secrets, provider),
           signal: c.req.raw.signal,
         });
       }
@@ -288,17 +226,10 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
             : {}),
           ...(seed !== undefined ? { seed } : {}),
           ...(quality ? { quality } : {}),
-          ...(reference && { references: [reference] }),
           signal: c.req.raw.signal,
         });
       }
     } catch (e) {
-      if (
-        retainedOnly &&
-        e instanceof ImageClient.Failure &&
-        e.code === "provider_unavailable"
-      )
-        return c.json({ error: "image model unavailable" }, 400);
       if (e instanceof ImageClient.Failure && e.code === "invalid_input") {
         return c.json({ error: "invalid image input", code: e.code }, 400);
       }
@@ -311,66 +242,6 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         label: "image generation failed",
         model_id,
         provider_id: resolved.provider_id,
-      });
-    }
-
-    if (chatOutput) {
-      const [image] = generation.images;
-      if (
-        !image ||
-        generation.images.length !== 1 ||
-        !RETAINED_IMAGE_MIME_TYPES.has(image.media_type) ||
-        image.data.byteLength === 0 ||
-        image.data.byteLength > RetainedImageOperation.maxImageBytes
-      )
-        return c.json({ error: "image generation result unverified" }, 502);
-      return new Response(Uint8Array.from(image.data), {
-        headers: {
-          "content-type": image.media_type,
-          "content-length": String(image.data.byteLength),
-          [ChatImageOutput.modelHeader]: resolved.model_id,
-          [ChatImageOutput.providerHeader]: resolved.provider_id,
-          [RetainedImageOperation.header]: requestedOperationId!,
-        },
-      });
-    }
-
-    if (retainedOnly) {
-      const [image] = generation.images;
-      if (!image || generation.images.length !== 1)
-        return c.json({ error: "image generation result unverified" }, 502);
-      const fileName = GeneratedMediaPersistence.fileName(
-        "image",
-        0,
-        image.media_type
-      );
-      let stored;
-      let sha256: string | undefined;
-      if (
-        fileName &&
-        deps.media &&
-        RETAINED_IMAGE_MIME_TYPES.has(image.media_type)
-      ) {
-        try {
-          if (digestReceipt)
-            sha256 = createHash("sha256").update(image.data).digest("hex");
-          const input = {
-            file_name: fileName,
-            media_type: image.media_type,
-            bytes: image.data,
-          };
-          stored = completedOperationId
-            ? await deps.media.save(input, completedOperationId)
-            : await deps.media.save(input);
-        } catch {
-          console.warn("[grida-agent] generated media could not be saved");
-        }
-      }
-      return c.json({
-        model_id: resolved.model_id,
-        provider_id: resolved.provider_id,
-        stored_media: stored ?? null,
-        ...(stored && sha256 && { sha256 }),
       });
     }
 
@@ -411,7 +282,7 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
 
 async function captureCredential(
   keys: Pick<SecretsStore, "_getKey">,
-  provider: "openrouter" | "vercel"
+  provider: "openrouter"
 ) {
   const key = (await keys._getKey(provider))?.trim();
   if (!key) throw new ImageClient.Failure("provider_unavailable");
@@ -419,67 +290,5 @@ async function captureCredential(
   const proof = createHash("sha256")
     .update(`grida-desktop-image-key-v1\0${nonce}\0${key}`)
     .digest("hex");
-  return { nonce, proof };
-}
-
-function retainedReference(value: unknown): string | undefined {
-  if (
-    typeof value !== "string" ||
-    value.length > Math.ceil(MAX_REFERENCE_BYTES / 3) * 4
-  )
-    return undefined;
-  const bytes = Buffer.from(value, "base64");
-  if (
-    bytes.length < 45 ||
-    bytes.length > MAX_REFERENCE_BYTES ||
-    !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ||
-    bytes.toString("base64") !== value ||
-    bytes.readUInt32BE(8) !== 13 ||
-    bytes.toString("ascii", 12, 16) !== "IHDR"
-  )
-    return undefined;
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  if (!width || !height || width * height > MAX_REFERENCE_PIXELS)
-    return undefined;
-
-  // The native owner already decoded the image. Recheck the bounded PNG
-  // envelope at this service boundary before constructing a provider input.
-  let hasData = false;
-  for (let offset = 8; offset + 12 <= bytes.length; ) {
-    const size = bytes.readUInt32BE(offset);
-    const end = offset + 8 + size;
-    if (end + 4 > bytes.length) return undefined;
-    const type = bytes.toString("latin1", offset + 4, offset + 8);
-    if (
-      !/^[A-Za-z]{4}$/.test(type) ||
-      (offset !== 8 && type === "IHDR") ||
-      type === "acTL" ||
-      crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)
-    )
-      return undefined;
-    if (type === "IDAT" && size > 0) hasData = true;
-    if (type === "IEND") {
-      return hasData && size === 0 && end + 4 === bytes.length
-        ? `data:image/png;base64,${value}`
-        : undefined;
-    }
-    offset = end + 4;
-  }
-  return undefined;
-}
-
-function retainedCredential(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return undefined;
-  const { nonce, proof } = value as Record<string, unknown>;
-  if (
-    Object.keys(value).length !== 2 ||
-    typeof nonce !== "string" ||
-    !/^[a-f0-9]{32}$/.test(nonce) ||
-    typeof proof !== "string" ||
-    !/^[a-f0-9]{64}$/.test(proof)
-  )
-    return undefined;
   return { nonce, proof };
 }

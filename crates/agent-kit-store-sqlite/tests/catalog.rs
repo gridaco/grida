@@ -1884,6 +1884,7 @@ async fn placement_replays_the_original_partial_result_after_newer_edits() {
             None,
             CatalogEdit::Place {
                 bucket: 1,
+                replacement_label: None,
                 children: vec![(children, available.clone())],
                 unavailable: Vec::new(),
             },
@@ -1894,6 +1895,7 @@ async fn placement_replays_the_original_partial_result_after_newer_edits() {
     let basis = Fingerprint::of(&"original restore intent").unwrap();
     let edit = || CatalogEdit::Place {
         bucket: 0,
+        replacement_label: None,
         children: vec![(children, missing.clone()), (children, available.clone())],
         unavailable: Vec::new(),
     };
@@ -1975,6 +1977,7 @@ async fn placement_does_not_save_a_receipt_after_sqlite_rolls_back_the_transacti
     let basis = Fingerprint::of(&"archive parent and child").unwrap();
     let edit = || CatalogEdit::Place {
         bucket: 1,
+        replacement_label: None,
         children: vec![(child_scope, child.clone())],
         unavailable: Vec::new(),
     };

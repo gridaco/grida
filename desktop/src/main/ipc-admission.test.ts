@@ -146,11 +146,11 @@ describe("ipc_admission", () => {
     const workbench = allowedFor("main", "/desktop/workspace");
     expect(settings).toContain(IPC_CHANNELS.SERVICE_SET_KEY);
     expect(settings).toContain(IPC_CHANNELS.SERVICE_DELETE_KEY);
-    expect(settings).not.toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
-    expect(tools).toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
+    expect(settings).not.toContain(IPC_CHANNELS.SERVICE_IMAGE_GENERATION);
+    expect(tools).toContain(IPC_CHANNELS.SERVICE_IMAGE_GENERATION);
     expect(tools).not.toContain(IPC_CHANNELS.SERVICE_SET_KEY);
     expect(workbench).not.toContain(IPC_CHANNELS.SERVICE_SET_KEY);
-    expect(workbench).not.toContain(IPC_CHANNELS.SERVICE_GENERATE_IMAGE);
+    expect(workbench).not.toContain(IPC_CHANNELS.SERVICE_IMAGE_GENERATION);
   });
 
   it("admits workspace path search only from main composer routes", () => {

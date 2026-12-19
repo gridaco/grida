@@ -646,7 +646,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     media.providers.info()
   );
   bundledService(
-    IPC_CHANNELS.SERVICE_GENERATE_IMAGE,
+    IPC_CHANNELS.SERVICE_IMAGE_GENERATION,
     (media, request: Parameters<BundledMedia["images"]["generate"]>[0]) =>
       media.images.generate(request, randomBytes(16).toString("hex"))
   );
@@ -1333,13 +1333,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_READ_GENERATED_IMAGE,
     (event, id: string, preview: unknown) =>
-      nativeChat.readGeneratedImage(
-        event,
-        id,
-        preview,
-        mediaHost,
-        options.chat_outputs
-      )
+      nativeChat.readGeneratedImage(event, id, preview, options.chat_outputs)
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_COLLECT_FX_RESULT,

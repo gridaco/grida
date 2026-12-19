@@ -16,13 +16,11 @@ that pair without changing the preference used by the next new chat. A fork
 starts with the source chat's selected pair and remembers later changes
 independently. Retained running or queued work keeps its accepted settings.
 
-After you reconnect to the same verified ChatGPT account and workspace, your
-chat keeps its model and effort if the account still offers that model. It
-keeps your response speed when the model still offers it. Your draft and
-history stay in place, and the next new message can use the renewed
-sign-in. If Grida can’t verify the original account or workspace, review the
-saved connection and choose **Use current account** to switch. If the model is
-unavailable, choose another model. Work already accepted, including queued
+When you send a new message on ChatGPT Subscription, Grida uses the account
+currently connected in Settings. Reopening an older chat or switching accounts
+keeps your selected model, effort, response speed, draft, and history. The
+current account must offer the chosen model and speed. If the model is
+unavailable, choose another one. Work already accepted, including queued
 messages and Goals, keeps the sign-in and settings it started with.
 
 ## Reopen or organize a chat
@@ -98,8 +96,9 @@ to cancel. Your saved title takes precedence even if the agent is still
 generating one.
 
 **Archive** moves a chat out of the active list and stops work in the saved
-chat and its spawned subagents. Its history stays available. If the chat is
-still selected when archiving finishes, Desktop opens a new-chat draft. Choose
+chat and its spawned subagents. Its history stays available. If a subagent
+cannot be archived, the successful changes stay in place. If the chat is still
+selected when archiving finishes, Desktop opens a new-chat draft. Choose
 **View** to open the archived chat or **Undo** to restore it. Undo reopens it
 only while you're still on the empty draft that archiving opened.
 
@@ -108,6 +107,8 @@ workspaces. **Unarchive** restores the selected chat and its archived spawned
 subagents without starting model work. If one subagent fails to restore, the
 successful changes stay in place. Choose **View** to open the restored chat
 when that action is available.
+
+Archive and restore support up to 1,023 saved subagents in one chat family.
 
 In the terminal, press **F9** to open the session picker. Switch to archived
 chats with **A** and use **O** on a saved chat to see its actions. You can rename, archive,
@@ -130,6 +131,8 @@ before applying the change.
 - “Rename the old lighting chat to Lighting study.”
 - “Archive Lighting study if it's no longer used.” This leaves it alone if
   Grida finds running, waiting, queued, or unverifiable work in its owned family.
+  If the chat is already archived after a partial result, a new request checks
+  the family again and archives any remaining active members if all are idle.
 - “Restore Lighting study.” This restores the catalog placement without opening it.
 - “Fork Lighting study.” This creates an independent chat with the completed
   history while the source keeps working.

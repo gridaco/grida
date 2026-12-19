@@ -27,7 +27,6 @@ export type NativeProviderRouteLaunch = Pick<
   | "subscriptionScope"
   | "subscriptionSpeeds"
   | "subscriptionCapabilities"
-  | "imageGeneration"
 >;
 export type PreparedProviderRoute = {
   launch: NativeProviderRouteLaunch;
@@ -65,18 +64,6 @@ export class NativeProviderRoutes {
 
   /** Exactly the same custody and limits apply at process launch and per-input selection. */
   static egress(options: NativeProviderRouteLaunch, permission?: AbortSignal) {
-    const { imageGeneration } = options;
-    if (
-      imageGeneration &&
-      (options.provider !== "openai-compatible" ||
-        options.endpoint !== imageGeneration.endpoint ||
-        !options.credentialHome ||
-        !options.providerNetwork ||
-        options.configuredEndpointKey !== undefined ||
-        options.gatewayScope !== undefined ||
-        options.subscriptionScope !== undefined)
-    )
-      throw new Error("native_agent_image_generation_profile_invalid");
     if (
       options.maxOutputTokens !== undefined &&
       (!Number.isSafeInteger(options.maxOutputTokens) ||
@@ -212,6 +199,7 @@ export class NativeProviderRoutes {
     );
     this.lifetime.signal.throwIfAborted();
     if (
+      !profile.capturedConnectionId &&
       this.connectionId === connectionId &&
       model === this.launch.model &&
       (!profile.binding ||
@@ -220,7 +208,16 @@ export class NativeProviderRoutes {
     )
       return { kind: "launch", model, routeId: this.launchId };
 
-    return this.describe(await this.acquire(key, model, profile));
+    const exact = profile.capturedConnectionId;
+    const route = await this.acquire(
+      exact ? JSON.stringify([exact, model]) : key,
+      model,
+      profile
+    );
+    return {
+      ...this.describe(route),
+      ...(exact && { capturedConnectionId: exact }),
+    };
   }
 
   /** Preview/admission on the exact private foreground handle. A prediction
@@ -364,7 +361,6 @@ export class NativeProviderRoutes {
       llamaCppInputCount: launch.llamaCppInputCount,
       credentialHome: launch.credentialHome,
       configuredEndpointKey: launch.configuredEndpointKey,
-      imageGenerationBinding: launch.imageGeneration?.binding,
       gatewayBilling: launch.gatewayJobBilling ? true : undefined,
     };
   }
@@ -381,11 +377,6 @@ export class NativeProviderRoutes {
     for (const route of this.resolved.values())
       count += route.egress.openExchangeCount;
     return count;
-  }
-
-  cancelImage(id: number | string) {
-    for (const route of this.resolved.values())
-      route.launch.imageGeneration?.cancel(id);
   }
 
   private async open(
@@ -419,7 +410,6 @@ export class NativeProviderRoutes {
     this.predictionRoute = undefined;
     for (const route of this.resolved.values()) {
       route.egress.close();
-      route.launch.imageGeneration?.close();
       route.release?.();
     }
     this.resolved.clear();
@@ -433,6 +423,7 @@ export namespace NativeProviderRoutes {
   ) => Promise<NativeProviderRouteLaunch | undefined>;
   export type Profile = {
     binding?: NativeProviderRouteLaunch;
+    capturedConnectionId?: string;
     prepare(): Promise<PreparedProviderRoute>;
   };
   export type Lookup = (

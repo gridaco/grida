@@ -23,6 +23,13 @@ installed adapters and product defaults. It is not the public GG model inventory
   selectors. Callers supply the documents and exact release version. The API
   preserves identifiers and agent tier names from the release and needs no
   network, filesystem, Grida configuration, or provider credentials.
+  Video bindings preserve the published endpoint’s whole-second duration bounds
+  and choices, resolution choices, and aspect ratios when supplied. The V2
+  projection exposes per-second rates for explicit per-second tables and
+  OpenRouter's resolution-specific `duration_seconds` SKUs. A rate alone does
+  not establish that a request setting is supported.
+  Still-image price bounds use complete flat or tiered per-image rates. Models
+  with token costs or other price terms do not receive a per-image bound.
 - **Grida host service.** `@grida/ai-host/model-catalogue` owns release discovery,
   manifest verification, version ordering and the last verified disk snapshot.
   Desktop Main creates and starts one store for the app and supplies its

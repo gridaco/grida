@@ -8,6 +8,7 @@ import type {
   ChatGptSubscriptionChange,
   DesktopBridge,
   DesktopNativeChat,
+  NativeChatMessage,
   NativeChatProfileCatalog,
   NativeChatProfileChoice,
   NativeChatSelection,
@@ -33,28 +34,30 @@ vi.mock("next/navigation", async (importOriginal) => ({
 
 type Subscription = NonNullable<DesktopBridge["chatgpt"]>;
 
-const original: NativeChatProfileChoice = {
+const modelId = "openai/gpt-6.2-sol";
+const sol: NativeChatProfileChoice = {
   id: "a".repeat(64),
   connection: "ChatGPT Subscription",
   model: "GPT-6.2 Sol",
-  subscriptionModelId: "gpt-6.2-sol",
+  subscriptionModelId: modelId,
   reasoning: true,
   ultra: true,
 };
-const replacement: NativeChatProfileChoice = {
-  ...original,
+const legacySol: NativeChatProfileChoice = {
+  ...sol,
   id: "b".repeat(64),
 };
 const newlyOffered: NativeChatProfileChoice = {
-  ...original,
+  ...sol,
   id: "c".repeat(64),
   model: "GPT-6.2 New Offer",
-  subscriptionModelId: "gpt-6.2-new-offer",
+  subscriptionModelId: "openai/gpt-6.2-new-offer",
 };
+const originalAccount = "original@example.invalid";
+const replacementAccount = "replacement@example.invalid";
 const draft = "Keep this draft after reconnecting.";
 const history = "Previously accepted request";
 const sessionId = "saved-chat";
-const modelId = "gpt-6.2-sol";
 const send = page.getByRole("button", { name: "Send", exact: true });
 const modelSearch = page.getByPlaceholder("Search all models…");
 const success = page.getByText("ChatGPT reconnected", { exact: true });
@@ -63,29 +66,33 @@ function fixture({
   start = "reauthenticationRequired",
   legacy = false,
   retireAttachment = false,
-  welcomeGeneric = false,
+  legacyHomeChoice = false,
 }: {
   start?: NativeChatProfileCatalog["subscriptionIssue"] | "ready";
   legacy?: boolean;
   retireAttachment?: boolean;
-  welcomeGeneric?: boolean;
+  legacyHomeChoice?: boolean;
 } = {}) {
   let issue: NativeChatProfileCatalog["subscriptionIssue"] =
     start === "ready" ? undefined : start;
   let change: ChatGptSubscriptionChange = { revision: 0, phase: "settled" };
-  let connection = start === "ready" ? original : undefined;
+  let account = start === "ready" ? originalAccount : undefined;
   let pending: PromiseWithResolvers<ChatGptConnectResult> | undefined;
   let selectionRevision = 1;
   let activeAttachment: string | undefined;
   let attachmentRevision = 0;
   let reconnectCompleted = false;
-  let verifiedRenewal = false;
+  let solOffered = true;
   let selected: NativeChatSelection = {
-    profileId: original.id,
+    profileId: sol.id,
     modelId,
-    effort: "high",
+    effort: "medium",
     speed: "fast",
   };
+  const messages: NativeChatMessage[] = [
+    { messageId: "accepted", role: "user", text: history },
+  ];
+  const submissions: { account: string; selection: NativeChatSelection }[] = [];
   const listeners = new Set<(event: ChatGptSubscriptionChange) => void>();
   const notify = (phase: ChatGptSubscriptionChange["phase"]) => {
     change = { revision: change.revision + 1, phase };
@@ -94,12 +101,11 @@ function fixture({
   const status = () => ({
     configured: true,
     signed_in:
-      !!connection || issue === "unavailable" || issue === "noCompatibleModels",
+      !!account || issue === "unavailable" || issue === "noCompatibleModels",
     ready:
-      !!connection || issue === "unavailable" || issue === "noCompatibleModels",
+      !!account || issue === "unavailable" || issue === "noCompatibleModels",
     signing_in: change.phase === "signingIn",
-    // Success with the same label does not prove account identity.
-    account: connection ? { email: "same-label@example.invalid" } : undefined,
+    account: account ? { email: account } : undefined,
   });
   const subscription = {
     status: async () => status(),
@@ -114,8 +120,7 @@ function fixture({
       pending = undefined;
     }),
     sign_out: async () => {
-      connection = undefined;
-      verifiedRenewal = false;
+      account = undefined;
       issue = "disconnected";
       notify("settled");
       return status();
@@ -129,44 +134,33 @@ function fixture({
     }),
   } satisfies Subscription;
 
-  const equivalent = () =>
-    verifiedRenewal && connection && selected.profileId === original.id
-      ? { ...selected, profileId: connection.id }
-      : selected;
   const selection = (target: NativeChatSelectionTarget) => ({
     target,
     revision: selectionRevision,
-    selection: equivalent(),
-    available: connection?.id === equivalent().profileId,
+    selection: selected,
+    available: !!account && !issue && solOffered,
   });
   const profiles = (): NativeChatProfileCatalog => ({
     modelChanges: true,
     inputRoutes: true,
     active: null,
     subscriptionIssue: issue,
-    newChatDefault: equivalent(),
-    choices: connection
-      ? [connection, ...(reconnectCompleted ? [newlyOffered] : [])]
-      : [],
+    newChatDefault: selected,
+    choices: !account
+      ? []
+      : !solOffered
+        ? [newlyOffered]
+        : [sol, ...(reconnectCompleted ? [newlyOffered] : [])],
     saved: [
       {
-        ...original,
-        available: verifiedRenewal || connection?.id === original.id,
-        ...(connection?.id === replacement.id &&
-          (verifiedRenewal
-            ? { renewedSubscriptionProfileId: replacement.id }
-            : {
-                subscriptionIssue: "unverifiedAccount" as const,
-                currentSubscriptionProfileId: replacement.id,
-              })),
+        ...sol,
+        available: !!account && !issue && solOffered,
+        ...(!solOffered && { subscriptionIssue: "modelNotOffered" as const }),
       },
-      ...(connection?.id === selected.profileId && connection.id !== original.id
-        ? [{ ...connection, available: true }]
-        : []),
     ],
   });
   const capabilities = (): NativeChatTurnCapabilities =>
-    connection?.id === equivalent().profileId
+    account && !issue && solOffered
       ? { status: "available", speeds: ["fast"], webSearch: true }
       : {
           status:
@@ -188,31 +182,45 @@ function fixture({
       profiles()
     ),
     selectProfile: vi.fn<NonNullable<DesktopNativeChat["selectProfile"]>>(),
-    welcomeProfiles: async () =>
-      welcomeGeneric
-        ? {
-            ...profiles(),
-            saved:
-              connection?.id === selected.profileId
-                ? []
-                : [
-                    {
-                      id: selected.profileId!,
-                      connection: "Saved connection",
-                      model: selected.modelId,
-                      available: false,
-                    },
-                  ],
-          }
-        : profiles(),
+    welcomeProfiles: vi.fn<NonNullable<DesktopNativeChat["welcomeProfiles"]>>(
+      async (priorChoice) => {
+        const catalog = profiles();
+        if (!legacyHomeChoice) return catalog;
+        if (!reconnectCompleted)
+          return {
+            ...catalog,
+            newChatDefault: { ...selected, profileId: legacySol.id },
+            choices: account ? [legacySol] : [],
+            saved: [{ ...legacySol, available: !!account }],
+          };
+        return {
+          ...catalog,
+          newChatDefault: undefined,
+          saved:
+            priorChoice?.profileId === legacySol.id &&
+            priorChoice.modelId === modelId
+              ? [
+                  {
+                    ...legacySol,
+                    available: !!account && solOffered,
+                    subscriptionPreferenceId: sol.id,
+                    ...(!solOffered && {
+                      subscriptionIssue: "modelNotOffered" as const,
+                    }),
+                  },
+                ]
+              : catalog.saved,
+        };
+      }
+    ),
     selection: async (target) => selection(target),
     updateSelection: vi.fn<NonNullable<DesktopNativeChat["updateSelection"]>>(
       async (target, revision, _operation, choice) => {
         if (revision !== selectionRevision)
           throw new Error("selection_revision_changed");
-        if (!connection || choice.profileId !== connection.id)
+        if (!account || choice.profileId !== sol.id)
           throw new Error("native_chat_profile_unavailable");
-        selected = { ...choice, modelId };
+        selected = { ...selected, ...choice, modelId };
         selectionRevision++;
         return selection(target);
       }
@@ -238,21 +246,19 @@ function fixture({
         _action,
         attachmentId,
         inputId,
-        _text,
+        text,
         _regime,
         _effort,
         _svg,
         revision
       ) => {
         requireAttachment(attachmentId);
-        if (connection?.id !== equivalent().profileId)
+        if (!account || issue || !solOffered)
           throw new Error("native_chat_profile_unavailable");
         if (revision !== selectionRevision)
           throw new Error("native_chat_selection_revision_changed");
-        if (equivalent() !== selected) {
-          selected = equivalent();
-          selectionRevision++;
-        }
+        submissions.push({ account, selection: selected });
+        messages.push({ messageId: inputId, role: "user", text });
         return {
           sessionId,
           inputId,
@@ -287,9 +293,7 @@ function fixture({
         },
       };
     },
-    transcript: async () => [
-      { messageId: "accepted", role: "user", text: history },
-    ],
+    transcript: async () => [...messages],
     subscribe: async () => "subscription",
     unsubscribe: async () => {},
     control: vi.fn<DesktopNativeChat["control"]>(),
@@ -322,16 +326,17 @@ function fixture({
     native,
     subscription,
     openWorkspace,
+    submissions,
     attachmentId: () => activeAttachment,
     checking() {
       if (retireAttachment) activeAttachment = undefined;
       notify("checking");
     },
-    complete(profile: NativeChatProfileChoice, sameAccount = false) {
-      connection = profile;
+    complete(currentAccount: string, offerSol = true) {
+      account = currentAccount;
       issue = undefined;
+      solOffered = offerSol;
       reconnectCompleted = true;
-      verifiedRenewal = sameAccount;
       notify("settled");
       pending?.resolve(status());
       pending = undefined;
@@ -356,7 +361,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountComposer(f: ReturnType<typeof fixture>, home = false) {
+async function mountComposer(
+  f: ReturnType<typeof fixture>,
+  home = false,
+  fillDraft = true
+) {
   vi.stubGlobal("grida", f.bridge());
   await page.viewport(1540, 850);
   const container = document.createElement("section");
@@ -391,7 +400,7 @@ async function mountComposer(f: ReturnType<typeof fixture>, home = false) {
   const editor = container.querySelector<HTMLElement>(
     '[contenteditable="true"]'
   )!;
-  await userEvent.fill(editor, draft);
+  if (fillDraft) await userEvent.fill(editor, draft);
   return editor;
 }
 
@@ -399,9 +408,9 @@ async function click(name: string) {
   await page.getByRole("button", { name, exact: true }).click();
 }
 
-async function openModels() {
+async function openModels(model = sol.model) {
   await page.getByRole("combobox", { name: "Model connection" }).click();
-  await click(original.model);
+  await click(model);
   await expect.element(modelSearch).toBeVisible();
 }
 
@@ -451,10 +460,7 @@ function expectNoWork(f: ReturnType<typeof fixture>, editor: HTMLElement) {
   expect(f.openWorkspace).not.toHaveBeenCalled();
 }
 
-async function reconnectFromSettings(
-  profile: NativeChatProfileChoice,
-  sameAccount = false
-) {
+async function reconnectFromSettings(account: string, offerSol = true) {
   const f = fixture({ retireAttachment: true });
   const editor = await mountComposer(f);
   const originalAttachment = f.attachmentId();
@@ -503,7 +509,7 @@ async function reconnectFromSettings(
       .element(page.getByText(history, { exact: true }))
       .toBeVisible();
     await expect.element(success).not.toBeInTheDocument();
-    f.complete(profile, sameAccount);
+    f.complete(account, offerSol);
 
     await expect.element(offer).toBeVisible();
     await expect.element(modelSearch).toBeVisible();
@@ -520,7 +526,7 @@ async function reconnectFromSettings(
       modelChanges: true,
       subscriptionIssue: "reauthenticationRequired",
       choices: [],
-      saved: [{ ...original, available: false }],
+      saved: [{ ...sol, available: false }],
     });
     await expect.element(offer).toBeVisible();
     await expect.element(reconnect.first()).not.toBeInTheDocument();
@@ -552,27 +558,17 @@ async function expectRecoveredChat({
 }
 
 it.each([
-  {
-    explanation: "an unchanged connection",
-    profile: original,
-    sameAccount: false,
-  },
-  {
-    explanation: "a renewed connection to the verified account",
-    profile: replacement,
-    sameAccount: true,
-  },
+  { explanation: "the same account", account: originalAccount },
+  { explanation: "a different account", account: replacementAccount },
 ])(
-  "keeps one available saved model and the draft for $explanation",
-  async ({ profile, sameAccount }) => {
-    const recovered = await reconnectFromSettings(profile, sameAccount);
+  "keeps the saved model and draft when signing in to $explanation",
+  async ({ account }) => {
+    const recovered = await reconnectFromSettings(account);
     await expect.element(success).toBeVisible();
     expect(success.elements()).toHaveLength(1);
-    const sameModel = page
-      .getByRole("option")
-      .filter({ hasText: original.model });
-    await expect.element(sameModel).toBeEnabled();
-    expect(sameModel.elements()).toHaveLength(1);
+    const savedModel = page.getByRole("option").filter({ hasText: sol.model });
+    await expect.element(savedModel).toBeEnabled();
+    expect(savedModel.elements()).toHaveLength(1);
     await expect
       .element(
         page.getByRole("button", { name: "Use current account", exact: true })
@@ -580,57 +576,76 @@ it.each([
       .not.toBeInTheDocument();
     await click("Back to effort");
     await expectRecoveredChat(recovered);
+    const target = { sessionId };
+    const selection = await recovered.f.native.selection!(target);
+    expect(selection).toEqual({
+      target,
+      revision: 1,
+      available: true,
+      selection: {
+        profileId: sol.id,
+        modelId,
+        effort: "medium",
+        speed: "fast",
+      },
+    });
 
-    // The first send remains a deliberate user action and uses the fresh attachment.
     await send.click();
     const submit = vi.mocked(recovered.f.native.submitInRegime!);
     await expect.poll(() => submit.mock.calls.length).toBe(1);
-    expect(submit.mock.lastCall?.slice(0, 6)).toEqual([
+    expect(submit.mock.lastCall?.slice(0, 5)).toEqual([
       "submit",
       recovered.f.attachmentId(),
       expect.any(String),
       draft,
       "act",
-      "high",
     ]);
-    expect(submit.mock.lastCall?.[7]).toBe(1);
+    expect(submit.mock.lastCall?.[7]).toBe(selection!.revision);
+    expect(recovered.f.submissions).toEqual([
+      { account, selection: selection!.selection },
+    ]);
     expect(recovered.f.native.updateSelection).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
+
+    root?.unmount();
+    document.body.replaceChildren();
+    await mountComposer(recovered.f, false, false);
+    await expect.element(page.getByText(draft, { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("combobox", { name: "Model connection" }))
+      .toHaveTextContent(sol.model);
+    expect(await recovered.f.native.selection!(target)).toEqual(selection);
     await page.getByRole("combobox", { name: "Model connection" }).click();
-    await click("Reset effort");
+    await page.getByRole("slider", { name: "Effort" }).click();
+    await userEvent.keyboard("{ArrowRight}");
     await expect
       .poll(() => vi.mocked(recovered.f.native.updateSelection!).mock.lastCall)
       .toEqual([
-        { sessionId },
-        sameAccount ? 2 : 1,
+        target,
+        selection!.revision,
         expect.any(String),
-        expect.objectContaining({ profileId: profile.id, effort: "medium" }),
+        expect.objectContaining({ profileId: sol.id, effort: "high" }),
       ]);
+    expect(await recovered.f.native.selection!(target)).toMatchObject({
+      revision: selection!.revision + 1,
+      selection: { profileId: sol.id, effort: "high", speed: "fast" },
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
   }
 );
 
-it("keeps the chat blocked on the unverified account until the person chooses it", async () => {
-  const recovered = await reconnectFromSettings(replacement);
+it("preserves the draft when the current account does not offer the saved model", async () => {
+  const { f, editor } = await reconnectFromSettings(replacementAccount, false);
   await expect.element(send).toBeDisabled();
   await expect.element(success).not.toBeInTheDocument();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", {
-      name: "Use current account",
-      exact: true,
-    })
-    .click();
-  expect(recovered.f.native.updateSelection).toHaveBeenCalledExactlyOnceWith(
-    { sessionId },
-    1,
-    expect.any(String),
-    expect.objectContaining({ profileId: replacement.id })
-  );
-  await expectRecoveredChat(recovered);
-  await send.click();
   await expect
-    .poll(() => vi.mocked(recovered.f.native.submitInRegime!).mock.calls.length)
-    .toBe(1);
+    .element(
+      page.getByText(/does not offer the selected chatgpt model/i).first()
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: newlyOffered.model }))
+    .toBeEnabled();
+  expectNoWork(f, editor);
 });
 
 it("keeps transient model discovery separate from sign-in and shows no eligible models", async () => {
@@ -656,6 +671,107 @@ it("keeps transient model discovery separate from sign-in and shows no eligible 
     .toBeVisible();
   await expect.element(reconnect.first()).not.toBeInTheDocument();
   await expect.element(success).not.toBeInTheDocument();
+  expectNoWork(f, editor);
+});
+
+async function customEndpointFixture(available: boolean) {
+  const f = fixture({ start: available ? "ready" : "disconnected" });
+  const profiles = vi.mocked(f.native.profiles!);
+  const catalog = (await profiles())!;
+  const endpoint: NativeChatProfileChoice = {
+    id: "d".repeat(64),
+    connection: "ChatGPT Subscription",
+    model: "Custom endpoint model",
+  };
+  profiles.mockResolvedValue({
+    ...catalog,
+    choices: available ? [...catalog.choices, endpoint] : catalog.choices,
+    saved: [...catalog.saved, { ...endpoint, available }],
+  });
+  vi.spyOn(f.native, "selection").mockImplementation(async (target) => ({
+    target,
+    revision: 1,
+    selection: {
+      profileId: endpoint.id,
+      modelId: "custom-endpoint-model",
+      effort: "medium",
+    },
+    available,
+  }));
+  return { f, endpoint };
+}
+
+it("keeps an unavailable custom endpoint with the ChatGPT label out of subscription recovery", async () => {
+  const { f, endpoint } = await customEndpointFixture(false);
+  const editor = await mountComposer(f);
+  await openModels(endpoint.model);
+  await expect
+    .element(page.getByRole("option").filter({ hasText: endpoint.model }))
+    .toBeDisabled();
+  await expect.element(send).toBeDisabled();
+  await expect
+    .element(
+      page
+        .getByRole("button", { name: "Reconnect ChatGPT", exact: true })
+        .first()
+    )
+    .not.toBeInTheDocument();
+  expect(f.subscription.connect).not.toHaveBeenCalled();
+  expectNoWork(f, editor);
+});
+
+it("keeps a healthy custom endpoint with the ChatGPT label enabled during subscription sign-in", async () => {
+  const { f, endpoint } = await customEndpointFixture(true);
+  const editor = await mountComposer(f);
+  await openModels(endpoint.model);
+  const custom = page.getByRole("option").filter({ hasText: endpoint.model });
+  const subscription = page.getByRole("option", { name: sol.model });
+  await expect.element(custom).toBeEnabled();
+  await expect.element(subscription).toBeEnabled();
+
+  const signingIn = f.subscription.connect();
+  try {
+    await expect.element(subscription).toBeDisabled();
+    await expect.element(custom).toBeEnabled();
+    await expect.element(send).toBeEnabled();
+    expectNoWork(f, editor);
+  } finally {
+    await f.subscription.cancel();
+    await signingIn;
+  }
+});
+
+it("offers reconnect when the catalog loads before a saved subscription selection", async () => {
+  const f = fixture();
+  const list = vi.mocked(f.native.profiles!);
+  const catalog = (await list())!;
+  list.mockClear();
+  let selected = false;
+  list.mockImplementation(async () =>
+    selected ? catalog : { ...catalog, saved: [] }
+  );
+  const allowSelection = Promise.withResolvers<void>();
+  const selection = f.native.selection!;
+  vi.spyOn(f.native, "selection").mockImplementation(async (target) => {
+    await allowSelection.promise;
+    const view = await selection(target);
+    selected = true;
+    return view;
+  });
+
+  const mounting = mountComposer(f);
+  try {
+    await expect.poll(() => list.mock.calls.length).toBeGreaterThan(0);
+  } finally {
+    allowSelection.resolve();
+  }
+  const editor = await mounting;
+  await expect
+    .element(
+      page.getByRole("button", { name: "Reconnect ChatGPT", exact: true })
+    )
+    .toBeVisible();
+  await expect.element(send).toBeDisabled();
   expectNoWork(f, editor);
 });
 
@@ -687,9 +803,12 @@ it.each([
   expectNoWork(f, editor);
 });
 
-it("keeps a Home draft blocked until the person chooses the current ChatGPT account", async () => {
-  const f = fixture({ start: "ready", welcomeGeneric: true });
+it("keeps an older Home model choice and draft on a different sign-in", async () => {
+  const f = fixture({ start: "ready", legacyHomeChoice: true });
   const editor = await mountComposer(f, true);
+  await openModels();
+  await page.getByRole("option").filter({ hasText: sol.model }).click();
+  await userEvent.keyboard("{Escape}");
   await openModels();
   await expect.element(send).toBeEnabled();
   await f.subscription.sign_out();
@@ -705,17 +824,23 @@ it("keeps a Home draft blocked until the person chooses the current ChatGPT acco
   await expect
     .element(page.getByText(/checking models/i).first())
     .toBeVisible();
-  f.complete(replacement);
+  f.complete(replacementAccount, false);
   await expect
     .element(page.getByRole("option", { name: newlyOffered.model }))
     .toBeVisible();
+  const selected = page.getByRole("option").filter({ hasText: sol.model });
   await expect.element(send).toBeDisabled();
-  const useCurrent = page.getByRole("button", {
-    name: "Use current account",
-    exact: true,
-  });
-  await useCurrent.last().click();
+  await expect.element(selected).toBeDisabled();
+  expectNoWork(f, editor);
+
+  f.complete(replacementAccount);
   await expect.element(send).toBeEnabled();
+  await expect.element(selected).toBeEnabled();
+  expect(selected.elements()).toHaveLength(1);
+  expect(f.native.welcomeProfiles).toHaveBeenCalledWith({
+    profileId: legacySol.id,
+    modelId,
+  });
   expect(f.native.updateSelection).not.toHaveBeenCalled();
   expectNoWork(f, editor);
 });
@@ -786,7 +911,7 @@ it("remembers the Home workspace selection and the reset to default", async ({
   await expect.element(picker).toHaveTextContent("Default workspace");
 });
 
-it("keeps a Home draft and its offered default after the same account signs in again", async () => {
+it("keeps a Home draft and its offered default after a different account signs in", async () => {
   const f = fixture({ start: "ready" });
   const editor = await mountComposer(f, true);
   await openModels();
@@ -796,9 +921,9 @@ it("keeps a Home draft and its offered default after the same account signs in a
     .last()
     .click();
   f.checking();
-  f.complete(replacement, true);
+  f.complete(replacementAccount);
   await expect.element(send).toBeEnabled();
-  const choice = page.getByRole("option").filter({ hasText: original.model });
+  const choice = page.getByRole("option").filter({ hasText: sol.model });
   await expect.element(choice).toBeEnabled();
   expect(choice.elements()).toHaveLength(1);
   await expect

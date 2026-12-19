@@ -1,5 +1,7 @@
 ---
 title: Image Tools (for AI)
+description: Design proposal for generated and enhanced image assets in the canvas.
+format: md
 tags:
   - internal
   - wg
@@ -9,7 +11,9 @@ tags:
 
 # Image Tools (for AI)
 
-This document proposes the philosophical basis for image manipulation tools that enable AI agents to generate, enhance, and transform visual content within the design canvas.
+This proposal describes how agents could generate and enhance visual assets in
+the canvas. For the shipped Desktop chat workflow, see
+[Generate an image from chat](../../../agent/results.md#generate-an-image-from-chat).
 
 ## Key Principles
 
@@ -18,37 +22,15 @@ This document proposes the philosophical basis for image manipulation tools that
 - Model selection enables quality vs. speed trade-offs
 - Seamless integration with canvas-native image nodes
 
-## Tools
+## Image generation
 
----
+An agent can generate a visual asset from a description or an image reference.
+The chosen model determines the supported dimensions, output formats, cost,
+and the kinds of reference it accepts. A generated asset can be placed in the
+canvas or explicitly saved for reuse. Keep the prompt and provider attribution
+with the result so the designer can understand how it was made.
 
-> **Generation** Tools
-
-### `::generate_image`
-
-This tool generates images from text prompts using external AI image generation models.
-
-It enables the AI agent to create visual content on demand, transforming abstract descriptions into concrete visual assets that can be directly inserted into the canvas.
-
-The tool abstracts over multiple providers and models, each with different characteristics:
-
-- **Speed**: From fastest (flux-schnell, ~3s) to slowest (gpt-image-1, ~1m)
-- **Quality**: Balancing prompt adherence, output diversity, and visual fidelity
-- **Styles**: Some models support style presets (realistic, illustration, pixel art, etc.)
-- **Aspect Ratios**: Models support various aspect ratios within their constraints
-
-The generated images are automatically saved to the library and can be referenced as canvas nodes.
-
-**Notes**
-
-- Supports multiple providers: OpenAI, Replicate
-- Model selection determines cost, speed, and quality characteristics
-- Generated images are persisted to the library for reuse and versioning
-- Respects rate limits and credit allocation
-
----
-
-> **Enhancement** Tools
+## Proposed enhancement tools
 
 ### `::upscale`
 

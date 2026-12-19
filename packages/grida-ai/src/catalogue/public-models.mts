@@ -27,13 +27,34 @@ export interface CatalogueAgentSelector {
   readonly serviceTiers: Readonly<Record<string, string | undefined>>;
 }
 
+export interface CatalogueVideoParameters {
+  readonly duration?: Readonly<{
+    min?: number;
+    max?: number;
+    values?: readonly number[];
+  }>;
+  readonly resolutions?: readonly string[];
+  readonly aspectRatios?: readonly string[];
+}
+
 export interface CatalogueVisualBinding {
   readonly id: string;
   readonly input?: string;
-  readonly endpoints: readonly Readonly<{ id: string; input: string }>[];
+  readonly endpoints: readonly Readonly<{
+    id: string;
+    input: string;
+    videoParameters?: CatalogueVideoParameters;
+  }>[];
   readonly references?: Readonly<{ id: string; max: number }>;
   readonly transparentBackground?: boolean;
   readonly pricingType?: string;
+  readonly imageUsdPerImage?: Readonly<{ low: number; high: number }>;
+  readonly videoUsdPerSecond?: Readonly<
+    Record<
+      string,
+      Readonly<{ audio?: number; silent?: number; unspecified?: number }>
+    >
+  >;
   readonly scalarTokenPricing: boolean;
   readonly deprecated: boolean;
 }
@@ -98,6 +119,164 @@ function limit(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? value
     : undefined;
+}
+
+function optionalRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return record(value);
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0)
+    return value;
+}
+
+function parameterChoices<T>(
+  parameter: Record<string, unknown> | undefined,
+  valid: (value: unknown) => value is T
+): readonly T[] | undefined {
+  const values = parameter?.enum;
+  if (Array.isArray(values) && values.length && values.every(valid))
+    return Object.freeze([...values]);
+}
+
+function videoDuration(
+  parameter: Record<string, unknown> | undefined
+): CatalogueVideoParameters["duration"] {
+  if (
+    !parameter ||
+    (parameter.type &&
+      parameter.type !== "integer" &&
+      parameter.type !== "number")
+  )
+    return;
+  const min = limit(parameter.minimum);
+  const max = limit(parameter.maximum);
+  const values = parameterChoices(
+    parameter,
+    (value): value is number => limit(value) !== undefined
+  );
+  if (
+    (parameter.minimum !== undefined && min === undefined) ||
+    (parameter.maximum !== undefined && max === undefined) ||
+    (parameter.enum !== undefined && !values) ||
+    (min !== undefined && max !== undefined && min > max)
+  )
+    return;
+  const allowed = values?.filter(
+    (value) =>
+      (min === undefined || value >= min) && (max === undefined || value <= max)
+  );
+  if (allowed?.length === 0) return;
+  if (min !== undefined || max !== undefined || allowed)
+    return Object.freeze({
+      min,
+      max,
+      values: allowed && Object.freeze(allowed),
+    });
+}
+
+function videoParameters(value: unknown): CatalogueVideoParameters | undefined {
+  const parameters = optionalRecord(value);
+  if (!parameters) return;
+  const duration = videoDuration(optionalRecord(parameters.duration));
+  const named = (value: unknown): value is string =>
+    typeof value === "string" && /^[a-z\d:_-]{1,32}$/i.test(value);
+  const resolutions = parameterChoices(
+    optionalRecord(parameters.resolution),
+    named
+  );
+  const aspectRatios = parameterChoices(
+    optionalRecord(parameters.aspect_ratio),
+    named
+  );
+  if (duration || resolutions || aspectRatios)
+    return Object.freeze({
+      ...(duration && { duration }),
+      ...(resolutions && { resolutions }),
+      ...(aspectRatios && { aspectRatios }),
+    });
+}
+
+function videoRates(
+  provider: string,
+  pricing: Record<string, unknown>,
+  endpoints: CatalogueVisualBinding["endpoints"]
+): CatalogueVisualBinding["videoUsdPerSecond"] {
+  if (pricing.type === "per_second") {
+    const tiers = optionalRecord(pricing.usd_per_second);
+    const rates = Object.entries(tiers ?? {}).flatMap(([resolution, value]) => {
+      const tier = optionalRecord(value);
+      if (!tier) return [];
+      const audio = positiveNumber(tier.audio);
+      const silent = positiveNumber(tier.silent);
+      if (
+        (Object.hasOwn(tier, "audio") && audio === undefined) ||
+        (Object.hasOwn(tier, "silent") && silent === undefined)
+      )
+        return [];
+      return audio || silent
+        ? [[resolution, Object.freeze({ audio, silent })] as const]
+        : [];
+    });
+    return rates.length ? Object.freeze(Object.fromEntries(rates)) : undefined;
+  }
+  if (provider === "openrouter" && pricing.type === "provider_skus") {
+    // OpenRouter names these specific tiers in USD per second. Token and
+    // operation-specific SKUs do not share this unit or request contract.
+    const skus = optionalRecord(pricing.skus);
+    const resolutions = new Set(
+      endpoints.flatMap(
+        ({ videoParameters }) => videoParameters?.resolutions ?? []
+      )
+    );
+    const rates = Array.from(resolutions).flatMap((resolution) => {
+      const rate = skus?.[`duration_seconds_${resolution.toLowerCase()}`];
+      const unspecified =
+        typeof rate === "string" && /^\d+(?:\.\d+)?$/.test(rate)
+          ? positiveNumber(Number(rate))
+          : undefined;
+      return unspecified
+        ? [[resolution, Object.freeze({ unspecified })] as const]
+        : [];
+    });
+    return rates.length ? Object.freeze(Object.fromEntries(rates)) : undefined;
+  }
+}
+
+function imageRate(
+  pricing: Record<string, unknown>
+): CatalogueVisualBinding["imageUsdPerImage"] {
+  const field =
+    pricing.type === "per_image_flat"
+      ? "usd"
+      : pricing.type === "per_image_tiered"
+        ? "tiers"
+        : undefined;
+  // A base rate is not a price bound when the record declares other price terms.
+  if (
+    !field ||
+    Object.keys(pricing).some(
+      (key) => key !== field && key !== "type" && key !== "source_url"
+    )
+  )
+    return;
+  if (field === "usd") {
+    const rate = positiveNumber(pricing.usd);
+    if (rate !== undefined) return Object.freeze({ low: rate, high: rate });
+    return;
+  }
+  const tiers = Object.values(optionalRecord(pricing.tiers) ?? {});
+  if (!tiers.length) return;
+  let low = Infinity;
+  let high = 0;
+  for (const value of tiers) {
+    const rate = positiveNumber(value);
+    if (rate === undefined) return;
+    low = Math.min(low, rate);
+    high = Math.max(high, rate);
+  }
+  return Object.freeze({ low, high });
 }
 
 function textModel(id: string, value: unknown): CatalogueTextModel {
@@ -194,7 +373,8 @@ function visualOptions(row: Record<string, unknown>): CatalogueVisualOptions {
 }
 
 function visualModels(
-  family: unknown
+  family: unknown,
+  kind: CatalogueVisualKind
 ): Readonly<Record<string, CatalogueVisualModel>> {
   const result: Record<string, CatalogueVisualModel> = Object.create(null);
   for (const [id, value] of Object.entries(record(family ?? {}))) {
@@ -213,25 +393,35 @@ function visualModels(
       const pricing = record(binding.pricing ?? {});
       const references = record(binding.references ?? {});
       const count = limit(references.max);
-      const endpoints = Array.isArray(binding.endpoints)
-        ? binding.endpoints
-        : [];
-      bindings[provider] = Object.freeze({
-        id: token(binding.id),
-        input: optionalText(binding.input),
-        endpoints: Object.freeze(
-          endpoints.map((value) => {
+      const endpoints = Object.freeze(
+        (Array.isArray(binding.endpoints) ? binding.endpoints : []).map(
+          (value) => {
             const endpoint = record(value);
+            const parameters =
+              kind === "video"
+                ? videoParameters(endpoint.parameters)
+                : undefined;
             return Object.freeze({
               id: token(endpoint.id),
               input: token(endpoint.input),
+              ...(parameters && { videoParameters: parameters }),
             });
-          })
-        ),
+          }
+        )
+      );
+      bindings[provider] = Object.freeze({
+        id: token(binding.id),
+        input: optionalText(binding.input),
+        endpoints,
         ...(count && {
           references: Object.freeze({ id: token(references.id), max: count }),
         }),
         pricingType: optionalText(pricing.type),
+        imageUsdPerImage: kind === "image" ? imageRate(pricing) : undefined,
+        videoUsdPerSecond:
+          kind === "video"
+            ? videoRates(provider, pricing, endpoints)
+            : undefined,
         scalarTokenPricing:
           typeof pricing.input === "number" &&
           typeof pricing.output === "number",
@@ -332,8 +522,8 @@ export function parseModelCatalogue(
     version,
     text: Object.freeze(text),
     visual: Object.freeze({
-      image: visualModels(facts["image.models"]),
-      video: visualModels(facts["video.models"]),
+      image: visualModels(facts["image.models"], "image"),
+      video: visualModels(facts["video.models"], "video"),
     }),
     agents: Object.freeze(agentsById),
     ...(codexClientVersion && { codexClientVersion }),

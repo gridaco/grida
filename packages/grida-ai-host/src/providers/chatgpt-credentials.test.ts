@@ -333,6 +333,73 @@ describe("ChatGptCredentialManager", () => {
     }
   });
 
+  it("times out a stalled refresh body and lets the next request refresh", async () => {
+    await auth.set(CHATGPT_PROVIDER_ID, {
+      type: "oauth",
+      access: "old-access",
+      refresh: "old-refresh",
+      expires: NOW / 1000,
+      account_id: "account-123",
+    });
+    let reading!: () => void;
+    const bodyRead = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    let refreshSignal: AbortSignal | null | undefined;
+    const request = vi.fn<typeof fetch>();
+    request
+      .mockImplementationOnce(async (_input, init) => {
+        const signal = init?.signal;
+        refreshSignal = signal;
+        const body = new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              signal?.addEventListener(
+                "abort",
+                () => controller.error(signal.reason),
+                { once: true }
+              );
+            },
+            pull: () => reading(),
+          },
+          { highWaterMark: 0 }
+        );
+        return new Response(body);
+      })
+      .mockResolvedValueOnce(
+        tokenResponse({
+          access_token: "new-access",
+          refresh_token: "new-refresh",
+          expires_in: 3600,
+          account_id: "account-123",
+        })
+      );
+    const manager = makeManager(request);
+
+    vi.useFakeTimers();
+    try {
+      const refresh = manager.getAccessCredentials().catch((error) => error);
+      await bodyRead;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(refreshSignal?.aborted).toBe(true);
+      expect(await refresh).toMatchObject({
+        code: "chatgpt_token_refresh_failed",
+      });
+      expect(await auth.get(CHATGPT_PROVIDER_ID)).toMatchObject({
+        access: "old-access",
+        refresh: "old-refresh",
+      });
+      await expect(manager.getAccessCredentials()).resolves.toEqual({
+        access_token: "new-access",
+        account_id: "account-123",
+      });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reuses an access token already rotated within the same connection", async () => {
     const original: OAuthEntry = {
       type: "oauth",

@@ -4760,13 +4760,9 @@ function fxActivityScope({
   source,
 }: Pick<NativeChatActivity, "title" | "kind" | "source">) {
   if (source !== undefined) return;
-  if (title === "exec_command" && kind === "execute") return "command";
-  if (
-    kind === "generate" &&
-    (title === "generate_image" ||
-      title === "generate_image_from_workspace_reference")
-  )
-    return "image.edit";
+  if (title !== "exec_command") return;
+  if (kind === "execute") return "command";
+  if (kind === "generate") return "image";
 }
 
 /** Join trusted operation receipts by their owning turn and tool call. */
@@ -4780,7 +4776,10 @@ function commandOperations(
   return previews
     .fxActivity?.(sessionId, turnId, callId)
     .filter(
-      (operation) => scope !== "image.edit" || operation.capability === scope
+      (operation) =>
+        scope !== "image" ||
+        operation.capability === "image.edit" ||
+        operation.capability === "image.generate"
     )
     .map(
       ({
@@ -4877,7 +4876,8 @@ function activity(
           turnId,
           callId,
           title,
-          output?.structured
+          output?.structured,
+          fxScope === "image"
         )
       : undefined;
   return Object.freeze({

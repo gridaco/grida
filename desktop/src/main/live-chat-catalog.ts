@@ -277,7 +277,7 @@ export class LiveChatCatalog {
       const raw = await child.request("_co.grida/chat/receipt", mutation, 8000);
       current();
       return {
-        result: NativeChatRoutes.deliveryResult("receipt", mutation, raw),
+        ...NativeChatRoutes.catalogDeliveryReceipt(mutation, raw),
         check: current,
       };
     }

@@ -2021,7 +2021,7 @@ const bridge: DesktopBridge = {
 
   images: {
     generate: (request) =>
-      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GENERATE_IMAGE, request),
+      ipcRenderer.invoke(IPC_CHANNELS.SERVICE_IMAGE_GENERATION, request),
   },
 
   video: {

@@ -1,23 +1,13 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — FX uses the selected key through Main's admitted egress.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ImageClient, ProviderHttp } from "@grida/ai";
-import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { FxImageCall } from "./fx-image-call";
 import { imageFundingSalt } from "./native-image-routes";
 import type { NativeProviderNetwork } from "./native-provider-egress";
 
-const CHAT_MODEL = "openai/gpt-image-2.6-sunburst";
 const PANEL_MODEL = "openai/gpt-image-2.5-sunburst";
-const PROVIDER_URLS = {
-  openrouter: "https://openrouter.ai/api/v1/images",
-  vercel: "https://ai-gateway.vercel.sh/v4/ai/image-model",
-} as const;
-// Both gateways list $5/M text input and $30/M image output. Allow up to
-// 8 KiB of text and 23,719 output tokens for one still image across the
-// documented size and quality range. FX records this estimate for admission.
-// https://developers.openai.com/api/docs/guides/image-generation#calculating-costs
-const CHAT_FORECAST = { lowUsd: 0, highUsd: 0.76 };
+const OPENROUTER_IMAGES = "https://openrouter.ai/api/v1/images";
 const MAX_RESPONSE_BYTES = 96 * 1024 * 1024;
 
 export namespace FxByokImage {
@@ -43,10 +33,13 @@ export namespace FxByokImage {
           prompt,
           credential,
           provider,
-          chat,
         } = request;
         if (
+          provider !== "openrouter" ||
+          modelId !== PANEL_MODEL ||
           bindingId !== modelId ||
+          quality !== "max" ||
+          (size !== undefined && size !== "1024x1024") ||
           (background !== undefined && background !== "auto") ||
           // Leave room for the route and fields in FX's 32 KiB hosted request.
           !prompt.isWellFormed() ||
@@ -54,29 +47,12 @@ export namespace FxByokImage {
           Buffer.byteLength(JSON.stringify(prompt)) > 24 * 1024
         )
           return;
-        if (chat) {
-          if (
-            modelId !== CHAT_MODEL ||
-            quality !== undefined ||
-            size !== undefined
-          )
-            return;
-        } else if (
-          provider !== "openrouter" ||
-          modelId !== PANEL_MODEL ||
-          quality !== "max" ||
-          (size !== undefined && size !== "1024x1024")
-        )
-          return;
-
         const key = await store.read(provider);
         const wireKey = key?.trim();
         if (!key || !wireKey || !matchesCredential(credential, wireKey))
           return { kind: "refused", code: "provider_unavailable" } as const;
         const route = `${modelId}@${provider}` as const;
-        const forecast = chat
-          ? CHAT_FORECAST
-          : await quote({ route, prompt, size, background });
+        const forecast = await quote({ route, prompt, size, background });
         if (!forecast) return;
 
         const network = await options.network();
@@ -84,14 +60,9 @@ export namespace FxByokImage {
           request: async (input, init) => {
             const outgoing = new Request(input, init);
             if (
-              outgoing.url !== PROVIDER_URLS[provider] ||
+              outgoing.url !== OPENROUTER_IMAGES ||
               outgoing.method !== "POST" ||
-              outgoing.headers.get("authorization") !== `Bearer ${wireKey}` ||
-              (provider === "vercel" &&
-                (outgoing.headers.get("ai-model-id") !== bindingId ||
-                  outgoing.headers.get(
-                    "ai-image-model-specification-version"
-                  ) !== "4"))
+              outgoing.headers.get("authorization") !== `Bearer ${wireKey}`
             )
               throw new Error("native_image_destination_denied");
             const body = Buffer.from(await outgoing.arrayBuffer());
@@ -119,9 +90,6 @@ export namespace FxByokImage {
             get: async (id) => (id === provider ? wireKey : null),
           },
           http,
-          ...(chat && {
-            runtime_catalogue: async () => bundledModelCatalogue(),
-          }),
         }).resolve({ model_id: modelId, provider });
         if (image.binding_id !== bindingId) return;
         // Bind the original local operation to the selected credential in this installation.

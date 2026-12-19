@@ -12,7 +12,7 @@ import {
 import path from "node:path";
 import fs from "node:fs/promises";
 import started from "electron-squirrel-startup";
-import { MediaStore, ProtectedRoots, RecentStore } from "@grida/daemon/server";
+import { ProtectedRoots, RecentStore } from "@grida/daemon/server";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import create_menu, {
   focus_or_open_canvas_window,
@@ -1109,7 +1109,6 @@ app.on("ready", async () => {
     catalogue: () => modelCatalogue.view(),
     providerHome: profile.providerHome,
     directory: DesktopProfile.fxImageDirectory(profile.userData),
-    request: servicesSidecarClient.generateRetainedImage,
     chatOutputs,
     media: chatMedia,
     reviewChatGptImages,
@@ -1131,7 +1130,8 @@ app.on("ready", async () => {
       const catalog = workspaceCatalog;
       documentWorkers = nativeWorkspaceMedia(profile);
       const workers = documentWorkers;
-      const media = workers && new MediaStore(profile.mediaRoot);
+      const routes = imageRouteSettings();
+      const retainedOutputs = routes.chatOutputs;
       {
         const options = {
           provider,
@@ -1143,7 +1143,7 @@ app.on("ready", async () => {
           workspaceCatalogRoot: path.dirname(catalog.directory),
           workspaceGrant: catalog.fileGrant.bind(catalog),
           imagePlacement:
-            workers && media
+            workers && retainedOutputs
               ? (
                   workspace: ConstructorParameters<
                     typeof NativeImagePlacement
@@ -1152,8 +1152,7 @@ app.on("ready", async () => {
                   new NativeImagePlacement(workspace, {
                     catalog,
                     workers,
-                    media,
-                    chatOutputs: chatOutputs ?? undefined,
+                    chatOutputs: retainedOutputs,
                     review: ({ workspace, relative, signal }) =>
                       workspaceReview.confirm(workspace.workspaceId, signal, {
                         message: "Place this generated file in the workspace?",
@@ -1166,7 +1165,7 @@ app.on("ready", async () => {
           chatTitles: true,
           chatGptImages: reviewChatGptImages,
           modelCatalogue,
-          imageRouteSettings: imageRouteSettings(),
+          imageRouteSettings: routes,
         };
         nativeDesktopAgent = await NativeDesktopAgent.prepareFresh(
           accountSession,
@@ -1260,7 +1259,7 @@ app.on("ready", async () => {
             openExternal: (url) => shell.openExternal(url),
             chatTitles: true,
             chatGptImages: reviewChatGptImages,
-            ...(reviewChatGptImages && { reviewImageReference }),
+            ...(chatMedia && { reviewImageReference }),
             modelCatalogue,
             imageRouteSettings: imageRouteSettings(),
           }
@@ -1292,8 +1291,8 @@ app.on("ready", async () => {
         userDataPath: profile.userData,
         choice: (workspaceId, profileId) =>
           native.selectionChoice(workspaceId, profileId),
-        equivalent: (workspaceId, selected) =>
-          native.equivalentSubscriptionChoice(workspaceId, selected),
+        normalize: (workspaceId, selected) =>
+          native.normalizeSubscriptionChoice(workspaceId, selected),
         initial: (workspaceId) => native.initialSelection(workspaceId),
         legacy: (workspaceId, value) =>
           native.legacySelection(workspaceId, value),
@@ -1580,6 +1579,8 @@ app.on("ready", async () => {
       native_chat_profiles: native.selectableProfiles
         ? {
             list: (workspaceId) => native.profiles(workspaceId),
+            isSavedSubscription: (workspaceId, profileId) =>
+              native.isSavedSubscription(workspaceId, profileId),
             turnCapabilities: (workspaceId, profileId, model) =>
               native.turnCapabilities(workspaceId, profileId, model),
             select: (workspaceId, selection, requireCurrent) =>

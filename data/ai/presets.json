@@ -20,6 +20,9 @@
     "desktop_chat.image": {
       "default_id": "openai/gpt-image-2.6-sunburst"
     },
+    "desktop_chat.video": {
+      "default_id": "google/gemini-omni-1.2-flash"
+    },
     "video": {
       "default_id": "google/veo-3.1"
     },

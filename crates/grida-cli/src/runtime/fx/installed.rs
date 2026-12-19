@@ -16,25 +16,25 @@ use tokio_util::sync::CancellationToken;
 
 const LOCATOR: &str = "GRIDA_CLI_HOSTED_FX";
 
-// FX 0.15.0 npm platform artifacts, not the SDK tarball hashes. Verify the
+// FX 0.16.0 npm platform executables. Verify the
 // exact released bytes before using an executable supplied by the launcher.
 fn engine_digest() -> Option<(usize, &'static str)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Some((
-            29_671_264,
-            "4b4f64e12b2b7b7e21ce9e3eaf157666b5f77fbb2bd13f6bb1a2728b5dc20927",
+            29_754_864,
+            "ee641526cb2f8401d8ebc6cacfd567dc1a8b80b99b9e2564f58247601d7b5fff",
         )),
         ("macos", "x86_64") => Some((
-            31_297_056,
-            "77ec98bfdf198e9bb9faefc3cac15ec143564340faf44bc770a2925781a4ca88",
+            31_396_544,
+            "250936b20c40963975a53a51cbd6c28754b034c56ac3e80b45e8391fb6bfdddc",
         )),
         ("linux", "aarch64") if cfg!(target_env = "gnu") => Some((
-            29_948_752,
-            "66baf77ddd97cbdd1c81a1e2806a62a3e20ba1ecf5ccfa835de89eb6dcffd429",
+            30_023_600,
+            "94bead5f56f82c221cc2d21198b2ee0cd41a7a0884ae6da8bcd2d86d14d00743",
         )),
         ("linux", "x86_64") if cfg!(target_env = "gnu") => Some((
-            33_471_112,
-            "d7c85eef5b918b845f46768f400193792c52b4a6ae22281035a5f217e573434b",
+            33_595_144,
+            "4204b1e3f17dd4c70bb8c5d5c64f27b78ff3e01dbce688e164fddcf064b19d17",
         )),
         _ => None,
     }

@@ -17,7 +17,6 @@ import {
 import { NativeEditorSvgReplies } from "./native-editor-svg-replies";
 import { NativeDocumentIdentityBusy } from "./native-document-files";
 import { NativeToolImages } from "./native-tool-images";
-import type { DesktopMediaHost } from "./media-host";
 import type { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeAttachmentBatch } from "./native-attachment-batch";
 import type {
@@ -375,6 +374,8 @@ export type NativeChatProfileOwner = Readonly<{
     model: string
   ): Promise<NativeChatTurnCapabilities>;
   list(workspaceId: string): Promise<Omit<NativeChatProfileCatalog, "active">>;
+  /** The exact saved worker identity may be absent from the picker catalogue. */
+  isSavedSubscription?(workspaceId: string, id: string): Promise<boolean>;
   select(
     workspaceId: string,
     selection: NativeChatProfileSelection,
@@ -945,7 +946,6 @@ export class NativeChatIpc {
     const profiles = this.profilesOwner;
     const selected = this.profile(sender, frame, workspaceId);
     let retiredSubscription = false;
-    let renewedSubscription: string | undefined;
     if (selected && profiles) {
       try {
         await profiles.select(
@@ -966,19 +966,11 @@ export class NativeChatIpc {
           ].includes("code" in error ? String(error.code) : error.message)
         )
           throw error;
-        const catalogue = await profiles
-          .list(workspaceId)
-          .catch(() => undefined);
+        retiredSubscription =
+          (await profiles
+            .isSavedSubscription?.(workspaceId, selected.id)
+            .catch(() => false)) ?? false;
         check();
-        const saved = catalogue?.saved.find(({ id }) => id === selected.id);
-        renewedSubscription = saved?.renewedSubscriptionProfileId;
-        retiredSubscription = !!(
-          renewedSubscription ||
-          (saved &&
-            !saved.available &&
-            saved.subscriptionIssue &&
-            saved.subscriptionIssue !== "unavailable")
-        );
         if (!retiredSubscription) throw error;
         // The frame's retired worker can no longer attach the transcript.
         // Saved selections and accepted work keep their original binding.
@@ -1009,12 +1001,6 @@ export class NativeChatIpc {
       return true;
     };
     if (preferred && (await tryProfile(preferred))) return;
-    if (
-      !preferred &&
-      renewedSubscription &&
-      (await tryProfile({ kind: "new", id: renewedSubscription }))
-    )
-      return;
     check();
     try {
       await startDefault();
@@ -1099,6 +1085,22 @@ export class NativeChatIpc {
         owner.list(workspaceId),
         this.newChatDefault(workspaceId),
       ]);
+      const selected = this.selectedSettings({
+        sender,
+        senderFrame: frame,
+      })?.selection;
+      const missingSubscription =
+        selected &&
+        selected.profileId ===
+          NativeChatProfiles.subscriptionPreference(selected.modelId) &&
+        ![...result.choices, ...result.saved].some(
+          ({ id }) => id === selected.profileId
+        )
+          ? await owner.welcomeSaved?.({
+              connectionId: selected.profileId,
+              model: selected.modelId,
+            })
+          : null;
       if (
         !admitted ||
         frame.url !== href ||
@@ -1109,6 +1111,9 @@ export class NativeChatIpc {
       const active = this.scope(sender, frame);
       return {
         ...result,
+        ...(missingSubscription && {
+          saved: [...result.saved, missingSubscription],
+        }),
         ...(active?.chat.acceptsInputRoutes && { inputRoutes: true as const }),
         active:
           active?.profileId !== undefined
@@ -1160,73 +1165,72 @@ export class NativeChatIpc {
       admitted = false;
     });
     try {
-      const defaults = this.selections?.readDefaults();
+      const defaults = await this.selections?.presentedDefaults();
       const requested = prior && {
         connectionId: prior.profileId as string,
         model: prior.modelId as string,
       };
-      const [result, oldDefault, previous] = await Promise.all([
+      const [result, previous, savedDefault] = await Promise.all([
         owner.welcome(),
-        defaults?.connectionId && owner.welcomeSaved?.(defaults),
         requested && owner.welcomeSaved?.(requested),
+        defaults?.connectionId && owner.welcomeSaved?.(defaults),
       ]);
       if (!admitted || frame.url !== href)
         throw new Error("native_chat_scope_changed");
-      const inOffer = (selected: NativeChatProfileCatalog["saved"][number]) =>
-        result.choices.some(
-          ({ id, subscriptionModelId }) =>
-            id === (selected.renewedSubscriptionProfileId ?? selected.id) &&
-            subscriptionModelId === selected.subscriptionModelId
-        );
-      const visibleSaved = (
-        selected: NativeChatProfileCatalog["saved"][number]
-      ) =>
-        selected.available && !inOffer(selected)
-          ? {
-              ...selected,
-              available: false,
-              renewedSubscriptionProfileId: undefined,
-              subscriptionIssue:
-                result.subscriptionIssue ?? ("unavailable" as const),
-            }
-          : selected;
       const saved: NativeChatProfileCatalog["saved"][number][] = [];
-      if (previous && !result.choices.some(({ id }) => id === previous.id))
-        saved.push(visibleSaved(previous));
+      if (previous && !result.choices.some(({ id }) => id === previous.id)) {
+        const { subscriptionPreferenceId, ...choice } = previous;
+        const offered = result.choices.some(
+          ({ id }) => id === subscriptionPreferenceId
+        );
+        const savedChoice = {
+          ...choice,
+          available: offered,
+          ...(!offered && {
+            subscriptionIssue:
+              result.subscriptionIssue ??
+              previous.subscriptionIssue ??
+              ("unavailable" as const),
+          }),
+        };
+        saved.push({
+          ...savedChoice,
+          ...(subscriptionPreferenceId && { subscriptionPreferenceId }),
+        });
+        // Home can switch its saved ID as soon as Main verifies the old choice,
+        // even if a live offer is unavailable.
+        if (!offered && subscriptionPreferenceId)
+          saved.push({ ...savedChoice, id: subscriptionPreferenceId });
+      }
       const currentDefault = isDeepStrictEqual(
         defaults,
         this.selections?.readDefaults()
       )
         ? defaults
         : null;
-      const replacement = oldDefault && oldDefault.renewedSubscriptionProfileId;
-      const currentDefaultId =
-        replacement &&
-        result.choices.some(
-          ({ id, subscriptionModelId }) =>
-            id === replacement && subscriptionModelId === currentDefault?.model
-        )
-          ? replacement
-          : currentDefault?.connectionId;
       if (
-        currentDefault &&
-        currentDefault.connectionId &&
+        currentDefault?.connectionId &&
         !saved.some(({ id }) => id === currentDefault.connectionId) &&
         !result.choices.some(({ id }) => id === currentDefault.connectionId)
-      ) {
-        saved.push(
-          (oldDefault && visibleSaved(oldDefault)) || {
-            id: currentDefault.connectionId,
-            connection: "Saved connection",
-            model: currentDefault.model,
-            available: false,
-          }
-        );
-      }
+      )
+        saved.push({
+          id: currentDefault.connectionId,
+          connection: savedDefault
+            ? savedDefault.connection
+            : "Saved connection",
+          model: savedDefault ? savedDefault.model : currentDefault.model,
+          ...(savedDefault && {
+            subscriptionModelId: savedDefault.subscriptionModelId,
+            subscriptionIssue:
+              result.subscriptionIssue ?? savedDefault.subscriptionIssue,
+          }),
+          available: false,
+        });
       const newChatDefault = currentDefault && {
-        profileId: currentDefaultId || null,
+        profileId: currentDefault.connectionId,
         modelId: currentDefault.model,
         effort: currentDefault.effort,
+        ...(currentDefault.speed && { speed: currentDefault.speed }),
       };
       return {
         ...result,
@@ -4117,7 +4121,6 @@ export class NativeChatIpc {
     event: IpcMainInvokeEvent,
     attachmentId: string,
     previewId: unknown,
-    media: Pick<DesktopMediaHost, "readGeneratedImage">,
     chatOutputs?: Pick<NativeChatOutputs, "read">
   ) {
     const { owner, attachment } = this.requireAttachment(event, attachmentId);
@@ -4129,26 +4132,17 @@ export class NativeChatIpc {
       attachment.session,
       previewId
     );
-    let result;
-    if (image.sha256) {
-      const file = await this.readChatOutput(
-        attachment.session.id,
-        { ...image, sha256: image.sha256 },
-        chatOutputs
-      );
-      result = {
-        bytes: Uint8Array.from(file.bytes).buffer,
-        mimeType: image.mimeType,
-      };
-    } else {
-      result = await media.readGeneratedImage(image);
-    }
+    const { bytes } = await this.readChatOutput(
+      attachment.session.id,
+      image,
+      chatOutputs
+    );
     this.revalidate(owner, attachment);
     if (
       require.call(owner.active.chat, attachment.session, previewId) !== image
     )
       throw new Error("native_chat_generated_image_unavailable");
-    return result;
+    return { bytes: Uint8Array.from(bytes).buffer, mimeType: image.mimeType };
   }
 
   async collectFxResult(

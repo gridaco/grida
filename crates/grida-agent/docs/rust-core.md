@@ -1540,6 +1540,15 @@ subscription inputs and supervisors without explicit selectors use the frozen
 Queue dispatch and recovery require the original selector, model and authorized
 connection. A missing or remapped binding cannot redirect accepted work.
 
+A Desktop ChatGPT Subscription preference identifies the provider and
+canonical model across account changes. The supervisor resolves a fresh input
+through the current eligible sign-in. The host keeps the exact connection,
+selector and authority with accepted input, including work that derives
+another session or a later Goal turn. A delivery that applies settings binds
+its exact subscription route during preparation and checks that binding at
+commit under the original settings revision. Automatic migration waits for
+an existing preparation to settle, and confirmation reads never dispatch.
+
 A top-level chat can accept inputs on an explicitly selected authorized
 connection while earlier work uses a different one. The host binds the model,
 principal, scope and permission profile at acceptance. Current turns, queued inputs, delegated sessions and unresolved

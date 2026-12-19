@@ -6,6 +6,7 @@ import {
   type NativeChatDelivery,
 } from "@grida/desktop-bridge";
 import type { NativeChatSelections } from "./native-chat-selections";
+import { isChatModelIdentifier, type ChatModels } from "@grida/ai/catalogue";
 
 type Row = Record<string, unknown>;
 type Mutation = {
@@ -31,7 +32,16 @@ export namespace NativeChatRoutes {
     mutation: Mutation;
   };
   export type Request = Delivery | { kind: "query"; cwd: string; query: Row };
-  export type Reply = { result: Row; check(): void };
+  export type PreparedRoute = {
+    connectionId: string | null;
+    model: string;
+    retained?: ChatModels.Retained;
+  };
+  export type Reply = {
+    result: Row;
+    check(): void;
+    preparedRoute?: PreparedRoute;
+  };
   export type Handler = (
     params: unknown,
     signal: AbortSignal
@@ -338,6 +348,57 @@ export namespace NativeChatRoutes {
     )
       throw unavailable();
     return result;
+  }
+
+  /** Only the providerless catalog supplies this private recovery binding. */
+  export function catalogDeliveryReceipt(mutation: Mutation, raw: unknown) {
+    const value = scoped(raw, mutation.cwd, mutation.write);
+    const { preparedRoute, ...publicResult } = value;
+    const result = deliveryResult("receipt", mutation, publicResult);
+    if (preparedRoute === undefined) return { result };
+    const capture = fields(preparedRoute, [
+      "connectionId",
+      "model",
+      "retainedWireModel",
+      "retainedImageInput",
+      "retainedSpeed",
+    ]);
+    const {
+      connectionId,
+      model,
+      retainedWireModel,
+      retainedImageInput,
+      retainedSpeed,
+    } = capture;
+    if (
+      result.settings !== "applied" ||
+      result.status !== "unconfirmed" ||
+      (connectionId !== null &&
+        (typeof connectionId !== "string" ||
+          !/^[a-f0-9]{64}$/.test(connectionId))) ||
+      !isChatModelIdentifier(model) ||
+      (retainedWireModel !== undefined &&
+        !isChatModelIdentifier(retainedWireModel)) ||
+      (retainedImageInput !== undefined &&
+        (retainedWireModel === undefined ||
+          typeof retainedImageInput !== "boolean")) ||
+      (retainedSpeed !== undefined &&
+        (retainedWireModel === undefined ||
+          (retainedSpeed !== "fast" && retainedSpeed !== "ultrafast")))
+    )
+      throw unavailable();
+    const bound: PreparedRoute = {
+      connectionId,
+      model,
+      ...(typeof retainedWireModel === "string" && {
+        retained: {
+          wireModel: retainedWireModel,
+          imageInput: retainedImageInput as boolean | undefined,
+          speed: retainedSpeed as ChatModels.Retained["speed"],
+        },
+      }),
+    };
+    return { result, preparedRoute: bound };
   }
 
   /** Bind preparation, first observation and acceptance to one captured owner. */

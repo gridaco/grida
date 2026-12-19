@@ -57,6 +57,7 @@
         "text",
         "image",
         "desktop_chat.image",
+        "desktop_chat.video",
         "video",
         "audio.music",
         "audio.sound_effects",
@@ -75,17 +76,10 @@
           "$ref": "#/$defs/preference"
         },
         "desktop_chat.image": {
-          "type": "object",
-          "required": [
-            "default_id"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "default_id": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+          "$ref": "#/$defs/desktop_chat_preference"
+        },
+        "desktop_chat.video": {
+          "$ref": "#/$defs/desktop_chat_preference"
         },
         "video": {
           "$ref": "#/$defs/preference"
@@ -219,6 +213,19 @@
     }
   },
   "$defs": {
+    "desktop_chat_preference": {
+      "type": "object",
+      "required": [
+        "default_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "default_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "preference": {
       "type": "object",
       "additionalProperties": false,

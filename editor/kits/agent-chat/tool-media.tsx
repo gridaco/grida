@@ -4,11 +4,11 @@
  * UI instead of the generic `ToolInput`/`ToolOutput` JSON view (which would
  * splat a multi-MB base64 string into the transcript):
  *
- *   - view_image      → the viewed path, then the image.
- *   - generate_image  → a compact status row, image preview and actions.
+ *   - Viewed images show the source path and preview.
+ *   - Generated images show a compact status row, preview and actions.
  *
- * Native viewed images carry opaque retained-result references and a host
- * loader. Legacy inline results carry base64 `data`. Kept in the editor kit, which
+ * Native media previews use opaque retained-result references and a host
+ * loader. Inline viewed images carry base64 `data`. Kept in the editor kit, which
  * owns the agent's tool vocabulary — the shared `@app/ui` primitives stay
  * tool-agnostic.
  */
@@ -44,16 +44,12 @@ import {
 } from "./retained-media-preview";
 import type { ToolCallEntry } from "@/lib/agent-chat/types";
 
-// The image generation tool name is a locked literal, like `skill` and
-// `question` in `tool-display.ts`.
-const GENERATE_IMAGE = "generate_image";
-
 export function isViewImageEntry(entry: ToolCallEntry): boolean {
   return getToolName(entry) === chat_vocabulary.TOOL_NAMES.view_image;
 }
 
 export function isGenerateImageEntry(entry: ToolCallEntry): boolean {
-  return getToolName(entry) === GENERATE_IMAGE;
+  return getToolName(entry) === chat_vocabulary.TOOL_NAMES.image_generation;
 }
 
 function isGenerateVideoEntry(entry: ToolCallEntry): boolean {
@@ -85,9 +81,8 @@ function str(value: unknown): string | undefined {
 }
 
 /**
- * The `data:` URL for the produced/viewed image, or undefined when there's
- * nothing to show (an error result, or bytes absent). Shared by both tools —
- * the ok-result carries base64 `data` + `mime`.
+ * The `data:` URL for an inline viewed image. Error results and results
+ * without inline bytes have no URL.
  */
 export function mediaImageSrc(entry: ToolCallEntry): string | undefined {
   const out = asRecord("output" in entry ? entry.output : undefined);
@@ -126,26 +121,12 @@ export function mediaPrompt(entry: ToolCallEntry): string | undefined {
   return str(asRecord("input" in entry ? entry.input : undefined).prompt);
 }
 
-/** generate_image's image-to-image references, if the call used them. */
-export function mediaReferences(entry: ToolCallEntry): string[] {
-  if (!isGenerateImageEntry(entry)) return [];
-  const references = asRecord(
-    "input" in entry ? entry.input : undefined
-  ).references;
-  return Array.isArray(references)
-    ? references.filter(
-        (value): value is string =>
-          typeof value === "string" && value.length > 0
-      )
-    : [];
-}
-
 /**
- * The file path to show: generation returns the saved path in its output;
- * view_image's path is the file it was asked to view (its input).
+ * A generated video's saved path comes from its output. A viewed image's
+ * source path comes from its input.
  */
 export function mediaPath(entry: ToolCallEntry): string | undefined {
-  if (isGenerationEntry(entry)) {
+  if (isGenerateVideoEntry(entry)) {
     return str(asRecord("output" in entry ? entry.output : undefined).path);
   }
   return str(asRecord("input" in entry ? entry.input : undefined).path);
@@ -397,6 +378,7 @@ export function FxOperationContent({
   const [collecting, setCollecting] = useState(false);
   const { id, kind, status, outputs, prompt } = operation;
   const title = fxGenerationTitle(operation, turnFinished);
+  const provider = fxGenerationProvider(operation);
   const generating = fxGenerationPending(operation, turnFinished);
   const collectible =
     (kind === "call" || operation.capability === "image.edit") &&
@@ -454,7 +436,9 @@ export function FxOperationContent({
     <div className="space-y-2">
       {showTitle && (title || !outputs?.length) && (
         <p className="text-xs text-muted-foreground">
-          {title ?? `FX ${kind} · ${status}`}
+          {title && provider
+            ? `${title} · ${provider}`
+            : (title ?? `FX ${kind} · ${status}`)}
         </p>
       )}
       {kind === "workflow" && status !== "authorized" && openFxResult && (
@@ -515,7 +499,7 @@ export function FxOperationContent({
   );
 }
 
-const IMAGE_PROVIDERS: Record<NonNullable<FxOperation["provider"]>, string> = {
+const MEDIA_PROVIDERS: Record<NonNullable<FxOperation["provider"]>, string> = {
   "chatgpt-subscription": "ChatGPT Subscription",
   openrouter: "OpenRouter",
   vercel: "Vercel AI Gateway",
@@ -524,13 +508,12 @@ const IMAGE_PROVIDERS: Record<NonNullable<FxOperation["provider"]>, string> = {
 export function fxGenerationProvider(
   operation: FxOperation
 ): string | undefined {
-  return operation.provider && IMAGE_PROVIDERS[operation.provider];
+  return operation.provider && MEDIA_PROVIDERS[operation.provider];
 }
 
 type ActivityImage = {
   name: string;
   previewId?: string;
-  src?: string;
   reveal?: () => void;
 };
 
@@ -548,8 +531,8 @@ function GeneratedImageBody({
   const [opened, setOpened] = useState<string>();
   const oneImage = images.length === 1;
   const actions = [
-    ...images.flatMap(({ name, src, previewId }) =>
-      src || (previewId && loader)
+    ...images.flatMap(({ name, previewId }) =>
+      previewId && loader
         ? [
             {
               label: oneImage ? "Open image" : `Open ${name}`,
@@ -597,7 +580,7 @@ function GeneratedImageBody({
       <div className="flex min-w-0 items-start gap-2">
         {!!images.length && (
           <div className="min-w-0 space-y-2">
-            {images.map(({ name, src, previewId }) => {
+            {images.map(({ name, previewId }) => {
               const disclosure = {
                 open: opened === name,
                 onOpenChange: (open: boolean) =>
@@ -611,15 +594,6 @@ function GeneratedImageBody({
                     previewId={previewId}
                     loader={loader}
                     maxBytes={NATIVE_CHAT_GENERATED_IMAGE_MAX_BYTES}
-                    disclosure={disclosure}
-                  />
-                );
-              if (src)
-                return (
-                  <AttachmentImagePreview.Image
-                    key={name}
-                    source={src}
-                    name={name}
                     disclosure={disclosure}
                   />
                 );
@@ -683,25 +657,16 @@ export function GeneratedImageToolContent({
 }) {
   const output = asRecord("output" in entry ? entry.output : undefined);
   const previewId = str(asRecord(output.generatedImage).previewId);
-  const src = mediaImageSrc(entry);
   const error = mediaError(entry);
-  const references = mediaReferences(entry).filter(renderableReferenceSrc);
   return (
     <GeneratedImageBody
       prompt={mediaPrompt(entry)}
-      images={
-        previewId || src ? [{ name: "Generated image", previewId, src }] : []
-      }
+      images={previewId ? [{ name: "Generated image", previewId }] : []}
       loader={loadGeneratedMedia}
     >
-      {!previewId && !src && output.status === "retained" && (
-        <div className="text-xs text-muted-foreground">
-          {mediaPath(entry)
-            ? "Preview unavailable"
-            : "Image saved in Tools → Recents."}
-        </div>
+      {!previewId && output.status === "retained" && (
+        <div className="text-xs text-muted-foreground">Preview unavailable</div>
       )}
-      <ReferenceStrip references={references} />
       {error && <div className="text-xs text-muted-foreground">{error}</div>}
     </GeneratedImageBody>
   );
@@ -730,54 +695,6 @@ function PendingPrompt({ prompt }: { prompt: string }): ReactNode {
       )}
     </div>
   );
-}
-
-function ReferenceStrip({ references }: { references: string[] }): ReactNode {
-  if (references.length === 0) return null;
-  return (
-    <div className="flex max-w-full items-center gap-1.5 overflow-x-auto">
-      {references.map((reference, index) => {
-        const src = renderableReferenceSrc(reference);
-        return src ? (
-          <FullscreenImagePreview
-            key={`${reference}-${index}`}
-            src={src}
-            alt={`Reference ${index + 1}`}
-            title={reference}
-            downloadName={reference}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={src}
-              alt={`Reference ${index + 1}`}
-              loading="lazy"
-              decoding="async"
-              className="size-9 rounded-sm border object-cover"
-            />
-          </FullscreenImagePreview>
-        ) : (
-          <div
-            key={`${reference}-${index}`}
-            className="max-w-40 truncate rounded-sm border bg-muted/40 px-1.5 py-1 font-mono text-[10px] text-muted-foreground"
-            title={reference}
-          >
-            {reference}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function renderableReferenceSrc(reference: string): string | undefined {
-  if (
-    reference.startsWith("data:image/") ||
-    reference.startsWith("https://") ||
-    reference.startsWith("http://")
-  ) {
-    return reference;
-  }
-  return undefined;
 }
 
 export function useElapsedSeconds(): number {

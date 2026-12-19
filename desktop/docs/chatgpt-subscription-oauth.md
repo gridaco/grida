@@ -253,11 +253,12 @@ release gates.
 
 Launch a Desktop source build with `GRIDA_DESKTOP_REVIEW_CHATGPT_IMAGES=1`.
 With a connected ChatGPT subscription, **Automatic** in **Settings → Media
-Providers → Chat image generation** prefers the ChatGPT plan for one opaque
+Providers → Preferred media provider** prefers the ChatGPT plan for one opaque
 PNG from text in an authored workspace Act turn. The setting also supports an
-explicit **ChatGPT Subscription** choice. Automatic offers compatible BYOK
-routes for other capabilities. FX uses an explicitly selected eligible route
-for that command. Chat image funding is independent of the chat model.
+explicit **ChatGPT Subscription** choice. Both settings offer compatible BYOK
+routes where the preferred provider has no route. An explicitly requested
+provider or model requires an exact eligible route. Chat image funding is
+independent of the chat model.
 
 The preview also offers one edit of an exact PNG attached to the current
 message, selected from the Library, or captured in the workspace. Main checks

@@ -120,9 +120,6 @@ export function AgentComposer({
             {...subscriptionFeedback}
             disabled={model.busy}
             onRetry={model.onRefresh}
-            onUseCurrent={
-              model.onSelect && ((id) => model.onSelect?.({ kind: "new", id }))
-            }
           />
         </div>
       )}

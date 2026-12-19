@@ -653,29 +653,37 @@ export class ChatGptCredentialManager {
       client_id: this.config.client_id,
       refresh_token: entry.refresh,
     });
-    let response: Response;
-    try {
-      response = await this.requestRefreshToken(form);
-    } catch {
-      throw new ChatGptCredentialError("chatgpt_token_refresh_failed");
-    }
-    if (!response.ok) {
-      const code =
-        response.status === 400 ||
-        response.status === 401 ||
-        response.status === 403
-          ? "chatgpt_reauthentication_required"
-          : "chatgpt_token_refresh_failed";
-      await discardBody(response);
-      if (code === "chatgpt_reauthentication_required") {
-        await this.removeRejectedCredential(entry, generation);
-      }
-      throw new ChatGptCredentialError(code);
-    }
-    const tokens = await parseTokenResponse(
-      response,
-      "chatgpt_token_refresh_failed"
+    const abort = new AbortController();
+    const timeout = setTimeout(
+      () => abort.abort(),
+      REFRESH_TOKEN_REQUEST_TIMEOUT_MS
     );
+    let tokens: TokenResponse;
+    try {
+      const response = await this.requestToken(form, abort.signal).catch(() => {
+        throw new ChatGptCredentialError("chatgpt_token_refresh_failed");
+      });
+      if (!response.ok) {
+        const code =
+          response.status === 400 ||
+          response.status === 401 ||
+          response.status === 403
+            ? "chatgpt_reauthentication_required"
+            : "chatgpt_token_refresh_failed";
+        await discardBody(response);
+        if (code === "chatgpt_reauthentication_required") {
+          await this.removeRejectedCredential(entry, generation);
+        }
+        throw new ChatGptCredentialError(code);
+      }
+      // Fetch settles at headers. Keep the refresh deadline through the body.
+      tokens = await parseTokenResponse(
+        response,
+        "chatgpt_token_refresh_failed"
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
     if (generation !== this.generation) {
       throw new ChatGptCredentialError("chatgpt_not_signed_in");
     }
@@ -764,19 +772,6 @@ export class ChatGptCredentialManager {
       body,
       signal,
     });
-  }
-
-  private async requestRefreshToken(body: URLSearchParams): Promise<Response> {
-    const abort = new AbortController();
-    const timeout = setTimeout(
-      () => abort.abort(),
-      REFRESH_TOKEN_REQUEST_TIMEOUT_MS
-    );
-    try {
-      return await this.requestToken(body, abort.signal);
-    } finally {
-      clearTimeout(timeout);
-    }
   }
 
   private async requireEntry(): Promise<OAuthEntry> {

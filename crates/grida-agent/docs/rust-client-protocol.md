@@ -272,6 +272,11 @@ The negotiated private catalog can check a human receipt after a restart.
 Use the same workspace, owner pin, request ID and message. It rejects
 peer origin, model overrides and a default selection. It cannot create a
 store, attach a session, start work or change a setting.
+An unconfirmed delivery with pending settings includes a private
+`preparedRoute` with `connectionId`, `model`, and any retained model-binding
+fields. The Desktop supervisor uses it to wake the workspace on the route
+bound during preparation. It removes this field before returning the receipt
+to a client.
 
 If a later selection supersedes a prepared delivery before admission,
 the original operation reports `failed` with `chat_selection_revision_changed`
@@ -450,9 +455,13 @@ generation finishes between the client's read and its rename request.
 revision. Send a null title to clear it. On a revision conflict, read the
 current entry before asking the user to reapply the edit. An explicit
 archive closes writer admission and stops the saved chat's owned work before
-moving catalog placement. The saved spawn family follows it. Restore moves
-archived members back and starts no model work. Placement preserves history,
-identity, and the current title. Mutation receipts omit activity and read state.
+moving catalog placement. The saved spawn family follows it. When a request
+renames and archives a chat, the title and the successful family placements
+commit together. If the transaction commits with a child failure, the response
+includes that failure when `co.grida/chat/lifecycle` is also negotiated.
+Restore moves archived members back and starts no model work. Placement
+preserves history, identity, and the current title. Mutation receipts omit
+activity and read state.
 Clients retain their last observed values until the next catalog read.
 
 Settings clients can negotiate `co.grida/settings/archive-catalog` version 1.
@@ -484,7 +493,13 @@ exact retry of a committed result. They return the owner and entry with
 `sessionId` and error `code`. A detached action starts no session attachment.
 The idle check covers the writer's admission gate, saved and live work,
 pending decisions and Goals, the spawn family, transient sides and
-unverifiable cleanup. Already archived entries remain archived.
+unverifiable cleanup. A new idle-only archive checks the whole family even
+when its target is already archived. If the family is idle, any remaining
+active members move to the archive. Archive and restore include retained
+owned children beyond one catalog page. A family with more than 1,023 retained
+owned children is refused before placement or shutdown with
+`session_organization_family_limit`, so compatible clients can receive the
+complete `changed` and `failed` lists.
 
 `fork` takes `catalogRevision` and a stable `requestId`, then returns
 `forkedThreadId`. Its portable seed uses completed turns and inherited
@@ -643,15 +658,16 @@ children cannot use this top-level setting surface. Session attachment is not
 required for metadata inspection or mutation.
 
 - `_co.grida/session/selection` takes `{cwd, sessionId}` and returns
-  `{sessionId, revision, selection, legacy?}`. An absent record has revision 0
+  `{sessionId, revision, selection, legacy?, deliveryPending?}`. An absent record has revision 0
   and null selection. `legacy`, when recoverable, describes the newest retained
-  accepted model, visible effort, and opaque principal/scope; it cannot identify
-  a Desktop connection by model label or reconstruct an unsent preference.
+  accepted model, visible effort, optional speed and opaque principal/scope.
+  `deliveryPending: true` means the current revision belongs to a prepared
+  delivery awaiting admission.
   `matchesCurrent: true` is supplied only when its captured model and
   principal/scope exactly match the currently composed execution. It is absent
   in a providerless metadata host and is not an independent execution grant.
 - `_co.grida/session/selection/update` takes `{cwd, sessionId,
-expectedRevision, operationId, selection}`. A selection is `{connectionId,
+expectedRevision, operationId, selection, migration?}`. A selection is `{connectionId,
 model, effort, speed?}`: connection ID is a stable 64-character lowercase hex host
   reference or null for the workspace default. The model is the canonical selection ID. Its provider selector is resolved privately at acceptance.
   Effort is `low`, `medium`, `high`, `xhigh`, or `ultra`. Legacy `standard`
@@ -660,6 +676,8 @@ model, effort, speed?}`: connection ID is a stable 64-character lowercase hex ho
   is `{sessionId, operationId, revision, selection}`. An invalid selection or
   stale expected revision changes no metadata. Exact outstanding operation
   retries return the original receipt without moving the current head back.
+  An automatic format migration supplies `migration: true` and receives
+  `chat_selection_delivery_pending` when the head belongs to a pending delivery.
 - `_co.grida/session/selection/receipt` takes `{cwd, sessionId, operationId}`
   and returns `{status: "missing"}`, or `{status: "committed" | "retired",
 receipt}`. Reading an older outcome does not reapply it. Retirement preserves
@@ -2353,22 +2371,13 @@ contains only display parts.
 The private Desktop supervisor can negotiate `co.grida/media/generate-image`
 and `co.grida/media/image-route` version 1. For ordinary Act work, admission
 resolves the selected image route with `{sessionId}`. The supervisor returns
-`{binding, references}` or `null`. An available route enables `generate_image`
-with a bounded text prompt and optional background intent. The accepted input
-retains the image binding. Queued or resumed work asks for that exact binding
-with `{sessionId, binding}`. The generation request carries `imageBinding` with the
-session and call identities. Main uses the captured provider, model, and
-catalog binding. The retained media service verifies the exact key it will use.
-Existing input captured through the inference route can still use its original
-generation request and ephemeral credential proof.
-When the accepted input captures a command-readable chat output scope, the
-generation request sends `chatOutput: true`. Main returns a receipt for the
-published image, including its absolute path and digest. The native host
-checks the path against the session's read scope before reporting it to the
-model. Requests without `chatOutput` use the legacy Recents receipt.
-Cancellation aborts the matching request and preserves uncertainty about any
-completed provider work. Confirmed generation without retention ends the turn
-with a factual summary before another inference can repeat the request.
+`{binding, references}` or `null`.
+The accepted input retains the image binding for queued and resumed work.
+Eligible Desktop turns send prompt-only generation through the bundled FX
+command. Main checks the captured provider route and funding before dispatch.
+FX can publish a verified image and a command-readable path to the owning
+chat. Cancellation aborts the matching request and preserves uncertainty
+about any completed provider work.
 
 A private Desktop supervisor with the FX command host can also negotiate
 `co.grida/fx/authored-image-turn` version 1. A fresh foreground Act input can
@@ -2385,12 +2394,20 @@ interrupted, or resumed turn cannot mint a subscription dispatch. A new
 human steer must be present in the inference that proposed the command.
 Existing receipts remain available through the FX recovery protocol.
 
-The Desktop preview can negotiate `co.grida/media/edit-image` version 1.
-The selected media binding then advertises reference editing independently
-of text generation. A new edit-capable definition of `generate_image` or
-`generate_image_from_workspace_reference` uses the existing native attachment,
-Library selection, or workspace capture. It accepts an optional requested
-model or provider. Historical definitions keep their original recovery policy.
+Desktop can negotiate `co.grida/media/edit-image` version 1 for host-owned
+reference requests and `co.grida/media/reference-workflow` version 1 for
+OpenRouter reference workflows through bundled FX. The selected media binding
+advertises eligibility independently of text generation. The source preview
+can also offer ChatGPT Subscription editing. New eligible Act turns offer the
+structured `fx` input of `exec_command` for the bundled `image-reference`
+workflow. It takes a prompt and one admitted attachment, Library, or workspace
+reference. It is mutually exclusive with shell arguments. The FX reference
+workflow has a private execution grant and preserves the public `exec_command`
+definition. Desktop dispatches FX with the verified reference in private
+storage and records the result against the original journaled command. FX
+commands retain their preview and receipt recovery under their original chat
+ownership. Earlier direct image tool results remain transcript entries. Route
+discovery and video retain their own eligibility.
 
 The initial `_co.grida/media/edit-image` request carries the captured session,
 turn, invocation and tool-call IDs, the image binding, a private witness,
@@ -2398,28 +2415,35 @@ the edit prompt, and a bounded reference. The reference records its source kind,
 opaque ID, SHA-256 and PNG bytes. A workspace reference also carries the original
 relative path for the transfer dialog. The witness distinguishes an exact PNG
 from a normalized Library raster. Main verifies the bytes and captures the route
-before transfer. Attachment and workspace transfer still require the person's
-approval. The native Library selection grants its exact reference transfer.
+before transfer. An accepted Library selection grants transfer of the exact
+raster through the scoped reader.
 
 For reference dispatch, Main asks `_co.grida/media/check-image-edit` with the
 original scope and witness metadata. The `referenceCurrent` result verifies the
-exact running operation, its scope, and the active turn. Subscription dispatch
-also requires `current`, which verifies the committed human-authored basis.
+exact running operation, its scope, and the active turn. The optional
+`userAuthorizedReference` result verifies a directly supplied attachment or
+workspace file named as the source of a direct authored edit request visible to
+the proposing inference. When the provider matches the saved preference or
+Automatic, this proof replaces the transfer dialog and is checked again before
+submission. Agent-selected files and other destinations use the existing
+confirmation. Subscription dispatch also requires `current`, which verifies
+the committed human-authored basis.
 The verified same-turn Library picker receipt can carry its exact selection
 across the picker's wait. The witness is valid while the initial request
 remains active. `_co.grida/media/recover-image-edit` accepts
 the original scope and reconciles its verified receipt. Supervisors negotiate
 receipt access separately as `co.grida/media/recover-image-edit` version 1 so a
-current worker can reopen an accepted result after the preview is switched off.
+current worker can reopen accepted work independently of new-work discovery.
+Main stages workflow inputs privately and publishes completed results to the
+owning chat. Recovery checks or publishes the original FX operation without a
+replacement provider submission.
 
 The reviewed OpenRouter PNG profile can also negotiate
 `co.grida/media/image-reference` version 1 with both Library operations.
 An identified Act input with Library selection enabled can offer
-`library_reference_id` on `generate_image`. It resolves one verified selection
-from that turn's successful Library tool receipt. The worker checks the
-chat-owned bytes and sends one bounded `referencePng` to Main. The media
-service verifies the same provider variant and constructs its inline image
-input. A missing or stale selection fails before generation.
+`library_reference_id` in the image workflow. It resolves one verified selection
+from that turn's successful Library tool receipt. A missing or stale
+selection fails before generation.
 
 With negotiated Library references, `library_reference_id` can also address an
 accepted composer reference on the current turn. The worker resolves the
@@ -2431,9 +2455,7 @@ The same reviewed profile can negotiate
 `co.grida/media/attachment-reference` version 1 independently. An ordinary
 Act input with one retained PNG offers `attached_image: true` as an
 alternative to a Library reference. The worker resolves the exact
-submission's retained PNG and supplies `referenceOrigin: "attachment"` with
-the bounded reverse request. Main obtains a fresh workbench confirmation
-before the image provider receives the PNG. A declined request returns a
+submission's retained PNG. A declined manual confirmation returns a
 known failure and keeps the attachment in its original chat. Prior turns,
 generic file attachments and other sessions supply no authority to use a
 PNG for generation.
@@ -2443,18 +2465,18 @@ version 1. `capture_image_reference` reads one relative PNG path in the
 primary workspace through the native file grant. It retains the exact PNG
 and returns an operation identity and relative path. The private receipt
 holds the retained media identity. The chat model receives no image bytes
-from capture.
+from capture. New model requests offer workspace capture alongside the
+structured FX image workflow when that workflow can consume the reference.
 
-`generate_image_from_workspace_reference` requires the exact capture
+The workflow's `workspace_reference_id` requires the exact capture
 operation from the current active turn. The host checks its grant and
-receipt and verifies the retained bytes. The reverse request supplies
-`referenceOrigin: "workspace"`, the captured source's `referencePath`, and
-the retained `referencePng`. Main uses the path in its transfer review and
-omits it from the image service request. The captured version remains
-available after a source edit. A previous turn's capture is refused.
+receipt and verifies the retained bytes. Main includes the original path in
+its transfer review when confirmation is required. The image provider receives
+the captured PNG bytes as the reference. The captured version remains available
+after a source edit. A previous turn's capture is refused.
 
 The private Desktop supervisor can negotiate `co.grida/media/place-image`
-version 1 alongside generation for an admitted workbench. The host captures
+version 1 alongside FX generation for an admitted workbench. The host captures
 the binding for ordinary Act work. A retained generation on that binding
 journals a verified owner receipt containing the media identity, MIME type,
 length, and SHA-256. Provider history receives the media and source turn
@@ -2731,7 +2753,12 @@ inputs can use different provider connections. The agent asks the supervisor
 to resolve the input's saved choice with `_co.grida/provider/resolve`.
 Its parameters are the saved `connectionId` (null selects the configured
 default) and the exact `model`. Only the supervising client supplies an
-endpoint, custody configuration or Gateway/subscription scope. On queue dispatch or recovery, a captured `retainedWireModel` requests the
+endpoint, custody configuration or Gateway/subscription scope. For a stable
+ChatGPT Subscription preference it returns a `chatgpt` descriptor with
+`capturedConnectionId`, the exact opaque ID for the resolved sign-in and
+canonical model. The worker preserves this separately from the visible saved
+preference. Queue dispatch and recovery use the exact connection ID. A
+captured `retainedWireModel` requests the
 exact provider selector accepted with the input. This includes
 `retainedImageInput` and, for an accepted faster response, `retainedSpeed`
 (`fast` or `ultrafast`). The supervisor revalidates
@@ -2760,12 +2787,12 @@ uses the foreground model. Turning predictions off revokes that route and
 leaves the foreground exchange available. A fixed worker can negotiate this
 operation while keeping its original foreground model.
 
-| Kind      | Fields                                                                                                                                                                                                                        |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `launch`  | Reuses the process launch configuration and its existing provider exchange.                                                                                                                                                   |
-| `http`    | `endpoint`, `protocol`, and applicable native provider settings: `maxOutputTokens`, `credentialHome`, `configuredEndpointKey`, `compatibleOutputLimitField`, `llamaCppInputCount`, `reasoning`, and `imageGenerationBinding`. |
-| `gateway` | `endpoint`, `scope`, optional `maxOutputTokens`, and `gatewayBilling` when the supervisor can read billing for this exact scope.                                                                                              |
-| `chatgpt` | `endpoint` and `scope` for the subscription connection.                                                                                                                                                                       |
+| Kind      | Fields                                                                                                                                                                                              |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `launch`  | Reuses the process launch configuration and its existing provider exchange.                                                                                                                         |
+| `http`    | `endpoint`, `protocol`, and applicable native provider settings: `maxOutputTokens`, `credentialHome`, `configuredEndpointKey`, `compatibleOutputLimitField`, `llamaCppInputCount`, and `reasoning`. |
+| `gateway` | `endpoint`, `scope`, optional `maxOutputTokens`, and `gatewayBilling` when the supervisor can read billing for this exact scope.                                                                    |
+| `chatgpt` | `endpoint` and `scope` for the subscription connection.                                                                                                                                             |
 
 For `chatgpt` and built-in OpenRouter or Vercel `http` routes, the supervisor
 may supply `wireModel` and `imageInput`. The native adapter sends that exact

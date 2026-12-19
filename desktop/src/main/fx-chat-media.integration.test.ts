@@ -18,6 +18,7 @@ import {
 } from "vitest";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
+import type { DesktopChatImageGenerationPreference } from "@grida/desktop-bridge";
 import { stageDevBundledPrograms } from "../../scripts/bundled-programs.mjs";
 import {
   FxChatCommand,
@@ -30,7 +31,6 @@ import { FxExtension } from "./fx-extension";
 import { FxChatMedia } from "./fx-chat-media";
 import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { NativeChatOutputs } from "./native-chat-outputs";
-import { NativeImageGeneration } from "./native-image-generation";
 import { NativeImageRoutes } from "./native-image-routes";
 import type { NativeChatGptHost } from "./native-chatgpt-host";
 
@@ -50,6 +50,8 @@ const VERCEL_KEY = "synthetic-unrelated-vercel-key";
 const VERCEL_IMAGES = "https://ai-gateway.vercel.sh/v4/ai/image-model";
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQiFoARAwQCgAd5gSJoVLBMgAAAABJRU5ErkJggg==";
+const TRANSPARENT_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 // GIF89a, black and white one-pixel frames and a looping extension.
 const GIF =
   "R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==";
@@ -116,10 +118,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
 
     async function worker(
       provider:
-        | "openrouter"
-        | "vercel"
-        | "chatgpt-subscription"
-        | "auto" = "openrouter",
+        | DesktopChatImageGenerationPreference
+        | (() => DesktopChatImageGenerationPreference) = "openrouter",
       catalogue = bundledModelCatalogue,
       chatgptImages?: Parameters<typeof FxChatMedia.open>[0]["chatgptImages"],
       reviewChatGptImages = !!chatgptImages
@@ -146,17 +146,30 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(media).toBeDefined();
       mediaServices.push(media!);
       return new NativeImageRoutes({
-        provider: () => provider,
+        provider: typeof provider === "function" ? provider : () => provider,
         catalogue,
         providerHome,
         directory,
         chatOutputs: outputs,
         media,
         reviewChatGptImages,
-        request: async () => {
-          throw new Error("legacy image path used");
-        },
       });
+    }
+
+    function completeHostedVideo() {
+      submit.mockImplementation(async (url) => {
+        expect(url).toBe(OPENROUTER_VIDEOS);
+        return Response.json({ id: "saved-job" }, { status: 202 });
+      });
+      get.mockImplementation(async (url) =>
+        url.endsWith("/content?index=0")
+          ? new Response(video, { headers: { "content-type": "video/mp4" } })
+          : Response.json({
+              id: "saved-job",
+              status: "completed",
+              usage: { cost: 0.5 },
+            })
+      );
     }
 
     const authored = { checkAuthoredImageTurn: async () => true };
@@ -179,7 +192,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       "--json",
     ];
 
-    it("isolates subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
+    it("prefers subscription funding, approves one command per turn and recovers its retained PNG after sign-out", async () => {
       const selected = "a".repeat(64);
       let connected = true;
       const imageScope = async () => (connected ? selected : null);
@@ -202,9 +215,23 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         bundledModelCatalogue,
         host
       );
+      const withoutCommand = (await routes.resolve(
+        { sessionId: "subscription" },
+        true,
+        false
+      ))!;
+      expect(withoutCommand).toMatchObject({ media: { video: true } });
       expect(
-        await routes.resolve({ sessionId: "subscription" }, true, false)
-      ).toBeNull();
+        await routes.hosted(FxChatMedia.routesMethod, 0, {
+          sessionId: "subscription",
+          imageBinding: withoutCommand.binding,
+          capability: "video.generate",
+        })
+      ).toMatchObject({
+        routes: expect.arrayContaining([
+          expect.objectContaining({ route: "alibaba/wan-3.0@openrouter" }),
+        ]),
+      });
       const subscription = await routes.resolve(
         { sessionId: "subscription" },
         true,
@@ -212,16 +239,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         true
       );
       expect(subscription).toMatchObject({
-        references: false,
-        media: { video: false },
+        references: true,
+        media: { video: true },
       });
       expect(subscription!.binding).not.toBe(ready!.binding);
-      expect(
-        await routes.hosted(FxChatMedia.routesMethod, 0, {
-          sessionId: "subscription",
-          imageBinding: subscription!.binding,
-        })
-      ).toEqual({ routes: [] });
       const scope = {
         sessionId: "subscription",
         turnId: "turn",
@@ -230,6 +251,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         imageBinding: subscription!.binding,
       };
       const first = (await imageCommand(routes, scope))!;
+      const listed = await runCommand(first, ["nodes", "fx/image.generate@2"]);
+      expect(listed).toContain(subscriptionRoute);
+      expect(listed).toContain(openRouter);
       const second = (await imageCommand(routes, {
         ...scope,
         callId: "competing",
@@ -266,7 +290,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       );
       expect(
         await reopened.resolve({ sessionId: "subscription" }, true, true, true)
-      ).toBeNull();
+      ).toMatchObject({ media: { video: true } });
       const [receipt] = await reopened.recoverCommand(winner, "collect");
       expect(receipt).toMatchObject({
         status: "ok",
@@ -566,47 +590,90 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(generateImage).toHaveBeenCalledTimes(1);
     }, 30_000);
 
-    it("honors a BYOK setting and an inactive preview without consulting subscription funding", async () => {
-      const imageScope = vi
-        .fn<NativeChatGptHost["imageScope"]>()
-        .mockResolvedValue("a".repeat(64));
-      const generateImage = vi.fn<NativeChatGptHost["generateImage"]>();
-      const host = () => ({ imageScope, generateImage });
-      for (const [index, routes] of [
-        await worker("openrouter", bundledModelCatalogue, host),
-        await worker("auto", bundledModelCatalogue, host, false),
-      ].entries()) {
-        const sessionId = `byok-${index}`;
+    it.each([true, false])(
+      "uses BYOK by default and offers the subscription override only when the preview is %s",
+      async (preview) => {
+        const imageScope = vi
+          .fn<NativeChatGptHost["imageScope"]>()
+          .mockResolvedValue("a".repeat(64));
+        const generateImage = vi.fn<NativeChatGptHost["generateImage"]>(
+          async () => ({
+            status: "complete",
+            bytes: Buffer.from(PNG, "base64"),
+          })
+        );
+        const routes = await worker(
+          preview ? "openrouter" : "auto",
+          bundledModelCatalogue,
+          () => ({ imageScope, generateImage }),
+          preview
+        );
+        const sessionId = "byok";
         const offer = await routes.resolve({ sessionId }, true, true, true);
-        const attached = (await imageCommand(routes, {
+        const scope = {
           sessionId,
           turnId: "turn",
           toolCallId: "tool",
           callId: "call",
           imageBinding: offer!.binding,
-        }))!;
+        };
+        const attached = (await imageCommand(routes, scope))!;
+        submit.mockResolvedValueOnce(
+          Response.json({ data: [{ b64_json: PNG }] })
+        );
         try {
           const listed = await runCommand(attached, [
             "nodes",
             "fx/image.generate@2",
           ]);
           expect(listed).toContain(openRouter);
-          expect(listed).not.toContain(subscriptionRoute);
-          await expect(
-            runCommand(attached, [
-              ...subscriptionCommand,
-              "--route",
-              subscriptionRoute,
-            ])
-          ).rejects.toThrow(/route/i);
+          expect(listed.includes(subscriptionRoute)).toBe(preview);
+          expect(
+            JSON.parse(
+              await runCommand(attached, [
+                "call",
+                "image.generate",
+                "--prompt",
+                "A blue square",
+                "--live",
+                "--json",
+              ])
+            )
+          ).toMatchObject({ route: openRouter, status: "ok" });
         } finally {
           await attached.close();
         }
-      }
-      expect(imageScope).not.toHaveBeenCalled();
-      expect(generateImage).not.toHaveBeenCalled();
-      expect(submit).not.toHaveBeenCalled();
-    }, 30_000);
+        expect(submit).toHaveBeenCalledOnce();
+        expect(generateImage).not.toHaveBeenCalled();
+
+        const override = (await imageCommand(routes, {
+          ...scope,
+          turnId: "override",
+        }))!;
+        try {
+          const selected = await runCommand(override, [
+            ...subscriptionCommand,
+            "--route",
+            subscriptionRoute,
+          ]).then(
+            (stdout) => ({ result: JSON.parse(stdout) }),
+            (error: Error) => ({ error: error.message })
+          );
+          const unsupported = { error: expect.stringMatching(/route/i) };
+          expect(selected).toMatchObject(
+            preview
+              ? { result: { route: subscriptionRoute, status: "ok" } }
+              : unsupported
+          );
+        } finally {
+          await override.close();
+        }
+        expect(generateImage).toHaveBeenCalledTimes(preview ? 1 : 0);
+        expect(imageScope.mock.calls.length > 0).toBe(preview);
+        expect(submit).toHaveBeenCalledOnce();
+      },
+      30_000
+    );
 
     it.each([null, "rotated"])(
       "refuses a captured subscription that is %s before dispatch",
@@ -743,6 +810,266 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(editImage).toHaveBeenCalledTimes(1);
     }, 35_000);
 
+    it.each([
+      { model: undefined, background: "auto", uncertain: false },
+      { model: "openrouter", background: "transparent", uncertain: false },
+      { model: undefined, background: "auto", uncertain: true },
+      {
+        model: "openai/gpt-image-2.6-flare@openrouter",
+        background: "auto",
+        uncertain: false,
+      },
+    ] as const)(
+      "runs the exact reviewed BYOK attachment with model=$model, $background background and uncertain=$uncertain",
+      async ({ model, background, uncertain }) => {
+        const routes = await worker();
+        const sessionId = "byok-attachment";
+        const offer = await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          false,
+          true,
+          true
+        );
+        expect(offer?.media?.referenceWorkflow).toBe(true);
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "attachment",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        };
+        const signal = new AbortController().signal;
+        const bytes = Buffer.from(PNG, "base64");
+        const request = {
+          scope,
+          prompt: "Recolor this attachment",
+          model,
+          background,
+          reference: {
+            kind: "attachment" as const,
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        };
+        const reviewAttachment = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({
+          kind: "approved",
+          signal,
+          check: () => {},
+          close: () => {},
+        }));
+        const authority = {
+          checkReference: async () => true,
+          reviewAttachment,
+        };
+        await expect(
+          routes.edit(
+            { ...request, model: "openai/gpt-image-2.6-flare@vercel" },
+            authority,
+            {},
+            signal
+          )
+        ).resolves.toEqual({ kind: "unavailable" });
+        expect(reviewAttachment).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+        submit.mockResolvedValue(
+          uncertain
+            ? new Response(null, { status: 503 })
+            : Response.json({
+                data: [
+                  {
+                    b64_json:
+                      background === "transparent" ? TRANSPARENT_PNG : PNG,
+                  },
+                ],
+              })
+        );
+        const result = await routes.edit(request, authority, {}, signal);
+        expect(result).toMatchObject(
+          uncertain
+            ? { kind: "uncertain" }
+            : { kind: "retained", mediaType: "image/png" }
+        );
+        if (uncertain) await keys.set("openrouter", "rotated-after-dispatch");
+        const reopened = await worker("vercel");
+        expect(
+          await reopened.recoverEdit(
+            { ...scope, turnId: "wrong-turn" },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "unavailable" });
+        expect(await reopened.recoverEdit(scope, {}, signal)).toEqual(result);
+        expect(await reopened.edit(request, {}, {}, signal)).toEqual(result);
+        const providerModel = model?.endsWith("@openrouter")
+          ? model.split("@")[0]
+          : "openai/gpt-image-2.6-sunburst";
+        expect(reviewAttachment).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            model: providerModel,
+            provider: "openrouter",
+          })
+        );
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          "https://openrouter.ai/api/v1/images",
+          expect.objectContaining({
+            model: providerModel,
+            prompt: request.prompt,
+            ...(background === "transparent" && { background }),
+            input_references: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64," + PNG },
+              },
+            ],
+          })
+        );
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [
+            {
+              status: uncertain ? "uncertain" : "ok",
+              kind: "call",
+              provider: "openrouter",
+              capability: "image.generate",
+              prompt: request.prompt,
+            },
+          ]
+        );
+      }
+    );
+
+    it("releases an approved staged reference when the workflow is cancelled before dispatch", async () => {
+      const routes = await worker();
+      const sessionId = "cancel-before-reference-dispatch";
+      const { binding } = (await routes.resolve(
+        { sessionId },
+        true,
+        true,
+        false,
+        true,
+        true
+      ))!;
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "attachment",
+        toolCallId: "tool",
+        imageBinding: binding,
+      };
+      const controller = new AbortController();
+      const { signal } = controller;
+      const cancelled = await routes.edit(
+        {
+          scope,
+          prompt: "Recolor the approved PNG",
+          reference: {
+            kind: "attachment",
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256")
+              .update(Buffer.from(PNG, "base64"))
+              .digest("hex"),
+          },
+        },
+        {
+          checkReference: async () => true,
+          reviewAttachment: async () => ({
+            kind: "approved",
+            signal,
+            check: () => signal.throwIfAborted(),
+            close: () => {},
+          }),
+        },
+        { onActivity: () => controller.abort() },
+        signal
+      );
+      expect(cancelled).toEqual({ kind: "unavailable" });
+      expect(submit).not.toHaveBeenCalled();
+      expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject([
+        { status: "failed" },
+      ]);
+      const files = await fs.readdir(path.join(directory, "chat-media"));
+      expect(files.filter((file) => file.startsWith("image-edit-"))).toEqual(
+        []
+      );
+    });
+
+    it.each(["replace", "remove"])(
+      "refuses private staged attachment bytes after %s",
+      async (mutation) => {
+        const routes = await worker();
+        const sessionId = "byok-stage";
+        const { binding } = (await routes.resolve({ sessionId }, true, true))!;
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "attachment",
+          toolCallId: "tool",
+          imageBinding: binding,
+        };
+        const signal = new AbortController().signal;
+        const journal = path.join(directory, "chat-media");
+        const checkReference = vi.fn<() => Promise<boolean>>(async () => {
+          const stage = (await fs.readdir(journal)).find((name) =>
+            name.startsWith("image-edit-")
+          );
+          if (stage) {
+            const staged = path.join(journal, stage, "reference.png");
+            if (mutation === "replace") {
+              const changed = Buffer.from(PNG, "base64");
+              changed[changed.length - 1] ^= 1;
+              await fs.writeFile(staged, changed);
+            } else {
+              await fs.rm(staged);
+            }
+          }
+          return true;
+        });
+        expect(
+          await routes.edit(
+            {
+              scope,
+              prompt: "Recolor the original",
+              reference: {
+                kind: "attachment",
+                id: "input/reference",
+                png: PNG,
+                sha256: createHash("sha256")
+                  .update(Buffer.from(PNG, "base64"))
+                  .digest("hex"),
+              },
+            },
+            {
+              checkReference,
+              reviewAttachment: async () => ({
+                kind: "approved",
+                signal,
+                check: () => {},
+                close: () => {},
+              }),
+            },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "unavailable" });
+        expect(checkReference).toHaveBeenCalledTimes(3);
+        expect(submit).not.toHaveBeenCalled();
+        expect(routes.commandActivity(sessionId, "turn", "tool")).toMatchObject(
+          [
+            {
+              status: "failed",
+              capability: "image.generate",
+              provider: "openrouter",
+            },
+          ]
+        );
+      }
+    );
+
     it("requires the current exact reference again after reviewing a captured BYOK fallback", async () => {
       const host = () => ({
         imageScope: async () => null,
@@ -789,7 +1116,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(
         await routes.edit(
           request,
-          { checkReference, reviewAttachment, chatOutputs: outputs },
+          { checkReference, reviewAttachment },
           hooks,
           signal
         )
@@ -799,7 +1126,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(
         await routes.edit(
           request,
-          { checkReference, reviewAttachment, chatOutputs: outputs },
+          { checkReference, reviewAttachment },
           hooks,
           signal
         )
@@ -808,6 +1135,334 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         expect.objectContaining({ provider: "openrouter" })
       );
       expect(checkReference).toHaveBeenCalledTimes(2);
+    });
+
+    it("discovers a catalogue image route, generates a PNG and refuses unsupported GIF before dispatch", async () => {
+      const routes = await worker();
+      const sessionId = "catalogue-image";
+      const offer = (await routes.resolve({ sessionId }, true, true, true))!;
+      const command = (await imageCommand(routes, {
+        sessionId,
+        turnId: "turn",
+        callId: "call",
+        toolCallId: "tool",
+        imageBinding: offer.binding,
+      }))!;
+      const model = "black-forest-labs/flux.2-pro";
+      const route = `${model}@openrouter`;
+      const prompt = "Make a copper square";
+      const args = [
+        "call",
+        "image.generate",
+        "--route",
+        route,
+        "--prompt",
+        prompt,
+        "--live",
+        "--json",
+      ];
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      try {
+        expect(
+          await runCommand(command, ["nodes", "fx/image.generate@2"])
+        ).toContain(route);
+        const refusal = await runCommand(command, [
+          ...args,
+          "--output-format",
+          "gif",
+        ]).then(
+          () => null,
+          (error: Error) => JSON.parse(error.message)
+        );
+        expect(refusal).toMatchObject({
+          status: "refused",
+          route,
+          artifact: null,
+          error: { code: "invalid_input" },
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(JSON.parse(await runCommand(command, args))).toMatchObject({
+          status: "ok",
+          route,
+          forecast: { low_usd: 0.03, high_usd: 0.03, unpriced_calls: 0 },
+        });
+      } finally {
+        await command.close();
+      }
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        "https://openrouter.ai/api/v1/images",
+        expect.objectContaining({ model, prompt, n: 1 })
+      );
+      const [activity] = routes.commandActivity(sessionId, "turn", "tool");
+      expect(activity).toMatchObject({
+        status: "ok",
+        provider: "openrouter",
+        outputs: [{ name: "image", mediaType: "image/png" }],
+      });
+      expect(await fs.readFile(activity!.outputs![0]!.path)).toEqual(
+        Buffer.from(PNG, "base64")
+      );
+    }, 20_000);
+
+    it.each([
+      { kind: "attachment", id: "input/reference" },
+      { kind: "workspace", id: "workspace/reference", path: "reference.png" },
+      { kind: "library", id: "e88dbc19-8d34-4ef4-9c64-9db495f8405c" },
+    ] as const)(
+      "sends the approved $kind PNG through the exact catalogue reference variant",
+      async (reference) => {
+        const canonical = "bfl/flux-2-pro";
+        const referenceBinding = "black-forest-labs/flux.2-pro/edit";
+        const snapshot = bundledModelCatalogue();
+        const visual = snapshot.visual!;
+        const model = visual.image[canonical]!;
+        const binding = model.bindings.openrouter!;
+        const catalogue = {
+          ...snapshot,
+          visual: {
+            ...visual,
+            image: {
+              ...visual.image,
+              [canonical]: {
+                ...model,
+                bindings: {
+                  ...model.bindings,
+                  openrouter: {
+                    ...binding,
+                    references: {
+                      ...binding.references!,
+                      id: referenceBinding,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        const routes = await worker("openrouter", () => catalogue);
+        const sessionId = `catalogue-${reference.kind}-reference`;
+        const offer = (await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          false,
+          true,
+          true
+        ))!;
+        expect(offer.media?.referenceWorkflow).toBe(true);
+        const scope = {
+          sessionId,
+          turnId: "turn",
+          callId: "edit",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        };
+        const png = TRANSPARENT_PNG;
+        const bytes = Buffer.from(png, "base64");
+        const workspaceFile =
+          reference.kind === "workspace"
+            ? path.join(root, "project", reference.path)
+            : undefined;
+        if (workspaceFile) await fs.writeFile(workspaceFile, bytes);
+        const checkReference = vi.fn<() => Promise<boolean>>(async () =>
+          workspaceFile
+            ? (await fs.readFile(workspaceFile)).equals(bytes)
+            : true
+        );
+        const signal = new AbortController().signal;
+        const checkApproval = vi.fn<() => void>();
+        const review = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({
+          kind: "approved",
+          signal,
+          check: checkApproval,
+          close: () => {},
+        }));
+        const prompt = "Recolor the reference square";
+        submit.mockResolvedValueOnce(
+          Response.json({ data: [{ b64_json: PNG }] })
+        );
+        const result = await routes.edit(
+          {
+            scope,
+            prompt,
+            model: canonical,
+            background: "auto",
+            reference: {
+              ...reference,
+              png,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+            },
+          },
+          {
+            checkReference,
+            libraryReference: reference.kind === "library",
+            reviewAttachment: review,
+            reviewWorkspace: review,
+          },
+          {},
+          signal
+        );
+        expect(result).toMatchObject({
+          kind: "retained",
+          mediaType: "image/png",
+        });
+        expect(review.mock.calls).toEqual(
+          reference.kind === "library"
+            ? []
+            : [
+                [
+                  {
+                    model: canonical,
+                    provider: "openrouter",
+                    signal,
+                    source:
+                      reference.kind === "workspace"
+                        ? { kind: reference.kind, path: reference.path }
+                        : { kind: reference.kind },
+                  },
+                ],
+              ]
+        );
+        const dispatch = submit.mock.invocationCallOrder[0]!;
+        expect(checkReference.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+          dispatch
+        );
+        expect(
+          checkApproval.mock.invocationCallOrder.some(
+            (order) => order < dispatch
+          )
+        ).toBe(reference.kind !== "library");
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+          "https://openrouter.ai/api/v1/images",
+          expect.objectContaining({
+            model: referenceBinding,
+            prompt,
+            n: 1,
+            input_references: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64," + png },
+              },
+            ],
+          })
+        );
+      },
+      20_000
+    );
+
+    it.each([
+      { kind: "attachment", id: "input/reference" },
+      { kind: "workspace", id: "workspace/reference", path: "reference.png" },
+    ] as const)(
+      "reviews the destination when the selected $kind uses a different provider",
+      async (reference) => {
+        const routes = await worker("vercel");
+        const sessionId = `reference-destination-${reference.kind}`;
+        const { binding } = (await routes.resolve(
+          { sessionId },
+          true,
+          true,
+          true,
+          true,
+          true
+        ))!;
+        const signal = new AbortController().signal;
+        const review = vi.fn<
+          NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+        >(async () => ({ kind: "declined" }));
+        expect(
+          await routes.edit(
+            {
+              scope: {
+                sessionId,
+                turnId: "turn",
+                callId: "reference",
+                toolCallId: "tool",
+                imageBinding: binding,
+              },
+              prompt: "Recolor the selected PNG",
+              reference: {
+                ...reference,
+                png: PNG,
+                sha256: createHash("sha256")
+                  .update(Buffer.from(PNG, "base64"))
+                  .digest("hex"),
+              },
+            },
+            {
+              checkReference: async () => true,
+              checkUserAuthorizedReference: async () => true,
+              reviewAttachment: review,
+              reviewWorkspace: review,
+            },
+            {},
+            signal
+          )
+        ).toEqual({ kind: "reference_declined" });
+        expect(review).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ provider: "openrouter", signal })
+        );
+        expect(submit).not.toHaveBeenCalled();
+      }
+    );
+
+    it("refuses a directly supplied reference if the media preference changes before submission", async () => {
+      let preference: DesktopChatImageGenerationPreference = "openrouter";
+      const routes = await worker(() => preference);
+      const sessionId = "direct-reference-preference-change";
+      const { binding } = (await routes.resolve(
+        { sessionId },
+        true,
+        true,
+        false,
+        true,
+        true
+      ))!;
+      const signal = new AbortController().signal;
+      const reviewAttachment = vi.fn<
+        NonNullable<Parameters<typeof routes.edit>[1]["reviewAttachment"]>
+      >(async () => ({ kind: "declined" }));
+      const checkUserAuthorizedReference = vi
+        .fn<() => Promise<boolean>>(async () => {
+          preference = "vercel";
+          return true;
+        })
+        .mockResolvedValueOnce(true);
+      const result = await routes.edit(
+        {
+          scope: {
+            sessionId,
+            turnId: "turn",
+            callId: "attachment",
+            toolCallId: "tool",
+            imageBinding: binding,
+          },
+          prompt: "Recolor the attached PNG",
+          reference: {
+            kind: "attachment",
+            id: "input/reference",
+            png: PNG,
+            sha256: createHash("sha256")
+              .update(Buffer.from(PNG, "base64"))
+              .digest("hex"),
+          },
+        },
+        {
+          checkReference: async () => true,
+          checkUserAuthorizedReference,
+          reviewAttachment,
+        },
+        {},
+        signal
+      );
+      expect(result).toEqual({ kind: "unavailable" });
+      expect(checkUserAuthorizedReference).toHaveBeenCalledTimes(2);
+      expect(reviewAttachment).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
     });
 
     it("refuses a declined or stale scoped edit and preserves uncertainty after dispatch", async () => {
@@ -1431,13 +2086,18 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       45_000
     );
 
-    it("discovers a video-only funding route and recovers its interrupted CLI call after restart", async () => {
+    it("refreshes video-only CLI routes and collects the original job after restart", async () => {
       const catalogue = bundledModelCatalogue();
       const wan = "alibaba/wan-3.0";
-      const first = await worker("openrouter", () => ({
+      const omni = "google/gemini-omni-1.2-flash";
+      let currentVideo: NonNullable<typeof catalogue.visual>["video"] = {
+        [wan]: catalogue.visual!.video[wan]!,
+      };
+      const currentCatalogue = () => ({
         ...catalogue,
-        visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
-      }));
+        visual: { image: {}, video: currentVideo },
+      });
+      const first = await worker("openrouter", currentCatalogue);
       const sessionId = "cli-video";
       expect(await first.resolve({ sessionId }, true)).toMatchObject({
         media: { image: false, video: true },
@@ -1501,14 +2161,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           ])
         ).rejects.toThrow(/route|binding|image\.generate/i);
         expect(submit).not.toHaveBeenCalled();
-        expect(
-          await first.generate(
-            binding,
-            1,
-            { sessionId, callId: "legacy", prompt: "A turning compass" },
-            {}
-          )
-        ).toEqual({ kind: "unavailable" });
       } catch (error) {
         await live!.close();
         throw error;
@@ -1516,8 +2168,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       const invocation = runCommand(live!, [
         "call",
         "video.generate",
-        "--route",
-        "alibaba/wan-3.0@openrouter",
         "--duration",
         "5",
         "--prompt",
@@ -1531,9 +2181,41 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         await live!.close();
       }
       await invocation.catch(() => undefined);
-      const second = await worker("vercel", () => {
-        throw new Error("Cannot consult the current catalogue");
-      });
+      currentVideo = { [omni]: catalogue.visual!.video[omni]! };
+      const fresh = (await first.openCommand({
+        ...scope,
+        turnId: "next-turn",
+        toolCallId: "next-tool",
+        callId: "next-operation",
+      }))!;
+      try {
+        const routes = await runCommand(fresh, ["nodes", "video.generate"]);
+        expect(routes).toContain(`${omni}@openrouter`);
+        expect(routes).not.toContain(`${wan}@openrouter`);
+        expect(
+          JSON.parse(
+            await runCommand(fresh, [
+              "call",
+              "video.generate",
+              "--prompt",
+              "A folded paper boat",
+              "--duration",
+              "5",
+              "--resolution",
+              "720p",
+              "--dry-run",
+              "--json",
+            ])
+          )
+        ).toMatchObject({
+          status: "planned",
+          route: `${omni}@openrouter`,
+          forecast: { high_usd: 0.34752 },
+        });
+      } finally {
+        await fresh.close();
+      }
+      const second = await worker("vercel", currentCatalogue);
       await keys.set("openrouter", "rotated");
       await expect
         .poll(
@@ -1572,10 +2254,25 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         )
       ).toMatchObject([{ status: "recoverable" }]);
       expect(get).toHaveBeenCalledTimes(1);
+      const collected = await second.recoverCommand(
+        saved!,
+        "collect",
+        {},
+        undefined,
+        id
+      );
+      expect(collected).toMatchObject([
+        { id, status: "ok", outputs: [{ mediaType: "video/mp4" }] },
+      ]);
+      const [file] = collected[0]!.outputs!;
+      expect(await fs.readFile(file!.path)).toEqual(Buffer.from(video));
       expect(
         await second.recoverCommand(saved!, "collect", {}, undefined, id)
-      ).toMatchObject([
-        { status: "ok", outputs: [{ mediaType: "video/mp4" }] },
+      ).toEqual(collected);
+      expect(get.mock.calls.map(([url]) => url)).toEqual([
+        `${OPENROUTER_VIDEOS}/synthetic-job`,
+        `${OPENROUTER_VIDEOS}/synthetic-job`,
+        `${OPENROUTER_VIDEOS}/synthetic-job/content?index=0`,
       ]);
       expect(await fs.readdir(outputs.directory(sessionId))).toHaveLength(1);
       expect(submit).toHaveBeenCalledTimes(1);
@@ -1667,17 +2364,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(submit).toHaveBeenCalledOnce();
     }, 45_000);
 
-    it("restores hosted offers when an ordinary image call populated the binding cache", async () => {
+    it("rediscovers image formats only under the owning chat's hosted binding", async () => {
       const sessionId = "restored-binding";
       const original = await worker();
       const { binding } = (await original.resolve({ sessionId }, true))!;
       original.close();
       const restored = await worker();
       try {
-        // Ordinary reference calls restore their image executor before validating the input.
-        await restored.generate(binding, 1, { sessionId }, {});
         const list = (sessionId: string) =>
-          restored.hosted(FxChatMedia.routesMethod, 2, {
+          restored.hosted(FxChatMedia.routesMethod, 1, {
             imageBinding: binding,
             sessionId,
             capability: "image.generate",
@@ -1687,6 +2382,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           routes: expect.arrayContaining([
             expect.objectContaining({
               route: "openai/gpt-image-2.6-sunburst@openrouter",
+              formats: ["png", "gif"],
             }),
           ]),
         });
@@ -1695,100 +2391,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         restored.close();
       }
     });
-
-    it("starts PNG and animated GIF directly and reopens the same files offline", async () => {
-      submit.mockImplementation(async (url, body) => {
-        expect(url).toBe("https://openrouter.ai/api/v1/images");
-        return Response.json({
-          data: [{ b64_json: body.output_format === "gif" ? GIF : PNG }],
-        });
-      });
-      const first = await worker();
-      const scope = await first.resolve({ sessionId: "chat-image" }, true);
-      expect(scope).toMatchObject({ media: { video: true } });
-      const base = {
-        sessionId: "chat-image",
-        imageBinding: scope!.binding,
-        chatOutput: true,
-        hostedCall: true,
-      };
-      const routes = await first.hosted(FxChatMedia.routesMethod, 0, {
-        ...base,
-        capability: "image.generate",
-      });
-      expect(routes).toMatchObject({
-        routes: expect.arrayContaining([
-          expect.objectContaining({
-            route: "openai/gpt-image-2.6-sunburst@openrouter",
-            formats: ["png", "gif"],
-          }),
-        ]),
-      });
-      const png = await first.hosted(NativeImageGeneration.method, 1, {
-        ...base,
-        callId: "png",
-        prompt: "A blue square",
-      });
-      expect(png).toMatchObject({
-        kind: "retained",
-        mediaType: "image/png",
-        path: expect.stringMatching(/\.png$/),
-      });
-      expect(submit.mock.calls[0]?.[1]).toMatchObject({
-        model: "openai/gpt-image-2.6-sunburst",
-      });
-      const gif = await first.hosted(NativeImageGeneration.method, 2, {
-        ...base,
-        callId: "gif",
-        prompt: "Two blinking pixels",
-        model: "GPT Image 2.6 Flare",
-        outputFormat: "gif",
-      });
-      expect(gif).toMatchObject({
-        kind: "retained",
-        mediaType: "image/gif",
-        path: expect.stringMatching(/\.gif$/),
-      });
-      expect(submit.mock.calls[1]?.[1]).toMatchObject({
-        model: "openai/gpt-image-2.6-flare",
-        output_format: "gif",
-      });
-      expect(await fs.readFile((gif as { path: string }).path, "base64")).toBe(
-        GIF
-      );
-      expect(
-        await first.hosted(NativeImageGeneration.method, 3, {
-          ...base,
-          callId: "bad",
-          prompt: "A square",
-          model: "gpt-unknown",
-        })
-      ).toMatchObject({ kind: "failed" });
-      first.close();
-
-      await keys.remove("openrouter");
-      const second = await worker("vercel", () => {
-        throw new Error("The live catalogue is unavailable");
-      });
-      expect(
-        await second.hosted(FxChatMedia.recoverMethod, 1, {
-          ...base,
-          callId: "gif",
-          capability: "image.generate",
-        })
-      ).toEqual(gif);
-      expect(
-        await second.hosted(FxChatMedia.recoverMethod, 2, {
-          ...base,
-          callId: "gif",
-          sessionId: "another-chat",
-          capability: "image.generate",
-        })
-      ).toEqual({ kind: "unavailable" });
-      expect(submit).toHaveBeenCalledTimes(2);
-      expect(get).not.toHaveBeenCalled();
-      second.close();
-    }, 20_000);
 
     it.each(["status", "deliver"] as const)(
       "bounds a stalled SDK %s subprocess and admits no duplicate",
@@ -1933,7 +2535,7 @@ setInterval(()=>{},1000);`,
       expect(submit).not.toHaveBeenCalled();
     });
 
-    it("restores a video-only hosted binding and admits video without an image executor", async () => {
+    it("restores a video-only hosted binding and defaults to its available route", async () => {
       const catalogue = bundledModelCatalogue();
       const wan = "alibaba/wan-3.0";
       const videoOnly = () => ({
@@ -1941,45 +2543,68 @@ setInterval(()=>{},1000);`,
         visual: { image: {}, video: { [wan]: catalogue.visual!.video[wan]! } },
       });
       const sessionId = "hosted-video-only";
-      const first = await worker("openrouter", videoOnly);
+      const first = await worker("vercel", videoOnly);
       const { binding } = (await first.resolve({ sessionId }, true))!;
-      const restored = await worker("openrouter", videoOnly);
+      const restored = await worker("vercel", videoOnly);
       const args = { sessionId, imageBinding: binding };
       expect(
         await restored.hosted(FxChatMedia.routesMethod, 1, args)
       ).toMatchObject({ routes: [{ route: wan + "@openrouter" }] });
       expect(
-        await restored.hosted(NativeImageGeneration.method, 2, {
+        await restored.hosted(FxChatMedia.routesMethod, 2, {
           ...args,
-          chatOutput: true,
-          callId: "image",
-          prompt: "Image",
+          capability: "image.generate",
         })
-      ).toEqual({ kind: "unavailable" });
-      submit.mockResolvedValue(
-        Response.json({ id: "saved-job" }, { status: 202 })
-      );
-      get.mockImplementation(async (url) =>
-        url.endsWith("/content?index=0")
-          ? new Response(video, { headers: { "content-type": "video/mp4" } })
-          : Response.json({
-              id: "saved-job",
-              status: "completed",
-              usage: { cost: 0.5 },
-            })
-      );
+      ).toEqual({ routes: [] });
+      completeHostedVideo();
       expect(
         await restored.hosted(FxChatMedia.videoMethod, 3, {
           ...args,
           callId: "video",
-          model: wan,
           prompt: "Video",
         })
       ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
-      expect(submit).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({ model: wan })
+      );
     });
 
-    it("uses the admitted runtime catalogue for PNG dispatch", async () => {
+    it("updates the hosted video fallback when a route becomes available", async () => {
+      const catalogue = bundledModelCatalogue();
+      const wan = "alibaba/wan-3.0";
+      let includeVideo = false;
+      const routes = await worker("vercel", (): typeof catalogue => ({
+        ...catalogue,
+        visual: {
+          ...catalogue.visual!,
+          video: includeVideo ? { [wan]: catalogue.visual!.video[wan]! } : {},
+        },
+      }));
+      const sessionId = "video-catalogue-refresh";
+      const first = (await routes.resolve({ sessionId }, true))!;
+      expect(first.media?.video).toBe(false);
+      includeVideo = true;
+      expect(
+        await routes.resolve({ sessionId, binding: first.binding }, true)
+      ).toMatchObject({ binding: first.binding, media: { video: true } });
+
+      completeHostedVideo();
+      await expect(
+        routes.hosted(FxChatMedia.videoMethod, 1, {
+          sessionId,
+          imageBinding: first.binding,
+          callId: "video",
+          prompt: "A blue paper kite",
+        })
+      ).resolves.toMatchObject({ kind: "retained", mediaType: "video/mp4" });
+      expect(submit).toHaveBeenCalledExactlyOnceWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({ model: wan })
+      );
+    });
+
+    it("uses the admitted runtime catalogue for an FX PNG request", async () => {
       const live = bundledModelCatalogue();
       const old = { ...live, visual: { ...live.visual!, image: {} } };
       await vi.mocked(bundledModelCatalogue).withImplementation(
@@ -1992,22 +2617,36 @@ setInterval(()=>{},1000);`,
             Response.json({
               data: [
                 {
-                  b64_json:
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+                  b64_json: TRANSPARENT_PNG,
                 },
               ],
             })
           );
-          expect(
-            await owner.hosted(NativeImageGeneration.method, 1, {
-              sessionId,
-              imageBinding: binding,
-              chatOutput: true,
-              callId: "image",
-              prompt: "Blue",
-              background: "transparent",
-            })
-          ).toMatchObject({ kind: "retained" });
+          const command = (await owner.openCommand({
+            sessionId,
+            turnId: "turn",
+            callId: "image",
+            toolCallId: "tool",
+            imageBinding: binding,
+          }))!;
+          try {
+            expect(
+              JSON.parse(
+                await runCommand(command, [
+                  "call",
+                  "image.generate",
+                  "--prompt",
+                  "Blue",
+                  "--background",
+                  "transparent",
+                  "--live",
+                  "--json",
+                ])
+              )
+            ).toMatchObject({ status: "ok", route: openRouter });
+          } finally {
+            await command.close();
+          }
           expect(submit.mock.calls[0]?.[1]).toMatchObject({
             background: "transparent",
           });
@@ -2015,69 +2654,106 @@ setInterval(()=>{},1000);`,
       );
     });
 
-    it("keeps an output-capacity refusal terminal across recovery", async () => {
+    it("keeps a hosted video output-capacity refusal terminal across recovery", async () => {
       const owner = await worker();
       const sessionId = "full-chat-output";
       const { binding } = (await owner.resolve({ sessionId }, true))!;
       const input = {
         sessionId,
         imageBinding: binding,
-        chatOutput: true,
-        callId: "image",
-        prompt: "Blue",
+        callId: "video",
+        prompt: "A blue lantern turning",
       };
       const refused = { kind: "chat_output_unavailable" };
       const capacity = vi.spyOn(outputs, "checkCapacity");
       capacity.mockRejectedValueOnce(new Error("private storage detail"));
-      expect(
-        await owner.hosted(NativeImageGeneration.method, 1, input)
-      ).toEqual(refused);
+      expect(await owner.hosted(FxChatMedia.videoMethod, 1, input)).toEqual(
+        refused
+      );
       capacity.mockRestore();
       const reopened = await worker();
       expect(
         await reopened.hosted(FxChatMedia.recoverMethod, 2, {
           ...input,
-          capability: "image.generate",
+          capability: "video.generate",
         })
       ).toEqual(refused);
-      expect(
-        await reopened.hosted(NativeImageGeneration.method, 3, input)
-      ).toEqual(refused);
+      expect(await reopened.hosted(FxChatMedia.videoMethod, 3, input)).toEqual(
+        refused
+      );
       expect(submit).not.toHaveBeenCalled();
-      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      completeHostedVideo();
       expect(
-        await reopened.hosted(NativeImageGeneration.method, 4, {
+        await reopened.hosted(FxChatMedia.videoMethod, 4, {
           ...input,
           callId: "retry",
         })
-      ).toMatchObject({ kind: "retained" });
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
       expect(submit).toHaveBeenCalledOnce();
     });
 
-    it("retries the same direct-call identity after cancellation during preparation", async () => {
+    it("retries a hosted video call after cancellation during preparation", async () => {
       const owner = await worker();
       const sessionId = "cancel-before-start";
       const { binding } = (await owner.resolve({ sessionId }, true))!;
       const input = {
         sessionId,
         imageBinding: binding,
-        chatOutput: true,
-        callId: "image",
-        prompt: "Blue",
+        callId: "video",
+        prompt: "A blue lantern turning",
       };
       const check = vi.spyOn(outputs, "checkCapacity");
       check.mockImplementationOnce(async () => owner.cancel(1));
-      await owner.hosted(NativeImageGeneration.method, 1, input);
+      await owner.hosted(FxChatMedia.videoMethod, 1, input);
       check.mockRestore();
       expect(submit).not.toHaveBeenCalled();
-      submit.mockResolvedValue(Response.json({ data: [{ b64_json: PNG }] }));
+      completeHostedVideo();
       const reopened = await worker();
       expect(
-        await reopened.hosted(NativeImageGeneration.method, 2, input)
-      ).toMatchObject({ kind: "retained" });
+        await reopened.hosted(FxChatMedia.videoMethod, 2, input)
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
       expect(
-        await owner.hosted(NativeImageGeneration.method, 3, input)
-      ).toMatchObject({ kind: "retained" });
+        await owner.hosted(FxChatMedia.videoMethod, 3, input)
+      ).toMatchObject({ kind: "retained", mediaType: "video/mp4" });
+      expect(submit).toHaveBeenCalledOnce();
+    });
+
+    it("does not start a hosted video if media is switched off during preparation", async () => {
+      let preference: DesktopChatImageGenerationPreference = "openrouter";
+      const owner = await worker(() => preference);
+      const sessionId = "disable-media-before-start";
+      const { binding } = (await owner.resolve({ sessionId }, true))!;
+      const input = {
+        sessionId,
+        imageBinding: binding,
+        callId: "video",
+        prompt: "A blue lantern turning",
+      };
+      const check = vi.spyOn(outputs, "checkCapacity");
+      check.mockImplementationOnce(async () => {
+        preference = null;
+      });
+      expect(await owner.hosted(FxChatMedia.videoMethod, 1, input)).toEqual({
+        kind: "unavailable",
+      });
+      check.mockRestore();
+      expect(submit).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+
+      preference = "openrouter";
+      completeHostedVideo();
+      const result = await owner.hosted(FxChatMedia.videoMethod, 2, input);
+      expect(result).toMatchObject({
+        kind: "retained",
+        mediaType: "video/mp4",
+      });
+      preference = null;
+      expect(
+        await owner.hosted(FxChatMedia.recoverMethod, 3, {
+          ...input,
+          capability: "video.generate",
+        })
+      ).toEqual(result);
       expect(submit).toHaveBeenCalledOnce();
     });
 
@@ -2208,34 +2884,556 @@ setInterval(()=>{},1000);`,
       second.close();
     }, 20_000);
 
-    it("keeps the saved Vercel image preference and refuses an unavailable format", async () => {
+    it("prefers Vercel for images and defaults to Omni for OpenRouter video", async () => {
+      let preference: DesktopChatImageGenerationPreference = "vercel";
+      const routes = await worker(() => preference);
+      const sessionId = "preferred-media";
+      const offer = await routes.resolve({ sessionId }, true, true, true);
+      expect(offer).toMatchObject({ media: { video: true } });
+      const command = (await routes.openCommand({
+        sessionId,
+        turnId: "turn",
+        callId: "command",
+        toolCallId: "tool",
+        imageBinding: offer!.binding,
+      }))!;
+      const vercel = "openai/gpt-image-2.6-sunburst@vercel";
+      const flare = "openai/gpt-image-2.6-flare@openrouter";
+      const wan = "alibaba/wan-3.0@openrouter";
+      const veo = "google/veo-3.1@openrouter";
+      const omni = "google/gemini-omni-1.2-flash@openrouter";
+      submit
+        .mockResolvedValueOnce(Response.json({ images: [PNG] }))
+        .mockResolvedValueOnce(Response.json({ data: [{ b64_json: PNG }] }))
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-wan" }, { status: 202 })
+        )
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-veo" }, { status: 202 })
+        )
+        .mockResolvedValueOnce(
+          Response.json({ id: "preferred-media-omni" }, { status: 202 })
+        );
+      get.mockImplementation(async (url) =>
+        url.endsWith("/content?index=0")
+          ? new Response(video, { headers: { "content-type": "video/mp4" } })
+          : Response.json({
+              id: new URL(url).pathname.split("/").at(-1),
+              status: "completed",
+            })
+      );
+      const image = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "A blue square",
+        "--live",
+        "--json",
+      ];
+      const videoCall = [
+        "call",
+        "video.generate",
+        "--prompt",
+        "A blue square turns",
+        "--live",
+        "--json",
+      ];
+      try {
+        const imageRoutes = await runCommand(command, [
+          "nodes",
+          "fx/image.generate@2",
+        ]);
+        expect(imageRoutes).toContain(vercel);
+        expect(imageRoutes).toContain(flare);
+        const videoRoutes = await runCommand(command, [
+          "nodes",
+          "fx/video.generate@1",
+        ]);
+        expect(videoRoutes).toContain(wan);
+        expect(videoRoutes).toContain(veo);
+        expect(videoRoutes).toContain(omni);
+        expect(JSON.parse(await runCommand(command, image))).toMatchObject({
+          status: "ok",
+          route: vercel,
+        });
+        expect(
+          JSON.parse(await runCommand(command, [...image, "--route", flare]))
+        ).toMatchObject({ status: "ok", route: flare });
+        expect(
+          JSON.parse(
+            await runCommand(command, [
+              ...videoCall,
+              "--route",
+              wan,
+              "--duration",
+              "2",
+            ])
+          )
+        ).toMatchObject({ status: "ok", route: wan });
+        expect(
+          JSON.parse(
+            await runCommand(command, [
+              ...videoCall,
+              "--route",
+              veo,
+              "--duration",
+              "4",
+            ])
+          )
+        ).toMatchObject({ status: "ok", route: veo });
+        expect(JSON.parse(await runCommand(command, videoCall))).toMatchObject({
+          status: "ok",
+          route: omni,
+        });
+        preference = null;
+        await expect(
+          runCommand(command, [
+            "call",
+            "image.generate",
+            "--prompt",
+            "Never submit this square",
+            "--live",
+            "--json",
+          ])
+        ).rejects.toThrow(/declined/i);
+      } finally {
+        await command.close();
+      }
+      expect(submit.mock.calls.map(([url]) => url)).toEqual([
+        VERCEL_IMAGES,
+        "https://openrouter.ai/api/v1/images",
+        OPENROUTER_VIDEOS,
+        OPENROUTER_VIDEOS,
+        OPENROUTER_VIDEOS,
+      ]);
+      expect(submit).toHaveBeenLastCalledWith(
+        OPENROUTER_VIDEOS,
+        expect.objectContaining({
+          model: "google/gemini-omni-1.2-flash",
+          duration: 5,
+          resolution: "720p",
+        })
+      );
+      expect(await routes.resolve({ sessionId }, true, true, true)).toBeNull();
+    }, 20_000);
+
+    it.each([
+      { resolution: "480p", usd: 0.25 },
+      { resolution: "720p", usd: 0.5 },
+      { resolution: "1080p", usd: 1 },
+    ])(
+      "forecasts five seconds of Wan at $resolution and dispatches its exact options",
+      async ({ resolution, usd }) => {
+        const routes = await worker();
+        const sessionId = "wan-video-options";
+        const offer = (await routes.resolve({ sessionId }, true, true))!;
+        const command = (await routes.openCommand({
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        }))!;
+        const model = "alibaba/wan-3.0";
+        const route = `${model}@openrouter`;
+        const prompt = "A square of folded paper turns";
+        const args = [
+          "call",
+          "video.generate",
+          "--route",
+          route,
+          "--prompt",
+          prompt,
+          "--duration",
+          "5",
+          "--resolution",
+          resolution,
+          "--aspect-ratio",
+          "4:3",
+          "--json",
+        ];
+        const forecast = { low_usd: usd, high_usd: usd, unpriced_calls: 0 };
+        completeHostedVideo();
+        try {
+          expect(
+            JSON.parse(await runCommand(command, [...args, "--dry-run"]))
+          ).toMatchObject({ status: "planned", route, forecast });
+          expect(submit).not.toHaveBeenCalled();
+          expect(
+            JSON.parse(await runCommand(command, [...args, "--live"]))
+          ).toMatchObject({ status: "ok", route, forecast });
+        } finally {
+          await command.close();
+        }
+        expect(submit).toHaveBeenCalledExactlyOnceWith(OPENROUTER_VIDEOS, {
+          model,
+          prompt,
+          duration: 5,
+          resolution,
+          aspect_ratio: "4:3",
+        });
+      },
+      20_000
+    );
+
+    it("keeps a video route with no trusted per-second price out of Desktop FX", async () => {
+      const catalogue = bundledModelCatalogue();
+      const wan = "alibaba/wan-3.0";
+      const model = catalogue.visual!.video[wan]!;
+      const routes = await worker("openrouter", () => ({
+        ...catalogue,
+        visual: {
+          image: catalogue.visual!.image,
+          video: {
+            ...catalogue.visual!.video,
+            [wan]: {
+              ...model,
+              bindings: {
+                ...model.bindings,
+                openrouter: {
+                  ...model.bindings.openrouter!,
+                  videoUsdPerSecond: undefined,
+                },
+              },
+            },
+          },
+        },
+      }));
+      const sessionId = "unpriced-video-route";
+      const offer = (await routes.resolve({ sessionId }, true, true))!;
+      const command = (await routes.openCommand({
+        sessionId,
+        turnId: "turn",
+        callId: "command",
+        toolCallId: "tool",
+        imageBinding: offer.binding,
+      }))!;
+      try {
+        const listed = await runCommand(command, ["nodes", "video.generate"]);
+        expect(listed).toContain("google/gemini-omni-1.2-flash@openrouter");
+        expect(listed).not.toContain(`${wan}@openrouter`);
+        await expect(
+          runCommand(command, [
+            "call",
+            "video.generate",
+            "--route",
+            `${wan}@openrouter`,
+            "--prompt",
+            "A square of folded paper turns",
+            "--duration",
+            "5",
+            "--resolution",
+            "720p",
+            "--live",
+            "--json",
+          ])
+        ).rejects.toThrow(/route|binding/i);
+      } finally {
+        await command.close();
+      }
+      expect(submit).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it.each([
+      {
+        request: "a one-second video using the default model",
+        options: [],
+        route: "google/gemini-omni-1.2-flash@openrouter",
+        duration: "1",
+        reason:
+          /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/,
+        refusal: {
+          status: "refused",
+          charged_usd: null,
+          error: {
+            code: "invalid_input",
+            diagnostic: {
+              source: "engine",
+              phase: "validate",
+              field: "duration",
+            },
+          },
+        },
+      },
+      {
+        request: "a 1440p video using an explicit Wan route",
+        options: [
+          "--route",
+          "alibaba/wan-3.0@openrouter",
+          "--resolution",
+          "1440p",
+        ],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /Wan 3\.0.*resolutions?/i,
+      },
+      {
+        request: "a video using an unsupported Wan aspect ratio",
+        options: [
+          "--route",
+          "alibaba/wan-3.0@openrouter",
+          "--aspect-ratio",
+          "2:1",
+        ],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /aspect ratio/i,
+      },
+      {
+        request: "a video after its captured OpenRouter key was rotated",
+        options: ["--route", "alibaba/wan-3.0@openrouter"],
+        route: "alibaba/wan-3.0@openrouter",
+        reason: /original media funding is unavailable/i,
+        rotateKey: true,
+      },
+    ])(
+      "explains why it refused $request without submitting",
+      async ({
+        options,
+        route,
+        reason,
+        duration = "5",
+        rotateKey,
+        refusal = {
+          status: "failed",
+          charged_usd: 0,
+          error: { code: "capability_refused" },
+        },
+      }) => {
+        const routes = await worker();
+        const sessionId = "invalid-video-options";
+        const offer = await routes.resolve({ sessionId }, true, true, true);
+        const command = (await routes.openCommand({
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer!.binding,
+        }))!;
+        try {
+          if (rotateKey) await keys.set("openrouter", "different-funding");
+          const result = await runCommand(command, [
+            "call",
+            "video.generate",
+            "--prompt",
+            "A yellow ball makes one quick bounce",
+            "--duration",
+            duration,
+            ...options,
+            "--live",
+            "--json",
+          ]).catch((error: Error) => JSON.parse(error.message));
+          expect(result).toMatchObject({
+            ...refusal,
+            artifact: null,
+            route,
+            error: {
+              ...refusal.error,
+              message: expect.stringMatching(reason),
+            },
+          });
+          expect(submit).not.toHaveBeenCalled();
+          expect(get).not.toHaveBeenCalled();
+        } finally {
+          await command.close();
+        }
+      },
+      20_000
+    );
+
+    it.each([
+      {
+        action: "refuses unsupported provider options",
+        duration: 5,
+        providerOptions: { openrouter: { motion_strength: 1 } },
+        refusal: /booked \$0\.00[\s\S]*provider options/i,
+      },
+      {
+        action: "allows spending at the existing review threshold",
+        duration: 16,
+      },
+      {
+        action: "requires approval above the existing review threshold",
+        duration: 17,
+        refusal: /declined/i,
+        reviewUsd: 3.4,
+      },
+    ])(
+      "$action for a Wan workflow",
+      async ({ duration, providerOptions, refusal, reviewUsd }) => {
+        const routes = await worker();
+        const sessionId = "wan-workflow";
+        const offer = (await routes.resolve({ sessionId }, true, true))!;
+        const inputs = {
+          prompt: "A turning square",
+          duration,
+          resolution: "1080p",
+          provider_options: providerOptions,
+        };
+        await fs.writeFile(
+          path.join(root, "project", "video.yaml"),
+          [
+            "fx: workflow/v1",
+            "id: video",
+            "title: Workflow video",
+            "steps:",
+            "  turn:",
+            "    uses: fx/video.generate@1",
+            "    route: alibaba/wan-3.0@openrouter",
+            `    with: ${JSON.stringify(inputs)}`,
+            "outputs:",
+            "  video: ${{ steps.turn.outputs.video }}",
+            "",
+          ].join("\n")
+        );
+        const authorizeSpend = vi.fn<
+          NonNullable<FxCommandHooks["authorizeSpend"]>
+        >(async () => undefined);
+        completeHostedVideo();
+        const command = (await routes.openCommand(
+          {
+            sessionId,
+            turnId: "turn",
+            callId: "command",
+            toolCallId: "tool",
+            imageBinding: offer.binding,
+          },
+          { authorizeSpend }
+        ))!;
+        const error = await runCommand(command, [
+          "run",
+          "video.yaml",
+          "--live",
+          "--no-view",
+        ])
+          .then(
+            () => undefined,
+            (error: Error) => error
+          )
+          .finally(() => command.close());
+        expect(error === undefined).toBe(refusal === undefined);
+        expect(error?.message ?? "").toMatch(refusal ?? /^$/);
+        expect(
+          submit.mock.calls.map(([url, body]) => ({
+            url,
+            model: body.model,
+            duration: body.duration,
+          }))
+        ).toEqual(
+          refusal
+            ? []
+            : [{ url: OPENROUTER_VIDEOS, model: "alibaba/wan-3.0", duration }]
+        );
+        expect(get).toHaveBeenCalledTimes(refusal ? 0 : 2);
+        expect(
+          authorizeSpend.mock.calls.map(([operation]) => ({
+            kind: operation.kind,
+            highUsd: operation.forecast.highUsd,
+          }))
+        ).toEqual(
+          reviewUsd === undefined
+            ? []
+            : [{ kind: "workflow", highUsd: reviewUsd }]
+        );
+      },
+      20_000
+    );
+
+    it("keeps the workflow spending review threshold when another provider is available", async () => {
+      const routes = await worker("vercel");
+      const sessionId = "preferred-media-spending";
+      const offer = (await routes.resolve({ sessionId }, true, true, true))!;
+      await fs.writeFile(
+        path.join(root, "project", "video.yaml"),
+        [
+          "fx: workflow/v1",
+          "id: video",
+          "title: Workflow video",
+          "steps:",
+          "  turn:",
+          "    uses: fx/video.generate@1",
+          "    route: google/veo-3.1@openrouter",
+          "    with: {prompt: A turning square, duration: 4}",
+          "outputs:",
+          "  video: ${{ steps.turn.outputs.video }}",
+          "",
+        ].join("\n")
+      );
+      const authorizeSpend = vi.fn<
+        NonNullable<FxCommandHooks["authorizeSpend"]>
+      >(async () => undefined);
+      const command = (await routes.openCommand(
+        {
+          sessionId,
+          turnId: "turn",
+          callId: "command",
+          toolCallId: "tool",
+          imageBinding: offer.binding,
+        },
+        { authorizeSpend }
+      ))!;
+      try {
+        await expect(
+          runCommand(command, ["run", "video.yaml", "--live", "--no-view"])
+        ).rejects.toThrow(/declined/i);
+      } finally {
+        await command.close();
+      }
+      expect(authorizeSpend).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "workflow" })
+      );
+      expect(submit).not.toHaveBeenCalled();
+    }, 20_000);
+
+    it("keeps the saved Vercel route in FX and refuses an unavailable format", async () => {
       submit.mockImplementation(async (url) => {
         expect(url).toBe(VERCEL_IMAGES);
         return Response.json({ images: [PNG] });
       });
       const first = await worker("vercel");
-      const scope = await first.resolve({ sessionId: "chat-vercel" }, true);
-      expect(scope).toMatchObject({ media: { video: false } });
-      const input = {
+      const vercelRoute = "openai/gpt-image-2.6-sunburst@vercel";
+      const scope = await first.resolve(
+        { sessionId: "chat-vercel" },
+        true,
+        true
+      );
+      const command = (await first.openCommand({
         sessionId: "chat-vercel",
+        turnId: "turn",
+        callId: "image",
+        toolCallId: "tool",
         imageBinding: scope!.binding,
-        chatOutput: true,
-        prompt: "A blue square",
-      };
-      expect(
-        await first.hosted(NativeImageGeneration.method, 1, {
-          ...input,
-          callId: "gif",
-          outputFormat: "gif",
-        })
-      ).toMatchObject({ kind: "failed" });
-      expect(submit).not.toHaveBeenCalled();
-      expect(
-        await first.hosted(NativeImageGeneration.method, 2, {
-          ...input,
-          callId: "png",
-        })
-      ).toMatchObject({ kind: "retained", mediaType: "image/png" });
+      }))!;
+      const args = [
+        "call",
+        "image.generate",
+        "--prompt",
+        "A blue square",
+        "--live",
+        "--json",
+      ];
+      try {
+        const refusal = await runCommand(command, [
+          ...args,
+          "--output-format",
+          "gif",
+        ]).then(
+          () => null,
+          (error: Error) => JSON.parse(error.message)
+        );
+        expect(refusal).toMatchObject({
+          status: "refused",
+          route: vercelRoute,
+          artifact: null,
+          error: { code: "invalid_input" },
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(JSON.parse(await runCommand(command, args))).toMatchObject({
+          status: "ok",
+          route: vercelRoute,
+        });
+      } finally {
+        await command.close();
+      }
       expect(submit).toHaveBeenCalledOnce();
       first.close();
     }, 20_000);

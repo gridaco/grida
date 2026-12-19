@@ -1432,16 +1432,7 @@ export function NativeModelPicker({
       : !profiles || !onSelect
         ? "Model"
         : "Choose model");
-  // A renewed subscription offer represents the same verified saved choice.
-  const renewedOffer = (saved: NonNullable<typeof savedSelection>) =>
-    profiles?.choices.find(
-      (offer) =>
-        offer.id === saved.renewedSubscriptionProfileId &&
-        !!offer.subscriptionModelId &&
-        offer.subscriptionModelId === saved.subscriptionModelId
-    );
-  const selectedId =
-    (savedSelection && renewedOffer(savedSelection)?.id) ?? selected?.id;
+  const selectedId = selected?.id;
   const models = [
     ...(profiles?.choices ?? []).map((p) => ({
       ...p,
@@ -1451,7 +1442,7 @@ export function NativeModelPicker({
     ...(profiles?.saved ?? [])
       .filter(
         (saved) =>
-          !renewedOffer(saved) &&
+          (!saved.subscriptionPreferenceId || saved.id === selectedId) &&
           !profiles?.choices.some((p) => p.id === saved.id)
       )
       .map((p) => ({ ...p, saved: true })),
@@ -1921,9 +1912,6 @@ export function NativeModelPicker({
                   onReconnect={subscription?.onReconnect}
                   onCancel={subscription?.onCancel}
                   onRetry={onRefresh}
-                  onUseCurrent={
-                    onSelect && ((id) => choose({ kind: "new", id }))
-                  }
                 />
               </div>
             )}

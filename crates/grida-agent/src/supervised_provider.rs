@@ -41,13 +41,20 @@ pub(crate) struct SupervisedModel {
 }
 
 /// Hints from the accepted input. The supervisor still has to authorize this binding.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RetainedModel {
     retained_wire_model: ModelId,
     retained_image_input: bool,
     #[serde(default, skip_serializing_if = "ResponseSpeed::is_standard")]
     retained_speed: ResponseSpeed,
+}
+
+impl RetainedModel {
+    pub(crate) fn matches(&self, binding: &SupervisedModel) -> bool {
+        self.retained_wire_model == binding.selector
+            && self.retained_image_input == binding.image_input
+    }
 }
 
 impl SupervisedModel {
@@ -515,7 +522,6 @@ pub(crate) enum ProviderRoute {
         llama_cpp_input_count: bool,
         #[serde(default)]
         reasoning: bool,
-        image_generation_binding: Option<String>,
     },
     Gateway {
         route_id: Uuid,
@@ -528,6 +534,10 @@ pub(crate) enum ProviderRoute {
         gateway_billing: bool,
     },
     Chatgpt {
+        // Stable subscription preferences are resolved by Main to one exact
+        // sign-in. Only the exact connection can be used for retained work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        captured_connection_id: Option<String>,
         wire_model: Option<ModelId>,
         #[serde(default)]
         image_input: bool,

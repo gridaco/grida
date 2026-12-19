@@ -122,36 +122,24 @@ describe("ServicesSidecarChannel.parse", () => {
     ).toThrow("invalid retained image provider");
   });
 
-  it("admits Vercel only as a witnessed retained chat request and requires its credential proof", () => {
-    const template = frames.find((frame) => frame.type === "image.generate")!;
-    const chat = {
-      operationId: template.image.operationId,
-      modelId: "openai/gpt-image-2.6-sunburst",
-      bindingId: "openai/gpt-image-2.6-sunburst",
-      provider: "vercel",
-      chat: true,
-      prompt: "A blue compass",
-      background: "auto",
-      credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
-    };
-    expect(ServicesSidecarChannel.parse({ ...template, image: chat })).toEqual({
-      ...template,
-      image: chat,
-    });
-    const { chat: _chat, ...panel } = chat;
+  it("requires the current panel provider and a verified key binding", () => {
+    const frame = frames.find((frame) => frame.type === "image.generate")!;
+    const { credential: _credential, ...unwitnessed } = frame.image;
     expect(() =>
-      ServicesSidecarChannel.parse({ ...template, image: panel })
-    ).toThrow("invalid retained image provider");
-    const { credential: _credential, ...unwitnessed } = chat;
-    expect(() =>
-      ServicesSidecarChannel.parse({ ...template, image: unwitnessed })
+      ServicesSidecarChannel.parse({ ...frame, image: unwitnessed })
     ).toThrow("missing frame field: credential");
     expect(() =>
       ServicesSidecarChannel.parse({
-        ...template,
-        image: { ...chat, chat: false },
+        ...frame,
+        image: { ...frame.image, provider: "vercel" },
       })
     ).toThrow("invalid retained image provider");
+    expect(() =>
+      ServicesSidecarChannel.parse({
+        ...frame,
+        image: { ...frame.image, chat: true },
+      })
+    ).toThrow("unknown frame field");
   });
 
   it("accepts the complete v1 frame vocabulary and preserves header pairs", () => {

@@ -45,6 +45,7 @@ struct Picker {
 
 enum Organizer {
     Actions(Target, Entry),
+    RestorePending(Target, Entry),
     Rename(Target, Entry, String),
     Archive(Target, Entry),
     Delete(Target, DeleteReview),
@@ -85,6 +86,7 @@ pub enum Change {
     Switch(Box<Session>),
     Closed(Box<Session>),
     Manage(Target, Entry),
+    RestorePending(Target, Entry),
     ReviewDelete(Target, Result<DeleteReview>),
     Organized(Attempt, Result<Outcome>),
 }
@@ -125,7 +127,11 @@ impl Navigation {
     }
 
     pub fn visible(&self) -> bool {
-        self.picker.is_some() || self.confirm_close || self.busy || self.retired
+        self.picker.is_some()
+            || self.organizer.is_some()
+            || self.confirm_close
+            || self.busy
+            || self.retired
     }
 
     pub fn retired(&self) -> bool {
@@ -312,6 +318,23 @@ impl Navigation {
         });
     }
 
+    fn offer_pending_restore(&mut self, session: &Session, jobs: &Jobs) {
+        self.begin(jobs, session.clone(), async move |source| {
+            let cwd = source.workspace().to_owned();
+            let row = source.saved_metadata(&cwd, &source.id, None).await?;
+            let target = Target {
+                cwd,
+                owner: row["ownerId"]
+                    .as_str()
+                    .ok_or_else(|| failure("The chat owner could not be verified"))?
+                    .into(),
+                id: source.id.clone(),
+            };
+            let entry = source.inspect_saved(&target).await?;
+            Ok(Change::RestorePending(target, entry))
+        });
+    }
+
     fn change(
         &mut self,
         session: &Session,
@@ -385,6 +408,12 @@ impl Navigation {
                 }
                 _ => Some(Organizer::Actions(target, entry)),
             },
+            Organizer::RestorePending(target, entry)
+                if key.modifiers.is_empty() && key.code == KeyCode::Char('u') =>
+            {
+                self.change(session, jobs, target, entry, Action::Restore);
+                None
+            }
             Organizer::Rename(target, entry, mut draft) => {
                 if key.modifiers.is_empty()
                     && key.code == KeyCode::Enter
@@ -673,6 +702,15 @@ impl Navigation {
                     0,
                 )
             }
+            Organizer::RestorePending(target, entry) => (
+                "Restore archived chat?",
+                format!(
+                    "{}\n\nRestore this chat before retrying its unconfirmed request.",
+                    identity(target, entry)
+                ),
+                "U Restore · Esc Cancel".into(),
+                0,
+            ),
             Organizer::Rename(target, entry, draft) => (
                 "Rename chat",
                 format!(
@@ -794,6 +832,18 @@ impl App {
             }
             return true;
         }
+        if self.pending.is_some()
+            && self.archived
+            && !self.acting
+            && session.chat_lifecycle
+            && session.parent.is_none()
+            && key.code == KeyCode::F(9)
+            && key.modifiers.is_empty()
+        {
+            self.status.clear();
+            nav.offer_pending_restore(session, jobs);
+            return true;
+        }
         if key.code == KeyCode::F(1) && key.modifiers.is_empty() && session.coordination {
             if !blocked && self.state.approval.is_none() {
                 let links = self.transcript.links(&session.roots, &session.id);
@@ -876,6 +926,9 @@ impl App {
             if !self.chats.visible() {
                 match entry {
                     Ok(entry) => {
+                        if entry.archived && !self.archived && self.pending.is_some() {
+                            self.status = "Restore this chat with F9 before retrying.".into();
+                        }
                         session.archived = entry.archived;
                         session.title = entry.title;
                         self.archived = session.archived;
@@ -974,6 +1027,17 @@ impl App {
             Ok(Change::Current(_)) => unreachable!("current metadata is handled first"),
             Ok(Change::Manage(target, entry)) => {
                 self.chats.organizer = Some(Organizer::Actions(target, entry));
+            }
+            Ok(Change::RestorePending(target, entry)) => {
+                if entry.archived {
+                    self.chats.organizer = Some(Organizer::RestorePending(target, entry));
+                } else {
+                    session.archived = false;
+                    self.archived = false;
+                    session.title = entry.title;
+                    self.chat_title.clone_from(&session.title);
+                    self.status = "This chat is already restored · F7 Retry".into();
+                }
             }
             Ok(Change::ReviewDelete(target, result)) => match result {
                 Ok(review) => self.chats.organizer = Some(Organizer::Delete(target, review)),
@@ -1096,7 +1160,13 @@ impl App {
                             && placement.failed.is_empty()
                     })
                     .map(|inverse| (target.clone(), placement.entry, inverse));
-                (lines, Some(target.clone()), undo)
+                let view = if selected && self.pending.is_some() {
+                    lines.push("Return to the chat and press F7 to retry.".into());
+                    None
+                } else {
+                    Some(target.clone())
+                };
+                (lines, view, undo)
             }
             Outcome::Forked(fork) => (
                 vec!["Forked completed chat history".into(), fork.clone()],

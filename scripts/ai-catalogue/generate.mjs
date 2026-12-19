@@ -155,6 +155,10 @@ function textCard(card) {
 }
 const consumers = {
   ...data,
+  service: {
+    ...data.service,
+    "video.request_defaults": data.service.video.request_defaults,
+  },
   facts: {
     ...data.facts,
     "text.catalog": Object.fromEntries(

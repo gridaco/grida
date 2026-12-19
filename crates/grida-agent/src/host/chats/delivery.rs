@@ -1,6 +1,7 @@
 //! GRIDA-SEC-004 / GRIDA-SEC-014 — the target owns selection, execution and
 //! acceptance. Retry keys never depend on the current title or credentials.
-use super::super::selection::DeliverySelection;
+use super::super::execution_routes::Selection;
+use super::super::selection::{DeliverySelection, PendingDelivery};
 use super::*;
 use agent_kit_core::inference::ReasoningEffort;
 use agent_kit_sessions::InputView;
@@ -160,7 +161,7 @@ impl Mutation {
             speed: ResponseSpeed::Standard,
         });
         if let Some(model) = model {
-            selected.model = model.clone();
+            Selection::override_model(&mut selected, model)?;
         }
         if let Some(effort) = reasoning {
             selected.effort = match effort {
@@ -245,7 +246,17 @@ impl Mutation {
                     if let Some(view) = input {
                         return self.accepted(space, view, None);
                     }
-                    self.selection_result(space, &self.delivery_selection(space)?)
+                    let selection = self.delivery_selection(space)?;
+                    let mut result = self.selection_result(space, &selection)?;
+                    // The private closed-store reader needs the original
+                    // binding to wake its worker. Live/public receipts omit it.
+                    if let DeliverySelection::Pending(pending) = selection {
+                        let exact = pending.route.as_ref().map(|route| route.route().clone());
+                        result["preparedRoute"] = json!(
+                            exact.unwrap_or_else(|| Selection::from(&pending.receipt.selection))
+                        );
+                    }
+                    Ok(result)
                 },
             )?
         {
@@ -487,6 +498,32 @@ impl Host {
         mutation.accepted(space, view, follow).map(Some)
     }
 
+    /// Acceptance already committed even if the previous worker stopped before
+    /// acknowledging the delivery's settings. Retire only that exact marker.
+    async fn acknowledge_delivered_locked(
+        &self,
+        mutation: &Mutation,
+        space: &Workspace,
+    ) -> Result<Option<Value>> {
+        let Some(receipt) = self.delivered(mutation, space).await? else {
+            return Ok(None);
+        };
+        if receipt["settings"] == "applied"
+            && self
+                .acknowledge_chat_selection_locked(
+                    &space.cwd,
+                    &mutation.destination()?,
+                    &mutation.settings()?,
+                    Some(mutation.intent()?),
+                )
+                .is_err()
+        {
+            // A private ledger write cannot undo a durably accepted input.
+            eprintln!("grida-agent: delivery selection acknowledgment is pending");
+        }
+        Ok(Some(receipt))
+    }
+
     pub(crate) async fn chat_receipt(&self, mutation: &Mutation) -> Result<Value> {
         let space = mutation.check(self)?;
         let _guard = self.configuration_admission.lock().await;
@@ -496,7 +533,7 @@ impl Host {
             }
             result => result?,
         };
-        if let Some(value) = self.delivered(mutation, &space).await? {
+        if let Some(value) = self.acknowledge_delivered_locked(mutation, &space).await? {
             return Ok(value);
         }
         mutation.selection_result(&space, &mutation.delivery_selection(&space)?)
@@ -528,7 +565,7 @@ impl Host {
         &self,
         mutation: &Mutation,
         view: &SessionView,
-    ) -> Result<bool> {
+    ) -> Result<Option<SelectionUpdate>> {
         let session = &view.session;
         let snapshot = self
             .chat_selection_locked(mutation.cwd.clone(), session.clone())
@@ -556,24 +593,20 @@ impl Host {
                 mutation.select(snapshot.selection, self)?,
                 snapshot.revision,
             ),
-            Write::Send(_) => return Ok(false),
+            Write::Send(_) => return Ok(None),
         };
         let Some(selection) = selection else {
-            return Ok(false);
+            return Ok(None);
         };
         self.require_delivery_route(&selection)?;
-        self.update_delivery_selection_locked(
-            SelectionUpdate {
-                session_id: session.clone(),
-                cwd: mutation.cwd.clone(),
-                expected_revision: expected,
-                operation_id: mutation.settings()?,
-                selection,
-            },
-            mutation.intent()?,
-        )
-        .await?;
-        Ok(true)
+        Ok(Some(SelectionUpdate {
+            session_id: session.clone(),
+            cwd: mutation.cwd.clone(),
+            expected_revision: expected,
+            operation_id: mutation.settings()?,
+            selection,
+            migration: false,
+        }))
     }
 
     /// An exact retry replays its acceptance. A new request on an archived
@@ -584,8 +617,8 @@ impl Host {
         mutation: &Mutation,
         space: &Workspace,
         view: &SessionView,
-    ) -> Result<ControlFlow<Value, Option<SelectionReceipt>>> {
-        if let Some(receipt) = self.delivered(mutation, space).await? {
+    ) -> Result<ControlFlow<Value, Option<PendingDelivery>>> {
+        if let Some(receipt) = self.acknowledge_delivered_locked(mutation, space).await? {
             return Ok(Break(receipt));
         }
         let settings = match mutation.delivery_selection(space)? {
@@ -616,9 +649,9 @@ impl Host {
         if let Write::Create(create) = &mutation.write {
             self.create_destination(&space, mutation, create).await?;
         }
-        // Keep replay, snapshot and write together. A concurrent commit can
-        // acknowledge its settings before an older preparation sees the head.
-        let _guard = self.configuration_admission.lock().await;
+        // Observe an exact replay and the head revision together. A
+        // concurrent commit may already have acknowledged its settings.
+        let guard = self.configuration_admission.lock().await;
         let view = self.delivery_session(mutation).await?;
         match self
             .prior_delivery_or_refusal_locked(mutation, &space, &view)
@@ -628,14 +661,44 @@ impl Host {
             Continue(Some(_)) => return mutation.result(&space, "prepared", true),
             Continue(None) => {}
         }
-        match self.prepare_selection_locked(mutation, &view).await {
-            Ok(settings) => mutation.result(&space, "prepared", settings),
+        let prepared = async {
+            let Some(update) = self.prepare_selection_locked(mutation, &view).await? else {
+                return mutation.result(&space, "prepared", false);
+            };
+            let (_guard, route) = if self.requires_delivery_route_capture(&update.selection) {
+                // Let edits proceed while the private supervisor checks the
+                // offer. Recheck replay, refusal and revision before writing.
+                drop(guard);
+                let route = self.prepare_delivery_route(&update.selection).await;
+                let guard = self.configuration_admission.lock().await;
+                let view = self.delivery_session(mutation).await?;
+                match self
+                    .prior_delivery_or_refusal_locked(mutation, &space, &view)
+                    .await?
+                {
+                    Break(result) => return Ok(result),
+                    Continue(Some(_)) => return mutation.result(&space, "prepared", true),
+                    Continue(None) => {}
+                }
+                (guard, Some(route?))
+            } else {
+                (guard, None)
+            };
+            self.update_delivery_selection_locked(update, mutation.intent()?, route)
+                .await?;
+            mutation.result(&space, "prepared", true)
+        }
+        .await;
+        match prepared {
+            Ok(result) => Ok(result),
             Err(error)
                 if matches!(mutation.write, Write::Create(_))
                     || error.kind == ErrorKind::Unsupported
                     || matches!(
                         error.code.as_str(),
-                        ARCHIVED | "chat_selection_revision_changed"
+                        ARCHIVED
+                            | "chat_selection_revision_changed"
+                            | "chat_selection_route_unavailable"
                     ) =>
             {
                 let mut value = mutation.result(&space, "failed", false)?;
@@ -678,16 +741,11 @@ impl Host {
             let result = host
                 .dispatch_chat(&mutation, &space, settings.as_ref())
                 .await;
-            if let Some(receipt) = host.delivered(&mutation, &space).await? {
-                if let Some(setting) = settings {
-                    host.acknowledge_chat_selection(
-                        space.cwd.clone(),
-                        session,
-                        setting.operation_id,
-                    )
-                    .await?;
+            {
+                let _guard = host.configuration_admission.lock().await;
+                if let Some(receipt) = host.acknowledge_delivered_locked(&mutation, &space).await? {
+                    return Ok(receipt);
                 }
-                return Ok(receipt);
             }
             let error = result
                 .err()
@@ -711,7 +769,7 @@ impl Host {
         &self,
         mutation: &Mutation,
         space: &Workspace,
-        settings: Option<&SelectionReceipt>,
+        settings: Option<&PendingDelivery>,
     ) -> Result<()> {
         let session = mutation.destination()?;
         for _ in 0..3 {
@@ -722,7 +780,7 @@ impl Host {
             let snapshot = self
                 .chat_selection(space.cwd.clone(), session.clone())
                 .await?;
-            if settings.is_some_and(|expected| expected.revision != snapshot.revision) {
+            if settings.is_some_and(|expected| expected.receipt.revision != snapshot.revision) {
                 return Err(problem(
                     ErrorKind::Conflict,
                     "chat_selection_revision_changed",
@@ -813,7 +871,14 @@ impl Host {
                 selection_revision: choice.map(|_| snapshot.revision),
                 ..Default::default()
             };
-            let (target, options) = self.for_foreground(&session, &context).await?;
+            let (target, options) =
+                if let Some(prepared) = settings.and_then(|pending| pending.route.as_ref()) {
+                    let choice = choice.ok_or_else(changed)?;
+                    self.for_prepared_delivery(&view, choice, &context, prepared)
+                        .await?
+                } else {
+                    self.for_foreground(&session, &context).await?
+                };
             if let Some(level) = explicit_reasoning
                 && !target.execution()?.supports_reasoning(level)
             {

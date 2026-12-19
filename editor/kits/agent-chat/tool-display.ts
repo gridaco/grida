@@ -4,7 +4,6 @@ import type { ToolCallEntry } from "@/lib/agent-chat/types";
 import type { NativeChatCommandAction } from "@grida/desktop-bridge";
 import { SurfaceToolCall } from "./surface-tool";
 
-const GENERATE_IMAGE = "generate_image";
 const SKILL = "skill";
 
 export type ToolDisplayAction =
@@ -17,7 +16,7 @@ export type ToolDisplayAction =
   | "tool_search"
   | "pick_references"
   | "view_image"
-  | "generate_image"
+  | "image_generation"
   | "generate_video"
   | "plan"
   | "command"
@@ -186,9 +185,9 @@ export namespace toolDisplay {
           tone,
         };
 
-      case GENERATE_IMAGE:
+      case chat_vocabulary.TOOL_NAMES.image_generation:
         return {
-          action: "generate_image",
+          action: "image_generation",
           title: describeTitle(
             tone,
             "Generating image",
@@ -411,7 +410,7 @@ const GROUP_VERBS: Record<
   edit: ["edited", "editing", "edit"],
   write: ["wrote", "writing", "write"],
   read: ["read", "reading", "read"],
-  generate_image: ["generated", "generating", "generate"],
+  image_generation: ["generated", "generating", "generate"],
   generate_video: ["generated", "generating", "generate"],
   view_image: ["viewed", "viewing", "view"],
   pick_references: ["picked", "picking", "pick"],
@@ -531,7 +530,7 @@ function nounForAction(action: ToolDisplayAction): string {
     case "pick_references":
       return "reference";
     case "view_image":
-    case "generate_image":
+    case "image_generation":
       return "image";
     case "generate_video":
       return "video";

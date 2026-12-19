@@ -119,6 +119,7 @@ impl BeforeToolCheck {
     /// already reviewed process is not checked again.
     pub(super) fn matches(&self, invocation: &Invocation) -> bool {
         invocation.definition().id.as_str() == crate::processes::EXEC_COMMAND
+            && !super::image_generation::has_fx_input(invocation.arguments())
     }
 
     fn inventory(self: &Arc<Self>) -> Result<InventorySnapshot> {

@@ -356,7 +356,7 @@ export function isDesktopImageGenerationProvider(
   return value === "openrouter" || value === "vercel";
 }
 
-/** Automatic, an explicit provider or subscription, or null for Off. */
+/** Automatic, a preferred provider or subscription, or null for Off. */
 export type DesktopChatImageGenerationPreference =
   | "auto"
   | DesktopImageGenerationProvider
@@ -419,7 +419,7 @@ export type DesktopBridge = {
   browser?: DesktopBrowser.Bridge;
   handshake: () => Promise<HandshakeResponse>;
   nativeChat?: DesktopNativeChat;
-  /** User-wide chat image provider. Only the Settings window can change it. */
+  /** Preferred provider for chat media. Only the Settings window can change it. */
   chatImageGeneration?: DesktopChatImageGeneration;
   /** User-wide preferences shared by Settings and regular workspace chats. */
   personalization?: {

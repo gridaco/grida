@@ -76,7 +76,7 @@
   "dependencies": {
     "@ai-sdk/gateway": "4.0.158",
     "@ai-sdk/provider": "4.0.39",
-    "@grida/ai-models": "2.20261214.0",
+    "@grida/ai-models": "2.20261219.0",
     "ai": "7.0.185"
   },
   "devDependencies": {

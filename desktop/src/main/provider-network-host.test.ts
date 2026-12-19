@@ -1102,10 +1102,9 @@ describe("ProviderNetworkHost", () => {
         requestId: requestId(attempt),
         image: {
           operationId: operationId(attempt),
-          modelId: "openai/gpt-image-2.6-sunburst",
-          bindingId: "openai/gpt-image-2.6-sunburst",
-          provider: "vercel",
-          chat: true,
+          modelId: "openai/gpt-image-2.5-sunburst",
+          bindingId: "openai/gpt-image-2.5-sunburst",
+          provider: "openrouter",
           prompt: "A blue square",
           credential: { nonce: "a".repeat(32), proof: "b".repeat(64) },
         },

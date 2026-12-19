@@ -1,6 +1,14 @@
 ## User problem
 
-<!-- What problem does this feature or fix address? Link any related issue. -->
+<!-- What problem does this feature or fix address? -->
+
+## Related issues
+
+<!--
+Link the original issue when there is one. Use `Closes #<issue-number>` or
+`Fixes #<issue-number>` when this PR completes the issue and targets the
+default branch. Use `Refs #<issue-number>` for partial work or context.
+-->
 
 ## Resulting behavior
 

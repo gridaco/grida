@@ -12,10 +12,9 @@ const MESSAGES: Record<ChatGptSubscriptionRecovery.Notice["kind"], string> = {
   unavailable: "Couldn’t load ChatGPT models.",
   noCompatibleModels:
     "This ChatGPT account offers no compatible models. Choose another model connection.",
+  chooseModel: "Choose an available model to continue.",
   modelNotOffered:
-    "This ChatGPT model is no longer offered. Choose an available model.",
-  unverifiedAccount:
-    "Grida couldn’t verify this is the saved ChatGPT account. Choose a model on the current account to continue.",
+    "This account does not offer the selected ChatGPT model. Choose an available model.",
 };
 
 export function ChatGptRecoveryNotice({
@@ -25,7 +24,6 @@ export function ChatGptRecoveryNotice({
   onReconnect,
   onCancel,
   onRetry,
-  onUseCurrent,
 }: {
   notice?: ChatGptSubscriptionRecovery.Notice;
   reconnected?: boolean;
@@ -33,11 +31,9 @@ export function ChatGptRecoveryNotice({
   onReconnect?: () => void;
   onCancel?: () => void;
   onRetry?: () => void;
-  onUseCurrent?: (profileId: string) => void;
 }) {
   if (!notice && !reconnected) return null;
   const kind = notice?.kind;
-  const profileId = notice?.currentProfileId;
   const action =
     kind === "reauthenticationRequired" || kind === "disconnected"
       ? { label: "Reconnect ChatGPT", run: onReconnect }
@@ -45,12 +41,7 @@ export function ChatGptRecoveryNotice({
         ? { label: "Cancel", run: onCancel }
         : kind === "unavailable"
           ? { label: "Retry", run: onRetry }
-          : kind === "unverifiedAccount" && profileId && onUseCurrent
-            ? {
-                label: "Use current account",
-                run: () => onUseCurrent(profileId),
-              }
-            : undefined;
+          : undefined;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <p role="status">{kind ? MESSAGES[kind] : "ChatGPT reconnected"}</p>

@@ -41,6 +41,7 @@ type EditWitness = Readonly<
 
 export const NativeImageEditRequest = {
   capability: "co.grida/media/edit-image",
+  referenceWorkflowCapability: "co.grida/media/reference-workflow",
   recoveryCapability: "co.grida/media/recover-image-edit",
   start: "_co.grida/media/edit-image",
   check: "_co.grida/media/check-image-edit",
