@@ -3048,6 +3048,18 @@ setInterval(()=>{},1000);`,
         duration: "1",
         reason:
           /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/,
+        refusal: {
+          status: "refused",
+          charged_usd: null,
+          error: {
+            code: "invalid_input",
+            diagnostic: {
+              source: "engine",
+              phase: "validate",
+              field: "duration",
+            },
+          },
+        },
       },
       {
         request: "a 1440p video using an explicit Wan route",
@@ -3080,7 +3092,18 @@ setInterval(()=>{},1000);`,
       },
     ])(
       "explains why it refused $request without submitting",
-      async ({ options, route, reason, duration = "5", rotateKey }) => {
+      async ({
+        options,
+        route,
+        reason,
+        duration = "5",
+        rotateKey,
+        refusal = {
+          status: "failed",
+          charged_usd: 0,
+          error: { code: "capability_refused" },
+        },
+      }) => {
         const routes = await worker();
         const sessionId = "invalid-video-options";
         const offer = await routes.resolve({ sessionId }, true, true, true);
@@ -3105,12 +3128,11 @@ setInterval(()=>{},1000);`,
             "--json",
           ]).catch((error: Error) => JSON.parse(error.message));
           expect(result).toMatchObject({
-            status: "failed",
+            ...refusal,
             artifact: null,
-            charged_usd: 0,
             route,
             error: {
-              code: "capability_refused",
+              ...refusal.error,
               message: expect.stringMatching(reason),
             },
           });

@@ -171,7 +171,7 @@ Desktop can choose OpenRouter when your preferred provider has no video route.
 Desktop defaults to Gemini Omni 1.2 Flash when available. You can also name a
 video model such as Wan 3.0 and specify its duration, resolution, and aspect
 ratio. Include the duration and resolution for a more precise estimate. For
-example, ask for a five-second Wan clip at 720p in 4:3. FX 0.15 estimates an
+example, ask for a five-second Wan clip at 720p in 4:3. FX estimates an
 unspecified duration at the route's maximum, so some routes need an explicit
 duration to fit the spending limit. Unsupported options are refused before
 the request reaches the provider.
