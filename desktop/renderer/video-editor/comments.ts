@@ -1,9 +1,9 @@
-import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
+import type { TimelineController } from "@nothing-sdk/editor/timeline";
 import type {
   Editor,
   EditorPreviewSnapshot,
   EditorViewInspection,
-} from "@nothing-sdk/n4-editor/viewer";
+} from "@nothing-sdk/editor/viewer";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
 import {
   captureVideoComment,
@@ -377,7 +377,7 @@ export function mountVideoComments({
   ) {
     const selection = targetAt(target, start);
     if (selection?.surface !== "preview") return selection;
-    // N4 exposes the film snapshot only while the Media overlay is cleared.
+    // Clear the Media overlay before inspecting the film snapshot.
     if (intent) media?.clearSkim();
     const preview = inspect.preview();
     if (!preview) return;

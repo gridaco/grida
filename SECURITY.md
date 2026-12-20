@@ -1263,7 +1263,7 @@ actions.
   selects that host for packaged launches and permits a checkout override only
   in source launches. The [Film command resolver](desktop/src/main/film-command.ts)
   pins the fixed CLI and the physical files named by its packaged native
-  inventory. The command projection exposes `n4` on the shell search path and
+  inventory. The command projection exposes `nothing` on the shell search path and
   keeps its media helpers in the accompanying read-only runtime directory.
   The [video project host](desktop/src/main/video-editor-host.ts)
   binds the viewer bridge to the selected film and admitted frame. The
@@ -1271,9 +1271,9 @@ actions.
   registered workspace to that frame and leaves chat authorization with the
   Desktop chat bridge. The [Film cover host](desktop/src/main/video-project-covers.ts)
   resolves recent IDs in Main and verifies that the retained entry still resolves
-  to its stored path and the cover resolves beside it. It uses the selected N4
-  executable for bounded cover frames and releases the scene worker when Videos
-  navigates or closes. The Videos IPC handler checks the caller's authenticated
+  to its stored path and the cover resolves beside it. It uses the selected
+  `nothing-host` executable for bounded cover frames and releases the scene
+  worker when Videos navigates or closes. The Videos IPC handler checks the caller's authenticated
   Desktop window and Videos route, and rechecks the originating main frame
   after async work.
 - [Native agent process owner](desktop/src/main/native-agent-process.ts) and

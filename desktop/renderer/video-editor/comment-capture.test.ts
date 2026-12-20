@@ -2,25 +2,25 @@ import { afterEach, expect, it, vi } from "vitest";
 import type {
   Placement,
   TimelineController,
-} from "@nothing-sdk/n4-editor/timeline";
-import type { EditorTarget, Picture } from "@nothing-sdk/n4-editor/types";
+} from "@nothing-sdk/editor/timeline";
+import type { EditorTarget, Picture } from "@nothing-sdk/editor/types";
 import type {
   EditorPreviewSnapshot,
   EditorViewInspection,
   EditorViewSnapshot,
-} from "@nothing-sdk/n4-editor/viewer";
+} from "@nothing-sdk/editor/viewer";
 import { FilmChatContext } from "../../../editor/lib/desktop/film-chat-context";
 import { captureVideoComment, timelineCommentAt } from "./comment-capture";
 import type { CommentPoint } from "./comment-geometry";
 
-vi.mock("@nothing-sdk/n4-editor/preview", () => ({
+vi.mock("@nothing-sdk/editor/preview", () => ({
   imageData: (picture: unknown) => picture,
 }));
 
 afterEach(() => vi.unstubAllGlobals());
 
 const snapshot: EditorViewSnapshot = {
-  sessionId: "n4-session",
+  sessionId: "film-session",
   revision: 3,
   scope: "root",
   frame: 17,
@@ -129,7 +129,7 @@ it("keeps the authored comment region and crops the fitted raster", async () => 
     version: 1,
     project: "Film",
     surface: "preview",
-    sessionId: "n4-session",
+    sessionId: "film-session",
     revision: 3,
     scope: "root",
     projectFrame: 17,
@@ -175,7 +175,7 @@ it("captures the whole displayed frame from the preview margin without picking a
     version: 1,
     project: "Film",
     surface: "preview",
-    sessionId: "n4-session",
+    sessionId: "film-session",
     revision: 3,
     scope: "root",
     projectFrame: 42,
@@ -472,7 +472,7 @@ it("sends a skimmed media source frame with a separate visible label", async () 
     ],
   });
   expect(messageContext?.modelText).toBe(
-    `N4 editor context captured with this comment\n${capture!.context}`
+    `Nothing editor context captured with this comment\n${capture!.context}`
   );
   expect(messageContext?.modelText).not.toContain('"projectFrame"');
   expect(messageContext?.displayParts).toEqual([

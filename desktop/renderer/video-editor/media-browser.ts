@@ -1,4 +1,4 @@
-import type { MediaItem } from "@nothing-sdk/n4-editor/types";
+import type { MediaItem } from "@nothing-sdk/editor/types";
 import type { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import { MediaSelection, type SelectionModifiers } from "./media-selection";
 

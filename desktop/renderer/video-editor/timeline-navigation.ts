@@ -1,4 +1,4 @@
-import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
+import type { TimelineController } from "@nothing-sdk/editor/timeline";
 
 /** Keep navigation history in accepted timeline scopes. */
 export class TimelineNavigationHistory {

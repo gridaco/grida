@@ -20,7 +20,7 @@ body:has(.video-export-dialog[data-state="open"])
 @scope (#video-editor) {
   :scope {
     --app-accent: var(--primary);
-    --n4-media-accent: var(--primary);
+    --nothing-media-accent: var(--primary);
   }
 
   .comment-actions button:disabled {
@@ -97,6 +97,7 @@ body:has(.video-export-dialog[data-state="open"])
       0 6px 20px rgb(0 0 0 / 15%);
   }
 
+  /* The SDK keeps its n4-* element classes and reads --nothing-* colors. */
   .viewport .n4-resize-interval {
     margin-top: 6px;
   }
@@ -353,44 +354,39 @@ body:has(.video-export-dialog[data-state="open"])
   }
 
   .timeline-plot > .n4-timeline-surface {
-    --n4-timeline-accent: var(--primary);
-    --n4-timeline-background: var(--background);
-    --n4-timeline-ruler: var(--n4-timeline-background);
-    --n4-timeline-panel: var(--sidebar);
-    --n4-timeline-text: var(--foreground);
-    --n4-timeline-muted: var(--muted-foreground);
-    --n4-timeline-line: var(--border);
-    --n4-timeline-lane-line: var(--border);
-    --n4-timeline-control: var(--secondary);
-    --n4-timeline-control-hover: var(--accent);
-    --n4-timeline-tick: var(--ring);
-    --n4-timeline-tick-text: var(--muted-foreground);
-    --n4-timeline-shot: color-mix(
+    --nothing-timeline-accent: var(--primary);
+    --nothing-timeline-background: var(--background);
+    --nothing-timeline-ruler: var(--nothing-timeline-background);
+    --nothing-timeline-panel: var(--sidebar);
+    --nothing-timeline-text: var(--foreground);
+    --nothing-timeline-lane-line: var(--border);
+    --nothing-timeline-tick: var(--ring);
+    --nothing-timeline-tick-text: var(--muted-foreground);
+    --nothing-timeline-shot: color-mix(
       in oklab,
       var(--color-blue-500) 35%,
       var(--background)
     );
-    --n4-timeline-overlay: color-mix(
+    --nothing-timeline-overlay: color-mix(
       in oklab,
       var(--color-indigo-500) 35%,
       var(--background)
     );
-    --n4-timeline-composition: color-mix(
+    --nothing-timeline-composition: color-mix(
       in oklab,
       var(--color-cyan-500) 35%,
       var(--background)
     );
-    --n4-timeline-sound: color-mix(
+    --nothing-timeline-sound: color-mix(
       in oklab,
       var(--color-teal-500) 35%,
       var(--background)
     );
-    --n4-timeline-wave: var(--color-teal-500);
-    --n4-timeline-clip-text: var(--foreground);
-    --n4-timeline-selection: var(--primary);
-    --n4-timeline-skimmer: var(--destructive);
-    --n4-timeline-key: var(--muted-foreground);
-    --n4-timeline-range: var(--muted);
+    --nothing-timeline-wave: var(--color-teal-500);
+    --nothing-timeline-clip-text: var(--foreground);
+    --nothing-timeline-selection: var(--primary);
+    --nothing-timeline-skimmer: var(--destructive);
+    --nothing-timeline-key: var(--muted-foreground);
   }
 
   .hud {

@@ -38,8 +38,8 @@ export type {
 export const NATIVE_DOCUMENT_ARGUMENT = "grida-native-document";
 export const NATIVE_DOCUMENT_CHAT_ARGUMENT = "grida-native-document-chat";
 export const NATIVE_WORKSPACE_CHAT_ARGUMENT = "grida-native-workspace-chat";
-export const N4_EDITOR_ARGUMENT = "grida-n4-editor";
-export const N4_EDITOR_CHAT_ARGUMENT = "grida-n4-editor-chat";
+export const VIDEO_EDITOR_ARGUMENT = "grida-video-editor";
+export const VIDEO_EDITOR_CHAT_ARGUMENT = "grida-video-editor-chat";
 
 export function isDesktopHomePath(pathname: string): boolean {
   return pathname === "/desktop/welcome" || pathname === "/desktop";
@@ -97,7 +97,7 @@ export const IPC_CHANNELS = {
   UPDATES_OPEN: "grida:updates:open",
   WINDOW_OPEN_TOOLS: "grida:window:open-tools",
   PROJECTS: "grida:projects",
-  VIDEO_PROJECTS: "grida:n4:projects",
+  VIDEO_PROJECTS: "grida:video:projects",
   VOICE_SETTINGS_GET: "grida:voice:settings-get",
   VOICE_SETTINGS_UPDATE: "grida:voice:settings-update",
   VOICE_SETTINGS_CHANGED: "grida:voice:settings-changed",

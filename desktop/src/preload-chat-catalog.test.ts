@@ -1,13 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "@grida/desktop-bridge";
-import { IPC_CHANNELS, N4_EDITOR_ARGUMENT } from "./bridge/contract";
+import { IPC_CHANNELS, VIDEO_EDITOR_ARGUMENT } from "./bridge/contract";
 import {
+  VIDEO_HOST_REQUEST,
   VIDEO_PROJECTS_PATH,
+  type VideoHostBridge,
   type VideoProjectsBridge,
 } from "./bridge/video-comment";
 
 const ipc = vi.hoisted(() => ({
   expose: vi.fn<(name: string, bridge: DesktopBridge) => void>(),
+  exposeViewer:
+    vi.fn<typeof import("@nothing-sdk/editor/electron-preload").exposeViewer>(),
   invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
 vi.mock("electron", () => ({
@@ -19,13 +23,14 @@ vi.mock("electron", () => ({
     invoke: ipc.invoke,
   },
 }));
-vi.mock("@nothing-sdk/n4-editor/electron-preload", () => ({
-  exposeViewer: vi.fn<() => void>(),
+vi.mock("@nothing-sdk/editor/electron-preload", () => ({
+  exposeViewer: ipc.exposeViewer,
 }));
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetModules();
   ipc.expose.mockClear();
+  ipc.exposeViewer.mockClear();
   ipc.invoke.mockReset();
 });
 
@@ -81,7 +86,7 @@ it("forwards Film recent outcomes and limits removal to the Videos route", async
     addEventListener() {},
   });
   const originalArgv = process.argv;
-  process.argv = [...originalArgv, `--${N4_EDITOR_ARGUMENT}=1`];
+  process.argv = [...originalArgv, `--${VIDEO_EDITOR_ARGUMENT}=1`];
   try {
     await import("./preload");
     const projects = ipc.expose.mock.calls.find(
@@ -106,6 +111,39 @@ it("forwards Film recent outcomes and limits removal to the Videos route", async
       "Videos tab"
     );
     expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    process.argv = originalArgv;
+  }
+});
+
+it("exposes the Nothing viewer once, after Main admits the active film", async () => {
+  const location = new URL(
+    "grida-app://desktop/desktop/workspace?video=1&project=film"
+  );
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("window", {
+    location,
+    history: { pushState() {}, replaceState() {} },
+    addEventListener() {},
+  });
+  vi.stubGlobal("document", { addEventListener() {} });
+  const originalArgv = process.argv;
+  process.argv = [...originalArgv, `--${VIDEO_EDITOR_ARGUMENT}=1`];
+  try {
+    await import("./preload");
+    const host = ipc.expose.mock.calls.find(
+      ([name]) => name === "gridaVideoHost"
+    )?.[1] as unknown as VideoHostBridge;
+    ipc.invoke.mockRejectedValueOnce(new Error("Video host request denied."));
+    await expect(host.read()).rejects.toThrow("request denied");
+    expect(ipc.exposeViewer).not.toHaveBeenCalled();
+
+    const state = { projectId: "film", chatOpen: false };
+    ipc.invoke.mockResolvedValue(state);
+    await expect(host.read()).resolves.toEqual(state);
+    await host.read();
+    expect(ipc.invoke).toHaveBeenLastCalledWith(VIDEO_HOST_REQUEST);
+    expect(ipc.exposeViewer).toHaveBeenCalledExactlyOnceWith("nothingViewer");
   } finally {
     process.argv = originalArgv;
   }

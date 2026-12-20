@@ -1,6 +1,6 @@
-import type { MediaSource } from "@nothing-sdk/n4-editor/media";
-import { formatElapsedTime } from "@nothing-sdk/n4-editor/timeline";
-import type { MediaItem, MediaPicture } from "@nothing-sdk/n4-editor/types";
+import type { MediaSource } from "@nothing-sdk/editor/media";
+import { formatElapsedTime } from "@nothing-sdk/editor/timeline";
+import type { MediaItem, MediaPicture } from "@nothing-sdk/editor/types";
 import { ComposerReferenceDrop } from "@/kits/composer/composer-reference-drop";
 import type { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { VideoContextDismissal } from "./context-dismissal";

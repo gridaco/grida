@@ -100,7 +100,7 @@ it("passes the capture directly and fences retries to the original chat", async 
       requestId: id,
       text: note.text,
       messageContext: {
-        modelText: "N4 editor context captured with this comment\nFrame 7",
+        modelText: "Nothing editor context captured with this comment\nFrame 7",
         displayParts: [
           { kind: "film.comment", version: 1, data: { label: note.label } },
         ],

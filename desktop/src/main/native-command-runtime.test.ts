@@ -60,27 +60,30 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         if (!fx) throw new Error("missing FX command");
         const source = path.join(resources, "film", "native");
         await fs.mkdir(path.join(source, "lib"), { recursive: true });
-        await fs.writeFile(path.join(source, "n4"), "Film engine", {
+        await fs.writeFile(path.join(source, "nothing"), "Film engine", {
           mode: 0o755,
         });
         const files = await Promise.all(
-          ["ffmpeg", "ffprobe", "lib/libcodec.dylib", "n4-runtime.json"].map(
-            async (relativePath) => {
-              const executable = relativePath.startsWith("ff");
-              const location = path.join(source, relativePath);
-              await fs.writeFile(location, relativePath, {
-                mode: executable ? 0o755 : 0o644,
-              });
-              return {
-                ...(await NativeCommandRuntime.pinFile(location, executable)),
-                relativePath,
-                executable,
-              };
-            }
-          )
+          [
+            "ffmpeg",
+            "ffprobe",
+            "lib/libcodec.dylib",
+            "nothing-runtime.json",
+          ].map(async (relativePath) => {
+            const executable = relativePath.startsWith("ff");
+            const location = path.join(source, relativePath);
+            await fs.writeFile(location, relativePath, {
+              mode: executable ? 0o755 : 0o644,
+            });
+            return {
+              ...(await NativeCommandRuntime.pinFile(location, executable)),
+              relativePath,
+              executable,
+            };
+          })
         );
         const film = {
-          ...(await pinExecutable(path.join(source, "n4"))),
+          ...(await pinExecutable(path.join(source, "nothing"))),
           files,
         };
         const commands = [{ ...fx, bundledSkill: fx.extension }, film];
@@ -92,8 +95,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         );
         const { bin, bundledSkills, runtimePaths } = programs!;
         expect(bundledSkills).toEqual(["desktop-fx"]);
-        expect(await fs.readdir(bin)).toEqual(["grida-fx", "n4"]);
-        const executable = await fs.realpath(path.join(bin, "n4"));
+        expect(await fs.readdir(bin)).toEqual(["grida-fx", "nothing"]);
+        const executable = await fs.realpath(path.join(bin, "nothing"));
         const runtime = path.dirname(executable);
         expect(runtimePaths).toEqual([
           bin,

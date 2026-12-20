@@ -1,34 +1,39 @@
 ---
 title: Desktop video development
-description: Develop Grida Desktop Videos with the published N4 packages or a local checkout.
+description: Develop Grida Desktop Videos with the published Nothing packages or a local runtime checkout.
 format: md
 ---
 
 # Desktop video development
 
-The `gridaco/nothing` repository contains N4, the native video editing engine. Grida Desktop uses the pinned `@nothing-sdk/n4-editor` SDK and the platform runtime supplied by `libnothing`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
+Nothing powers film editing and playback in Grida Desktop. Desktop pins `@nothing-sdk/editor@0.9.10` and uses the platform runtime selected by `libnothing@0.9.10`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
 
-Install Desktop dependencies with `pnpm --dir desktop install` and set up local Grida sign-in. Run `just desktop` and open **Videos** on Desktop Home. Use `just desktop hot` to reload the renderer on save. [Grida contributor setup](https://github.com/gridaco/grida/blob/main/CONTRIBUTING.md#authenticated-local-development)
+Install Desktop dependencies with `pnpm --dir desktop install` and [set up local Grida sign-in](https://github.com/gridaco/grida/blob/main/CONTRIBUTING.md#authenticated-local-development). Run `just desktop` and open **Videos** on Desktop Home. Use `just desktop hot` to reload the renderer on save.
 
-## Use a local `gridaco/nothing` checkout
+## Use a local Nothing checkout
 
-To develop against unreleased SDK or engine changes, install the N4 native prerequisites. On macOS or Linux, with a separate `gridaco/nothing` checkout next to Grida, run these commands from the Grida repository root. [N4 build guide](https://github.com/gridaco/nothing/blob/main/n4/README.md#run-the-first-film) · [Native build prerequisites](https://github.com/gridaco/nothing/blob/main/n4/RELEASING.md#build-a-candidate)
-
-```sh
-(cd ../nothing/n4 && just host-native)
-GRIDA_N4_CHECKOUT="$(cd ../nothing/n4 && pwd -P)" just desktop hot
-```
-
-Set `GRIDA_N4_CHECKOUT` to the absolute path to the `n4` directory in your `gridaco/nothing` checkout. Grida uses that checkout's SDK and defaults to `target/debug/n4-host` (`target/debug/n4-host.exe` on Windows) for local Desktop launches. On macOS and Linux, Chat adds the `n4` executable from the same build directory when present. Packaged builds use the pinned releases.
-
-For a release-engine run, fully quit Grida Dev. Then build the release executable and launch Desktop with its path.
+For a matching source build, use a separate [Nothing v0.9.10 checkout](https://github.com/gridaco/nothing/releases/tag/v0.9.10) next to Grida. The examples assume the checkout is named `nothing`. Install the [native build prerequisites](https://github.com/gridaco/nothing/blob/main/runtime/RELEASING.md#build-a-candidate), then run these commands from the Grida root on macOS or Linux.
 
 ```sh
-n4_checkout="$(cd ../nothing/n4 && pwd -P)" &&
-  n4_host="$(cd "$n4_checkout" && just host-bin release)" &&
-  GRIDA_N4_CHECKOUT="$n4_checkout" N4_HOST_BIN="$n4_host" just desktop hot
+nothing_workspace="$(cd ../nothing/runtime && pwd -P)" &&
+  (cd "$nothing_workspace" && just host-native) &&
+  GRIDA_NOTHING_CHECKOUT="$nothing_workspace" just desktop hot
 ```
 
-The terminal prints the selected N4 executable. The N4 Electron harness can use the same executable via `N4_HOST_BIN`.
+Set `GRIDA_NOTHING_CHECKOUT` to the absolute path of the checkout’s `runtime/` directory. Desktop loads the SDK from `web/editor-kit/` there and starts `target/debug/nothing-host` (`target/debug/nothing-host.exe` on Windows). On macOS and Linux, Chat uses the `nothing` CLI beside the selected host when available. Packaged builds always use the published pins.
 
-`hot` reloads the Desktop renderer on save. After changing Rust code, rerun the native build and relaunch Desktop. Relaunch Desktop after changes to Main or preload code.
+To check Desktop against the local SDK after building the host, run `GRIDA_NOTHING_CHECKOUT="$nothing_workspace" pnpm --dir desktop typecheck` in the same shell.
+
+## Use a release build of the host
+
+Fully quit Grida Dev first. `just host-bin release` builds the host and CLI together and prints the absolute host path. Pass that path in `NOTHING_HOST_BIN` along with the checkout.
+
+```sh
+nothing_workspace="$(cd ../nothing/runtime && pwd -P)" &&
+  nothing_host="$(cd "$nothing_workspace" && just host-bin release)" &&
+  GRIDA_NOTHING_CHECKOUT="$nothing_workspace" NOTHING_HOST_BIN="$nothing_host" just desktop hot
+```
+
+The terminal prints the selected host when you specify `NOTHING_HOST_BIN`. The [Nothing Electron reference app](https://github.com/gridaco/nothing/blob/main/runtime/hosts/electron/README.md) accepts the same override.
+
+After changing Rust code, rebuild the native tools and relaunch Desktop. Relaunch Desktop after changes to Main or preload code.

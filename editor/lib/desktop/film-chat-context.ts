@@ -15,7 +15,7 @@ export namespace FilmChatContext {
   }): NativeChatMessageContext | null {
     if (!context.trim() || !label.trim()) return null;
     return parseNativeChatMessageContext({
-      modelText: `N4 editor context captured with this comment\n${context}`,
+      modelText: `Nothing editor context captured with this comment\n${context}`,
       displayParts: [{ ...commentPart, data: { label } }],
     });
   }
@@ -39,6 +39,6 @@ export namespace FilmChatContext {
 
   export function firstRequestGuidance(entry?: string): string | undefined {
     if (!entry) return;
-    return `The active N4 project entry is ${JSON.stringify(entry)} relative to the workspace root.`;
+    return `The active Nothing project entry is ${JSON.stringify(entry)} relative to the workspace root.`;
   }
 }

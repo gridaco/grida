@@ -60,7 +60,10 @@ export function verifyBundledFilm(resources, platform, arch) {
     return false;
   }
   const runtime = JSON.parse(
-    fs.readFileSync(path.join(directory, "native/n4-runtime.json"), "utf8")
+    fs.readFileSync(
+      path.join(directory, "native", filmExtension.runtimeManifest),
+      "utf8"
+    )
   );
   assert.equal(runtime.version, installed.version);
   assert.equal(runtime.platform, platform);
@@ -75,23 +78,26 @@ export function verifyBundledFilm(resources, platform, arch) {
   assert.equal(
     actual,
     expected,
-    "Packaged N4 closure differs from the published runtime"
+    "Packaged Nothing closure differs from the published runtime"
   );
   const files = filmRuntimeFiles(JSON.parse(actual));
   const host = filmHostExecutable(platform);
   const cli = filmCliExecutable(platform);
-  assert(files.includes(host), "Packaged N4 closure is missing its host");
-  assert.equal(
-    fs.existsSync(path.join(directory, cli)),
-    files.includes(cli),
-    "Packaged N4 CLI differs from its audited closure"
-  );
+  const suffix = platform === "win32" ? ".exe" : "";
+  for (const required of [
+    host,
+    cli,
+    `native/ffmpeg${suffix}`,
+    `native/ffprobe${suffix}`,
+    `native/ffmpeg-nothing-export${suffix}`,
+  ])
+    assert(files.includes(required), `Missing Nothing executable ${required}`);
   for (const file of files) {
     const target = path.join(directory, file);
     if (file.startsWith("native/lib/")) {
       assert(
         fs.lstatSync(target).isFile(),
-        `Missing N4 runtime library ${file}`
+        `Missing Nothing runtime library ${file}`
       );
     } else {
       readExecutable(target, platform, arch, true);
@@ -105,13 +111,16 @@ export function verifyBundledFilm(resources, platform, arch) {
       maxBuffer: 4096,
       timeout: 5000,
     });
-    assert.deepEqual(JSON.parse(titles), [], "Packaged N4 host did not start");
-    if (files.includes(cli))
-      execFileSync(path.join(directory, cli), ["--help"], {
-        env: {},
-        maxBuffer: 32 * 1024,
-        timeout: 5000,
-      });
+    assert.deepEqual(
+      JSON.parse(titles),
+      [],
+      "Packaged Nothing host did not start"
+    );
+    execFileSync(path.join(directory, cli), ["--help"], {
+      env: {},
+      maxBuffer: 32 * 1024,
+      timeout: 5000,
+    });
   }
   return true;
 }

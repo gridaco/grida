@@ -2,17 +2,17 @@ import {
   sameEditorTarget,
   type EditorTarget,
   type MediaKind,
-} from "@nothing-sdk/n4-editor/types";
+} from "@nothing-sdk/editor/types";
 import type {
   Inspection,
   TimelineController,
   TimelineRow,
-} from "@nothing-sdk/n4-editor/timeline";
+} from "@nothing-sdk/editor/timeline";
 import type {
   EditorPreviewSnapshot,
   EditorViewInspection,
   EditorViewSnapshot,
-} from "@nothing-sdk/n4-editor/viewer";
+} from "@nothing-sdk/editor/viewer";
 import {
   CommentGeometry,
   type CommentBounds,

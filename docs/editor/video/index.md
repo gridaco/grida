@@ -38,8 +38,8 @@ conversation from there.
 For animation, ask the agent to edit the `.nothing` scene files. Try “Delay
 only the second character’s wave by six frames” or “Reveal the brush stroke
 without stretching the ink.” Play the shot again to check the timing.
-See N4’s guides to
-[character motion](https://nothing.graphics/docs/n4/character-motion) and
+See Nothing’s guides to
+[character motion](https://nothing.graphics/docs/film/character-motion) and
 [brush strokes](https://nothing.graphics/docs/format/spec/brush-strokes).
 
 ## Try Videos in Grida Desktop

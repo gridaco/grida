@@ -886,9 +886,9 @@ app.on("ready", async () => {
     ])
   );
   if (!isPrimary) {
-    if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+    if (!app.isPackaged && process.env.NOTHING_HOST_BIN !== undefined) {
       console.error(
-        "[grida] Grida Dev is already running. Quit it before launching with N4_HOST_BIN."
+        "[grida] Grida Dev is already running. Quit it before launching with NOTHING_HOST_BIN."
       );
       app.exit(1);
     } else {
@@ -914,12 +914,12 @@ app.on("ready", async () => {
     const command = await (filmCommand ??= FilmCommand.resolve(filmHost));
     return command ? [command] : [];
   };
-  if (!app.isPackaged && process.env.N4_HOST_BIN !== undefined) {
+  if (!app.isPackaged && process.env.NOTHING_HOST_BIN !== undefined) {
     if (!filmHost) {
       app.exit(1);
       return;
     }
-    console.info("[grida] N4 host", filmHost.executable);
+    console.info("[grida] Nothing host", filmHost.executable);
   }
   const nativeProfile = profile.nativeChat === "preview";
   // Match the instance-lock boundary. Standard profiles can adopt their
@@ -1328,7 +1328,7 @@ app.on("ready", async () => {
     ...(workspaceCatalog?.fileProtectionPaths() ??
       NativeDesktopProfile.ordinaryChatProtection(app).workspace),
   ]);
-  const n4Editor = filmHost
+  const videoEditor = filmHost
     ? new VideoEditorHost(
         filmHost,
         windowAdmission.admits,
@@ -1343,7 +1343,7 @@ app.on("ready", async () => {
         }
       )
     : undefined;
-  if (n4Editor) configureVideoEditor({ chatAvailable: filmChatAvailable });
+  if (videoEditor) configureVideoEditor({ chatAvailable: filmChatAvailable });
   desktopProjects = new DesktopProjects(
     projectHistory,
     servicesSidecarClient.workspaces,
@@ -1362,7 +1362,7 @@ app.on("ready", async () => {
       return result.canceled ? undefined : result.filePaths[0];
     },
     refresh_recent_menu,
-    n4Editor
+    videoEditor
   );
   let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({
@@ -1405,7 +1405,7 @@ app.on("ready", async () => {
     on_role_change: (role) => {
       if (role !== "main") {
         browserHost?.closeAll();
-        n4Editor?.close();
+        videoEditor?.close();
       }
       refresh_recent_menu();
       if (role === "main") {
@@ -1486,7 +1486,7 @@ app.on("ready", async () => {
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
     projects: desktopProjects,
-    video_projects: n4Editor,
+    video_projects: videoEditor,
     open_tools: () => {
       if (toolsWindow && windowAdmission.admits(toolsWindow)) {
         if (toolsWindow.isMinimized()) toolsWindow.restore();

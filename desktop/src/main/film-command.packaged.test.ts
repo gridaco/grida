@@ -30,7 +30,7 @@ it
     {
       name: "inspects and validates a Film project",
       command: {
-        cmd: "command -v n4 && n4 inspect . && n4 check .",
+        cmd: "command -v nothing && nothing inspect . && nothing check .",
         access: "read",
       },
       verify: verifyInspection,
@@ -38,14 +38,14 @@ it
     {
       name: "renders a Film frame through Seatbelt",
       command: {
-        cmd: "n4 render . --frames 1 --out frames",
+        cmd: "nothing render . --frames 1 --out frames",
         access: "read_write",
       },
       requiresMetal: true,
       verify: verifyRender,
     },
   ])(
-  "$name with packaged N4 in Default Chat",
+  "$name with the packaged Nothing CLI in Default Chat",
   { timeout: 45_000 },
   async ({ command, requiresMetal, verify }, { skip }) => {
     skip(
@@ -58,8 +58,8 @@ it
       isPackaged: true,
       resourcesPath: resources,
     });
-    const n4 = await FilmCommand.resolve(runtime);
-    if (!n4) throw new Error("The packaged Film CLI was not admitted.");
+    const commandPin = await FilmCommand.resolve(runtime);
+    if (!commandPin) throw new Error("The packaged Film CLI was not admitted.");
 
     const scratch = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-film-command-")
@@ -100,7 +100,7 @@ it
           protectedPaths: [resources, stateDirectory, configHome],
           allowScopedAccess: true,
         },
-        bundledCommands: async () => [n4],
+        bundledCommands: async () => [commandPin],
         provider: "responses",
         model: "gpt-6.1-sol",
         endpoint: "http://127.0.0.1:1/v1",
@@ -151,7 +151,7 @@ it
 
 function verifyInspection({ content: [transcript] }: CommandOutcome) {
   expect(transcript).toMatch(
-    /^\/.*\/grida-command-runtime-[^/]+\/bin\/n4\r?$/m
+    /^\/.*\/grida-command-runtime-[^/]+\/bin\/nothing\r?$/m
   );
   expect(transcript).toMatch(/^\s+"duration": 48,?\r?$/m);
   const validation = transcript.match(/^\{.*"detail_files".*\}\r?$/m);

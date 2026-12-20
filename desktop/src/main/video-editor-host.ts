@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { bindViewer } from "@nothing-sdk/n4-editor/electron-main";
+import { bindViewer } from "@nothing-sdk/editor/electron-main";
 import {
   VIDEO_EDITOR_FOCUS,
   VIDEO_EXPORT,
@@ -208,7 +208,7 @@ export class VideoEditorHost {
         if (started !== navigation || !current(frame))
           throw new Error("Video project request denied.");
         if (active?.grant === grant) return;
-        // N4 can atomically replace an open standalone scene on save.
+        // Nothing can atomically replace an open standalone scene on save.
         if (
           !(await RecentTarget.verify(
             grant.target,
@@ -334,7 +334,9 @@ export class VideoEditorHost {
         )
           throw new Error("Video export request denied.");
         if (!this.runtime.exportAvailable)
-          throw new Error("This N4 runtime doesn’t support MP4 export.");
+          throw new Error(
+            "This version of Nothing doesn’t support MP4 export."
+          );
 
         const { viewer } = binding;
         let status: Awaited<ReturnType<typeof viewer.startExport>>;

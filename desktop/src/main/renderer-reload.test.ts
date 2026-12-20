@@ -95,7 +95,7 @@ it("reloads only the admitted primary shells once per published generation", asy
   const closed = windowAt(`${shell}/workspace`);
   closed.state.destroyed = true;
   const hosted = windowAt("https://grida.co/desktop/workspace");
-  const wrongOrigin = windowAt("grida-app://n4/desktop/workspace");
+  const wrongOrigin = windowAt("grida-app://other/desktop/workspace");
   const migration = windowAt("grida-app://desktop/renderer-migration");
   const excluded = [
     webview,

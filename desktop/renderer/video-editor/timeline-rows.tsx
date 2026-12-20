@@ -7,7 +7,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import type { Editor } from "@nothing-sdk/n4-editor/viewer";
+import type { Editor } from "@nothing-sdk/editor/viewer";
 
 export function VideoTimelineRows({ editor }: { editor: Editor }) {
   const { timeline } = editor;

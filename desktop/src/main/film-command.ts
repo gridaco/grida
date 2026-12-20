@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   filmCliExecutable,
+  filmExtension,
   filmHostExecutable,
   filmRuntimeFiles,
   type resolveFilmHost,
@@ -46,12 +47,12 @@ export namespace FilmCommand {
       const inventoryPath = path.join(packagePath, "native-closure.json");
       const inventoryStat = await fs.lstat(inventoryPath);
       if (!inventoryStat.isFile() || (inventoryStat.mode & 0o022) !== 0)
-        throw new Error("N4 runtime inventory is invalid");
+        throw new Error("Nothing runtime inventory is invalid");
       const inventory = await boundedFile(inventoryPath, 64 * 1024, false);
       const files = filmRuntimeFiles(JSON.parse(inventory.toString("utf8")));
       if (!files.includes(cli)) return undefined;
       if (!files.includes("native/ffmpeg") || !files.includes("native/ffprobe"))
-        throw new Error("Packaged N4 CLI media tools are missing");
+        throw new Error("Packaged Nothing CLI media tools are missing");
       const host = filmHostExecutable(process.platform);
       const companions = files
         .filter((file) => file !== cli && file !== host)
@@ -60,7 +61,7 @@ export namespace FilmCommand {
         await requireDirectory(path.join(directory, "lib"));
       const pinCompanion = async (relativePath: string) => {
         const executable =
-          relativePath !== "n4-runtime.json" &&
+          relativePath !== filmExtension.runtimeManifest &&
           !relativePath.startsWith("lib/");
         return {
           ...(await NativeCommandRuntime.pinFile(
@@ -76,7 +77,7 @@ export namespace FilmCommand {
       return {
         ...(await NativeCommandRuntime.pinFile(commandPath, true)),
         files: await Promise.all([
-          pinCompanion("n4-runtime.json"),
+          pinCompanion(filmExtension.runtimeManifest),
           ...companions.map(pinCompanion),
         ]),
       };
@@ -89,6 +90,6 @@ export namespace FilmCommand {
   async function requireDirectory(directory: string) {
     const info = await fs.lstat(directory);
     if (!info.isDirectory() || (info.mode & 0o022) !== 0)
-      throw new Error("N4 runtime directory is invalid");
+      throw new Error("Nothing runtime directory is invalid");
   }
 }

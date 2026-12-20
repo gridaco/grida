@@ -148,20 +148,22 @@ fix and keep published installers available.
 ## Verify Film packaging
 
 When first shipping Film or changing its runtime or supported targets, verify
-the published N4 editor SDK (`@nothing-sdk/n4-editor`), runtime selector
-(`libnothing`), and each platform package at the exact versions used by Desktop.
+the published Nothing editor SDK (`@nothing-sdk/editor`), runtime selector
+(`libnothing`), and each `@nothing-sdk/runtime-*` package at the exact versions used by Desktop.
 The Film extension declaration lists the supported targets. Film ships on
 Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver,
 and Windows x64 with Direct3D 12 and the
 [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
-Update the Desktop pins, lockfile, and
-exact-version `minimumReleaseAgeExclude` entries together when adopting an N4
-release.
+Update the Desktop pins, lockfile, and exact-version
+`minimumReleaseAgeExclude` entries together for each Nothing release.
 [Film extension declaration](https://github.com/gridaco/grida/blob/main/extensions/desktop-film/extension.json)
 
 For a local candidate, run `pnpm make --arch=arm64` on Apple Silicon or
 `pnpm make --arch=x64` on native Windows or Linux x64 from `desktop/`. Forge
 verifies the staged Film runtime and its native dependencies outside `app.asar`.
+Check `nothing/native/` under the app’s resources for `nothing-runtime.json`,
+`nothing-host`, `nothing`, `ffmpeg`, `ffprobe`, and `ffmpeg-nothing-export`.
+Windows adds `.exe` to the executable names.
 On Windows x64 and Apple Silicon, the package workflow checks playback,
 scrubbing, and marker placement after reopening from Recents. Pressing **M**
 over an empty V2 above a trimmed V1 shot should save a marker on V1 at the
@@ -170,15 +172,15 @@ Install the signed and notarized macOS candidate on a clean Mac and try the
 Linux package on a supported distribution. Open **Videos**, play and scrub a
 film with audio, and verify a saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
-For runtimes that ship `n4`, verify that `n4` and `grida-fx` resolve in the
-agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 check`
-on a film under the default permissions. With GPU access, run `n4 render`
+On macOS and Linux, verify that `nothing` and `grida-fx` resolve in the agent's
+workspace shell. Run `nothing inspect` and `nothing check` on a film under
+the default permissions. With GPU access, run `nothing render`
 from Film Chat on a frame that uses media and inspect the result. On an
 Apple Silicon Mac with Metal, this should work under the default permissions.
 [Packaged Film Chat checks](https://github.com/gridaco/grida/blob/main/desktop/src/main/film-command.packaged.test.ts)
 
-Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
-for source launches.
+Packaged builds use the published artifacts. Only source launches honor
+`GRIDA_NOTHING_CHECKOUT` and `NOTHING_HOST_BIN`.
 [Local video development](./desktop-video.md)
 
 ## What lives where

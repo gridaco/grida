@@ -2,7 +2,7 @@ import type { BrowserWindow } from "electron";
 import type {
   BindingOptions,
   bindViewer,
-} from "@nothing-sdk/n4-editor/electron-main";
+} from "@nothing-sdk/editor/electron-main";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
@@ -19,12 +19,9 @@ import { RecentTarget } from "./recent-target";
 import { VideoEditorHost } from "./video-editor-host";
 
 type Viewer = ReturnType<typeof bindViewer>;
-type ViewerOptions = BindingOptions & {
-  chooseExportDestination?: (suggestedName: string) => Promise<unknown>;
-};
 
 const native = vi.hoisted(() => ({
-  bindViewer: vi.fn<(contents: unknown, options: ViewerOptions) => unknown>(),
+  bindViewer: vi.fn<(contents: unknown, options: BindingOptions) => unknown>(),
   showSaveDialog: vi.fn<typeof import("electron").dialog.showSaveDialog>(),
   showItemInFolder: vi.fn<typeof import("electron").shell.showItemInFolder>(),
 }));
@@ -32,10 +29,10 @@ vi.mock("electron", () => ({
   dialog: { showSaveDialog: native.showSaveDialog },
   shell: { showItemInFolder: native.showItemInFolder },
 }));
-vi.mock("@nothing-sdk/n4-editor/electron-main", () => ({
+vi.mock("@nothing-sdk/editor/electron-main", () => ({
   bindViewer: native.bindViewer,
 }));
-vi.mock("@nothing-sdk/n4-editor/client", () => ({
+vi.mock("@nothing-sdk/editor/client", () => ({
   SceneRenderClient: undefined,
   findProjectCover: undefined,
 }));
@@ -93,7 +90,7 @@ function fixture(exportAvailable = true) {
   }) as unknown as BrowserWindow;
   const recordReady = vi.fn<() => Promise<void>>(async () => {});
   const host = new VideoEditorHost(
-    { executable: "/fixture/n4-host", exportAvailable },
+    { executable: "/fixture/nothing-host", exportAvailable },
     (candidate) => candidate === window,
     true,
     async () => undefined
@@ -276,7 +273,7 @@ it("exports only the admitted project through the SDK and a Main-owned save dial
   await expect(selected).resolves.toBeNull();
 });
 
-it("withholds export when the N4 runtime cannot encode MP4", async () => {
+it("withholds export when the Nothing runtime cannot encode MP4", async () => {
   const { host, window, activate, ready, recordReady, viewer, exportVideo } =
     fixture(false);
   const destination = host.open(window, await select(film), {}, recordReady);

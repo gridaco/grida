@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MediaItem } from "@nothing-sdk/n4-editor/types";
+import type { MediaItem } from "@nothing-sdk/editor/types";
 import { MediaBrowser } from "./media-browser";
 
 function media(

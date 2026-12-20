@@ -1,4 +1,4 @@
-import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
+import type { TimelineController } from "@nothing-sdk/editor/timeline";
 import { expect, it, vi } from "vitest";
 import { TimelineNavigationHistory } from "./timeline-navigation";
 

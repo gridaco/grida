@@ -130,7 +130,7 @@ jobs:
           GRIDA_FILM_SMOKE_EXECUTABLE: ${{ matrix.filmExecutable }}
         run: node scripts/smoke-packaged-film.mjs "$GRIDA_FILM_SMOKE_EXECUTABLE"
 
-      - name: Verify packaged N4 in confined workspace Chat
+      - name: Verify the packaged Nothing CLI in confined workspace Chat
         if: matrix.image == 'ubuntu-24.04' && matrix.arch == 'x64'
         shell: bash
         timeout-minutes: 4

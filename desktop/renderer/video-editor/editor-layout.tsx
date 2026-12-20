@@ -19,8 +19,8 @@ import {
   ResizablePanelGroup,
 } from "@app/ui/components/resizable";
 
-import type { TimelineController } from "@nothing-sdk/n4-editor/timeline";
-import type { Editor } from "@nothing-sdk/n4-editor/viewer";
+import type { TimelineController } from "@nothing-sdk/editor/timeline";
+import type { Editor } from "@nothing-sdk/editor/viewer";
 import { Bolt, BookmarkPlus, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   useCallback,

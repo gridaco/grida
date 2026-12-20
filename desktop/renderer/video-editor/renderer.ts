@@ -1,11 +1,8 @@
-import { Editor } from "@nothing-sdk/n4-editor/viewer";
-import type {
-  ViewerBridge,
-  ViewerDocument,
-} from "@nothing-sdk/n4-editor/types";
+import { Editor } from "@nothing-sdk/editor/viewer";
+import type { ViewerBridge, ViewerDocument } from "@nothing-sdk/editor/types";
 // The SDK uses these styles for the source picture and drop ghost in the preview.
-import "@nothing-sdk/n4-editor/media.css";
-import "@nothing-sdk/n4-editor/timeline.css";
+import "@nothing-sdk/editor/media.css";
+import "@nothing-sdk/editor/timeline.css";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -182,7 +179,7 @@ export function mountVideoEditor(
       signal,
     });
 
-    // The N4 SDK listens for removal shortcuts at window scope. Keep those
+    // The Nothing SDK listens for removal shortcuts at window scope. Keep those
     // shortcuts in the film when another part of this renderer has focus.
     document.addEventListener(
       "keydown",
@@ -218,7 +215,7 @@ export function mountVideoEditor(
     }
 
     try {
-      if (!viewer) throw new Error("The N4 viewer is unavailable.");
+      if (!viewer) throw new Error("The Nothing viewer is unavailable.");
       const editor = await Editor.open(viewer);
       if (closed) {
         await editor.close();
@@ -247,7 +244,7 @@ export function mountVideoEditor(
         },
         onZoom: (zoom) => previewZoom?.show(zoom),
         onEditorFeedback: (feedback) => report(feedback.message),
-        onNotice: (message) => console.warn("[N4]", message),
+        onNotice: (message) => console.warn("[Nothing]", message),
         onError: report,
       });
       if (closed) return;

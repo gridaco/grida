@@ -134,7 +134,7 @@ exec /bin/sh -c "$2"
       expect(await fs.readdir(commandDirectory)).toEqual(["grida-fx"]);
 
       const { NativeCommandRuntime } = await import("./native-command-runtime");
-      const film = path.join(resources, "film", "n4");
+      const film = path.join(resources, "film", "nothing");
       const ffmpeg = path.join(path.dirname(film), "ffmpeg");
       await fs.mkdir(path.dirname(film));
       await fs.writeFile(film, '#!/bin/sh\nprintf "%s" "$1"\n', {
@@ -165,7 +165,7 @@ exec /bin/sh -c "$2"
       expect(withFilm?.runtimePaths).toContain(runtime);
       expect(withFilm?.runtimePaths).not.toContain(path.dirname(film));
       expect(
-        execFileSync("/bin/sh", ["-c", "n4 film && command -v ffmpeg"], {
+        execFileSync("/bin/sh", ["-c", "nothing film && command -v ffmpeg"], {
           encoding: "utf8",
           env: withFilm!.environment,
         })
