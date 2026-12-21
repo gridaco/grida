@@ -9,8 +9,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import libnothing from "libnothing/package.json" with { type: "json" };
 import { resolveRuntime } from "libnothing/runtime";
 import { afterEach, expect, test, vi } from "vitest";
+import desktopPackage from "./package.json" with { type: "json" };
 import {
   filmEditorAliases,
   filmExtension,
@@ -25,6 +27,13 @@ import {
 import { FilmCommand } from "./src/main/film-command";
 
 afterEach(() => vi.unstubAllEnvs());
+
+test("Desktop pins the Nothing editor and runtime to the same release", () => {
+  expect(desktopPackage.devDependencies).toMatchObject({
+    [filmExtension.sdkPackage]: libnothing.version,
+    [filmExtension.package]: libnothing.version,
+  });
+});
 
 test.each([
   ["2.9", "2.35", false],
@@ -62,6 +71,8 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
 
 test.skipIf(!supportsFilm(process.platform, process.arch))(
   "the staged Film runtime starts on its native target",
+  // Staging and cleanup surround two native probes with 5s deadlines each.
+  { timeout: 20_000 },
   async () => {
     const resourcesPath = await mkdtemp(path.join(tmpdir(), "grida-film-"));
     try {
