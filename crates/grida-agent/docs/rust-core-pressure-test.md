@@ -1846,6 +1846,10 @@ credential custody, and process supervision remain separately owned. Outer host
 containment is a separate deployment profile. Platform support requires direct
 enforcement evidence.
 
+Act can write to the project and the shared temporary directory. Test denied
+writes against a sibling or parent outside both grants. On Linux the default
+temporary directory usually sits inside the shared grant.
+
 The [native sandbox binding](./rust-sandbox.md) uses one crate with Seatbelt on
 macOS and bubblewrap plus a trusted seccomp helper on Linux. The raw-command
 profile denies direct networking. Ordinary Act commands on a managed profile receive the proxy at launch. A connection needs a destination decision. Native Windows raw execution is deferred behind

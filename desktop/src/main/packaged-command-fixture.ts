@@ -57,8 +57,10 @@ export async function runPackagedCommand({
   verify: (result: CommandOutcome, cwd: string) => Promise<void> | void;
 }) {
   const resources = await fs.realpath(resourcesPath);
+  // Act can write to shared /tmp as well as the project. The probe needs a
+  // parent outside both grants to distinguish the two sides of the boundary.
   const scratch = await fs.mkdtemp(
-    path.join(await fs.realpath(os.tmpdir()), "grida-packaged-command-")
+    path.join(await fs.realpath(os.homedir()), ".grida-packaged-command-")
   );
   const cwd = path.join(scratch, "Film fixture");
   const stateDirectory = path.join(scratch, "state");
