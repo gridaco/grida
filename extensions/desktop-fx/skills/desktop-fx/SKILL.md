@@ -11,6 +11,16 @@ Follow the project's FX instructions. Start with `grida-fx <command> --help`
 for the installed version. For details beyond the local help, consult the
 [full FX reference for agents](https://grida.co/fx/llms.txt).
 
+## Run a local Python script
+
+When `command -v grida-python` succeeds, run a standalone script with
+`grida-python script.py`. It includes `grida.fx`, Pillow (`from PIL import Image`)
+and `nothing`. Use it for local processing such as resizing a batch of shots.
+The isolated interpreter ignores the project's virtual environment, user
+packages and script directory for imports. Keep scripts self-contained and
+write generated assets to a fresh project directory. Do not install packages
+into Desktop. Use the direct `grida-fx` command for hosted operations.
+
 ## Work with examples and workflows
 
 Use an authored workflow when the user wants an editable or reusable workflow.

@@ -1257,6 +1257,19 @@ actions.
   inventory revision. Live sandbox paths still point to the current process’s
   private copy. The bundled FX skill is enabled with the verified command
   projection.
+- [Python staging](desktop/scripts/bundled-python.mjs) and the
+  [extractor](desktop/scripts/python-stage.py) check the reviewed
+  [distribution hashes](desktop/scripts/python.lock.json), including cached
+  inputs. Only maintainers run the [lock refresh](desktop/scripts/python-lock.mjs).
+  The [command profile](desktop/src/main/native-agent-command-profile.ts)
+  admits the [Python inventory](desktop/src/main/python-command.ts) beside
+  the matching FX engine. It pins physical files from app resources and
+  the projection verifies the installed bytes, including signed native modules.
+  The [launcher](desktop/scripts/grida-python) selects the private interpreter
+  and FX engine for its own process tree. It starts isolated from shell Python
+  settings and user packages. Scripts run as ordinary agent commands, with
+  the same review, process ownership and sandbox rules. No package installation,
+  project startup hook or extra credential path is registered by the launcher.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
   supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)

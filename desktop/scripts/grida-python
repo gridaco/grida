@@ -1,0 +1,20 @@
+#!/bin/sh
+# Only this invocation and its local FX children use the managed runtime.
+set -eu
+here=${0%/*}
+case "$here" in
+  */bin) here="$here/../runtime/grida-python" ;;
+esac
+root=$(CDPATH='' cd -P "$here" && pwd -P)
+unset PYTHONHOME PYTHONPATH PYTHONUSERBASE PYTHONEXECUTABLE __PYVENV_LAUNCHER__ VIRTUAL_ENV
+unset LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+case "$root" in
+  */runtime/grida-python) GRIDA_FX_BIN="${root%/runtime/grida-python}/bin/grida-fx" ;;
+  */managed-python) GRIDA_FX_BIN="${root%/*}/bundled-programs/bin/grida-fx" ;;
+  *) echo "Cannot locate the Grida Python runtime." >&2; exit 1 ;;
+esac
+export GRIDA_FX_BIN
+export GRIDA_FX_PYTHON="$root/bin/python3.15"
+# FX starts its Python host separately with -P.
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec "$GRIDA_FX_PYTHON" -I -B "$@"

@@ -16,6 +16,17 @@ import {
 import { verifyRendererBundle } from "./scripts/verify-renderer-bundle.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
+// The installer guard below builds a synthetic foreign package offline.
+// Real runtime staging and verification run on each packaging target.
+vi.mock("./scripts/bundled-python.mjs", () => ({
+  stageBundledPython: vi.fn<typeof stageBundledPython>(),
+  verifyBundledPython: vi.fn<typeof verifyBundledPython>(),
+}));
+import {
+  stageBundledPython,
+  verifyBundledPython,
+} from "./scripts/bundled-python.mjs";
+
 const { fixtureBinary } = (await import(
   new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
 )) as { fixtureBinary(platform: { os: string; cpu: string }): Buffer };
@@ -307,7 +318,21 @@ describe("Desktop native agent package", () => {
       await expect(preMake(forge)).rejects.toThrow(
         "Desktop installers require a fresh verified package"
       );
+      expect(stageBundledPython).toHaveBeenCalledWith(
+        resources,
+        platform,
+        arch
+      );
       const packaged = { platform, arch, outputPaths: [outputPath] };
+      vi.mocked(verifyBundledPython).mockRejectedValueOnce(
+        new Error("invalid Python payload")
+      );
+      await expect(postPackage(forge, packaged)).rejects.toThrow(
+        "invalid Python payload"
+      );
+      await expect(preMake(forge)).rejects.toThrow(
+        "Desktop installers require a fresh verified package"
+      );
       await expect(postPackage(forge, packaged)).rejects.toThrow(
         /verify-packaged-bundle/
       );

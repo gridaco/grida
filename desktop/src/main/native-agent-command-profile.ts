@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FxExtension } from "./fx-extension";
+import { PythonCommand } from "./python-command";
 import { ChatStartupTiming } from "./chat-startup-timing";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import {
@@ -65,14 +66,20 @@ export namespace NativeCommandProfiles {
       return undefined;
     const [shell, tools] = await Promise.all([
       programEnvironment(),
-      FxExtension.command(resources).then((fx) =>
-        NativeCommandRuntime.prepare(
+      FxExtension.command(resources).then(async (fx) => {
+        const bundled: NativeCommandRuntime.Command[] = [];
+        if (fx) {
+          bundled.push({ ...fx, bundledSkill: fx.extension });
+          const python = await PythonCommand.resolve(resources, fx.version);
+          if (python) bundled.push(python);
+        }
+        return NativeCommandRuntime.prepare(
           resources,
           workspace,
           protectedPaths,
-          fx ? [{ ...fx, bundledSkill: fx.extension }, ...commands] : commands
-        )
-      ),
+          [...bundled, ...commands]
+        );
+      }),
     ]);
     const programs = tools.programs;
     const environment = !programs

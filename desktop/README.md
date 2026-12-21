@@ -358,6 +358,22 @@ supported targets, resource names, and skill declarations to Desktop packaging a
 workspace. Coordinate FX version changes with the CLI using the
 [maintainer guidance for externals](../.agents/skills/externals/SKILL.md).
 
+### Managed Python
+
+For macOS and GNU Linux builds, provide `python3` (3.11 or newer) on the
+build machine for archive extraction. To warm the verified download cache
+from `desktop/`, run `node scripts/bundled-python.mjs fetch`. Development
+and Forge stage [locked artifacts](scripts/python.lock.json) automatically.
+The first build needs network access. Desktop users need no system Python.
+
+Workspace Chat gets `grida-python` in the same private command directory
+as `grida-fx`. The [launcher](scripts/grida-python) uses an isolated CPython
+with `nothing`, `grida.fx` and Pillow. It leaves `python`, `python3`, `pip`
+and the interactive terminal unchanged. The managed script cannot rely on
+implicit script-directory imports. A local FX checkout with a different
+version disables Python registration to prevent mixing SDK and engine versions.
+See [package verification and pin updates](../docs/contributing/desktop-release.md#verify-managed-python).
+
 The main-process chat client creates or loads a session in its selected
 workspace and sends identified text input over ACP. It reads retained input
 receipts and turn snapshots separately from execution. Pause and Stop return

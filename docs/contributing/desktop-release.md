@@ -145,6 +145,39 @@ fix and keep published installers available.
 
 ---
 
+## Verify managed Python
+
+Desktop stages the standard CPython build and SDK wheels on macOS and
+GNU Linux for arm64 and x64. Windows must omit the runtime. The build
+machine needs `python3` (3.11 or newer) to unpack verified archives.
+Run from the repository root.
+
+```sh
+node desktop/scripts/bundled-python.mjs fetch
+pnpm --dir desktop package
+bash .github/scripts/verify-desktop-commands.sh
+```
+
+On Linux, install bubblewrap and enable unprivileged user namespaces on the
+test host. The packaged tests exercise the private workspace command,
+local FX, Plan confinement and Film on supported targets. On Apple Silicon
+with Metal, check both rendered shots. The Film smoke test also opens a
+generated cut in Videos and saves a marker. Repeat with a moved signed
+and notarized macOS app. Record archive size, app size and first-launch
+cost separately.
+
+When adopting a Python build or updating either the FX or Nothing pin,
+regenerate the lock with the reviewed CPython version and standalone
+build date. For the current combination run
+`node desktop/scripts/python-lock.mjs 3.15.3 20261215`. Review the
+[URLs and hashes](https://github.com/gridaco/grida/blob/main/desktop/scripts/python.lock.json)
+for all four targets. The lock follows Desktop's SDK pins and FX's Pillow
+requirement. Check the interpreter name in the launcher on a minor upgrade.
+Staging compares the FX wheel's native engine with the npm binary before
+omitting the duplicate and retains license notices. Forge checks the
+packaged inventory and imports before making installers. If verification
+fails, fix the artifacts or revert the runtime and its registration together.
+
 ## Verify Film packaging
 
 When first shipping Film or changing its runtime or supported targets, verify

@@ -93,6 +93,10 @@ jobs:
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare the managed Python runtime
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-desktop-python
+
       - name: Build linked workspace packages
         # The isolated ./desktop pnpm project `link:`s several @grida/*
         # workspace packages whose dist/ is gitignored and is therefore
@@ -162,6 +166,12 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         # One arch per runner (matrix.os.mac_arch) — see the matrix comment.
         run: pnpm run make --arch="${{ matrix.os.arch }}"
+
+      - name: Verify packaged Python and Nothing in confined workspace Chat
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 6
+        run: bash ../.github/scripts/verify-desktop-commands.sh
 
       - name: Upload distributables
         uses: actions/upload-artifact@v4

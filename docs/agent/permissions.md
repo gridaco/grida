@@ -26,6 +26,9 @@ ask “Run the tests and fix what fails.” The composer shows the current mode.
   private app data, and the global agent configuration stay protected. Act
   commands can write to the project and temporary storage. Ordinary commands
   have no direct internet access.
+- Scripts run with Desktop's `grida-python` follow the same file and network
+  rules as other commands. Opening a project does not run a script or install
+  its dependencies. The agent can run a script in response to your request.
 - On Apple Silicon Macs, sandboxed commands can use Metal for offscreen
   GPU work. The same file and network limits apply during rendering.
 - Sandboxed commands can start a new repository. Ordinary commands and

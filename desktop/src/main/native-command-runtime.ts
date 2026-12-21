@@ -14,6 +14,8 @@ type Pin = Awaited<ReturnType<typeof pinExecutable>>;
 type Copy = Pin & { executable: boolean };
 type Entry = { copy: Copy } | { link: string };
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
+// Python packages contain __init__.py, native _modules and Pillow's .dylibs.
+const PYTHON_FILE = /^(?:[a-zA-Z0-9_][a-zA-Z0-9._+-]*|\.dylibs)$/;
 const MAX_DATA_FILE = 128 * 1024 * 1024;
 
 export namespace NativeCommandRuntime {
@@ -108,11 +110,12 @@ export namespace NativeCommandRuntime {
       const program = path.join(runtime, name);
       entries.set(bin, { link: path.relative("bin", program) });
       entries.set(program, { copy });
+      const componentName = name === "grida-python" ? PYTHON_FILE : NAME;
       for (const file of command.files) {
         if (
           !file.relativePath
             .split("/")
-            .every((component) => NAME.test(component))
+            .every((component) => componentName.test(component))
         )
           throw new Error("native_command_runtime_inventory_invalid");
         const destination = path.join(runtime, file.relativePath);
@@ -198,6 +201,22 @@ export namespace NativeCommandRuntime {
     return inventory;
   }
 
+  // The Python distribution has hundreds of small modules. Bound file
+  // descriptors and finish all in-flight writes before cleaning up a failure.
+  async function forEachEntry(
+    entries: ReadonlyMap<string, Entry>,
+    visit: (name: string, entry: Entry) => Promise<void>
+  ) {
+    const files = [...entries];
+    for (let start = 0; start < files.length; start += 8) {
+      const results = await Promise.allSettled(
+        files.slice(start, start + 8).map(([name, entry]) => visit(name, entry))
+      );
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
+    }
+  }
+
   async function project(
     directory: string,
     inventory: ReadonlyMap<string, Set<string>>,
@@ -214,7 +233,7 @@ export namespace NativeCommandRuntime {
           recursive: true,
         });
       }
-      for (const [name, entry] of entries) {
+      await forEachEntry(entries, async (name, entry) => {
         const destination = path.join(staging, name);
         if ("link" in entry) {
           await fs.symlink(entry.link, destination);
@@ -224,11 +243,11 @@ export namespace NativeCommandRuntime {
           await fs.copyFile(
             entry.copy.path,
             destination,
-            constants.COPYFILE_EXCL
+            constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE
           );
           await fs.chmod(destination, entry.copy.executable ? 0o500 : 0o400);
         }
-      }
+      });
       await verify(staging, inventory, entries);
       await fs.rename(staging, directory);
       cleanup.add(directory);
@@ -264,7 +283,7 @@ export namespace NativeCommandRuntime {
       )
         throw new Error("native_command_runtime_inventory_invalid");
     }
-    for (const [name, entry] of entries) {
+    await forEachEntry(entries, async (name, entry) => {
       const location = path.join(directory, name);
       const stat = await fs.lstat(location);
       if ("link" in entry) {
@@ -273,7 +292,7 @@ export namespace NativeCommandRuntime {
           (await fs.readlink(location)) !== entry.link
         )
           throw new Error("native_command_runtime_link_invalid");
-        continue;
+        return;
       }
       const mode = entry.copy.executable ? 0o500 : 0o400;
       if (
@@ -289,7 +308,7 @@ export namespace NativeCommandRuntime {
         !actual.sha256.every((byte, index) => byte === entry.copy.sha256[index])
       )
         throw new Error("native_command_runtime_file_changed");
-    }
+    });
   }
 
   function contains(parent: string, candidate: string) {

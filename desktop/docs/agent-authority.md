@@ -297,6 +297,14 @@ turn runs, messages are queued or a background command remains alive. The host
 captures access at input acceptance and bounds later terminal use by the
 command's launch authority. The person can stop the command through Processes.
 
+The [managed Python command](../src/main/python-command.ts) uses the
+same command profile as FX. Its interpreter, modules and launcher are
+part of the verified read-only command inventory outside the excluded
+installation. Only `grida-python` appears on the agent's search path for
+Python. The launcher scopes the FX interpreter and executable to the
+script and its children. Python isolation controls import resolution.
+The native command sandbox controls file and network access.
+
 Full access uses a separate explicit unconfined native scope. It permits
 ordinary-user filesystem, internet and local-network access and intentionally
 relinquishes command/file-tool exclusions for private state and credentials.

@@ -85,6 +85,22 @@ reach only the files within the deck.
 [Edit selected text](#edit-selected-text-in-an-svg-or-slide)
 [Work with an SVG selection](#work-with-an-svg-selection)
 
+## Repeat a local task with Python
+
+In a project chat on macOS or Linux, try asking the agent to do a batch edit.
+
+> Resize the photos in this folder to 800 pixels on the long side. Save copies
+> in a new folder and keep a script I can use when I add more photos.
+
+Desktop includes Python, Pillow, Nothing and Grida FX for the agent. You can
+ask it to run the saved script again without setting up Python. Local scripts
+can work offline. The chat model may still need a connection.
+
+The agent uses `grida-python` for self-contained scripts. Your terminal keeps
+its usual Python. The bundled command ignores project virtual environments
+and user packages. It has no built-in package installer. If the command is
+missing on a supported Desktop installation, update or reinstall Grida.
+
 ## Send a Film comment
 
 In **Videos**, point to a frame, clip, or media item and send it to the agent

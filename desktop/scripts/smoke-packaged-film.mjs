@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -456,6 +457,46 @@ composition fps 24/1 size 160x90
   console.log(
     "Packaged Film restored the trimmed clip marker and gap ruler marker."
   );
+
+  if (!windows) {
+    // Reuse the confined command fixture here to check the other end of
+    // the workflow. Videos must present and save edits to a generated cut.
+    const inputs = path.join(scratch, "generator");
+    await cp(new URL("./fixtures/python/", import.meta.url), inputs, {
+      recursive: true,
+    });
+    execFileSync(
+      path.join(resources, "managed-python", "grida-python"),
+      ["make_video.py", "generated"],
+      {
+        cwd: inputs,
+        timeout: 45_000,
+        env: {
+          HOME: scratch,
+          PATH: path.join(resources, "bundled-programs", "bin"),
+        },
+      }
+    );
+    await cp(path.join(inputs, "generated"), project, { recursive: true });
+    const generated = await readFile(timeline, "utf8");
+    await launch(async (evaluate, click) => {
+      await waitFor("the red product in the generated first shot", () =>
+        evaluate(
+          `${preview}.getContext('2d').getImageData(80, 28, 1, 1).data[0] > 240`
+        )
+      );
+      await click('[data-role="add-marker"]');
+      await waitFor("a saved edit to the generated cut", async () => {
+        const edited = await readFile(timeline, "utf8");
+        return (
+          edited !== generated &&
+          edited.includes("shot-0.nothing") &&
+          edited.includes("marker ")
+        );
+      });
+    });
+    console.log("Videos opened the Python cut and saved an edit.");
+  }
 } finally {
   fixture?.server.closeAllConnections();
   fixture?.server.close();

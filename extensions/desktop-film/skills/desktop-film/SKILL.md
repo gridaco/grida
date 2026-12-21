@@ -23,6 +23,11 @@ description: Work with a Nothing film in Grida Desktop. Identify the active proj
 - Use **Videos** to check the frame or timeline range affected by the edit. If
   you can only check the files, say which changes you verified there so the
   user can confirm playback in Desktop.
+- For generated shots or a repeatable cut, check `command -v grida-python`.
+  When available, run a self-contained project script with `grida-python script.py`.
+  It includes `import nothing as n`, Pillow and `grida.fx` for local workflows.
+  Keep the generator and inputs. Generate a fresh output directory on reruns
+  so edits made in Videos survive.
 - When `command -v nothing` finds the CLI, use `nothing inspect` and `nothing check` on the
   saved project entry. Use `nothing render` with a fresh output directory for
   frame checks. If the shell lacks GPU access, verify the frame in Videos.

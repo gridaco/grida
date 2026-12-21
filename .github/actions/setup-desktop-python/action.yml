@@ -1,0 +1,21 @@
+name: Prepare Desktop Python
+description: Provision the build interpreter and verify the locked runtime archives.
+runs:
+  using: composite
+  steps:
+    # Only the archive extractor uses the runner's Python. Desktop ships the
+    # target interpreter and SDK wheels selected by python.lock.json.
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+
+    - uses: actions/cache@v5
+      with:
+        path: desktop/node_modules/.cache/grida-python
+        key: desktop-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/python.lock.json') }}
+
+    # Recheck the hashes on cache hits too, before importing signing credentials.
+    - name: Fetch and verify runtime archives
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: node desktop/scripts/bundled-python.mjs fetch

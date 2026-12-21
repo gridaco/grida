@@ -15,6 +15,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { filmExtension, supportsFilm } from "./film-extension.mjs";
+import {
+  stageBundledPython,
+  verifyBundledPython,
+} from "./scripts/bundled-python.mjs";
 import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
@@ -49,11 +53,14 @@ const entitlementsPath = path.join(
   "entitlements.mac.plist"
 );
 
+const pythonDirectory = path.join("Resources", "managed-python") + path.sep;
 const osxSign = signingIdentity
   ? {
       identity: signingIdentity,
-      // These are license and source archives, outside the executable closure.
+      // osx-sign also detects binary data such as Python's standard library ZIP.
       ignore: (file: string) =>
+        (file.includes(pythonDirectory) &&
+          !/\/(?:python3\.\d+|[^/]+\.(?:dylib|so))$/.test(file)) ||
         file.includes(
           path.join(
             "Resources",
@@ -61,12 +68,15 @@ const osxSign = signingIdentity
             "third-party"
           ) + path.sep
         ),
-      optionsForFile: () => ({
-        hardenedRuntime: true,
-        entitlements: entitlementsPath,
-        "entitlements-inherit": entitlementsPath,
-        "gatekeeper-assess": false,
-      }),
+      optionsForFile: (file: string) =>
+        file.includes(pythonDirectory)
+          ? { hardenedRuntime: true, entitlements: [] }
+          : {
+              hardenedRuntime: true,
+              entitlements: entitlementsPath,
+              "entitlements-inherit": entitlementsPath,
+              "gatekeeper-assess": false,
+            },
     }
   : undefined;
 
@@ -265,6 +275,7 @@ const config: ForgeConfig = {
         { stdio: "inherit" }
       );
       stageBundledFilm(path.dirname(appPath), platform, arch);
+      await stageBundledPython(path.dirname(appPath), platform, arch);
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the
@@ -283,6 +294,16 @@ const config: ForgeConfig = {
           path.basename(outputPath)
         );
         if (!target) throw new Error("Unsupported native agent package target");
+        const resources =
+          target[1] === "darwin"
+            ? path.join(
+                outputPath,
+                productName + ".app",
+                "Contents",
+                "Resources"
+              )
+            : path.join(outputPath, "resources");
+        await verifyBundledPython(resources, target[1], target[2]);
         execFileSync(
           process.execPath,
           [script, outputPath, "--native-agent", target[1], target[2]],

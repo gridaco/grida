@@ -1,0 +1,74 @@
+{
+  "versions": {
+    "python": "3.15.3",
+    "grida": "0.16.0",
+    "libnothing": "0.9.10",
+    "pillow": "12.3.0"
+  },
+  "libnothing": {
+    "url": "https://files.pythonhosted.org/packages/55/92/ba046ca80c8ed93742e1d1e7e1c8ab45516982dc436375aac80ce85281c1/libnothing-0.9.10-py3-none-any.whl",
+    "sha256": "a521125b984ededecadda411a8f7c1615f7dc0ff7cb064c1907dcab9993102d9"
+  },
+  "notices": {
+    "url": "https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/20261215",
+    "sha256": "05b0f102c23732e11ebeab2a65e5e16c378cd786eaf59c4337772ec15f023fb0"
+  },
+  "targets": {
+    "darwin-arm64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646"
+      },
+      "grida": {
+        "url": "https://files.pythonhosted.org/packages/e9/74/3e37a89d6b78741b7a4c86ef9fc805c77fe7c457e574c0e715fa8dae45ee/grida-0.16.0-py3-none-macosx_11_0_arm64.whl",
+        "sha256": "bce8368633ed3c30c0b1df40ef724f19023765a1a81352d8012397c90ddd1657"
+      },
+      "pillow": {
+        "url": "https://files.pythonhosted.org/packages/dd/44/668fb1437e8ce420f62d6106eb66e44a5971602a4d794615bdf79315d82d/pillow-12.3.0-cp315-cp315-macosx_11_0_arm64.whl",
+        "sha256": "71d6097b330eea8fd15097780c8e89cb1a8ce7838669f48c5bacd6f663dd4701"
+      }
+    },
+    "darwin-x64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198"
+      },
+      "grida": {
+        "url": "https://files.pythonhosted.org/packages/86/0a/7b925afcaacca81e09f354e56c879919ab037cc3511e10b7a1df5fd303f9/grida-0.16.0-py3-none-macosx_10_12_x86_64.whl",
+        "sha256": "0acf7fd92b7c56278476fe803d6b7cd44fe622156c85f563f347127400fabc54"
+      },
+      "pillow": {
+        "url": "https://files.pythonhosted.org/packages/12/40/d306fc2c8e4d45d7f175c77edca7063be7b86fe7fe6e68f4353bf71d808c/pillow-12.3.0-cp315-cp315-macosx_10_15_x86_64.whl",
+        "sha256": "dc624f6bc473dacdf7ef7eb8678d0d08edf15cd94fad6ae5c7d6cc67a4e4902f"
+      }
+    },
+    "linux-arm64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d"
+      },
+      "grida": {
+        "url": "https://files.pythonhosted.org/packages/2d/3b/0462cc15a231c53f4f30d2853ee8f25931d5f37a8f86aa534826f137207b/grida-0.16.0-py3-none-manylinux_2_28_aarch64.whl",
+        "sha256": "dbf851702f5d7378162dd289bff49801091a7e5920de052d1ad1bd2eac83deeb"
+      },
+      "pillow": {
+        "url": "https://files.pythonhosted.org/packages/0c/08/93fa2e70e30a2d81547e481b6ee2bb9522117221fb1e0ce4b5df70967677/pillow-12.3.0-cp315-cp315-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "sha256": "28ce87c5ab450a9dd970b52e5aca5fe63ed432d18a2eaddd1979a00a1ba24ace"
+      }
+    },
+    "linux-x64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5"
+      },
+      "grida": {
+        "url": "https://files.pythonhosted.org/packages/03/7e/484b4346e08590919413d282f793d292488db6122b75b62d8c22de7cb12b/grida-0.16.0-py3-none-manylinux_2_28_x86_64.whl",
+        "sha256": "8f9aa8b8dbb9292136415f663c8a4aa870c14e7a08b8d62e0113e0a8c3750523"
+      },
+      "pillow": {
+        "url": "https://files.pythonhosted.org/packages/f8/6d/043e96ff814fc31a33077e4cba86082167db520c93632afdf2042febbb0c/pillow-12.3.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "sha256": "6b02afb9b97f65fbca5f31db6a2a3ba21aa93030225f150fa3f249717e938fb4"
+      }
+    }
+  }
+}

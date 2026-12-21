@@ -46,6 +46,8 @@ on:
       - "editor/public/brands/figma/symbol-outline.svg"
       - "editor/public/onboarding/*.webp"
       - "editor/public/dummy/video/mp4/mp4-30s-5mb.mp4"
+      - ".github/actions/setup-desktop-python/action.yml"
+      - ".github/scripts/verify-desktop-commands.sh"
       - ".github/workflows/realease-desktop-app.yml"
       - ".github/workflows/verify-desktop-package.yml"
   workflow_dispatch:
@@ -89,8 +91,12 @@ jobs:
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare the managed Python runtime
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-desktop-python
+
       - name: Verify linked package and archive guards
-        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts
+        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts bundled-python.test.ts
 
       - name: Build linked workspace packages
         # The desktop bundles several @grida/* workspace packages whose dist/ is
@@ -107,6 +113,10 @@ jobs:
 
       - name: Verify Film runtime and command admission
         run: pnpm exec vitest run film-extension.test.ts
+
+      - name: Verify the managed Python launcher and command projection
+        if: runner.os != 'Windows'
+        run: pnpm exec vitest run src/main/python-command.test.ts src/main/native-command-runtime.test.ts src/main/native-agent-command-profile.test.ts
 
       - name: Verify hosted FX commands with the installed engine
         if: matrix.image == 'ubuntu-24.04' || matrix.image == 'macos-26'
@@ -130,18 +140,11 @@ jobs:
           GRIDA_FILM_SMOKE_EXECUTABLE: ${{ matrix.filmExecutable }}
         run: node scripts/smoke-packaged-film.mjs "$GRIDA_FILM_SMOKE_EXECUTABLE"
 
-      - name: Verify the packaged Nothing CLI in confined workspace Chat
-        if: matrix.image == 'ubuntu-24.04' && matrix.arch == 'x64'
+      - name: Verify packaged Python and Nothing in confined workspace Chat
+        if: runner.os != 'Windows'
         shell: bash
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get install -y --no-install-recommends bubblewrap
-          # Match rust.yml's native sandbox setup on this ephemeral runner.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          export GRIDA_DESKTOP_TEST_NATIVE_RESOURCES="$PWD/out/Grida-linux-x64/resources"
-          test -d "$GRIDA_DESKTOP_TEST_NATIVE_RESOURCES"
-          pnpm exec vitest run src/main/film-command.packaged.test.ts
+        timeout-minutes: 6
+        run: bash ../.github/scripts/verify-desktop-commands.sh
 
       - name: Verify window chrome, chat recovery, and tool bindings
         if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
@@ -159,9 +162,7 @@ jobs:
             src/main/bundled-renderer-assets.electron.test.ts \
             src/bridge/workspace-cleanup.electron.test.ts \
             src/main/browser-automation.electron.test.ts \
-            src/main/film-command.packaged.test.ts \
             src/main/live-chat-catalog.test.ts \
-            src/main/native-agent-command-profile.test.ts \
             src/main/native-agent-permissions.test.ts \
             src/main/native-chat-ipc.test.ts \
             src/main/native-agent-chat.test.ts \
