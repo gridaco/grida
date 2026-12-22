@@ -1,7 +1,7 @@
 {
   "format": 1,
   "generator": "cargo-about 0.8.2",
-  "cargo_lock_sha256": "045109cd92ffbe87c6b96feb6850132cc802c042853263e4bbb6605360a1462f",
+  "cargo_lock_sha256": "cc2830db15f058c460099f3bb22d7c21c21f730bfacb765677c5f1d72edb5754",
   "targets": [
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
