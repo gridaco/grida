@@ -40,6 +40,7 @@ describe("Managed Python distribution", () => {
         `/cpython-${lock.versions.python}%2B`
       );
       expect(target.python.url).toMatch(/-install_only_stripped\.tar\.gz$/);
+      expect(target.uv.url).toContain(`/uv-${lock.uv}-py3-none-`);
       expect(target.grida.url).toContain(
         `/grida-${lock.versions.grida}-py3-none-`
       );
@@ -78,12 +79,14 @@ describe("Managed Python distribution", () => {
     const platform = "linux";
     const arch = process.arch === "arm64" ? "x64" : "arm64";
     const interpreter = "bin/python3.15";
+    const installer = "bin/uv";
     const library = "lib/python315.zip";
     const verify = () => verifyBundledPython(resources, platform, arch);
 
-    function stage(cpu: string = arch) {
+    function stage(cpu: string = arch, uvCpu: string = arch) {
       const files = [
         [interpreter, fixtureBinary({ os: platform, cpu })],
+        [installer, fixtureBinary({ os: platform, cpu: uvCpu })],
         [library, Buffer.from("test library")],
       ] as const;
       const manifest = {
@@ -94,7 +97,7 @@ describe("Managed Python distribution", () => {
           const file = path.join(root, name);
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.writeFileSync(file, bytes, {
-            mode: name === interpreter ? 0o755 : 0o644,
+            mode: name === library ? 0o644 : 0o755,
           });
           return {
             path: name,
@@ -123,6 +126,15 @@ describe("Managed Python distribution", () => {
     it("rejects a wrong-architecture interpreter even with a matching digest", async () => {
       stage(process.arch);
       await expect(verify()).rejects.toThrow(/architecture/);
+    });
+    it("rejects a wrong-architecture uv even with a matching digest", async () => {
+      stage(arch, process.arch);
+      await expect(verify()).rejects.toThrow(/architecture/);
+    });
+    it("refuses a modified installer before executing it", async () => {
+      stage();
+      fs.appendFileSync(path.join(root, installer), "modified");
+      await expect(verify()).rejects.toThrow(/Python resource changed/);
     });
     it("rejects unexpected startup files", async () => {
       stage();

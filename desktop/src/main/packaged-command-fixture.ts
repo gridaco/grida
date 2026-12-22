@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,8 +13,9 @@ import { NativeCommandProfiles } from "./native-agent-command-profile";
 // Login capture is cached for the lifetime of Main. Give these scenarios one
 // clean home, with no developer shell settings or release runner credentials.
 beforeAll(async () => {
+  // The package store must sit outside Act's shared /tmp write grant.
   const home = await fs.mkdtemp(
-    path.join(await fs.realpath(os.tmpdir()), "grida-command-home-")
+    path.join(await fs.realpath(os.homedir()), ".grida-command-home-")
   );
   const shell = path.join(home, "login-shell");
   await fs.writeFile(
@@ -21,6 +23,7 @@ beforeAll(async () => {
     '#!/bin/sh\nexec /usr/bin/env -i -0 PATH=/usr/bin:/bin HOME="${0%/*}"\n',
     { mode: 0o700 }
   );
+  vi.stubEnv("HOME", home);
   vi.stubEnv("SHELL", shell);
   return async () => {
     vi.unstubAllEnvs();
@@ -37,6 +40,7 @@ export type CommandOutcome = {
 type Command = {
   cmd: string;
   access: string;
+  directory?: string;
   yield_time_ms?: number;
 };
 
@@ -46,6 +50,7 @@ export async function runPackagedCommand({
   command,
   mode = "act",
   retainUntilStop = false,
+  packageApproval,
   prepare,
   verify,
 }: {
@@ -53,8 +58,12 @@ export async function runPackagedCommand({
   command: Command;
   mode?: "act" | "plan";
   retainUntilStop?: boolean;
-  prepare: (cwd: string, scratch: string) => Promise<void>;
-  verify: (result: CommandOutcome, cwd: string) => Promise<void> | void;
+  packageApproval?: {
+    decision: "approve_once" | "decline";
+    destinations?: readonly string[];
+  };
+  prepare?: (cwd: string, scratch: string) => Promise<void>;
+  verify?: (result: CommandOutcome, cwd: string) => Promise<void> | void;
 }) {
   const resources = await fs.realpath(resourcesPath);
   // Act can write to shared /tmp as well as the project. The probe needs a
@@ -74,14 +83,15 @@ export async function runPackagedCommand({
     const env = await NativeCommandProfiles.programEnvironment();
     expect(Object.keys(env).sort()).toEqual(["HOME", "PATH"]);
     await fs.mkdir(cwd, { mode: 0o700 });
-    await prepare(cwd, scratch);
+    expect(env.HOME).toBe(os.homedir());
+    await prepare?.(cwd, scratch);
     chat = await NativeAgentChat.start({
       resourcesPath: resources,
       cwd,
       stateDirectory,
       configHome,
       workspace: {
-        id: "eac20941e6a410aa",
+        id: randomBytes(8).toString("hex"),
         primary: { id: "project", name: "Film fixture", path: cwd },
         additionalReadRoots: [],
         protectedPaths: [resources, stateDirectory, configHome],
@@ -112,6 +122,39 @@ export async function runPackagedCommand({
     const permission = await chat.permissionMode(session);
     expect(permission.mode).toBe("restricted");
     await chat.submit(session, "run-command", "Check the project.", mode);
+    if (packageApproval) {
+      const root = path.join(env.HOME, ".grida-python");
+      // The directory grant covers one command. Its HTTPS connections
+      // receive separate reviews while that same process is running.
+      for (const host of [undefined, ...(packageApproval.destinations ?? [])]) {
+        const review = await vi.waitFor(
+          async () => {
+            const snapshot = await chat!.observe(session);
+            const pending = await chat!.approvals(session, snapshot);
+            expect(pending).toHaveLength(1);
+            return pending[0];
+          },
+          { timeout: 15_000 }
+        );
+        expect(review).toMatchObject({
+          tool: "exec_command",
+          command: command.cmd,
+          directory: "python-packages",
+          access: "read_write",
+          root,
+          cwd: root,
+          managedNetwork: true,
+          scope: {
+            resolvedCwd: root,
+            writeRoots: expect.arrayContaining([root]),
+          },
+        });
+        if (host)
+          expect(review).toMatchObject({ network: { host, port: 443 } });
+        else expect(review).not.toHaveProperty("network");
+        await chat.answerApproval(session, review, packageApproval.decision);
+      }
+    }
     await vi.waitFor(
       async () => {
         expect((await chat!.observe(session)).latest?.status).toBe("succeeded");
@@ -128,6 +171,10 @@ export async function runPackagedCommand({
       ({ type }) => type === "function_call_output"
     )?.output;
     expect(output).toBeDefined();
+    if (packageApproval?.decision === "decline") {
+      expect(output).toContain("permission_declined");
+      return;
+    }
     const result = JSON.parse(output!) as CommandOutcome;
     expect(result).toMatchObject({
       status: "succeeded",
@@ -139,7 +186,7 @@ export async function runPackagedCommand({
         ),
       ],
     });
-    await verify(result, cwd);
+    await verify?.(result, cwd);
     if (retainUntilStop) {
       const running = await chat.listBackgroundProcesses(session);
       expect(running).toMatchObject([

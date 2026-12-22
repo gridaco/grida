@@ -260,6 +260,52 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     }
   });
 
+  it("binds a private package directory only for reviewed commands", async () => {
+    const test = workspaceFixture();
+    const home = path.join(path.dirname(test.stateDirectory), "home");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    const root = path.join(home, ".grida-python");
+    const stage = (managedPython?: true) =>
+      NativeAgentPermissions.stage(
+        test.stateDirectory,
+        { ...test.workspace, allowScopedAccess: true },
+        undefined,
+        {
+          managedPython,
+          helper: { path: "/usr/bin/true", sha256: Array(32).fill(0) },
+          runtimePaths: ["/usr/bin"],
+          temporaryParent: path.dirname(home),
+          diskRead: true,
+          environment: { HOME: home },
+        }
+      );
+    try {
+      expect((await stage()).scopedAccess?.pythonPackages).toBeUndefined();
+      expect(fs.existsSync(root)).toBe(false);
+      const selected = await stage(true);
+      const { directories, command } = JSON.parse(
+        fs.readFileSync(selected.profile, "utf8")
+      );
+      expect(command).not.toHaveProperty("managedPython");
+      expect(directories[2]).toEqual({
+        id: "python-packages",
+        path: root,
+        name: "Grida Python packages",
+        generation: expect.any(String),
+        commandReadWrite: "ask",
+      });
+      expect(selected.askRoots.has("python-packages")).toBe(false);
+      expect(selected.scopedAccess?.pythonPackages?.path).toBe(root);
+      fs.rmdirSync(root);
+      fs.symlinkSync(test.additional.path, root);
+      expect((await stage(true)).scopedAccess?.pythonPackages).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      test.close();
+    }
+  });
+
   it("refuses to offer a review assembled from different control revisions", async () => {
     const request =
       vi.fn<(method: string, params: unknown) => Promise<unknown>>();

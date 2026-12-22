@@ -9,7 +9,9 @@ import type {
   NativeApprovalReviewFailure,
 } from "@grida/desktop-bridge";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import type { NativeCommandProfile } from "./native-agent-command-profile";
 import { NativeAgentFingerprint } from "./native-agent-fingerprint";
@@ -83,6 +85,7 @@ export type NativeApprovalReview = ApprovalBasis &
 type ScopedAccess = Readonly<{
   commandEscalation?: boolean;
   project: { id: string; path: string };
+  pythonPackages?: { id: string; path: string };
   protectedPaths: readonly string[];
   workspaceId: string;
 }>;
@@ -231,23 +234,42 @@ export class NativeAgentPermissions {
           launchProtectedPaths.includes(workspace.generatedOutputRoot)))
     )
       throw invalidProfile();
+    const pythonPackages =
+      command?.managedPython && workspace.allowScopedAccess
+        ? await capturePythonPackages(
+            command.environment.HOME,
+            directories,
+            protectedPaths
+          )
+        : undefined;
     const scopedAccess =
       command && workspace.allowScopedAccess
-        ? { workspaceId: workspace.id, project: primary, protectedPaths }
+        ? {
+            workspaceId: workspace.id,
+            project: primary,
+            protectedPaths,
+            ...(pythonPackages && { pythonPackages }),
+          }
         : undefined;
     const data = JSON.stringify({
       version: 1,
       workspace: workspace.id,
       revision: command ? "default-v1" : "ask-me-v1",
       primary: primary.id,
-      directories,
+      directories: pythonPackages
+        ? [...directories, { ...pythonPackages, commandReadWrite: "ask" }]
+        : directories,
       protectedPaths: launchProtectedPaths,
       ...(workspace.generatedOutputRoot && {
         generatedOutputRoot: workspace.generatedOutputRoot,
       }),
       ...(command ? { allowFullAccess: true } : {}),
       ...(hooks ? { hooks: hooks.hooks } : {}),
-      ...(command ? { command } : hooks ? { command: hooks.command } : {}),
+      ...(command
+        ? { command: { ...command, managedPython: undefined } }
+        : hooks
+          ? { command: hooks.command }
+          : {}),
     });
     if (Buffer.byteLength(data) > 64 * 1024) throw invalidProfile();
     return {
@@ -376,6 +398,43 @@ export class NativeAgentPermissions {
       sessionRevision: receipt.sessionRevision,
       journalPosition: receipt.journalPosition,
     };
+  }
+}
+
+// Packages are a separate, reviewed command destination. Never add a
+// persistent write grant to project commands or to the file tools.
+async function capturePythonPackages(
+  home: string | undefined,
+  directories: readonly Directory[],
+  protectedPaths: readonly string[]
+) {
+  const id = "python-packages";
+  const name = "Grida Python packages";
+  // Full access appends one more directory to the native limit of 32.
+  if (!home || !path.isAbsolute(home) || directories.length >= 31) return;
+  try {
+    const realHome = await fs.realpath(home);
+    if (realHome !== (await fs.realpath(os.homedir()))) return;
+    const root = path.join(realHome, ".grida-python");
+    const overlaps = (other: string) =>
+      within(root, other) || within(other, root);
+    if (
+      directories.some(
+        (d) => d.id === id || d.name === name || overlaps(d.path)
+      ) ||
+      protectedPaths.some(overlaps)
+    )
+      return;
+    await fs
+      .mkdir(root, { mode: 0o700 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    await requirePrivateDirectory(root);
+    return await captureDirectory({ id, name, path: root });
+  } catch {
+    // An unavailable user store must not prevent offline scripts or Chat.
+    return;
   }
 }
 
@@ -511,8 +570,9 @@ function readReview(
   if (effect.kind === "command" || effect.kind === "escalated_command") {
     if (
       !scoped ||
-      directory !== scoped.project.id ||
-      root !== scoped.project.path ||
+      ![scoped.project, scoped.pythonPackages].some(
+        (target) => target?.id === directory && target.path === root
+      ) ||
       !boundedText(effect.command, MAX_COMMAND_BYTES) ||
       !boundedText(effect.cwd, MAX_PATH_BYTES) ||
       !within(root, effect.cwd) ||

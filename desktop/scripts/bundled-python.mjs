@@ -18,6 +18,7 @@ const cache = fileURLToPath(
 );
 const minor = lock.versions.python.split(".").slice(0, 2).join(".");
 const executable = "bin/python" + minor;
+const installer = "bin/uv";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function targetFor(platform, arch) {
@@ -157,7 +158,9 @@ function verifyFiles(directory, platform, arch) {
     assert(
       platform === "darwin" &&
         process.platform === platform &&
-        (file.path === executable || /\.(dylib|so)$/.test(file.path)),
+        (file.path === executable ||
+          file.path === installer ||
+          /\.(dylib|so)$/.test(file.path)),
       `Python resource changed: ${file.path}`
     );
     execFileSync("/usr/bin/codesign", [
@@ -206,13 +209,18 @@ export async function verifyBundledPython(resources, platform, arch) {
   assert(fs.lstatSync(path.join(directory, "inventory.json")).isFile());
   verifyFiles(directory, platform, arch);
   const python = path.join(directory, executable);
+  const uv = path.join(directory, installer);
   readExecutable(python, platform, arch, true);
+  readExecutable(uv, platform, arch, true);
   if (platform === process.platform && arch === process.arch) {
-    const versions = execFileSync(python, ["-I", "-B", "-c", smoke], {
-      encoding: "utf8",
-      env: {},
-      timeout: 15000,
-    });
+    const options = { encoding: "utf8", env: {}, timeout: 15000 };
+    const version = execFileSync(uv, ["--no-config", "--version"], options);
+    assert.deepEqual(
+      version.trim().split(/\s+/, 2),
+      ["uv", lock.uv],
+      "Unexpected uv version"
+    );
+    const versions = execFileSync(python, ["-I", "-B", "-c", smoke], options);
     assert.deepEqual(JSON.parse(versions), lock.versions);
   }
   return true;

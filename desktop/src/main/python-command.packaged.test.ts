@@ -1,7 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { supportsFilm } from "../../film-extension.mjs";
 import { versions } from "../../scripts/python.lock.json";
@@ -122,6 +125,77 @@ describe.runIf(!!resourcesPath && process.platform !== "win32")(
       60_000
     );
 
+    it("reviews one shared package change and reuses the wheel across workspaces", async () => {
+      expect.hasAssertions();
+      // Use the same wheel as the native proxy regression without starting
+      // its test registry. No package index or system Python is needed.
+      const registry = fileURLToPath(
+        new URL(
+          "../../../crates/grida-agent/src/processes/network/package_registry.py",
+          import.meta.url
+        )
+      );
+      const wheel = "grida_proxy_wheel-1.0.0-py3-none-any.whl";
+      const bytes = execFileSync(
+        path.join(resourcesPath!, "managed-python", "grida-python"),
+        [
+          "-c",
+          'import runpy, sys; sys.stdout.buffer.write(runpy.run_path(sys.argv[1])["python_wheel"]())',
+          registry,
+        ],
+        { env: { HOME: os.homedir(), PATH: "/usr/bin:/bin" }, timeout: 15_000 }
+      );
+      await fs.writeFile(path.join(os.homedir(), wheel), bytes, { flag: "wx" });
+      const install = `install "$HOME/${wheel}"`;
+      const absent =
+        'import importlib.util; assert importlib.util.find_spec("grida_proxy_wheel") is None';
+
+      // Each call starts a new Chat host with an independent project.
+      await changePackages(install, "decline");
+      await checkImport(absent);
+      await changePackages(install);
+      await runPackagedCommand({
+        resourcesPath: resourcesPath!,
+        command: {
+          cmd: "grida-python list",
+          access: "read",
+          yield_time_ms: 15_000,
+        },
+        verify: ({ content: [output] }) => {
+          expect(output).toMatch(/grida-proxy-wheel\s+1\.0\.0/);
+        },
+      });
+      await checkImport(`from pathlib import Path
+import grida_proxy_wheel as package
+assert package.value == 1
+root = Path.home() / ".grida-python"
+assert Path(package.__file__).is_relative_to(root)
+try:
+    (root / "unapproved.txt").touch()
+except OSError as error:
+    import errno
+    assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+else:
+    raise AssertionError("Ordinary workspace commands can modify shared packages")`);
+      await changePackages("uninstall grida-proxy-wheel");
+      await checkImport(absent);
+    }, 120_000);
+
+    it.runIf(process.env.GRIDA_DESKTOP_TEST_PYPI === "1")(
+      "loads a native wheel after separate PyPI index and artifact approvals",
+      async () => {
+        expect.hasAssertions();
+        await changePackages("install numpy==2.5.5", "approve_once", [
+          "pypi.org",
+          "files.pythonhosted.org",
+        ]);
+        await checkImport(
+          "import numpy as np; assert np.arange(6).mean() == 2.5"
+        );
+      },
+      90_000
+    );
+
     it.each(["plan", "act"] as const)(
       "confines writes and raw networking in %s and retains only running work",
       async (mode) => {
@@ -165,6 +239,34 @@ describe.runIf(!!resourcesPath && process.platform !== "win32")(
     );
   }
 );
+
+function changePackages(
+  args: string,
+  decision: "approve_once" | "decline" = "approve_once",
+  destinations?: string[]
+) {
+  return runPackagedCommand({
+    resourcesPath: resourcesPath!,
+    command: {
+      cmd: `grida-python ${args}`,
+      access: "read_write",
+      directory: "python-packages",
+      yield_time_ms: 30_000,
+    },
+    packageApproval: { decision, destinations },
+  });
+}
+
+function checkImport(script: string) {
+  return runPackagedCommand({
+    resourcesPath: resourcesPath!,
+    command: {
+      cmd: `grida-python -c '${script}'`,
+      access: "read_write",
+      yield_time_ms: 30_000,
+    },
+  });
+}
 
 async function verifyFilmProject(read: (file: string) => Promise<string>) {
   expect(JSON.parse(await read("inspection.json"))).toMatchObject({

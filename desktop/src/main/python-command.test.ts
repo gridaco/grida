@@ -19,6 +19,9 @@ printf '%s\\n' "$GRIDA_FX_BIN" "$GRIDA_FX_PYTHON" "$@" "\${PYTHONHOME:-clean}" "
   "lib/python3.15/site-packages/grida/fx/__init__.py": "# FX SDK",
   "lib/python3.15/site-packages/PIL/Image.py": "# Pillow",
   [moduleName]: "# Python module",
+  "bin/uv": "#!/bin/sh\nexit 0\n",
+  "lib/python3.15/site-packages/sitecustomize.py": "# managed site",
+  "lib/python3.15/site-packages/grida_packages.py": "# package commands",
   [library]: "library",
 };
 const manifest = {
@@ -50,7 +53,7 @@ describe.skipIf(process.platform === "win32")(
         const file = path.join(root, name);
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, body, {
-          mode: name === interpreter ? 0o755 : 0o644,
+          mode: name === interpreter || name === "bin/uv" ? 0o755 : 0o644,
         });
       }
       await fs.copyFile(
@@ -110,6 +113,7 @@ describe.skipIf(process.platform === "win32")(
         },
         [resources]
       );
+      expect(profile?.managedPython).toBe(true);
       const bin = profile!.environment.PATH.split(path.delimiter)[0]!;
       expect(await fs.readdir(bin)).toEqual(["grida-fx", "grida-python"]);
       const { PATH, PYTHONHOME, PYTHONPATH } = profile!.environment;
@@ -170,6 +174,7 @@ describe.skipIf(process.platform === "win32")(
       { arch: "other" },
       { version: "3.12.0" },
       { files: manifest.files.slice(1) },
+      { files: manifest.files.filter((item) => item.path !== "bin/uv") },
       { files: manifest.files.filter((item) => item.path !== moduleName) },
       ...[
         "lib/../outside",

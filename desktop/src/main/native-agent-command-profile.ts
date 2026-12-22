@@ -19,6 +19,8 @@ type Pin = Readonly<{ path: string; sha256: number[] }>;
 /** The command block of a native launch profile under the Default preset. */
 export type NativeCommandProfile = Readonly<{
   helper: Pin;
+  /** Desktop uses this to bind the optional shared package directory. */
+  managedPython?: true;
   bundledRuntime?: NativeCommandRuntime.BundledRuntime;
   bubblewrap?: Pin;
   runtimePaths: readonly string[];
@@ -64,21 +66,23 @@ export namespace NativeCommandProfiles {
   ): Promise<NativeCommandProfile | undefined> {
     if (process.platform !== "darwin" && process.platform !== "linux")
       return undefined;
-    const [shell, tools] = await Promise.all([
+    const [shell, { tools, python }] = await Promise.all([
       programEnvironment(),
       FxExtension.command(resources).then(async (fx) => {
         const bundled: NativeCommandRuntime.Command[] = [];
+        const python =
+          fx && (await PythonCommand.resolve(resources, fx.version));
         if (fx) {
           bundled.push({ ...fx, bundledSkill: fx.extension });
-          const python = await PythonCommand.resolve(resources, fx.version);
           if (python) bundled.push(python);
         }
-        return NativeCommandRuntime.prepare(
+        const tools = await NativeCommandRuntime.prepare(
           resources,
           workspace,
           protectedPaths,
           [...bundled, ...commands]
         );
+        return { tools, python };
       }),
     ]);
     const programs = tools.programs;
@@ -92,7 +96,10 @@ export namespace NativeCommandProfiles {
     const bundledSkills = programs?.bundledSkills;
     const skills = bundledSkills?.length ? { bundledSkills } : {};
     const projected = tools.bundledRuntime
-      ? { bundledRuntime: tools.bundledRuntime }
+      ? {
+          bundledRuntime: tools.bundledRuntime,
+          ...(python && { managedPython: true as const }),
+        }
       : {};
     if (hooks) {
       const { hooksOnly: _hooksOnly, ...command } = hooks.command;

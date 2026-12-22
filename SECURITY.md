@@ -1267,9 +1267,20 @@ actions.
   the projection verifies the installed bytes, including signed native modules.
   The [launcher](desktop/scripts/grida-python) selects the private interpreter
   and FX engine for its own process tree. It starts isolated from shell Python
-  settings and user packages. Scripts run as ordinary agent commands, with
-  the same review, process ownership and sandbox rules. No package installation,
-  project startup hook or extra credential path is registered by the launcher.
+  settings and system user packages. Scripts run as ordinary agent commands,
+  with the same review, process ownership and sandbox rules.
+  [Desktop permissions](desktop/src/main/native-agent-permissions.ts) can
+  bind a private shared directory under the user's home. Only a separately
+  reviewed `python-packages` command can write there under the default profile.
+  Project commands retain their original scope. [Package management](desktop/scripts/grida_packages.py)
+  runs the bundled uv in that command with the existing proxy and destination
+  reviews. The [managed import path](desktop/scripts/sitecustomize.py) appends
+  compatible packages after the pinned SDKs without evaluating downloaded
+  `.pth` files. Imported packages are third-party code shared across workspaces
+  and execute under the importing command's permissions. On macOS, the
+  [signing configuration](desktop/forge.config.ts) permits external native
+  libraries in the Python process. The uv binary and bundled libraries gain
+  no entitlements. The Electron host's profile is unchanged.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
   supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)

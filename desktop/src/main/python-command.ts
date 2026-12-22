@@ -7,16 +7,20 @@ import { NativeCommandRuntime } from "./native-command-runtime";
 
 const minor = versions.python.split(".").slice(0, 2).join(".");
 const interpreter = "bin/python" + minor;
+const installer = "bin/uv";
 const packages = "lib/python" + minor + "/site-packages/";
 const required = [
   interpreter,
+  installer,
+  packages + "sitecustomize.py",
+  packages + "grida_packages.py",
   "lib/python" + minor.replace(".", "") + ".zip",
   packages + "grida/fx/__init__.py",
   packages + "nothing/__init__.py",
   packages + "PIL/Image.py",
 ];
 
-// Only the interpreter and ordinary library data are projected. A project
+// Only the two pinned executables and bundled libraries are projected. A project
 // cannot add search roots, executables, startup hooks or symlinks here.
 function inventory(bytes: Buffer) {
   const data = JSON.parse(bytes.toString("utf8"));
@@ -34,6 +38,7 @@ function inventory(bytes: Buffer) {
     if (
       typeof name !== "string" ||
       (name !== interpreter &&
+        name !== installer &&
         (!/^lib(?:\/(?:[a-zA-Z0-9_][a-zA-Z0-9._+-]*|\.dylibs))+$/.test(name) ||
           name.endsWith(".pth"))) ||
       files.has(name) ||
@@ -76,7 +81,8 @@ export namespace PythonCommand {
         // Bound concurrent reads even when the inventory contains many modules.
         const batch = await Promise.all(
           entries.slice(i, i + 8).map(async ([relativePath, digest]) => {
-            const executable = relativePath === interpreter;
+            const executable =
+              relativePath === interpreter || relativePath === installer;
             const pin = await NativeCommandRuntime.pinFile(
               path.join(root, relativePath),
               executable

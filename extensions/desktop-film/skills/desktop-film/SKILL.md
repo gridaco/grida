@@ -26,6 +26,10 @@ description: Work with a Nothing film in Grida Desktop. Identify the active proj
 - For generated shots or a repeatable cut, check `command -v grida-python`.
   When available, run a self-contained project script with `grida-python script.py`.
   It includes `import nothing as n`, Pillow and `grida.fx` for local workflows.
+  For a missing library, check `grida-python list`. If the `python-packages`
+  directory is available, use a separate Act command with that directory ID,
+  `read_write` access and `grida-python install PACKAGE`. Extra packages are
+  shared across workspaces. Run the script back in the project directory.
   Keep the generator and inputs. Generate a fresh output directory on reruns
   so edits made in Videos survive.
 - When `command -v nothing` finds the CLI, use `nothing inspect` and `nothing check` on the

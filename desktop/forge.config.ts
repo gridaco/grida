@@ -11,6 +11,7 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import * as dotenv from "dotenv";
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,6 +20,7 @@ import {
   stageBundledPython,
   verifyBundledPython,
 } from "./scripts/bundled-python.mjs";
+import pythonLock from "./scripts/python.lock.json";
 import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
@@ -53,14 +55,62 @@ const entitlementsPath = path.join(
   "entitlements.mac.plist"
 );
 
-const pythonDirectory = path.join("Resources", "managed-python") + path.sep;
+const pythonDirectory =
+  path.join(path.sep, "Resources", "managed-python") + path.sep;
+const pythonMinor = pythonLock.versions.python.split(".").slice(0, 2).join(".");
+// Only CPython needs to load native wheels signed outside Grida's team.
+// Do not give it the Electron app's JIT or device entitlements.
+const pythonTools = new Map<string, string[]>([
+  [
+    path.join("bin", "python" + pythonMinor),
+    ["com.apple.security.cs.disable-library-validation"],
+  ],
+  [path.join("bin", "uv"), []],
+]);
+
+function pythonEntitlements(file: string) {
+  const relative = file.slice(
+    file.lastIndexOf(pythonDirectory) + pythonDirectory.length
+  );
+  return (
+    pythonTools.get(relative) ??
+    (/\.(dylib|so)$/.test(relative) ? [] : undefined)
+  );
+}
+
+function verifyPythonSigning(resources: string) {
+  for (const [tool, keys] of pythonTools) {
+    const file = path.join(resources, "managed-python", tool);
+    const plist = execFileSync("/usr/bin/codesign", [
+      "--display",
+      "--entitlements",
+      "-",
+      "--xml",
+      file,
+    ]);
+    const entitlements = execFileSync(
+      "/usr/bin/plutil",
+      ["-convert", "json", "-o", "-", "-"],
+      {
+        input: plist,
+        encoding: "utf8",
+      }
+    );
+    assert.deepEqual(
+      JSON.parse(entitlements),
+      Object.fromEntries(keys.map((key) => [key, true])),
+      "Unexpected signed entitlements for " + tool
+    );
+  }
+}
+
 const osxSign = signingIdentity
   ? {
       identity: signingIdentity,
       // osx-sign also detects binary data such as Python's standard library ZIP.
       ignore: (file: string) =>
         (file.includes(pythonDirectory) &&
-          !/\/(?:python3\.\d+|[^/]+\.(?:dylib|so))$/.test(file)) ||
+          pythonEntitlements(file) === undefined) ||
         file.includes(
           path.join(
             "Resources",
@@ -70,7 +120,10 @@ const osxSign = signingIdentity
         ),
       optionsForFile: (file: string) =>
         file.includes(pythonDirectory)
-          ? { hardenedRuntime: true, entitlements: [] }
+          ? {
+              hardenedRuntime: true,
+              entitlements: pythonEntitlements(file) ?? [],
+            }
           : {
               hardenedRuntime: true,
               entitlements: entitlementsPath,
@@ -304,6 +357,7 @@ const config: ForgeConfig = {
               )
             : path.join(outputPath, "resources");
         await verifyBundledPython(resources, target[1], target[2]);
+        if (osxSign && target[1] === "darwin") verifyPythonSigning(resources);
         execFileSync(
           process.execPath,
           [script, outputPath, "--native-agent", target[1], target[2]],

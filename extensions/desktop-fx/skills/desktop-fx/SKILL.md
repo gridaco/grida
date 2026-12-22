@@ -16,10 +16,18 @@ for the installed version. For details beyond the local help, consult the
 When `command -v grida-python` succeeds, run a standalone script with
 `grida-python script.py`. It includes `grida.fx`, Pillow (`from PIL import Image`)
 and `nothing`. Use it for local processing such as resizing a batch of shots.
-The isolated interpreter ignores the project's virtual environment, user
-packages and script directory for imports. Keep scripts self-contained and
-write generated assets to a fresh project directory. Do not install packages
-into Desktop. Use the direct `grida-fx` command for hosted operations.
+The interpreter ignores the project's virtual environment, shell Python
+packages and script directory for imports. Write generated assets to a
+fresh project directory. Use `grida-fx` directly for hosted operations.
+
+Extra Python libraries are shared by all Grida workspaces on this computer.
+Check `grida-python list` first. If a needed package is missing and the
+`python-packages` directory is available, use a separate Act `exec_command`
+with `directory: "python-packages"`, `access: "read_write"` and
+`cmd: "grida-python install numpy"` (substitute the required package).
+Return to the project directory for the script. Only compatible prebuilt
+wheels are supported. An upgrade or uninstall affects other workspaces too.
+Leave system Python and project environments alone unless the user asks.
 
 ## Work with examples and workflows
 

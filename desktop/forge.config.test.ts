@@ -504,3 +504,52 @@ describe("Desktop native agent package", () => {
     }
   );
 });
+
+it("keeps native wheel loading scoped to the bundled interpreter", async () => {
+  vi.stubEnv("APPLE_SIGNING_IDENTITY", "fixture");
+  vi.resetModules();
+  try {
+    const { default: signed } = await import("./forge.config");
+    const signing = signed.packagerConfig?.osxSign;
+    if (
+      !signing ||
+      signing === true ||
+      typeof signing.ignore !== "function" ||
+      !signing.optionsForFile
+    )
+      throw new Error("Missing macOS signing policy");
+    const contents = path.resolve("Grida.app", "Contents");
+    const root = path.join(contents, "Resources", "managed-python");
+    const interpreter = path.join(root, "bin", "python3.15");
+    expect(signing.ignore(interpreter)).toBe(false);
+    expect(signing.optionsForFile(interpreter)).toEqual({
+      hardenedRuntime: true,
+      entitlements: ["com.apple.security.cs.disable-library-validation"],
+    });
+    for (const file of ["bin/uv", "lib/native.so", "lib/shared.dylib"]) {
+      const target = path.join(root, file);
+      expect(signing.ignore(target)).toBe(false);
+      expect(signing.optionsForFile(target)).toEqual({
+        hardenedRuntime: true,
+        entitlements: [],
+      });
+    }
+    for (const data of [
+      "lib/python315.zip",
+      "grida-python",
+      "lib/python3.15",
+      "lib/uv",
+    ]) {
+      expect(signing.ignore(path.join(root, data))).toBe(true);
+    }
+    expect(
+      signing.optionsForFile(path.join(contents, "MacOS", "Grida"))
+    ).toMatchObject({
+      hardenedRuntime: true,
+      entitlements: path.join(__dirname, "build", "entitlements.mac.plist"),
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
+});

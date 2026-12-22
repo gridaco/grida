@@ -40,7 +40,7 @@ def write(path, data):
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("xb") as stream:
         stream.write(data)
-    file.chmod(0o755 if path == interpreter else 0o644)
+    file.chmod(0o755 if path in (interpreter, "bin/uv") else 0o644)
 
 
 def stage_runtime():
@@ -122,7 +122,20 @@ def stage_wheel(asset, engine=False):
             write(stdlib + "site-packages/" + name, data)
 
 
-def stage_notices():
+def stage_uv():
+    # Only the native installer is needed. Omit uvx and the Python shim.
+    prefix = "uv-" + lock["uv"]
+    with zipfile.ZipFile(verified(artifacts["uv"])) as wheel:
+        write("bin/uv", wheel.read(prefix + ".data/scripts/uv"))
+        licenses = prefix + ".dist-info/licenses/"
+        return [
+            prefix.encode(),
+            wheel.read(licenses + "LICENSE-APACHE"),
+            wheel.read(licenses + "LICENSE-MIT"),
+        ]
+
+
+def stage_notices(uv_licenses):
     notices = [b"python-build-standalone licenses, including optional components"]
     with tarfile.open(fileobj=verified(lock["notices"]), mode="r:gz") as source:
         for entry in source:
@@ -131,11 +144,16 @@ def stage_notices():
                 notices.extend([name.encode(), source.extractfile(entry).read()])
     if b"LICENSE.openssl-3.txt" not in notices:
         raise ValueError("Missing Python build dependency notices")
+    notices.extend(uv_licenses)
     write(stdlib + "THIRD_PARTY_NOTICES.txt", b"\n\n".join(notices))
 
 
 stage_runtime()
-stage_notices()
+stage_notices(stage_uv())
 stage_wheel(artifacts["grida"], engine=True)
 stage_wheel(artifacts["pillow"])
 stage_wheel(lock["libnothing"])
+# Only Desktop supplies the startup hook and package-management entry point.
+for module in ("sitecustomize.py", "grida_packages.py"):
+    source = Path(__file__).with_name(module)
+    write(stdlib + "site-packages/" + module, source.read_bytes())

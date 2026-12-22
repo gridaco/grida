@@ -1,15 +1,16 @@
-// Refresh only when adopting a reviewed CPython build or SDK release.
-// node desktop/scripts/python-lock.mjs 3.15.3 20261215
+// Refresh only when adopting a reviewed CPython build, uv or SDK release.
+// node desktop/scripts/python-lock.mjs 3.15.3 20261215 0.14.0
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import desktop from "../package.json" with { type: "json" };
 
-const [python, build] = process.argv.slice(2);
+const [python, build, uv] = process.argv.slice(2);
 assert(
   /^3\.\d+\.\d+$/.test(python) && /^\d{8}$/.test(build),
   "Expected a stable Python version and python-build-standalone date"
 );
+assert(/^\d+\.\d+\.\d+$/.test(uv), "Expected a stable uv version");
 const grida = desktop.devDependencies["@grida/fx"];
 const libnothing = desktop.devDependencies.libnothing;
 const abi = "cp" + python.split(".").slice(0, 2).join("");
@@ -44,12 +45,13 @@ function wheel(release, suffix) {
   return { url, sha256: digests.sha256 };
 }
 
-const [runtime, fx, nothing] = await Promise.all([
+const [runtime, fx, nothing, installer] = await Promise.all([
   metadata(
     `https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/${build}`
   ),
   wheelRelease("grida", grida),
   wheelRelease("libnothing", libnothing),
+  wheelRelease("uv", uv),
 ]);
 const pillow = fx.info.requires_dist
   .find((d) => d.startsWith("pillow=="))
@@ -69,8 +71,11 @@ for (const [target, triple, tag] of [
   const imagingTag = tag
     .replace("10_12", "10_15")
     .replace(/^manylinux_2_28_(.*)$/, "manylinux_2_27_$1.manylinux_2_28_$1");
+  const uvTag =
+    target === "linux-x64" ? "manylinux2014_x86_64.manylinux_2_17_x86_64" : tag;
   targets[target] = {
     python: { url: asset.browser_download_url, sha256: asset.digest.slice(7) },
+    uv: wheel(installer, `-py3-none-${uvTag}`),
     grida: wheel(fx, `-py3-none-${tag}`),
     pillow: wheel(imaging, `-${abi}-${abi}-${imagingTag}`),
   };
@@ -84,6 +89,7 @@ const sha256 = createHash("sha256")
   .digest("hex");
 const lock = {
   versions: { python, grida, libnothing, pillow },
+  uv,
   libnothing: wheel(nothing, "-py3-none-any"),
   notices: { url, sha256 },
   targets,

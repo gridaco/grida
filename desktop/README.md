@@ -372,6 +372,16 @@ with `nothing`, `grida.fx` and Pillow. It leaves `python`, `python3`, `pip`
 and the interactive terminal unchanged. The managed script cannot rely on
 implicit script-directory imports. A local FX checkout with a different
 version disables Python registration to prevent mixing SDK and engine versions.
+
+Desktop bundles uv privately. Extra libraries are local to one OS user
+and shared across workspaces for the same Python ABI and architecture.
+For an Act `exec_command`, select `directory: "python-packages"` with
+`access: "read_write"` for `grida-python install numpy`,
+`grida-python install --upgrade numpy` or `grida-python uninstall numpy`.
+These use normal command and destination reviews. Run `grida-python list`
+and scripts in the project. No lockfile or environment is added to the
+project. Compatible wheels are required. Bundled modules take precedence.
+
 See [package verification and pin updates](../docs/contributing/desktop-release.md#verify-managed-python).
 
 The main-process chat client creates or loads a session in its selected

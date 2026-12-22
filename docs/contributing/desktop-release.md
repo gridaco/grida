@@ -147,7 +147,7 @@ fix and keep published installers available.
 
 ## Verify managed Python
 
-Desktop stages the standard CPython build and SDK wheels on macOS and
+Desktop stages standard CPython, the SDK wheels and a private uv on macOS and
 GNU Linux for arm64 and x64. Windows must omit the runtime. The build
 machine needs `python3` (3.11 or newer) to unpack verified archives.
 Run from the repository root.
@@ -166,10 +166,19 @@ generated cut in Videos and saves a marker. Repeat with a moved signed
 and notarized macOS app. Record archive size, app size and first-launch
 cost separately.
 
+CI builds a local wheel to check command approval, decline, cross-workspace
+reuse, ordinary write denial and uninstall without a live index. To check
+real downloads and native extensions in a disposable home, run
+`GRIDA_DESKTOP_TEST_PYPI=1 bash .github/scripts/verify-desktop-commands.sh`.
+It approves the package command, PyPI index and artifact host in the test
+session, then imports NumPy and checks a calculation from another workspace.
+Repeat with the signed macOS build. Forge verifies the interpreter can load
+external libraries and checks that uv has no entitlements.
+
 When adopting a Python build or updating either the FX or Nothing pin,
 regenerate the lock with the reviewed CPython version and standalone
-build date. For the current combination run
-`node desktop/scripts/python-lock.mjs 3.15.3 20261215`. Review the
+build date and uv pin. For the current combination run
+`node desktop/scripts/python-lock.mjs 3.15.3 20261215 0.14.0`. Review the
 [URLs and hashes](https://github.com/gridaco/grida/blob/main/desktop/scripts/python.lock.json)
 for all four targets. The lock follows Desktop's SDK pins and FX's Pillow
 requirement. Check the interpreter name in the launcher on a minor upgrade.

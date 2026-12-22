@@ -17,4 +17,9 @@ export GRIDA_FX_BIN
 export GRIDA_FX_PYTHON="$root/bin/python3.15"
 # FX starts its Python host separately with -P.
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+case "${1:-}" in
+  install|uninstall|list)
+    exec "$GRIDA_FX_PYTHON" -I -B -S "$root/lib/python3.15/site-packages/grida_packages.py" "$@"
+    ;;
+esac
 exec "$GRIDA_FX_PYTHON" -I -B "$@"

@@ -305,6 +305,15 @@ Python. The launcher scopes the FX interpreter and executable to the
 script and its children. Python isolation controls import resolution.
 The native command sandbox controls file and network access.
 
+When the verified interpreter is available, Main can bind a second directory
+named `python-packages` at `~/.grida-python`. This is a command destination
+with `commandReadWrite: "ask"`. It has no file tool grants. An approval
+covers the displayed command in the shared directory. It does not grant
+future project commands write access there. The command's managed proxy
+reviews destinations as usual. Installed code runs with the permissions
+of each script that imports it. Packages persist across workspace changes
+and app restarts for the same user, platform, architecture and Python ABI.
+
 Full access uses a separate explicit unconfined native scope. It permits
 ordinary-user filesystem, internet and local-network access and intentionally
 relinquishes command/file-tool exclusions for private state and credentials.
