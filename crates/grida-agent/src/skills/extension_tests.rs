@@ -27,6 +27,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
         Extension {
             id: "pages",
             description: "Inspect pages and history.",
+            has_command: false,
             system_instructions: None,
             skills: &[
                 (
@@ -42,6 +43,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
         Extension {
             id: "runs",
             description: "Inspect saved runs.",
+            has_command: false,
             system_instructions: None,
             skills: &[(
                 "inspect",
@@ -148,6 +150,7 @@ fn duplicate_extension_skills_resolve_independently_at_acceptance_and_reopen() {
     let changed = [Extension {
         id: "pages",
         description: "Inspect pages.",
+        has_command: false,
         system_instructions: None,
         skills: &[(
             "inspect",
@@ -214,12 +217,14 @@ fn a_pinned_legacy_name_cannot_switch_to_another_package_with_identical_text() {
         extensions::Extension {
             id: "browser",
             description: "Original browser.",
+            has_command: false,
             system_instructions: None,
             skills: members,
         },
         extensions::Extension {
             id: "other",
             description: "Another browser.",
+            has_command: false,
             system_instructions: None,
             skills: members,
         },

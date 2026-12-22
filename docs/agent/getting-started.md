@@ -96,7 +96,8 @@ Desktop includes Python, Pillow, Nothing and Grida FX for the agent. You can
 ask it to run the saved script again without setting up Python. Local scripts
 can work offline. The chat model may still need a connection.
 
-The agent runs your scripts with `grida-python`. Your terminal keeps its
+The agent can use Python in any project, including one with no images
+or video. It runs your scripts with `grida-python`. Your terminal keeps its
 usual Python. Grida ignores project virtual environments and packages
 installed for your system Python.
 
@@ -107,7 +108,10 @@ If a script needs an extra library, ask the agent to install it. For example,
 Grida can download compatible prebuilt packages from PyPI. The first install
 needs a connection. After that, scripts in **all your Grida workspaces on
 this computer** can use the library offline. Updating or removing it affects
-those workspaces too. Ask the agent to list or remove extra packages.
+those workspaces too. Ask the agent to list packages to see which versions
+come with Desktop and which ones you added. Bundled versions stay fixed
+until Desktop updates. An install that requires a conflicting version fails
+and tells you which versions conflict.
 
 Extra libraries live in your home folder. Sharing a project leaves them
 behind. On a different computer, ask the agent to install any missing

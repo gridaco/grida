@@ -45,7 +45,13 @@ pub(crate) const BROWSER_EXTENSION: &str = "browser";
 const FX_EXTENSION: &str = "desktop-fx";
 
 pub(crate) fn validate_optional_bundled(names: &[String]) -> Result<()> {
-    if !names.is_empty() && !matches!(names, [name] if name == FX_EXTENSION) {
+    let mut seen = BTreeSet::new();
+    if !names.iter().all(|name| {
+        seen.insert(name)
+            && extensions::BUNDLED
+                .iter()
+                .any(|extension| extension.has_command && extension.id == name)
+    }) {
         return Err(problem(
             ErrorKind::InvalidInput,
             "invalid_optional_bundled_skill",
@@ -813,6 +819,27 @@ mod tests {
                 .name,
             name
         );
+    }
+
+    #[test]
+    fn the_python_command_contributes_its_own_skill_without_media_extensions() {
+        let name = "desktop-python/desktop-python";
+        let enabled = ["desktop-python".to_owned()];
+        validate_optional_bundled(&enabled).unwrap();
+        let listing = SkillListing::capture_with(None, &enabled).unwrap();
+        let body = listing.read_bundled(name).unwrap();
+        assert!(body.contains("grida-python script.py"));
+        assert!(body.contains("grida-python install numpy"));
+        assert!(body.contains("python-packages"));
+        assert_eq!(listing.extension_skills().count(), 1);
+        assert!(
+            SkillListing::capture_with(None, &[])
+                .unwrap()
+                .read_bundled(name)
+                .is_err()
+        );
+        validate_optional_bundled(&["desktop-fx".into(), enabled[0].clone()]).unwrap();
+        assert!(validate_optional_bundled(&["desktop-film".into()]).is_err());
     }
 
     #[test]

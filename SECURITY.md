@@ -1257,30 +1257,36 @@ actions.
   inventory revision. Live sandbox paths still point to the current process’s
   private copy. The bundled FX skill is enabled with the verified command
   projection.
-- [Python staging](desktop/scripts/bundled-python.mjs) and the
-  [extractor](desktop/scripts/python-stage.py) check the reviewed
-  [distribution hashes](desktop/scripts/python.lock.json), including cached
-  inputs. Only maintainers run the [lock refresh](desktop/scripts/python-lock.mjs).
-  The [command profile](desktop/src/main/native-agent-command-profile.ts)
-  admits the [Python inventory](desktop/src/main/python-command.ts) beside
-  the matching FX engine. It pins physical files from app resources and
-  the projection verifies the installed bytes, including signed native modules.
-  The [launcher](desktop/scripts/grida-python) selects the private interpreter
-  and FX engine for its own process tree. It starts isolated from shell Python
-  settings and system user packages. Scripts run as ordinary agent commands,
-  with the same review, process ownership and sandbox rules.
+- [Python staging](desktop/python/distribution/build.py) verifies the
+  [locked archive hashes](desktop/python/distribution/lock.json), including
+  cached inputs, before extraction. Only maintainers run the
+  [lock refresh](desktop/python/product/refresh.py).
+  [Desktop packaging](desktop/python/product/bundle.mjs) and
+  [command admission](desktop/python/command.ts) share
+  [inventory validation](desktop/python/layout.mjs). Main pins physical
+  files from app resources. The projection verifies the installed bytes,
+  including signed native modules and the package directory binding.
+  [Desktop](desktop/src/main/desktop-commands.ts) registers Python and its
+  skill independently of media programs. The
+  [FX adapter](desktop/python/product/fx.ts) and
+  [launcher setup](desktop/python/product/fx.sh) bind the SDK only with a
+  matching engine in the command projection. The
+  [launcher](desktop/python/runtime/grida-python) starts an isolated
+  interpreter. Scripts use ordinary command review and confinement.
   [Desktop permissions](desktop/src/main/native-agent-permissions.ts) can
-  bind a private shared directory under the user's home. Only a separately
-  reviewed `python-packages` command can write there under the default profile.
-  Project commands retain their original scope. [Package management](desktop/scripts/grida_packages.py)
-  runs the bundled uv in that command with the existing proxy and destination
-  reviews. The [managed import path](desktop/scripts/sitecustomize.py) appends
-  compatible packages after the pinned SDKs without evaluating downloaded
-  `.pth` files. Imported packages are third-party code shared across workspaces
-  and execute under the importing command's permissions. On macOS, the
-  [signing configuration](desktop/forge.config.ts) permits external native
-  libraries in the Python process. The uv binary and bundled libraries gain
-  no entitlements. The Electron host's profile is unchanged.
+  capture a private command directory under the user's home. It cannot
+  overlap the primary project. Only a separately reviewed command in
+  `python-packages` can write to that store under the default profile.
+  [Package management](desktop/python/runtime/grida_packages.py) uses
+  bundled uv with the existing proxy and destination reviews. Installs
+  respect bundled versions. The [import path](desktop/python/runtime/sitecustomize.py)
+  appends shared packages after the bundled libraries without evaluating
+  downloaded `.pth` files. The interpreter reads the same pinned directory
+  even if a command changes `HOME`. Imported libraries execute under the
+  importing command's permissions. The macOS
+  [signing rules](desktop/python/distribution/signing.mjs) permit Python
+  to load external native libraries. The installer and libraries gain no
+  entitlements. The Electron host's profile is unchanged.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
   supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)
@@ -3269,6 +3275,9 @@ context.
    name. A qualified extension selector consists of two individually validated
    identifiers. The host resolves it exclusively against compiled package
    declarations and never passes it to a workspace directory.
+   For optional command skills, Main supplies the same verified command
+   selection to workspace discovery and the launch profile. The native
+   catalog rejects duplicates and IDs without a compiled command declaration.
 2. **Native project authority** — a local one-shot invocation pins its
    explicit project root. ACP discovers project guidance only inside the
    primary root of a host-supplied profile with read access already allowed.
@@ -3297,7 +3306,9 @@ context.
 
 **Files bound by this id.**
 
-- [Native catalog and capture](crates/grida-agent/src/skills.rs),
+- [Compiled extension declarations](crates/grida-agent/build.rs),
+  [command selection](desktop/src/main/desktop-commands.ts),
+  [native catalog and capture](crates/grida-agent/src/skills.rs),
   [native document reads](crates/grida-agent/src/skills/native.rs),
   [project authority](crates/grida-agent/src/host/skills.rs),
   [permission profile](crates/grida-agent/src/permissions.rs),

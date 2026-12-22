@@ -360,29 +360,21 @@ workspace. Coordinate FX version changes with the CLI using the
 
 ### Managed Python
 
-For macOS and GNU Linux builds, provide `python3` (3.11 or newer) on the
-build machine for archive extraction. To warm the verified download cache
-from `desktop/`, run `node scripts/bundled-python.mjs fetch`. Development
-and Forge stage [locked artifacts](scripts/python.lock.json) automatically.
-The first build needs network access. Desktop users need no system Python.
+Desktop provides [managed Python](python/README.md) for workspace Chat on
+macOS and GNU Linux. Run `python3 -I python/distribution/build.py fetch`
+from `desktop/` to warm the verified build cache. Development and Forge
+stage the [locked archives](python/distribution/lock.json) automatically.
+The build machine needs Python 3.11 or newer.
 
-Workspace Chat gets `grida-python` in the same private command directory
-as `grida-fx`. The [launcher](scripts/grida-python) uses an isolated CPython
-with `nothing`, `grida.fx` and Pillow. It leaves `python`, `python3`, `pip`
-and the interactive terminal unchanged. The managed script cannot rely on
-implicit script-directory imports. A local FX checkout with a different
-version disables Python registration to prevent mixing SDK and engine versions.
+The agent discovers `grida-python` independently of Film and FX. The
+[launcher](python/runtime/grida-python) leaves `python`, `python3`, `pip`
+and the interactive terminal unchanged. Desktop includes Pillow and
+Nothing. The local FX SDK is enabled when the engine version matches.
+A different FX checkout leaves other scripts and package commands available.
 
-Desktop bundles uv privately. Extra libraries are local to one OS user
-and shared across workspaces for the same Python ABI and architecture.
-For an Act `exec_command`, select `directory: "python-packages"` with
-`access: "read_write"` for `grida-python install numpy`,
-`grida-python install --upgrade numpy` or `grida-python uninstall numpy`.
-These use normal command and destination reviews. Run `grida-python list`
-and scripts in the project. No lockfile or environment is added to the
-project. Compatible wheels are required. Bundled modules take precedence.
-
-See [package verification and pin updates](../docs/contributing/desktop-release.md#verify-managed-python).
+See the [Python skill](../extensions/desktop-python/skills/desktop-python/SKILL.md)
+for installing shared wheels and the [release runbook](../docs/contributing/desktop-release.md#verify-managed-python)
+for distribution updates and packaged tests.
 
 The main-process chat client creates or loads a session in its selected
 workspace and sends identified text input over ACP. It reads retained input

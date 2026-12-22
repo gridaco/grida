@@ -16,6 +16,7 @@ import { binary, version as fxVersion } from "@grida/fx";
 import { FxByokImage } from "./fx-byok-image";
 import { FxChatMedia } from "./fx-chat-media";
 import { FxImageCall } from "./fx-image-call";
+import { desktopCommands } from "./desktop-commands";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeProviderSelection } from "./native-provider-selection";
@@ -347,6 +348,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
               media: chatMedia,
             },
             resourcesPath: resources!,
+            bundledCommands: desktopCommands(resources!),
             stateDirectory: path.join(root, `chat-${provider}`),
             cwd: workspace,
             workspace: {

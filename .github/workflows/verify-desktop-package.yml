@@ -96,7 +96,7 @@ jobs:
         uses: ./.github/actions/setup-desktop-python
 
       - name: Verify linked package and archive guards
-        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts bundled-python.test.ts
+        run: pnpm exec vitest run scripts/linked-packages.test.ts vite.guards.test.ts forge.config.test.ts python/tests/distribution.test.ts
 
       - name: Build linked workspace packages
         # The desktop bundles several @grida/* workspace packages whose dist/ is
@@ -116,7 +116,7 @@ jobs:
 
       - name: Verify the managed Python launcher and command projection
         if: runner.os != 'Windows'
-        run: pnpm exec vitest run src/main/python-command.test.ts src/main/native-command-runtime.test.ts src/main/native-agent-command-profile.test.ts src/main/native-agent-permissions.test.ts
+        run: pnpm exec vitest run python/tests/command.test.ts src/main/native-command-runtime.test.ts src/main/native-agent-command-profile.test.ts src/main/native-agent-permissions.test.ts
 
       - name: Verify hosted FX commands with the installed engine
         if: matrix.image == 'ubuntu-24.04' || matrix.image == 'macos-26'

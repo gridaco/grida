@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { FxChatMedia } from "./fx-chat-media";
+import { desktopCommands } from "./desktop-commands";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import type { ImageReferenceReview } from "./native-image-generation";
@@ -367,6 +368,7 @@ async function withWorkspaceReferenceFixture(
           }),
         },
         ...(useFx && {
+          bundledCommands: desktopCommands(resources!),
           imageRouteSettings: {
             provider: () => "openrouter" as const,
             catalogue: bundledModelCatalogue,

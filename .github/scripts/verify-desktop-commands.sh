@@ -27,9 +27,13 @@ esac
 
 test -d "$resources/managed-python"
 du -sh "$resources/managed-python" "$PWD/out/Grida-$target"
-# Keep release credentials and the build interpreter's search path out of Chat.
-unset APPLE_API_KEY LD_LIBRARY_PATH
+unset APPLE_API_KEY
 export GRIDA_DESKTOP_TEST_NATIVE_RESOURCES="$resources"
+python3 -B -m unittest discover -s python/tests
+# The host's build interpreter may need its own shared libraries on Linux.
+# The managed interpreter must run without them.
+unset LD_LIBRARY_PATH
 pnpm exec vitest run --maxWorkers 1 \
-  src/main/python-command.packaged.test.ts \
+  python/tests/command.packaged.test.ts \
+  src/main/desktop-commands.packaged.test.ts \
   src/main/film-command.packaged.test.ts

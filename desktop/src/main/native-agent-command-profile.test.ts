@@ -117,11 +117,15 @@ exec /bin/sh -c "$2"
         mode: 0o700,
       });
       await fs.writeFile(path.join(carrier, "fx-version"), "0.11.0\n");
+      const { FxExtension } = await import("./fx-extension");
+      const fx = (await FxExtension.command(resources))!;
+      const command = { ...fx, bundledSkill: fx.extension };
       const withFx = await NativeCommandProfiles.launch(
         resources,
         workspace,
         hooks,
-        protectedPaths
+        protectedPaths,
+        [command]
       );
       expect(withFx?.bundledSkills).toEqual(["desktop-fx"]);
       const commandDirectory = withFx!.environment.PATH.split(
@@ -147,6 +151,7 @@ exec /bin/sh -c "$2"
         hooks,
         protectedPaths,
         [
+          command,
           {
             ...(await NativeCommandRuntime.pinFile(film, true)),
             files: [

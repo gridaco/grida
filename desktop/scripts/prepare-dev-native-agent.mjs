@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import fx from "../../extensions/desktop-fx/extension.json" with { type: "json" };
 import { stageNativeAgent } from "./native-agent-package.mjs";
 
-import { stageBundledPython } from "./bundled-python.mjs";
+import { stageBundledPython } from "../python/product/bundle.mjs";
 import { stageDevBundledPrograms } from "./bundled-programs.mjs";
 
 const desktop = fileURLToPath(new URL("../", import.meta.url));

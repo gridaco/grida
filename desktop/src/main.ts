@@ -118,7 +118,7 @@ import { DesktopUpdates } from "./main/desktop-updates";
 import { DesktopProfile } from "./main/desktop-profile";
 import { VideoEditorHost } from "./main/video-editor-host";
 import { resolveFilmHost } from "../film-extension.mjs";
-import { FilmCommand } from "./main/film-command";
+import { desktopCommands } from "./main/desktop-commands";
 
 // GRIDA-SEC-004 — single-instance enforcement is acquired in the `ready`
 // handler, NOT here at module top. It must run AFTER `open-file` has fired:
@@ -909,11 +909,7 @@ app.on("ready", async () => {
     return;
   }
   const filmHost = await resolveFilmHost(profile);
-  let filmCommand: ReturnType<typeof FilmCommand.resolve> | undefined;
-  const bundledCommands = async () => {
-    const command = await (filmCommand ??= FilmCommand.resolve(filmHost));
-    return command ? [command] : [];
-  };
+  const bundledCommands = desktopCommands(profile.resourcesPath, filmHost);
   if (!app.isPackaged && process.env.NOTHING_HOST_BIN !== undefined) {
     if (!filmHost) {
       app.exit(1);

@@ -8,6 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ResolvedForgeConfig } from "@electron-forge/shared-types";
 import config from "./forge.config";
 import {
+  interpreter as python,
+  standardLibrary,
+  minor,
+} from "./python/layout.mjs";
+import {
   buildNativeAgentArtifacts,
   stageNativeAgent,
   verifyNativeAgent,
@@ -18,14 +23,14 @@ import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 // The installer guard below builds a synthetic foreign package offline.
 // Real runtime staging and verification run on each packaging target.
-vi.mock("./scripts/bundled-python.mjs", () => ({
+vi.mock("./python/product/bundle.mjs", () => ({
   stageBundledPython: vi.fn<typeof stageBundledPython>(),
   verifyBundledPython: vi.fn<typeof verifyBundledPython>(),
 }));
 import {
   stageBundledPython,
   verifyBundledPython,
-} from "./scripts/bundled-python.mjs";
+} from "./python/product/bundle.mjs";
 
 const { fixtureBinary } = (await import(
   new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
@@ -520,7 +525,7 @@ it("keeps native wheel loading scoped to the bundled interpreter", async () => {
       throw new Error("Missing macOS signing policy");
     const contents = path.resolve("Grida.app", "Contents");
     const root = path.join(contents, "Resources", "managed-python");
-    const interpreter = path.join(root, "bin", "python3.15");
+    const interpreter = path.join(root, python);
     expect(signing.ignore(interpreter)).toBe(false);
     expect(signing.optionsForFile(interpreter)).toEqual({
       hardenedRuntime: true,
@@ -535,9 +540,9 @@ it("keeps native wheel loading scoped to the bundled interpreter", async () => {
       });
     }
     for (const data of [
-      "lib/python315.zip",
+      standardLibrary,
       "grida-python",
-      "lib/python3.15",
+      "lib/python" + minor,
       "lib/uv",
     ]) {
       expect(signing.ignore(path.join(root, data))).toBe(true);

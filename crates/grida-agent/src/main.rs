@@ -367,7 +367,12 @@ fn command() -> Command {
                         .value_parser(value_parser!(u64))
                         .requires("workspace-root"),
                 )
-                .arg(Arg::new("bundled-fx").long("bundled-fx").action(ArgAction::SetTrue)),
+                .arg(
+                    Arg::new("bundled-skill")
+                        .long("bundled-skill")
+                        .action(ArgAction::Append)
+                        .requires("workspace-root"),
+                ),
         )
         .subcommand(Command::new("serve-catalog")
             .about("Serve a provider-independent ACP catalog of authorized native workspaces")
@@ -674,8 +679,13 @@ async fn auxiliary_command(name: &str, args: &ArgMatches) -> Result<u8> {
                     .expect("required inode"),
             )
         });
-        let skills =
-            grida_agent::host::discover_skill_metadata(workspace, args.get_flag("bundled-fx"))?;
+        let bundled = args
+            .get_many::<String>("bundled-skill")
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        let skills = grida_agent::host::discover_skill_metadata(workspace, &bundled)?;
         process::write_record(&json!({ "skills": skills })).await?;
         return Ok(0);
     }

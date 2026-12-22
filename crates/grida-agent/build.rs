@@ -15,6 +15,7 @@ struct Manifest {
     description: String,
     #[serde(default)]
     skills: Vec<String>,
+    command: Option<String>,
     agent: Option<AgentResources>,
 }
 
@@ -62,7 +63,7 @@ fn system_instructions(root: &Path, path: &Path) -> String {
 
 fn main() {
     let mut catalog = String::from("&[\n");
-    for package in ["browser", "desktop-fx", "desktop-film"] {
+    for package in ["browser", "desktop-fx", "desktop-film", "desktop-python"] {
         append_extension(
             &mut catalog,
             package,
@@ -90,6 +91,7 @@ fn append_extension(catalog: &mut String, package: &str, root: &str) {
         description,
         skills,
         agent,
+        command,
     } = serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{manifest}: {error}"));
     assert_eq!(id, package, "extension ID must match its package directory");
     assert!(
@@ -103,7 +105,8 @@ fn append_extension(catalog: &mut String, package: &str, root: &str) {
     let system_instructions = agent
         .and_then(|agent| agent.system_instructions)
         .map(|path| system_instructions(Path::new(root), &path));
-    writeln!(catalog, "Extension {{ id: {id:?}, description: {description:?}, system_instructions: {system_instructions:?}, skills: &[").unwrap();
+    let has_command = command.is_some();
+    writeln!(catalog, "Extension {{ id: {id:?}, description: {description:?}, has_command: {has_command}, system_instructions: {system_instructions:?}, skills: &[").unwrap();
     let mut names = BTreeSet::new();
     for name in &skills {
         assert!(

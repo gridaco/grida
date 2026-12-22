@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { supportsFilm } from "../../film-extension.mjs";
+import { FilmCommand } from "./film-command";
+import { resolveFilmHost, supportsFilm } from "../../film-extension.mjs";
 import {
   type CommandOutcome,
   runPackagedCommand,
@@ -51,6 +52,15 @@ it
     expect.hasAssertions();
     await runPackagedCommand({
       resourcesPath: resourcesPath!,
+      bundledCommands: async () => {
+        const host = await resolveFilmHost({
+          isPackaged: true,
+          resourcesPath: resourcesPath!,
+        });
+        const film = await FilmCommand.resolve(host);
+        if (!film) throw new Error("The packaged Film CLI was not admitted.");
+        return [film];
+      },
       command,
       prepare: async (cwd, scratch) => {
         if (requiresMetal) {

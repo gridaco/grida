@@ -1,0 +1,6 @@
+{
+  "id": "desktop-python",
+  "description": "Run local Python scripts with grida-python, automate batch tasks and install shared Python packages from PyPI.",
+  "skills": ["desktop-python"],
+  "command": "grida-python"
+}

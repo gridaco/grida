@@ -5,8 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, expect, vi } from "vitest";
-import { resolveFilmHost, supportsFilm } from "../../film-extension.mjs";
-import { FilmCommand } from "./film-command";
+import type { NativeAgentLaunch } from "./native-agent-process";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeCommandProfiles } from "./native-agent-command-profile";
 
@@ -50,7 +49,9 @@ export async function runPackagedCommand({
   command,
   mode = "act",
   retainUntilStop = false,
-  packageApproval,
+  approval,
+  bundledCommands,
+  inspectInstructions,
   prepare,
   verify,
 }: {
@@ -58,7 +59,10 @@ export async function runPackagedCommand({
   command: Command;
   mode?: "act" | "plan";
   retainUntilStop?: boolean;
-  packageApproval?: {
+  bundledCommands: NonNullable<NativeAgentLaunch["bundledCommands"]>;
+  inspectInstructions?: (text: string) => void;
+  approval?: {
+    root: string;
     decision: "approve_once" | "decline";
     destinations?: readonly string[];
   };
@@ -71,10 +75,11 @@ export async function runPackagedCommand({
   const scratch = await fs.mkdtemp(
     path.join(await fs.realpath(os.homedir()), ".grida-packaged-command-")
   );
-  const cwd = path.join(scratch, "Film fixture");
+  const cwd = path.join(scratch, "Example project");
   const stateDirectory = path.join(scratch, "state");
   const configHome = path.join(scratch, "config");
   const requests: {
+    instructions: string;
     tools: { name: string }[];
     input: { type: string; output?: string }[];
   }[] = [];
@@ -92,22 +97,12 @@ export async function runPackagedCommand({
       configHome,
       workspace: {
         id: randomBytes(8).toString("hex"),
-        primary: { id: "project", name: "Film fixture", path: cwd },
+        primary: { id: "project", name: "Example project", path: cwd },
         additionalReadRoots: [],
         protectedPaths: [resources, stateDirectory, configHome],
         allowScopedAccess: true,
       },
-      bundledCommands: async () => {
-        if (!supportsFilm(process.platform, process.arch)) return [];
-        const runtime = await resolveFilmHost({
-          isPackaged: true,
-          resourcesPath: resources,
-        });
-        const commandPin = await FilmCommand.resolve(runtime);
-        if (!commandPin)
-          throw new Error("The packaged Film CLI was not admitted.");
-        return [commandPin];
-      },
+      bundledCommands,
       provider: "responses",
       model: "gpt-6.1-sol",
       endpoint: "http://127.0.0.1:1/v1",
@@ -122,11 +117,11 @@ export async function runPackagedCommand({
     const permission = await chat.permissionMode(session);
     expect(permission.mode).toBe("restricted");
     await chat.submit(session, "run-command", "Check the project.", mode);
-    if (packageApproval) {
-      const root = path.join(env.HOME, ".grida-python");
+    if (approval) {
+      const { root } = approval;
       // The directory grant covers one command. Its HTTPS connections
       // receive separate reviews while that same process is running.
-      for (const host of [undefined, ...(packageApproval.destinations ?? [])]) {
+      for (const host of [undefined, ...(approval.destinations ?? [])]) {
         const review = await vi.waitFor(
           async () => {
             const snapshot = await chat!.observe(session);
@@ -139,7 +134,7 @@ export async function runPackagedCommand({
         expect(review).toMatchObject({
           tool: "exec_command",
           command: command.cmd,
-          directory: "python-packages",
+          directory: command.directory,
           access: "read_write",
           root,
           cwd: root,
@@ -152,7 +147,7 @@ export async function runPackagedCommand({
         if (host)
           expect(review).toMatchObject({ network: { host, port: 443 } });
         else expect(review).not.toHaveProperty("network");
-        await chat.answerApproval(session, review, packageApproval.decision);
+        await chat.answerApproval(session, review, approval.decision);
       }
     }
     await vi.waitFor(
@@ -164,6 +159,7 @@ export async function runPackagedCommand({
 
     expect(await chat.permissionMode(session)).toEqual(permission);
     expect(requests).toHaveLength(2);
+    inspectInstructions?.(requests[0].instructions);
     expect(requests[0].tools).toContainEqual(
       expect.objectContaining({ name: "exec_command" })
     );
@@ -171,7 +167,7 @@ export async function runPackagedCommand({
       ({ type }) => type === "function_call_output"
     )?.output;
     expect(output).toBeDefined();
-    if (packageApproval?.decision === "decline") {
+    if (approval?.decision === "decline") {
       expect(output).toContain("permission_declined");
       return;
     }

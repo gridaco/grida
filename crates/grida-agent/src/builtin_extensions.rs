@@ -3,6 +3,8 @@
 pub(crate) struct Extension {
     pub id: &'static str,
     pub description: &'static str,
+    /// Desktop may offer this extension's skills alongside its verified command.
+    pub has_command: bool,
     pub system_instructions: Option<&'static str>,
     pub skills: &'static [(&'static str, &'static str)],
 }

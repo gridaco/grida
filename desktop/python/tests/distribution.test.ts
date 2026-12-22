@@ -1,17 +1,23 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { devDependencies } from "./package.json";
-import lock from "./scripts/python.lock.json";
+import { devDependencies } from "../../package.json";
+import lock from "../distribution/lock.json";
 import {
-  stageBundledPython,
-  verifyBundledPython,
-} from "./scripts/bundled-python.mjs";
+  installer,
+  interpreter,
+  minor,
+  sitePackages,
+  standardLibrary,
+} from "../layout.mjs";
+import { stageBundledPython, verifyBundledPython } from "../product/bundle.mjs";
 
 const { fixtureBinary } = (await import(
-  new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
+  new URL("../../../scripts/cli-release/native-fixture.mjs", import.meta.url)
+    .href
 )) as { fixtureBinary(platform: { os: string; cpu: string }): Buffer };
 
 describe("Managed Python distribution", () => {
@@ -35,6 +41,7 @@ describe("Managed Python distribution", () => {
       "linux-arm64",
       "linux-x64",
     ]);
+    const abi = "cp" + minor.replace(".", "");
     for (const target of Object.values(lock.targets)) {
       expect(target.python.url).toContain(
         `/cpython-${lock.versions.python}%2B`
@@ -45,7 +52,7 @@ describe("Managed Python distribution", () => {
         `/grida-${lock.versions.grida}-py3-none-`
       );
       expect(target.pillow.url).toContain(
-        `/pillow-${lock.versions.pillow}-cp315-cp315-`
+        `/pillow-${lock.versions.pillow}-${abi}-${abi}-`
       );
       for (const { url, sha256 } of [
         lock.libnothing,
@@ -78,9 +85,7 @@ describe("Managed Python distribution", () => {
   describe.skipIf(process.platform === "win32")("staged inventory", () => {
     const platform = "linux";
     const arch = process.arch === "arm64" ? "x64" : "arm64";
-    const interpreter = "bin/python3.15";
-    const installer = "bin/uv";
-    const library = "lib/python315.zip";
+    const library = standardLibrary;
     const verify = () => verifyBundledPython(resources, platform, arch);
 
     function stage(cpu: string = arch, uvCpu: string = arch) {
@@ -88,6 +93,11 @@ describe("Managed Python distribution", () => {
         [interpreter, fixtureBinary({ os: platform, cpu })],
         [installer, fixtureBinary({ os: platform, cpu: uvCpu })],
         [library, Buffer.from("test library")],
+        [sitePackages + "sitecustomize.py", Buffer.from("# startup")],
+        [sitePackages + "grida_packages.py", Buffer.from("# packages")],
+        [sitePackages + "grida/fx/__init__.py", Buffer.from("# fx")],
+        [sitePackages + "PIL/Image.py", Buffer.from("# image")],
+        [sitePackages + "nothing/__init__.py", Buffer.from("# nothing")],
       ] as const;
       const manifest = {
         version: lock.versions.python,
@@ -97,7 +107,7 @@ describe("Managed Python distribution", () => {
           const file = path.join(root, name);
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.writeFileSync(file, bytes, {
-            mode: name === library ? 0o644 : 0o755,
+            mode: name === interpreter || name === installer ? 0o755 : 0o644,
           });
           return {
             path: name,
@@ -106,16 +116,54 @@ describe("Managed Python distribution", () => {
         }),
       };
       const command = path.join(root, "grida-python");
-      fs.copyFileSync(
-        new URL("./scripts/grida-python", import.meta.url),
-        command
-      );
-      fs.chmodSync(command, 0o755);
+      const launcher = execFileSync("python3", [
+        "-I",
+        "python/distribution/build.py",
+        "launcher",
+        "--setup",
+        "python/product/fx.sh",
+      ]);
+      fs.writeFileSync(command, launcher, { mode: 0o755 });
       fs.writeFileSync(
         path.join(root, "inventory.json"),
         JSON.stringify(manifest)
       );
+      return manifest;
     }
+
+    it("rejects a self-consistent foreign inventory missing startup hooks", async () => {
+      const manifest = stage();
+      manifest.files = manifest.files.filter(
+        (file) => !file.path.endsWith("sitecustomize.py")
+      );
+      fs.unlinkSync(path.join(root, sitePackages, "sitecustomize.py"));
+      fs.writeFileSync(
+        path.join(root, "inventory.json"),
+        JSON.stringify(manifest)
+      );
+      await expect(verify()).rejects.toThrow(
+        /Incomplete Desktop Python runtime/
+      );
+    });
+    it("requires Desktop's SDKs in the product build", async () => {
+      const manifest = stage();
+      manifest.files = manifest.files.filter(
+        (file) => !file.path.endsWith("PIL/Image.py")
+      );
+      fs.unlinkSync(path.join(root, sitePackages, "PIL/Image.py"));
+      fs.writeFileSync(
+        path.join(root, "inventory.json"),
+        JSON.stringify(manifest)
+      );
+      await expect(verify()).rejects.toThrow(
+        /Missing Desktop Python SDK module/
+      );
+    });
+    it("rejects a launcher with a stale interpreter path", async () => {
+      stage();
+      fs.appendFileSync(path.join(root, "grida-python"), "# stale");
+      await expect(verify()).rejects.toThrow(/Invalid Python launcher/);
+    });
 
     it("detects modified libraries before importing them", async () => {
       stage();

@@ -869,7 +869,7 @@ export class NativeAgentProcess {
       root: string;
       device: string;
       inode: string;
-      bundledFx: boolean;
+      bundledSkills: readonly string[];
     }>
   ): Promise<readonly NativeChatSkill[]> {
     const args = ["skills"];
@@ -882,7 +882,8 @@ export class NativeAgentProcess {
         "--workspace-inode",
         workspace.inode
       );
-      if (workspace.bundledFx) args.push("--bundled-fx");
+      for (const id of workspace.bundledSkills)
+        args.push("--bundled-skill", id);
     }
     try {
       const { stdout } = await execAgent(this.executable(resourcesPath), args, {

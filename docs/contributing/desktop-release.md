@@ -153,13 +153,16 @@ machine needs `python3` (3.11 or newer) to unpack verified archives.
 Run from the repository root.
 
 ```sh
-node desktop/scripts/bundled-python.mjs fetch
+python3 -I desktop/python/distribution/build.py fetch
 pnpm --dir desktop package
 bash .github/scripts/verify-desktop-commands.sh
 ```
 
 On Linux, install bubblewrap and enable unprivileged user namespaces on the
-test host. The packaged tests exercise the private workspace command,
+test host. Python unit tests stage and verify CPython and uv without any
+media SDK. The packaged tests check skill discovery and package management
+in a project with no media commands. Separate tests cover the combined workflow,
+including
 local FX, Plan confinement and Film on supported targets. On Apple Silicon
 with Metal, check both rendered shots. The Film smoke test also opens a
 generated cut in Videos and saves a marker. Repeat with a moved signed
@@ -178,10 +181,10 @@ external libraries and checks that uv has no entitlements.
 When adopting a Python build or updating either the FX or Nothing pin,
 regenerate the lock with the reviewed CPython version and standalone
 build date and uv pin. For the current combination run
-`node desktop/scripts/python-lock.mjs 3.15.3 20261215 0.14.0`. Review the
-[URLs and hashes](https://github.com/gridaco/grida/blob/main/desktop/scripts/python.lock.json)
+`python3 -I desktop/python/product/refresh.py 3.15.3 20261215 0.14.0`. Review the
+[URLs and hashes](https://github.com/gridaco/grida/blob/main/desktop/python/distribution/lock.json)
 for all four targets. The lock follows Desktop's SDK pins and FX's Pillow
-requirement. Check the interpreter name in the launcher on a minor upgrade.
+requirement. The builder renders the launcher using the locked Python minor version.
 Staging compares the FX wheel's native engine with the npm binary before
 omitting the duplicate and retains license notices. Forge checks the
 packaged inventory and imports before making installers. If verification

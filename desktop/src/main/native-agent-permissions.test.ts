@@ -260,19 +260,21 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     }
   });
 
-  it("binds a private package directory only for reviewed commands", async () => {
+  it("binds a private directory only for reviewed commands", async () => {
     const test = workspaceFixture();
     const home = path.join(path.dirname(test.stateDirectory), "home");
     fs.mkdirSync(home);
     vi.stubEnv("HOME", home);
-    const root = path.join(home, ".grida-python");
-    const stage = (managedPython?: true) =>
+    const root = path.join(home, ".shared-files");
+    const stage = (include?: true, primary = test.workspace.primary) =>
       NativeAgentPermissions.stage(
         test.stateDirectory,
-        { ...test.workspace, allowScopedAccess: true },
+        { ...test.workspace, primary, allowScopedAccess: true },
         undefined,
         {
-          managedPython,
+          reviewDirectories: include
+            ? [{ id: "shared", name: "Shared files", path: root }]
+            : undefined,
           helper: { path: "/usr/bin/true", sha256: Array(32).fill(0) },
           runtimePaths: ["/usr/bin"],
           temporaryParent: path.dirname(home),
@@ -281,25 +283,30 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
         }
       );
     try {
-      expect((await stage()).scopedAccess?.pythonPackages).toBeUndefined();
+      expect((await stage()).scopedAccess?.commandDirectories).toBeUndefined();
       expect(fs.existsSync(root)).toBe(false);
       const selected = await stage(true);
       const { directories, command } = JSON.parse(
         fs.readFileSync(selected.profile, "utf8")
       );
-      expect(command).not.toHaveProperty("managedPython");
+      expect(command).not.toHaveProperty("reviewDirectories");
       expect(directories[2]).toEqual({
-        id: "python-packages",
+        id: "shared",
         path: root,
-        name: "Grida Python packages",
+        name: "Shared files",
         generation: expect.any(String),
         commandReadWrite: "ask",
       });
-      expect(selected.askRoots.has("python-packages")).toBe(false);
-      expect(selected.scopedAccess?.pythonPackages?.path).toBe(root);
+      expect(selected.askRoots.has("shared")).toBe(false);
+      expect(selected.scopedAccess?.commandDirectories?.[0]?.path).toBe(root);
+      await expect(
+        stage(true, { ...test.workspace.primary, path: root })
+      ).rejects.toThrow("native_agent_permission_profile_invalid");
       fs.rmdirSync(root);
       fs.symlinkSync(test.additional.path, root);
-      expect((await stage(true)).scopedAccess?.pythonPackages).toBeUndefined();
+      expect(
+        (await stage(true)).scopedAccess?.commandDirectories
+      ).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
       test.close();

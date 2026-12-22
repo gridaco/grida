@@ -3,8 +3,6 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FxExtension } from "./fx-extension";
-import { PythonCommand } from "./python-command";
 import { ChatStartupTiming } from "./chat-startup-timing";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import {
@@ -19,8 +17,8 @@ type Pin = Readonly<{ path: string; sha256: number[] }>;
 /** The command block of a native launch profile under the Default preset. */
 export type NativeCommandProfile = Readonly<{
   helper: Pin;
-  /** Desktop uses this to bind the optional shared package directory. */
-  managedPython?: true;
+  /** Local directory requests are captured separately from the wire command. */
+  reviewDirectories?: readonly NativeCommandRuntime.ReviewDirectory[];
   bundledRuntime?: NativeCommandRuntime.BundledRuntime;
   bubblewrap?: Pin;
   runtimePaths: readonly string[];
@@ -66,25 +64,18 @@ export namespace NativeCommandProfiles {
   ): Promise<NativeCommandProfile | undefined> {
     if (process.platform !== "darwin" && process.platform !== "linux")
       return undefined;
-    const [shell, { tools, python }] = await Promise.all([
+    const [shell, tools] = await Promise.all([
       programEnvironment(),
-      FxExtension.command(resources).then(async (fx) => {
-        const bundled: NativeCommandRuntime.Command[] = [];
-        const python =
-          fx && (await PythonCommand.resolve(resources, fx.version));
-        if (fx) {
-          bundled.push({ ...fx, bundledSkill: fx.extension });
-          if (python) bundled.push(python);
-        }
-        const tools = await NativeCommandRuntime.prepare(
-          resources,
-          workspace,
-          protectedPaths,
-          [...bundled, ...commands]
-        );
-        return { tools, python };
-      }),
+      NativeCommandRuntime.prepare(
+        resources,
+        workspace,
+        protectedPaths,
+        commands
+      ),
     ]);
+    const reviewDirectories = commands.flatMap(({ reviewDirectory }) =>
+      reviewDirectory ? [reviewDirectory] : []
+    );
     const programs = tools.programs;
     const environment = !programs
       ? shell
@@ -98,7 +89,7 @@ export namespace NativeCommandProfiles {
     const projected = tools.bundledRuntime
       ? {
           bundledRuntime: tools.bundledRuntime,
-          ...(python && { managedPython: true as const }),
+          ...(reviewDirectories.length && { reviewDirectories }),
         }
       : {};
     if (hooks) {

@@ -297,17 +297,20 @@ turn runs, messages are queued or a background command remains alive. The host
 captures access at input acceptance and bounds later terminal use by the
 command's launch authority. The person can stop the command through Processes.
 
-The [managed Python command](../src/main/python-command.ts) uses the
+The [managed Python command](../python/command.ts) uses the
 same command profile as FX. Its interpreter, modules and launcher are
 part of the verified read-only command inventory outside the excluded
 installation. Only `grida-python` appears on the agent's search path for
-Python. The launcher scopes the FX interpreter and executable to the
-script and its children. Python isolation controls import resolution.
+Python. The command and its skill are available independently of Film
+and FX. Desktop supplies the SDK and FX launcher environment only for a
+matching engine. Python isolation controls import resolution.
 The native command sandbox controls file and network access.
 
 When the verified interpreter is available, Main can bind a second directory
 named `python-packages` at `~/.grida-python`. This is a command destination
-with `commandReadWrite: "ask"`. It has no file tool grants. An approval
+with `commandReadWrite: "ask"`. It has no file tool grants. The runtime
+reads its path from the verified projection. A project overlapping that
+store cannot receive ordinary write access. An approval
 covers the displayed command in the shared directory. It does not grant
 future project commands write access there. The command's managed proxy
 reviews destinations as usual. Installed code runs with the permissions

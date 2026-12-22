@@ -12,7 +12,7 @@ fn personal_skills() -> Option<crate::skills::PersonalSkills> {
 /// The trusted launcher has already admitted the optional workspace.
 pub fn discover_skill_metadata(
     workspace: Option<(&Path, u64, u64)>,
-    bundled_fx: bool,
+    bundled: &[String],
 ) -> Result<Vec<SkillDescription>> {
     #[cfg(not(unix))]
     if workspace.is_some() {
@@ -33,12 +33,8 @@ pub fn discover_skill_metadata(
         .transpose()?;
     #[cfg(not(unix))]
     let root: Option<ProjectRoot> = None;
-    let optional = if bundled_fx {
-        vec!["desktop-fx".to_owned()]
-    } else {
-        Vec::new()
-    };
-    catalog(root.as_ref(), &optional)
+    crate::skills::validate_optional_bundled(bundled)?;
+    catalog(root.as_ref(), bundled)
 }
 
 fn catalog(root: Option<&ProjectRoot>, optional: &[String]) -> Result<Vec<SkillDescription>> {

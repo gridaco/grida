@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { FxChatMedia } from "./fx-chat-media";
+import { desktopCommands } from "./desktop-commands";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import { NativeImagePlacement } from "./native-image-placement";
@@ -150,6 +151,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         return NativeAgentChat.start({
           ...launch,
           resourcesPath: resources!,
+          bundledCommands: desktopCommands(resources!),
           stateDirectory: path.join(root, "state"),
           cwd,
           workspace: {

@@ -85,7 +85,7 @@ export type NativeApprovalReview = ApprovalBasis &
 type ScopedAccess = Readonly<{
   commandEscalation?: boolean;
   project: { id: string; path: string };
-  pythonPackages?: { id: string; path: string };
+  commandDirectories?: readonly { id: string; path: string }[];
   protectedPaths: readonly string[];
   workspaceId: string;
 }>;
@@ -234,21 +234,30 @@ export class NativeAgentPermissions {
           launchProtectedPaths.includes(workspace.generatedOutputRoot)))
     )
       throw invalidProfile();
-    const pythonPackages =
-      command?.managedPython && workspace.allowScopedAccess
-        ? await capturePythonPackages(
-            command.environment.HOME,
-            directories,
-            protectedPaths
-          )
-        : undefined;
+    const { reviewDirectories = [], ...wireCommand } = command ?? {};
+    const commandDirectories = [];
+    for (const request of reviewDirectories) {
+      // A shared store must never inherit ordinary project write access.
+      if (
+        within(primary.path, request.path) ||
+        within(request.path, primary.path)
+      )
+        throw invalidProfile();
+      if (!workspace.allowScopedAccess) continue;
+      const selected = await captureCommandDirectory(
+        request,
+        [...directories, ...commandDirectories],
+        protectedPaths
+      );
+      if (selected) commandDirectories.push(selected);
+    }
     const scopedAccess =
       command && workspace.allowScopedAccess
         ? {
             workspaceId: workspace.id,
             project: primary,
             protectedPaths,
-            ...(pythonPackages && { pythonPackages }),
+            ...(commandDirectories.length && { commandDirectories }),
           }
         : undefined;
     const data = JSON.stringify({
@@ -256,9 +265,13 @@ export class NativeAgentPermissions {
       workspace: workspace.id,
       revision: command ? "default-v1" : "ask-me-v1",
       primary: primary.id,
-      directories: pythonPackages
-        ? [...directories, { ...pythonPackages, commandReadWrite: "ask" }]
-        : directories,
+      directories: [
+        ...directories,
+        ...commandDirectories.map((directory) => ({
+          ...directory,
+          commandReadWrite: "ask",
+        })),
+      ],
       protectedPaths: launchProtectedPaths,
       ...(workspace.generatedOutputRoot && {
         generatedOutputRoot: workspace.generatedOutputRoot,
@@ -266,7 +279,7 @@ export class NativeAgentPermissions {
       ...(command ? { allowFullAccess: true } : {}),
       ...(hooks ? { hooks: hooks.hooks } : {}),
       ...(command
-        ? { command: { ...command, managedPython: undefined } }
+        ? { command: wireCommand }
         : hooks
           ? { command: hooks.command }
           : {}),
@@ -401,21 +414,20 @@ export class NativeAgentPermissions {
   }
 }
 
-// Packages are a separate, reviewed command destination. Never add a
-// persistent write grant to project commands or to the file tools.
-async function capturePythonPackages(
-  home: string | undefined,
+// Private command destinations grant no file-tool or implicit project access.
+async function captureCommandDirectory(
+  { id, name, path: root }: Directory,
   directories: readonly Directory[],
   protectedPaths: readonly string[]
 ) {
-  const id = "python-packages";
-  const name = "Grida Python packages";
   // Full access appends one more directory to the native limit of 32.
-  if (!home || !path.isAbsolute(home) || directories.length >= 31) return;
+  if (directories.length >= 31) return;
   try {
-    const realHome = await fs.realpath(home);
-    if (realHome !== (await fs.realpath(os.homedir()))) return;
-    const root = path.join(realHome, ".grida-python");
+    if (
+      path.dirname(root) !== (await fs.realpath(os.homedir())) ||
+      path.normalize(root) !== root
+    )
+      return;
     const overlaps = (other: string) =>
       within(root, other) || within(other, root);
     if (
@@ -433,7 +445,7 @@ async function capturePythonPackages(
     await requirePrivateDirectory(root);
     return await captureDirectory({ id, name, path: root });
   } catch {
-    // An unavailable user store must not prevent offline scripts or Chat.
+    // Optional storage can be unavailable while the command still works.
     return;
   }
 }
@@ -570,8 +582,8 @@ function readReview(
   if (effect.kind === "command" || effect.kind === "escalated_command") {
     if (
       !scoped ||
-      ![scoped.project, scoped.pythonPackages].some(
-        (target) => target?.id === directory && target.path === root
+      ![scoped.project, ...(scoped.commandDirectories ?? [])].some(
+        (target) => target.id === directory && target.path === root
       ) ||
       !boundedText(effect.command, MAX_COMMAND_BYTES) ||
       !boundedText(effect.cwd, MAX_PATH_BYTES) ||

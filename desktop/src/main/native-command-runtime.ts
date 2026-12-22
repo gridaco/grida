@@ -11,11 +11,17 @@ import {
 } from "./native-agent-hooks";
 
 type Pin = Awaited<ReturnType<typeof pinExecutable>>;
-type Copy = Pin & { executable: boolean };
+type Copy =
+  | (Pin & { executable: boolean })
+  | {
+      text: string;
+      sha256: number[];
+      executable: false;
+    };
 type Entry = { copy: Copy } | { link: string };
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
-// Python packages contain __init__.py, native _modules and Pillow's .dylibs.
-const PYTHON_FILE = /^(?:[a-zA-Z0-9_][a-zA-Z0-9._+-]*|\.dylibs)$/;
+// A feature can impose tighter rules when admitting its own inventory.
+const COMPONENT = /^(?!\.{1,2}$)[a-zA-Z0-9._+-]+$/;
 const MAX_DATA_FILE = 128 * 1024 * 1024;
 
 export namespace NativeCommandRuntime {
@@ -24,11 +30,33 @@ export namespace NativeCommandRuntime {
     revision: string;
   }>;
 
+  export type ReviewDirectory = Readonly<{
+    id: string;
+    name: string;
+    path: string;
+  }>;
+
+  export type File = { relativePath: string } & (
+    | (Pin & { executable: boolean })
+    | { text: string; executable: false }
+  );
+
   export type Command = Pin & {
+    /** A Main-selected private store. Only separately reviewed commands may write. */
+    reviewDirectory?: ReviewDirectory;
     bundledSkill?: string;
     /** Pinned files relative to the executable's own directory. */
-    files?: readonly (Copy & { relativePath: string })[];
+    files?: readonly File[];
   };
+
+  /** The workspace skill picker and launch profile share command admission. */
+  export function bundledSkills(commands: readonly Command[] = []): string[] {
+    const ids = new Set<string>();
+    for (const command of commands) {
+      if (command.bundledSkill) ids.add(command.bundledSkill);
+    }
+    return [...ids];
+  }
 
   // Reuse pinned copies during this launch and own their cleanup exclusively.
   const ownerId = randomUUID();
@@ -90,13 +118,11 @@ export namespace NativeCommandRuntime {
     const entries = new Map<string, Entry>();
     if (projectHelper)
       entries.set(helperName, { copy: { ...helper, executable: true } });
-    const bundledSkills = new Set<string>();
     for (const command of commands) {
       const name = path.basename(command.path);
       const bin = path.join("bin", name);
       if (!NAME.test(name) || entries.has(bin))
         throw new Error("native_command_runtime_inventory_invalid");
-      if (command.bundledSkill) bundledSkills.add(command.bundledSkill);
       const copy = {
         path: command.path,
         sha256: command.sha256,
@@ -110,18 +136,26 @@ export namespace NativeCommandRuntime {
       const program = path.join(runtime, name);
       entries.set(bin, { link: path.relative("bin", program) });
       entries.set(program, { copy });
-      const componentName = name === "grida-python" ? PYTHON_FILE : NAME;
       for (const file of command.files) {
         if (
           !file.relativePath
             .split("/")
-            .every((component) => componentName.test(component))
+            .every((component) => COMPONENT.test(component))
         )
           throw new Error("native_command_runtime_inventory_invalid");
         const destination = path.join(runtime, file.relativePath);
         if (entries.has(destination))
           throw new Error("native_command_runtime_inventory_invalid");
-        entries.set(destination, { copy: file });
+        // Main can pin a small configuration file alongside the command.
+        const copy: Copy =
+          "text" in file
+            ? {
+                text: file.text,
+                executable: false,
+                sha256: [...createHash("sha256").update(file.text).digest()],
+              }
+            : file;
+        entries.set(destination, { copy });
       }
     }
 
@@ -175,7 +209,7 @@ export namespace NativeCommandRuntime {
               runtimePaths: inventory.has("runtime")
                 ? [bin, path.join(directory, "runtime")]
                 : [bin],
-              bundledSkills: [...bundledSkills],
+              bundledSkills: bundledSkills(commands),
             },
           }
         : {}),
@@ -201,8 +235,7 @@ export namespace NativeCommandRuntime {
     return inventory;
   }
 
-  // The Python distribution has hundreds of small modules. Bound file
-  // descriptors and finish all in-flight writes before cleaning up a failure.
+  // Bound file descriptors and finish in-flight writes before cleanup.
   async function forEachEntry(
     entries: ReadonlyMap<string, Entry>,
     visit: (name: string, entry: Entry) => Promise<void>
@@ -237,6 +270,11 @@ export namespace NativeCommandRuntime {
         const destination = path.join(staging, name);
         if ("link" in entry) {
           await fs.symlink(entry.link, destination);
+        } else if ("text" in entry.copy) {
+          await fs.writeFile(destination, entry.copy.text, {
+            flag: "wx",
+            mode: 0o400,
+          });
         } else {
           if ((await fs.realpath(entry.copy.path)) !== entry.copy.path)
             throw new Error("native_command_runtime_path_invalid");
