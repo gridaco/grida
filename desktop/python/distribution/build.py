@@ -238,6 +238,10 @@ def stage(resources, args, artifacts):
         command = root / "grida-python"
         command.write_text(launcher(args.setup))
         command.chmod(0o755)
+        # Only normalize staged directories. Verification must still reject unsafe modes.
+        for directory in root.rglob("*/"):
+            if not directory.is_symlink():
+                directory.chmod(0o755)
         manifest = json.dumps(inventory(root, args.target), separators=(",", ":"))
         (root / "inventory.json").write_text(manifest + "\n")
         (root / "inventory.json").chmod(0o644)

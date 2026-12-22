@@ -17,7 +17,9 @@ class StandaloneDistribution(unittest.TestCase):
     def test_stage_without_sdk_or_external_engine(self):
         with tempfile.TemporaryDirectory(prefix="Python resources ") as folder:
             root = Path(folder) / "managed-python"
-            subprocess.run([*build, "stage", folder], check=True)
+            subprocess.run([*build, "stage", folder], check=True, umask=0o002)
+            for directory in (root, *root.rglob("*/")):
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o755, directory)
             subprocess.run([*build, "verify", folder], check=True)
             launcher = root / "grida-python"
             self.assertNotIn("GRIDA_FX_", launcher.read_text())
@@ -38,6 +40,12 @@ print(json.dumps(next(csv.reader(["title,amount"]))))
             self.assertIn(
                 "Package", subprocess.check_output([launcher, "list"], text=True, env={})
             )
+            (root / "lib").chmod(0o775)
+            result = subprocess.run(
+                [*build, "verify", folder], capture_output=True, text=True
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unsafe Python resource", result.stderr)
 
 
 if __name__ == "__main__":
