@@ -116,7 +116,9 @@ export function VideoExportDialog({
       <div
         className="desktop-no-drag ml-auto mr-2 shrink-0"
         title={
-          available ? undefined : "This N4 runtime doesn’t support MP4 export."
+          available
+            ? undefined
+            : "This Nothing runtime doesn’t support MP4 export."
         }
       >
         <DialogTrigger asChild>

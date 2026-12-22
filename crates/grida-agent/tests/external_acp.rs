@@ -30,8 +30,14 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::ChildStdout;
 use uuid::Uuid;
+
+// Allow for admission and native sandbox startup on loaded runners, with
+// time left to interrupt the live peer before the run expires.
+const STARTUP_WAIT: Duration = Duration::from_secs(12);
+const RUN_DEADLINE: Duration = Duration::from_secs(30);
 
 const PEER: &str = r#"
 BEGIN {
@@ -175,7 +181,7 @@ impl Fixture {
                             grants: vec![GrantId::new("external-read").unwrap()],
                         },
                         revision: BindingId::new("reviewed-revision").unwrap(),
-                        valid_until: Instant::now() + Duration::from_secs(30),
+                        valid_until: Instant::now() + RUN_DEADLINE,
                         read: vec![self.workspace.clone()],
                         write: vec![],
                         runtime: runtime_paths(),
@@ -189,7 +195,7 @@ impl Fixture {
                         disk_read: false,
                         listen_port: None,
                     },
-                    timeout: Duration::from_secs(8),
+                    timeout: RUN_DEADLINE,
                 },
                 self.authority.clone(),
             )
@@ -260,7 +266,8 @@ impl Fixture {
             .arg(profile)
             .arg("--state-dir")
             .arg(self.state())
-            .args(["--deadline-ms", "8000"])
+            .arg("--deadline-ms")
+            .arg(RUN_DEADLINE.as_millis().to_string())
             .env("HOME", self.directory.path())
             .env_remove("GRIDA_HOME")
             .env("OPENAI_API_KEY", "fixture-ambient")
@@ -738,10 +745,11 @@ async fn identified_external_crash_does_not_repeat_an_unconfirmed_handoff() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .unwrap();
-    wait_for_prompt(&fixture).await;
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    let accepted = wait_for_admitted_prompt(&fixture, &mut stdout).await;
+    assert_eq!(accepted["run_id"], id.to_string());
     let concurrent = fixture
         .identified_command(&profile, id)
         .args(["--prompt", "reviewed prompt"])
@@ -859,16 +867,7 @@ async fn headless_external_stop_settles_the_admitted_peer() {
         .spawn()
         .unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-    let accepted: Value = serde_json::from_str(
-        &tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(accepted["kind"], "accepted");
-    wait_for_prompt(&fixture).await;
+    let accepted = wait_for_admitted_prompt(&fixture, &mut stdout).await;
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(child.id().unwrap() as i32).unwrap(),
         rustix::process::Signal::TERM,
@@ -916,8 +915,26 @@ async fn headless_external_refuses_an_untrusted_profile_before_admission() {
     assert!(fs::read_dir(&fixture.temporary).unwrap().next().is_none());
 }
 
+async fn wait_for_admitted_prompt(
+    fixture: &Fixture,
+    stdout: &mut Lines<BufReader<ChildStdout>>,
+) -> Value {
+    let line = tokio::time::timeout(STARTUP_WAIT, stdout.next_line())
+        .await
+        .expect("timed out waiting for external run admission")
+        .unwrap()
+        .expect("external host exited before admission");
+    let accepted: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(accepted["kind"], "accepted", "{accepted}");
+    // Admission precedes dispatch. Interrupt only once the peer has the prompt.
+    tokio::select! {
+        () = wait_for_prompt(fixture) => accepted,
+        line = stdout.next_line() => panic!("external run ended before prompt receipt: {line:?}"),
+    }
+}
+
 async fn wait_for_prompt(fixture: &Fixture) {
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(STARTUP_WAIT, async {
         loop {
             if fs::read_dir(&fixture.temporary)
                 .unwrap()
@@ -930,5 +947,5 @@ async fn wait_for_prompt(fixture: &Fixture) {
         }
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for the external peer to receive the prompt");
 }

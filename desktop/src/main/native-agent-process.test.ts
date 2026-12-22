@@ -401,7 +401,7 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
       const args=process.argv.slice(2);
       const root=require('node:path').dirname(__dirname);
       const expected=process.argv.includes('--workspace-root')
-        ? ['skills','--workspace-root',root,'--workspace-device','101','--workspace-inode','202','--bundled-fx']
+        ? ['skills','--workspace-root',root,'--workspace-device','101','--workspace-inode','202','--bundled-skill','desktop-fx','--bundled-skill','desktop-python']
         : ['skills'];
       if (JSON.stringify(args) !== JSON.stringify(expected) || process.env.GRIDA_HOME || process.env.OPENAI_API_KEY)
         process.exit(2);
@@ -418,7 +418,7 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
           root: fs.realpathSync(test.root),
           device: "101",
           inode: "202",
-          bundledFx: true,
+          bundledSkills: ["desktop-fx", "desktop-python"],
         })
       ).resolves.toEqual([skill]);
       expect(fs.existsSync(test.options.stateDirectory)).toBe(false);

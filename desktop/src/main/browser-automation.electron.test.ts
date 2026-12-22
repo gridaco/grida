@@ -82,6 +82,7 @@ async function registerPackagedPlan(
   resources: string
 ) {
   const { NativeAgentChat } = await import("./native-agent-chat");
+  const { desktopCommands } = await import("./desktop-commands");
   const commands = [
     {
       name: "tool_search",
@@ -109,6 +110,7 @@ async function registerPackagedPlan(
   }[] = [];
   const chat = await NativeAgentChat.start({
     resourcesPath: resources,
+    bundledCommands: desktopCommands(resources),
     cwd,
     stateDirectory: path.join(temp, "state"),
     workspace: {

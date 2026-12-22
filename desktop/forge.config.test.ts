@@ -8,6 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ResolvedForgeConfig } from "@electron-forge/shared-types";
 import config from "./forge.config";
 import {
+  interpreter as python,
+  standardLibrary,
+  minor,
+} from "./python/layout.mjs";
+import {
   buildNativeAgentArtifacts,
   stageNativeAgent,
   verifyNativeAgent,
@@ -15,6 +20,17 @@ import {
 } from "./scripts/native-agent-package.mjs";
 import { verifyRendererBundle } from "./scripts/verify-renderer-bundle.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
+
+// The installer guard below builds a synthetic foreign package offline.
+// Real runtime staging and verification run on each packaging target.
+vi.mock("./python/product/bundle.mjs", () => ({
+  stageBundledPython: vi.fn<typeof stageBundledPython>(),
+  verifyBundledPython: vi.fn<typeof verifyBundledPython>(),
+}));
+import {
+  stageBundledPython,
+  verifyBundledPython,
+} from "./python/product/bundle.mjs";
 
 const { fixtureBinary } = (await import(
   new URL("../scripts/cli-release/native-fixture.mjs", import.meta.url).href
@@ -307,7 +323,21 @@ describe("Desktop native agent package", () => {
       await expect(preMake(forge)).rejects.toThrow(
         "Desktop installers require a fresh verified package"
       );
+      expect(stageBundledPython).toHaveBeenCalledWith(
+        resources,
+        platform,
+        arch
+      );
       const packaged = { platform, arch, outputPaths: [outputPath] };
+      vi.mocked(verifyBundledPython).mockRejectedValueOnce(
+        new Error("invalid Python payload")
+      );
+      await expect(postPackage(forge, packaged)).rejects.toThrow(
+        "invalid Python payload"
+      );
+      await expect(preMake(forge)).rejects.toThrow(
+        "Desktop installers require a fresh verified package"
+      );
       await expect(postPackage(forge, packaged)).rejects.toThrow(
         /verify-packaged-bundle/
       );
@@ -478,4 +508,53 @@ describe("Desktop native agent package", () => {
       }
     }
   );
+});
+
+it("keeps native wheel loading scoped to the bundled interpreter", async () => {
+  vi.stubEnv("APPLE_SIGNING_IDENTITY", "fixture");
+  vi.resetModules();
+  try {
+    const { default: signed } = await import("./forge.config");
+    const signing = signed.packagerConfig?.osxSign;
+    if (
+      !signing ||
+      signing === true ||
+      typeof signing.ignore !== "function" ||
+      !signing.optionsForFile
+    )
+      throw new Error("Missing macOS signing policy");
+    const contents = path.resolve("Grida.app", "Contents");
+    const root = path.join(contents, "Resources", "managed-python");
+    const interpreter = path.join(root, python);
+    expect(signing.ignore(interpreter)).toBe(false);
+    expect(signing.optionsForFile(interpreter)).toEqual({
+      hardenedRuntime: true,
+      entitlements: ["com.apple.security.cs.disable-library-validation"],
+    });
+    for (const file of ["bin/uv", "lib/native.so", "lib/shared.dylib"]) {
+      const target = path.join(root, file);
+      expect(signing.ignore(target)).toBe(false);
+      expect(signing.optionsForFile(target)).toEqual({
+        hardenedRuntime: true,
+        entitlements: [],
+      });
+    }
+    for (const data of [
+      standardLibrary,
+      "grida-python",
+      "lib/python" + minor,
+      "lib/uv",
+    ]) {
+      expect(signing.ignore(path.join(root, data))).toBe(true);
+    }
+    expect(
+      signing.optionsForFile(path.join(contents, "MacOS", "Grida"))
+    ).toMatchObject({
+      hardenedRuntime: true,
+      entitlements: path.join(__dirname, "build", "entitlements.mac.plist"),
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });

@@ -720,6 +720,16 @@ async fn protected_clipboard_snapshot_has_truthful_identity_and_chunked_exact_or
     let workspace = TempDir::new().unwrap();
     let directory = TempDir::new().unwrap();
     let state = directory.path().join("state");
+    // Generate the source before the provider starts waiting. It must exceed
+    // both the model image budget and a single original-image chunk.
+    let image = DynamicImage::ImageRgb8(ImageBuffer::from_fn(800, 600, |x, y| {
+        Rgb([(x % 251) as u8, (y % 253) as u8, ((x * y) % 255) as u8])
+    }));
+    let mut original = Cursor::new(Vec::new());
+    image.write_to(&mut original, ImageFormat::Png).unwrap();
+    let original = original.into_inner();
+    assert!(original.len() > 384 * 1024);
+
     let mut endpoint = Endpoint::start_protocol(
         ProviderProtocol::Responses,
         vec![
@@ -747,13 +757,6 @@ async fn protected_clipboard_snapshot_has_truthful_identity_and_chunked_exact_or
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let path = snapshots.join("clipboard-source");
-    let image = DynamicImage::ImageRgb8(ImageBuffer::from_fn(1700, 1300, |x, y| {
-        Rgb([(x % 251) as u8, (y % 253) as u8, ((x * y) % 255) as u8])
-    }));
-    let mut original = Cursor::new(Vec::new());
-    image.write_to(&mut original, ImageFormat::Png).unwrap();
-    let original = original.into_inner();
-    assert!(original.len() > 256 * 1024);
     std::fs::write(&path, &original).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let accepted = client

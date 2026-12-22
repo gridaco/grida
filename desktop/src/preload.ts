@@ -14,7 +14,7 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { exposeViewer } from "@nothing-sdk/n4-editor/electron-preload";
+import { exposeViewer } from "@nothing-sdk/editor/electron-preload";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
@@ -28,6 +28,7 @@ import {
   VIDEO_HOST_STATE,
   VIDEO_PROJECT_READY,
   VIDEO_PROJECT_PARAM,
+  VIDEO_VIEWER,
   isVideoProjectsPage,
   isVideoWorkspaceUrl,
   type VideoHostBridge,
@@ -51,8 +52,8 @@ import {
   DESKTOP_BRIDGE_PROTOCOL,
   IPC_CHANNELS,
   isDesktopHomePath,
-  N4_EDITOR_ARGUMENT,
-  N4_EDITOR_CHAT_ARGUMENT,
+  VIDEO_EDITOR_ARGUMENT,
+  VIDEO_EDITOR_CHAT_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
   NATIVE_DOCUMENT_CHAT_ARGUMENT,
   NATIVE_WORKSPACE_CHAT_ARGUMENT,
@@ -89,7 +90,7 @@ const nativeDocumentId = getCliArg(NATIVE_DOCUMENT_ARGUMENT);
 const nativeDocumentChatId = getCliArg(NATIVE_DOCUMENT_CHAT_ARGUMENT);
 const nativeWorkspaceChatOnly =
   getCliArg(NATIVE_WORKSPACE_CHAT_ARGUMENT) === "1";
-const n4EditorAvailable = getCliArg(N4_EDITOR_ARGUMENT) === "1";
+const videoEditorAvailable = getCliArg(VIDEO_EDITOR_ARGUMENT) === "1";
 
 const nativeChatInvoke = (channel: string, ...args: unknown[]) =>
   NativeChatInvoke.invoke(
@@ -2067,7 +2068,7 @@ if (
 ) {
   installDesktopNavigationGuard();
   contextBridge.exposeInMainWorld("grida", bridge);
-  if (n4EditorAvailable) {
+  if (videoEditorAvailable) {
     const request = async (action: string, ...args: (string | number)[]) => {
       if (!isVideoProjectsPage(new URL(location.href)))
         throw new Error("Open video projects from the Videos tab.");
@@ -2086,7 +2087,7 @@ if (
   }
   const videoUrl = new URL(location.href);
   if (
-    n4EditorAvailable &&
+    videoEditorAvailable &&
     isVideoWorkspaceUrl(videoUrl) &&
     videoUrl.searchParams.has(VIDEO_PROJECT_PARAM)
   ) {
@@ -2107,7 +2108,7 @@ if (
       reportEditorFocus(event.relatedTarget)
     );
     contextBridge.exposeInMainWorld("gridaVideoHost", {
-      chatAvailable: getCliArg(N4_EDITOR_CHAT_ARGUMENT) === "1",
+      chatAvailable: getCliArg(VIDEO_EDITOR_CHAT_ARGUMENT) === "1",
       read: async () => {
         if (location.href !== videoUrl.href)
           throw new Error("Video project changed.");
@@ -2116,7 +2117,7 @@ if (
         if (location.href !== videoUrl.href)
           throw new Error("Video project changed.");
         if (!viewerExposed) {
-          exposeViewer();
+          exposeViewer(VIDEO_VIEWER);
           viewerExposed = true;
         }
         return state;

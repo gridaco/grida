@@ -1,4 +1,4 @@
-import type { EditorViewSnapshot } from "@nothing-sdk/n4-editor/viewer";
+import type { EditorViewSnapshot } from "@nothing-sdk/editor/viewer";
 import type { CommentAnchor } from "./comment-capture";
 import {
   CommentGeometry,

@@ -656,7 +656,7 @@ it("keeps same-named tools isolated to the exact registered source generation", 
     description: "Find sources.",
     tools: [{ definition, revision: 3, invoke: runSecond }],
   };
-  for (const id of ["browser", "desktop-fx", "workbench"]) {
+  for (const id of ["browser", "desktop-fx", "desktop-python", "workbench"]) {
     expect(() => lease.registerToolSource({ ...first, id })).toThrow(
       "native_desktop_tool_source_invalid"
     );

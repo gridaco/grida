@@ -10,6 +10,7 @@ import {
 } from "@grida/desktop-bridge";
 import browserExtension from "../../../extensions/browser/extension.json";
 import fxExtension from "../../../extensions/desktop-fx/extension.json";
+import pythonExtension from "../../../extensions/desktop-python/extension.json";
 import { DesktopArtifactPresentation } from "./desktop-artifact-presentation";
 import { DesktopBrowserMcp } from "./desktop-browser-mcp";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
@@ -23,7 +24,11 @@ import {
 } from "./native-desktop-tool-sources";
 import { NativeDesktopTools } from "./native-desktop-tools";
 
-const BUNDLED_EXTENSION_IDS = new Set([browserExtension.id, fxExtension.id]);
+const BUNDLED_EXTENSION_IDS = new Set([
+  browserExtension.id,
+  fxExtension.id,
+  pythonExtension.id,
+]);
 const MAX_ENDPOINTS = 32;
 const MAX_PRESENTATION_CALLS = 64;
 const MAX_EDITOR_TOOL_CONTEXTS = 1024;

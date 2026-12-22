@@ -328,7 +328,7 @@ function setup(
 it("lists cover availability and loads a cover from the Videos route", async () => {
   const recentId = "a".repeat(64);
   const covers = new VideoProjectCovers(
-    "/fixture/n4-host",
+    "/fixture/nothing-host",
     async () => "/fixture/recent-video"
   );
   const hasCover = vi.spyOn(covers, "hasCover").mockResolvedValue(true);
@@ -396,7 +396,7 @@ it("returns local open outcomes and drops a late Video open after navigation", a
     async () => ({ removed: true })
   );
   const covers = new VideoProjectCovers(
-    "/fixture/n4-host",
+    "/fixture/nothing-host",
     async () => undefined
   );
   const f = setup(

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { ViewerBridge } from "@nothing-sdk/n4-editor/types";
+import type { ViewerBridge } from "@nothing-sdk/editor/types";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
-import type { VideoHostBridge } from "../../src/bridge/video-comment";
+import {
+  VIDEO_VIEWER,
+  type VideoHostBridge,
+} from "../../src/bridge/video-comment";
 import { VideoEditorSkeleton } from "./editor-skeleton";
 import { mountVideoEditor } from "./renderer";
 
@@ -29,7 +32,9 @@ export function VideoEditorSurface({
   }>();
   useEffect(() => {
     if (!shell.current) return;
-    const viewer = (window as Window & { n4Viewer?: ViewerBridge }).n4Viewer;
+    const viewer = (window as Window & { [VIDEO_VIEWER]?: ViewerBridge })[
+      VIDEO_VIEWER
+    ];
     return mountVideoEditor(
       shell.current,
       bridge,

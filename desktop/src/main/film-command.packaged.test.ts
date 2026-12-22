@@ -1,20 +1,16 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, it, vi } from "vitest";
-import { resolveFilmHost, supportsFilm } from "../../film-extension.mjs";
+import { expect, it } from "vitest";
 import { FilmCommand } from "./film-command";
-import { NativeAgentChat } from "./native-agent-chat";
+import { resolveFilmHost, supportsFilm } from "../../film-extension.mjs";
+import {
+  type CommandOutcome,
+  runPackagedCommand,
+  hostHasAppleSiliconMetal,
+} from "./packaged-command-fixture";
 
 const resourcesPath = process.env.GRIDA_DESKTOP_TEST_NATIVE_RESOURCES;
-
-type CommandOutcome = {
-  status: string;
-  content: [string];
-  structured: unknown;
-};
 
 // Keep the render case. Film Chat needs to render frames under Default
 // access. Inspect and validate passed in the affected release, so exercise
@@ -30,7 +26,7 @@ it
     {
       name: "inspects and validates a Film project",
       command: {
-        cmd: "command -v n4 && n4 inspect . && n4 check .",
+        cmd: "command -v nothing && nothing inspect . && nothing check .",
         access: "read",
       },
       verify: verifyInspection,
@@ -38,14 +34,14 @@ it
     {
       name: "renders a Film frame through Seatbelt",
       command: {
-        cmd: "n4 render . --frames 1 --out frames",
+        cmd: "nothing render . --frames 1 --out frames",
         access: "read_write",
       },
       requiresMetal: true,
       verify: verifyRender,
     },
   ])(
-  "$name with packaged N4 in Default Chat",
+  "$name with the packaged Nothing CLI in Default Chat",
   { timeout: 45_000 },
   async ({ command, requiresMetal, verify }, { skip }) => {
     skip(
@@ -53,105 +49,43 @@ it
         (process.platform !== "darwin" || process.arch !== "arm64"),
       "Metal rendering requires macOS on Apple Silicon"
     );
-    const resources = await fs.realpath(resourcesPath!);
-    const runtime = await resolveFilmHost({
-      isPackaged: true,
-      resourcesPath: resources,
-    });
-    const n4 = await FilmCommand.resolve(runtime);
-    if (!n4) throw new Error("The packaged Film CLI was not admitted.");
-
-    const scratch = await fs.mkdtemp(
-      path.join(await fs.realpath(os.tmpdir()), "grida-film-command-")
-    );
-    const cwd = path.join(scratch, "Film fixture");
-    const stateDirectory = path.join(scratch, "state");
-    const configHome = path.join(scratch, "config");
-    const requests: {
-      tools: { name: string }[];
-      input: { type: string; output?: string }[];
-    }[] = [];
-    let chat: NativeAgentChat | undefined;
-    try {
-      if (requiresMetal) {
-        skip(
-          !hostHasAppleSiliconMetal(scratch),
-          "Host does not expose native Apple Silicon Metal"
-        );
-      }
-      await fs.mkdir(cwd, { mode: 0o700 });
-      await fs.writeFile(
-        path.join(cwd, "composition.timeline"),
-        "#timeline 0.9\ncomposition fps 24/1 size 160x90\n[0,48) V1 scene.nothing\n"
-      );
-      await fs.writeFile(
-        path.join(cwd, "scene.nothing"),
-        '<scene background="#FF0000FF"/>'
-      );
-      chat = await NativeAgentChat.start({
-        resourcesPath: resources,
-        cwd,
-        stateDirectory,
-        configHome,
-        workspace: {
-          id: "eac20941e6a410aa",
-          primary: { id: "project", name: "Film fixture", path: cwd },
-          additionalReadRoots: [],
-          protectedPaths: [resources, stateDirectory, configHome],
-          allowScopedAccess: true,
-        },
-        bundledCommands: async () => [n4],
-        provider: "responses",
-        model: "gpt-6.1-sol",
-        endpoint: "http://127.0.0.1:1/v1",
-        providerNetwork: {
-          prepare: () => async (body) => {
-            requests.push(JSON.parse(body.toString()));
-            return fixtureResponse(requests.length === 1 ? command : undefined);
-          },
-        },
-      });
-      const session = await chat.create();
-      const permission = await chat.permissionMode(session);
-      expect(permission.mode).toBe("restricted");
-      await chat.submit(session, "film-cli", "Check the saved Film.", "act");
-      await vi.waitFor(
-        async () => {
-          expect((await chat!.observe(session)).latest?.status).toBe(
-            "succeeded"
+    expect.hasAssertions();
+    await runPackagedCommand({
+      resourcesPath: resourcesPath!,
+      bundledCommands: async () => {
+        const host = await resolveFilmHost({
+          isPackaged: true,
+          resourcesPath: resourcesPath!,
+        });
+        const film = await FilmCommand.resolve(host);
+        if (!film) throw new Error("The packaged Film CLI was not admitted.");
+        return [film];
+      },
+      command,
+      prepare: async (cwd, scratch) => {
+        if (requiresMetal) {
+          skip(
+            !hostHasAppleSiliconMetal(scratch),
+            "Host does not expose native Apple Silicon Metal"
           );
-        },
-        { timeout: 15_000 }
-      );
-
-      expect(await chat.permissionMode(session)).toEqual(permission);
-      expect(requests).toHaveLength(2);
-      expect(requests[0].tools).toContainEqual(
-        expect.objectContaining({ name: "exec_command" })
-      );
-      const output = requests[1].input.find(
-        ({ type }) => type === "function_call_output"
-      )?.output;
-      expect(output).toBeDefined();
-      const result = JSON.parse(output!) as CommandOutcome;
-      expect(result).toMatchObject({
-        status: "succeeded",
-        content: [expect.stringContaining("Process exited with code 0")],
-      });
-      verify(result, cwd);
-    } finally {
-      try {
-        await chat?.close();
-      } finally {
-        await fs.rm(scratch, { recursive: true, force: true });
-      }
-    }
+        }
+        await fs.writeFile(
+          path.join(cwd, "composition.timeline"),
+          "#timeline 0.9\ncomposition fps 24/1 size 160x90\n[0,48) V1 scene.nothing\n"
+        );
+        await fs.writeFile(
+          path.join(cwd, "scene.nothing"),
+          '<scene background="#FF0000FF"/>'
+        );
+      },
+      verify,
+    });
   }
 );
 
 function verifyInspection({ content: [transcript] }: CommandOutcome) {
   expect(transcript).toMatch(
-    /^\/.*\/grida-command-runtime-[^/]+\/bin\/n4\r?$/m
+    /^\/.*\/grida-command-runtime-[^/]+\/bin\/nothing\r?$/m
   );
   expect(transcript).toMatch(/^\s+"duration": 48,?\r?$/m);
   const validation = transcript.match(/^\{.*"detail_files".*\}\r?$/m);
@@ -172,39 +106,6 @@ function verifyRender({ structured }: CommandOutcome, cwd: string) {
     height: 90,
     rgba: [1, 0, 0, 1],
   });
-}
-
-function hostHasAppleSiliconMetal(scratch: string) {
-  const source = fileURLToPath(
-    new URL(
-      "../../../crates/agent-kit-sandbox/tests/fixtures/metal_probe.m",
-      import.meta.url
-    )
-  );
-  const probe = path.join(scratch, "metal-probe");
-  execFileSync(
-    "/usr/bin/clang",
-    [
-      "-fobjc-arc",
-      "-framework",
-      "Foundation",
-      "-framework",
-      "Metal",
-      source,
-      "-o",
-      probe,
-    ],
-    { timeout: 15_000 }
-  );
-  const result = spawnSync(probe, ["--detect"], { timeout: 5_000 });
-  if (result.error) throw result.error;
-  if (result.status === 77) return false;
-  if (result.status !== 0) {
-    throw new Error(
-      `Metal probe exited with ${result.status}. ${result.stderr.toString()}`
-    );
-  }
-  return true;
 }
 
 function readFrame(frame: string): unknown {
@@ -230,40 +131,5 @@ function readFrame(frame: string): unknown {
         timeout: 10_000,
       }
     )
-  );
-}
-
-function fixtureResponse(command?: { cmd: string; access: string }) {
-  const item = command
-    ? {
-        type: "function_call",
-        id: "fc_film",
-        call_id: "call_film",
-        name: "exec_command",
-        arguments: JSON.stringify(command),
-        status: "completed",
-      }
-    : {
-        type: "message",
-        id: "film_fixture_message",
-        role: "assistant",
-        status: "completed",
-        content: [
-          { type: "output_text", text: "Film checked.", annotations: [] },
-        ],
-      };
-  const frames = [
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        status: "completed",
-        usage: { input_tokens: 5, output_tokens: 3 },
-      },
-    },
-  ];
-  return new Response(
-    frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""),
-    { headers: { "content-type": "text/event-stream" } }
   );
 }

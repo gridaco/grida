@@ -3,7 +3,6 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FxExtension } from "./fx-extension";
 import { ChatStartupTiming } from "./chat-startup-timing";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import {
@@ -18,6 +17,8 @@ type Pin = Readonly<{ path: string; sha256: number[] }>;
 /** The command block of a native launch profile under the Default preset. */
 export type NativeCommandProfile = Readonly<{
   helper: Pin;
+  /** Local directory requests are captured separately from the wire command. */
+  reviewDirectories?: readonly NativeCommandRuntime.ReviewDirectory[];
   bundledRuntime?: NativeCommandRuntime.BundledRuntime;
   bubblewrap?: Pin;
   runtimePaths: readonly string[];
@@ -65,15 +66,16 @@ export namespace NativeCommandProfiles {
       return undefined;
     const [shell, tools] = await Promise.all([
       programEnvironment(),
-      FxExtension.command(resources).then((fx) =>
-        NativeCommandRuntime.prepare(
-          resources,
-          workspace,
-          protectedPaths,
-          fx ? [{ ...fx, bundledSkill: fx.extension }, ...commands] : commands
-        )
+      NativeCommandRuntime.prepare(
+        resources,
+        workspace,
+        protectedPaths,
+        commands
       ),
     ]);
+    const reviewDirectories = commands.flatMap(({ reviewDirectory }) =>
+      reviewDirectory ? [reviewDirectory] : []
+    );
     const programs = tools.programs;
     const environment = !programs
       ? shell
@@ -85,7 +87,10 @@ export namespace NativeCommandProfiles {
     const bundledSkills = programs?.bundledSkills;
     const skills = bundledSkills?.length ? { bundledSkills } : {};
     const projected = tools.bundledRuntime
-      ? { bundledRuntime: tools.bundledRuntime }
+      ? {
+          bundledRuntime: tools.bundledRuntime,
+          ...(reviewDirectories.length && { reviewDirectories }),
+        }
       : {};
     if (hooks) {
       const { hooksOnly: _hooksOnly, ...command } = hooks.command;

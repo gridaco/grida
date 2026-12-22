@@ -3,7 +3,7 @@ import {
   parseTimelineTime,
   type TimelineController,
   type TimelineTimeUnit,
-} from "@nothing-sdk/n4-editor/timeline";
+} from "@nothing-sdk/editor/timeline";
 
 function frameClockRate([rate, scale]: [number, number]) {
   return Math.max(1, Math.round(rate / scale));

@@ -44,15 +44,15 @@ overrides:
   "@grida/auth": "link:../packages/grida-auth"
   "@grida/home": "link:../packages/grida-home"
 
-# Exactly the first-party FX and N4 artifacts reviewed for Desktop.
+# Exactly the first-party FX and Nothing artifacts reviewed for Desktop.
 minimumReleaseAgeExclude:
   - "@grida/fx-darwin-arm64@0.16.0"
   - "@grida/fx-darwin-x64@0.16.0"
   - "@grida/fx-linux-arm64-gnu@0.16.0"
   - "@grida/fx-linux-x64-gnu@0.16.0"
   - "@grida/fx@0.16.0"
-  - "@nothing-sdk/n4-darwin-arm64@0.9.9"
-  - "@nothing-sdk/n4-linux-x64-gnu@0.9.9"
-  - "@nothing-sdk/n4-win32-x64@0.9.9"
-  - "@nothing-sdk/n4-editor@0.9.9"
-  - "libnothing@0.9.9"
+  - "@nothing-sdk/editor@0.9.10"
+  - "@nothing-sdk/runtime-darwin-arm64@0.9.10"
+  - "@nothing-sdk/runtime-linux-x64-gnu@0.9.10"
+  - "@nothing-sdk/runtime-win32-x64@0.9.10"
+  - "libnothing@0.9.10"

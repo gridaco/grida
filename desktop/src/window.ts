@@ -12,8 +12,8 @@ import { randomUUID } from "node:crypto";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import path from "node:path";
 import {
-  N4_EDITOR_ARGUMENT,
-  N4_EDITOR_CHAT_ARGUMENT,
+  VIDEO_EDITOR_ARGUMENT,
+  VIDEO_EDITOR_CHAT_ARGUMENT,
   NATIVE_DOCUMENT_ARGUMENT,
   NATIVE_DOCUMENT_CHAT_ARGUMENT,
   NATIVE_WORKSPACE_CHAT_ARGUMENT,
@@ -504,8 +504,8 @@ export function configureVideoEditor({
   chatAvailable: boolean;
 }) {
   videoEditorArguments = [
-    `--${N4_EDITOR_ARGUMENT}=1`,
-    `--${N4_EDITOR_CHAT_ARGUMENT}=${chatAvailable ? 1 : 0}`,
+    `--${VIDEO_EDITOR_ARGUMENT}=1`,
+    `--${VIDEO_EDITOR_CHAT_ARGUMENT}=${chatAvailable ? 1 : 0}`,
   ];
 }
 

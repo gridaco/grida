@@ -358,6 +358,24 @@ supported targets, resource names, and skill declarations to Desktop packaging a
 workspace. Coordinate FX version changes with the CLI using the
 [maintainer guidance for externals](../.agents/skills/externals/SKILL.md).
 
+### Managed Python
+
+Desktop provides [managed Python](python/README.md) for workspace Chat on
+macOS and GNU Linux. Run `python3 -I python/distribution/build.py fetch`
+from `desktop/` to warm the verified build cache. Development and Forge
+stage the [locked archives](python/distribution/lock.json) automatically.
+The build machine needs Python 3.11 or newer.
+
+The agent discovers `grida-python` independently of Film and FX. The
+[launcher](python/runtime/grida-python) leaves `python`, `python3`, `pip`
+and the interactive terminal unchanged. Desktop includes Pillow and
+Nothing. The local FX SDK is enabled when the engine version matches.
+A different FX checkout leaves other scripts and package commands available.
+
+See the [Python skill](../extensions/desktop-python/skills/desktop-python/SKILL.md)
+for installing shared wheels and the [release runbook](../docs/contributing/desktop-release.md#verify-managed-python)
+for distribution updates and packaged tests.
+
 The main-process chat client creates or loads a session in its selected
 workspace and sends identified text input over ACP. It reads retained input
 receipts and turn snapshots separately from execution. Pause and Stop return

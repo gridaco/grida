@@ -1,14 +1,14 @@
 # Desktop Film extension
 
-The [manifest](extension.json) declares the Film workflow skill, N4 packages,
+The [manifest](extension.json) declares the Film workflow skill, Nothing packages,
 supported targets, and staged worker path. Desktop pins the SDK and runtime
 selector in its package manifest. Forge stages and verifies the native runtime
 outside `app.asar` before the installer is signed.
 [Desktop package pins](../../desktop/package.json) · [Film package adapter](../../desktop/scripts/bundled-film.mjs)
 
-On a supported build, open **Videos** on Desktop Home to create or open an N4
+On a supported build, open **Videos** on Desktop Home to create or open a film
 project in the current window. Desktop owns project selection, Recents, and
-Chat. The N4 SDK owns the editor session, preview, and timeline.
+Chat. The Nothing editor SDK owns the editor session, preview, and timeline.
 [Film host](../../desktop/src/main/video-editor-host.ts) · [Film workflow skill](skills/desktop-film/SKILL.md)
 
 With a runtime that supports scene sampling, Recents displays an authored
@@ -29,12 +29,12 @@ existing registration for its containing folder.
 
 ## Runtime capabilities
 
-The editor launches `n4-host` through the SDK. On macOS and Linux, runtimes
-that include the CLI make `n4` available alongside `grida-fx` in the agent's
+The editor launches `nothing-host` through the SDK. On macOS and Linux, runtimes
+that include the CLI make `nothing` available alongside `grida-fx` in the agent's
 workspace shell. The CLI inspects, validates, and renders saved project files.
 When qualifying a CLI-enabled build, check both commands resolve and run
-`n4 inspect` and `n4 check` from an open Film workspace. On Apple Silicon
-with Metal, verify that `n4 render` produces the expected frame in Chat
+`nothing inspect` and `nothing check` from an open Film workspace. On Apple Silicon
+with Metal, verify that `nothing render` produces the expected frame in Chat
 with the default permissions. [Packaged Film Chat checks](../../desktop/src/main/film-command.packaged.test.ts)
 
 The Export action is available when the selected runtime advertises

@@ -12,7 +12,7 @@ import { Textarea } from "@app/ui/components/textarea";
 import type {
   MarkerDetails,
   MountMarkerDetails,
-} from "@nothing-sdk/n4-editor/viewer";
+} from "@nothing-sdk/editor/viewer";
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 

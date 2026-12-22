@@ -12,7 +12,7 @@ const sdk = vi.hoisted(() => ({
 }));
 
 vi.mock("node:fs/promises", () => ({ realpath: sdk.realpath }));
-vi.mock("@nothing-sdk/n4-editor/client", () => ({
+vi.mock("@nothing-sdk/editor/client", () => ({
   findProjectCover: sdk.findProjectCover,
   SceneRenderClient: class {
     openScene = sdk.openScene;
@@ -40,7 +40,7 @@ function fixture() {
     frameCount: 2,
   });
   sdk.findProjectCover.mockResolvedValue("/project/thumbnail.nothing");
-  const covers = new VideoProjectCovers("fixed-n4-host", async (id) =>
+  const covers = new VideoProjectCovers("fixed-nothing-host", async (id) =>
     id === "recent" ? "/project" : undefined
   );
   return { covers, renderFrame };

@@ -576,8 +576,19 @@ const TRANSCRIPT_WINDOW: &str = "co.grida/session/transcript-window";
 const FILE_REFERENCE: &str = "co.grida/session/file-reference";
 
 async fn metadata(home: &Path, workspace: Option<(&Path, u64, u64)>) -> std::process::Output {
+    metadata_with_skills(home, workspace, &[]).await
+}
+
+async fn metadata_with_skills(
+    home: &Path,
+    workspace: Option<(&Path, u64, u64)>,
+    skills: &[&str],
+) -> std::process::Output {
     let mut command = executable();
     command.arg("skills").env("HOME", home);
+    for skill in skills {
+        command.arg("--bundled-skill").arg(skill);
+    }
     if let Some((root, device, inode)) = workspace {
         command
             .arg("--workspace-root")
@@ -885,6 +896,42 @@ async fn skill_with_an_attachment_replays_together_during_the_turn() {
         finish_selected.send(()).unwrap();
         endpoint.done().await;
         client.close().await;
+    }
+}
+
+#[tokio::test]
+async fn pre_chat_command_skills_follow_the_admitted_workspace_commands() {
+    use std::os::unix::fs::MetadataExt;
+
+    let home = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let stat = root.metadata().unwrap();
+    let scope = Some((root.as_path(), stat.dev(), stat.ino()));
+    let python = "desktop-python";
+    let fx = "desktop-fx";
+    for skills in [&[][..], &[python], &[fx, python]] {
+        let catalog = metadata_skills(metadata_with_skills(home.path(), scope, skills).await);
+        for id in [fx, python] {
+            assert_eq!(
+                catalog
+                    .iter()
+                    .any(|entry| entry["extension"] == id && entry["name"] == id),
+                skills.contains(&id)
+            );
+        }
+    }
+    for (workspace, skills) in [
+        (None, &[python][..]),
+        (scope, &["browser"]),
+        (scope, &[python, python]),
+    ] {
+        assert!(
+            !metadata_with_skills(home.path(), workspace, skills)
+                .await
+                .status
+                .success()
+        );
     }
 }
 

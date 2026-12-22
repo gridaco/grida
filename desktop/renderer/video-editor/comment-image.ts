@@ -1,4 +1,4 @@
-import { imageData } from "@nothing-sdk/n4-editor/preview";
+import { imageData } from "@nothing-sdk/editor/preview";
 
 type Picture = Parameters<typeof imageData>[0];
 type PictureSize = readonly [number, number];

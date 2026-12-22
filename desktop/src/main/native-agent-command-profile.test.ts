@@ -117,11 +117,15 @@ exec /bin/sh -c "$2"
         mode: 0o700,
       });
       await fs.writeFile(path.join(carrier, "fx-version"), "0.11.0\n");
+      const { FxExtension } = await import("./fx-extension");
+      const fx = (await FxExtension.command(resources))!;
+      const command = { ...fx, bundledSkill: fx.extension };
       const withFx = await NativeCommandProfiles.launch(
         resources,
         workspace,
         hooks,
-        protectedPaths
+        protectedPaths,
+        [command]
       );
       expect(withFx?.bundledSkills).toEqual(["desktop-fx"]);
       const commandDirectory = withFx!.environment.PATH.split(
@@ -134,7 +138,7 @@ exec /bin/sh -c "$2"
       expect(await fs.readdir(commandDirectory)).toEqual(["grida-fx"]);
 
       const { NativeCommandRuntime } = await import("./native-command-runtime");
-      const film = path.join(resources, "film", "n4");
+      const film = path.join(resources, "film", "nothing");
       const ffmpeg = path.join(path.dirname(film), "ffmpeg");
       await fs.mkdir(path.dirname(film));
       await fs.writeFile(film, '#!/bin/sh\nprintf "%s" "$1"\n', {
@@ -147,6 +151,7 @@ exec /bin/sh -c "$2"
         hooks,
         protectedPaths,
         [
+          command,
           {
             ...(await NativeCommandRuntime.pinFile(film, true)),
             files: [
@@ -165,7 +170,7 @@ exec /bin/sh -c "$2"
       expect(withFilm?.runtimePaths).toContain(runtime);
       expect(withFilm?.runtimePaths).not.toContain(path.dirname(film));
       expect(
-        execFileSync("/bin/sh", ["-c", "n4 film && command -v ffmpeg"], {
+        execFileSync("/bin/sh", ["-c", "nothing film && command -v ffmpeg"], {
           encoding: "utf8",
           env: withFilm!.environment,
         })

@@ -260,6 +260,59 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
     }
   });
 
+  it("binds a private directory only for reviewed commands", async () => {
+    const test = workspaceFixture();
+    const home = path.join(path.dirname(test.stateDirectory), "home");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    const root = path.join(home, ".shared-files");
+    const stage = (include?: true, primary = test.workspace.primary) =>
+      NativeAgentPermissions.stage(
+        test.stateDirectory,
+        { ...test.workspace, primary, allowScopedAccess: true },
+        undefined,
+        {
+          reviewDirectories: include
+            ? [{ id: "shared", name: "Shared files", path: root }]
+            : undefined,
+          helper: { path: "/usr/bin/true", sha256: Array(32).fill(0) },
+          runtimePaths: ["/usr/bin"],
+          temporaryParent: path.dirname(home),
+          diskRead: true,
+          environment: { HOME: home },
+        }
+      );
+    try {
+      expect((await stage()).scopedAccess?.commandDirectories).toBeUndefined();
+      expect(fs.existsSync(root)).toBe(false);
+      const selected = await stage(true);
+      const { directories, command } = JSON.parse(
+        fs.readFileSync(selected.profile, "utf8")
+      );
+      expect(command).not.toHaveProperty("reviewDirectories");
+      expect(directories[2]).toEqual({
+        id: "shared",
+        path: root,
+        name: "Shared files",
+        generation: expect.any(String),
+        commandReadWrite: "ask",
+      });
+      expect(selected.askRoots.has("shared")).toBe(false);
+      expect(selected.scopedAccess?.commandDirectories?.[0]?.path).toBe(root);
+      await expect(
+        stage(true, { ...test.workspace.primary, path: root })
+      ).rejects.toThrow("native_agent_permission_profile_invalid");
+      fs.rmdirSync(root);
+      fs.symlinkSync(test.additional.path, root);
+      expect(
+        (await stage(true)).scopedAccess?.commandDirectories
+      ).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      test.close();
+    }
+  });
+
   it("refuses to offer a review assembled from different control revisions", async () => {
     const request =
       vi.fn<(method: string, params: unknown) => Promise<unknown>>();

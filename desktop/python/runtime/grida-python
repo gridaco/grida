@@ -1,0 +1,20 @@
+#!/bin/sh
+# GRIDA-SEC-004 — start the private interpreter without the shell's Python settings.
+set -eu
+here=${0%/*}
+case "$here" in
+  */bin) here="$here/../runtime/grida-python" ;;
+esac
+root=$(CDPATH='' cd -P "$here" && pwd -P)
+unset PYTHONHOME PYTHONPATH PYTHONUSERBASE PYTHONEXECUTABLE __PYVENV_LAUNCHER__ VIRTUAL_ENV
+unset LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+export GRIDA_PYTHON="$root/bin/python__PYTHON_MINOR__"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+site_packages="$root/lib/python__PYTHON_MINOR__/site-packages"
+case "${1:-}" in
+  install|uninstall|list)
+    exec "$GRIDA_PYTHON" -I -B -S "$site_packages/grida_packages.py" "$@"
+    ;;
+esac
+__PRODUCT_SETUP__
+exec "$GRIDA_PYTHON" -I -B "$@"

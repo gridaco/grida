@@ -38,9 +38,22 @@ conversation from there.
 For animation, ask the agent to edit the `.nothing` scene files. Try “Delay
 only the second character’s wave by six frames” or “Reveal the brush stroke
 without stretching the ink.” Play the shot again to check the timing.
-See N4’s guides to
-[character motion](https://nothing.graphics/docs/n4/character-motion) and
+See Nothing’s guides to
+[character motion](https://nothing.graphics/docs/film/character-motion) and
 [brush strokes](https://nothing.graphics/docs/format/spec/brush-strokes).
+
+## Make another cut from a list
+
+If you have a folder of images and a CSV of titles, you can ask for a
+repeatable edit on Apple Silicon Macs and Linux x64.
+
+> Make one shot per row using the image and title in the CSV. Keep the
+> Python script with the project and save the new cut in a separate folder.
+
+Open the generated folder in **Videos**. After you change the CSV, ask
+the agent to run the script again in a new output folder. This keeps
+the changes you made by hand in the first cut.
+[Run a local script with the agent](../../agent/getting-started.md#repeat-a-local-task-with-python)
 
 ## Try Videos in Grida Desktop
 

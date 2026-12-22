@@ -13,6 +13,7 @@ import { expect, it, vi } from "vitest";
 import { FxChatMedia } from "./fx-chat-media";
 import { OPENROUTER_VIDEOS } from "./fx-chat-provider";
 import { FxExtension } from "./fx-extension";
+import { desktopCommands } from "./desktop-commands";
 import { NativeAgentChat } from "./native-agent-chat";
 import { NativeChatOutputs } from "./native-chat-outputs";
 import type { NativeLibraryReferences } from "./native-library-references";
@@ -455,6 +456,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         return NativeAgentChat.start({
           ...(await launch()),
           resourcesPath: resources!,
+          bundledCommands: desktopCommands(resources!),
           stateDirectory: path.join(root, "state"),
           cwd,
           workspace: {
@@ -906,6 +908,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         return NativeAgentChat.start({
           ...launch,
           resourcesPath: resources!,
+          bundledCommands: desktopCommands(resources!),
           stateDirectory: path.join(root, "state"),
           cwd,
           workspace: {

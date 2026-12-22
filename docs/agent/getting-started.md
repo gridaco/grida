@@ -85,6 +85,39 @@ reach only the files within the deck.
 [Edit selected text](#edit-selected-text-in-an-svg-or-slide)
 [Work with an SVG selection](#work-with-an-svg-selection)
 
+## Repeat a local task with Python
+
+In a project chat on macOS or Linux, try asking the agent to do a batch edit.
+
+> Resize the photos in this folder to 800 pixels on the long side. Save copies
+> in a new folder and keep a script I can use when I add more photos.
+
+Desktop includes Python, Pillow, Nothing and Grida FX for the agent. You can
+ask it to run the saved script again without setting up Python. Local scripts
+can work offline. The chat model may still need a connection.
+
+The agent can use Python in any project, including one with no images
+or video. It runs your scripts with `grida-python`. Your terminal keeps its
+usual Python. Grida ignores project virtual environments and packages
+installed for your system Python.
+
+If a script needs an extra library, ask the agent to install it. For example,
+
+> Install NumPy for Grida and calculate the average color in each photo.
+
+Grida can download compatible prebuilt packages from PyPI. The first install
+needs a connection. After that, scripts in **all your Grida workspaces on
+this computer** can use the library offline. Updating or removing it affects
+those workspaces too. Ask the agent to list packages to see which versions
+come with Desktop and which ones you added. Bundled versions stay fixed
+until Desktop updates. An install that requires a conflicting version fails
+and tells you which versions conflict.
+
+Extra libraries live in your home folder. Sharing a project leaves them
+behind. On a different computer, ask the agent to install any missing
+libraries. Opening a project never installs them automatically.
+[Review package changes and downloads](./permissions.md#what-the-agent-can-do-in-desktop).
+
 ## Send a Film comment
 
 In **Videos**, point to a frame, clip, or media item and send it to the agent

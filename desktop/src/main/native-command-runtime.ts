@@ -11,9 +11,17 @@ import {
 } from "./native-agent-hooks";
 
 type Pin = Awaited<ReturnType<typeof pinExecutable>>;
-type Copy = Pin & { executable: boolean };
+type Copy =
+  | (Pin & { executable: boolean })
+  | {
+      text: string;
+      sha256: number[];
+      executable: false;
+    };
 type Entry = { copy: Copy } | { link: string };
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/;
+// A feature can impose tighter rules when admitting its own inventory.
+const COMPONENT = /^(?!\.{1,2}$)[a-zA-Z0-9._+-]+$/;
 const MAX_DATA_FILE = 128 * 1024 * 1024;
 
 export namespace NativeCommandRuntime {
@@ -22,11 +30,33 @@ export namespace NativeCommandRuntime {
     revision: string;
   }>;
 
+  export type ReviewDirectory = Readonly<{
+    id: string;
+    name: string;
+    path: string;
+  }>;
+
+  export type File = { relativePath: string } & (
+    | (Pin & { executable: boolean })
+    | { text: string; executable: false }
+  );
+
   export type Command = Pin & {
+    /** A Main-selected private store. Only separately reviewed commands may write. */
+    reviewDirectory?: ReviewDirectory;
     bundledSkill?: string;
     /** Pinned files relative to the executable's own directory. */
-    files?: readonly (Copy & { relativePath: string })[];
+    files?: readonly File[];
   };
+
+  /** The workspace skill picker and launch profile share command admission. */
+  export function bundledSkills(commands: readonly Command[] = []): string[] {
+    const ids = new Set<string>();
+    for (const command of commands) {
+      if (command.bundledSkill) ids.add(command.bundledSkill);
+    }
+    return [...ids];
+  }
 
   // Reuse pinned copies during this launch and own their cleanup exclusively.
   const ownerId = randomUUID();
@@ -88,13 +118,11 @@ export namespace NativeCommandRuntime {
     const entries = new Map<string, Entry>();
     if (projectHelper)
       entries.set(helperName, { copy: { ...helper, executable: true } });
-    const bundledSkills = new Set<string>();
     for (const command of commands) {
       const name = path.basename(command.path);
       const bin = path.join("bin", name);
       if (!NAME.test(name) || entries.has(bin))
         throw new Error("native_command_runtime_inventory_invalid");
-      if (command.bundledSkill) bundledSkills.add(command.bundledSkill);
       const copy = {
         path: command.path,
         sha256: command.sha256,
@@ -112,13 +140,22 @@ export namespace NativeCommandRuntime {
         if (
           !file.relativePath
             .split("/")
-            .every((component) => NAME.test(component))
+            .every((component) => COMPONENT.test(component))
         )
           throw new Error("native_command_runtime_inventory_invalid");
         const destination = path.join(runtime, file.relativePath);
         if (entries.has(destination))
           throw new Error("native_command_runtime_inventory_invalid");
-        entries.set(destination, { copy: file });
+        // Main can pin a small configuration file alongside the command.
+        const copy: Copy =
+          "text" in file
+            ? {
+                text: file.text,
+                executable: false,
+                sha256: [...createHash("sha256").update(file.text).digest()],
+              }
+            : file;
+        entries.set(destination, { copy });
       }
     }
 
@@ -172,7 +209,7 @@ export namespace NativeCommandRuntime {
               runtimePaths: inventory.has("runtime")
                 ? [bin, path.join(directory, "runtime")]
                 : [bin],
-              bundledSkills: [...bundledSkills],
+              bundledSkills: bundledSkills(commands),
             },
           }
         : {}),
@@ -198,6 +235,21 @@ export namespace NativeCommandRuntime {
     return inventory;
   }
 
+  // Bound file descriptors and finish in-flight writes before cleanup.
+  async function forEachEntry(
+    entries: ReadonlyMap<string, Entry>,
+    visit: (name: string, entry: Entry) => Promise<void>
+  ) {
+    const files = [...entries];
+    for (let start = 0; start < files.length; start += 8) {
+      const results = await Promise.allSettled(
+        files.slice(start, start + 8).map(([name, entry]) => visit(name, entry))
+      );
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
+    }
+  }
+
   async function project(
     directory: string,
     inventory: ReadonlyMap<string, Set<string>>,
@@ -214,21 +266,26 @@ export namespace NativeCommandRuntime {
           recursive: true,
         });
       }
-      for (const [name, entry] of entries) {
+      await forEachEntry(entries, async (name, entry) => {
         const destination = path.join(staging, name);
         if ("link" in entry) {
           await fs.symlink(entry.link, destination);
+        } else if ("text" in entry.copy) {
+          await fs.writeFile(destination, entry.copy.text, {
+            flag: "wx",
+            mode: 0o400,
+          });
         } else {
           if ((await fs.realpath(entry.copy.path)) !== entry.copy.path)
             throw new Error("native_command_runtime_path_invalid");
           await fs.copyFile(
             entry.copy.path,
             destination,
-            constants.COPYFILE_EXCL
+            constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE
           );
           await fs.chmod(destination, entry.copy.executable ? 0o500 : 0o400);
         }
-      }
+      });
       await verify(staging, inventory, entries);
       await fs.rename(staging, directory);
       cleanup.add(directory);
@@ -264,7 +321,7 @@ export namespace NativeCommandRuntime {
       )
         throw new Error("native_command_runtime_inventory_invalid");
     }
-    for (const [name, entry] of entries) {
+    await forEachEntry(entries, async (name, entry) => {
       const location = path.join(directory, name);
       const stat = await fs.lstat(location);
       if ("link" in entry) {
@@ -273,7 +330,7 @@ export namespace NativeCommandRuntime {
           (await fs.readlink(location)) !== entry.link
         )
           throw new Error("native_command_runtime_link_invalid");
-        continue;
+        return;
       }
       const mode = entry.copy.executable ? 0o500 : 0o400;
       if (
@@ -289,7 +346,7 @@ export namespace NativeCommandRuntime {
         !actual.sha256.every((byte, index) => byte === entry.copy.sha256[index])
       )
         throw new Error("native_command_runtime_file_changed");
-    }
+    });
   }
 
   function contains(parent: string, candidate: string) {

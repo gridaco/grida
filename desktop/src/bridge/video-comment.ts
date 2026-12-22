@@ -1,13 +1,14 @@
 import type { Workspace } from "@grida/desktop-bridge";
-import type { ExportStatus } from "@nothing-sdk/n4-editor/types";
+import type { ExportStatus } from "@nothing-sdk/editor/types";
 import type { LocalOpenOutcome } from "./local-open";
 import { isDesktopHomePath } from "./contract";
 
-export const VIDEO_PROJECT_READY = "grida:n4:project-ready";
-export const VIDEO_EXPORT = "grida:n4:export";
-export const VIDEO_EDITOR_FOCUS = "grida:n4:editor-focus";
-export const VIDEO_HOST_REQUEST = "grida:n4:host-request";
-export const VIDEO_HOST_STATE = "grida:n4:host-state";
+export const VIDEO_VIEWER = "nothingViewer";
+export const VIDEO_PROJECT_READY = "grida:video:project-ready";
+export const VIDEO_EXPORT = "grida:video:export";
+export const VIDEO_EDITOR_FOCUS = "grida:video:editor-focus";
+export const VIDEO_HOST_REQUEST = "grida:video:host-request";
+export const VIDEO_HOST_STATE = "grida:video:host-state";
 export const VIDEO_WORKSPACE_PARAM = "video";
 export const VIDEO_PROJECT_PARAM = "project";
 export const VIDEO_PROJECTS_PATH = "/desktop/welcome?preset=video";

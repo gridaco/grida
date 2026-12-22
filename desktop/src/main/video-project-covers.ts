@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 — only Main resolves a recent ID to an N4 scene path.
+// GRIDA-SEC-004 — only Main resolves a recent ID to a Nothing scene path.
 import { realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { WebContents } from "electron";
@@ -6,7 +6,7 @@ import {
   findProjectCover,
   SceneRenderClient,
   type RenderableScene,
-} from "@nothing-sdk/n4-editor/client";
+} from "@nothing-sdk/editor/client";
 import type {
   VideoCoverPicture,
   VideoCoverPoster,

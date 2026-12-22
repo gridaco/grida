@@ -69,6 +69,7 @@ import type {
   PreparedProviderRoute,
 } from "./native-provider-routes";
 import { NativeAgentHooks } from "./native-agent-hooks";
+import { NativeCommandRuntime } from "./native-command-runtime";
 import { NativeAgentConfig } from "./native-agent-config";
 import type { WorkspaceMediaGrant } from "./workspace-media-registry";
 import type { NativeChatLifecycle } from "./native-agent-chat";
@@ -76,7 +77,6 @@ import {
   NativeAgentProcess,
   type NativeAgentLaunch,
 } from "./native-agent-process";
-import { FxExtension } from "./fx-extension";
 import type { NativeChatSelections } from "./native-chat-selections";
 import type { LiveChatCatalog } from "./live-chat-catalog";
 import { NativeChatRoutes } from "./native-chat-routes";
@@ -924,15 +924,13 @@ export class NativeDesktopAgent {
     return await this.withWorkspace(workspaceId, async (workspace, check) => {
       if (!workspace.identity)
         throw new Error("native_chat_skills_unavailable");
-      const bundledFx = !!(await FxExtension.command(this.resourcesPath).catch(
-        () => undefined
-      ));
+      const commands = await this.bundledCommands?.();
       check();
       const skills = await NativeAgentProcess.skills(this.resourcesPath, {
         root: workspace.root,
         device: workspace.identity.device,
         inode: workspace.identity.inode,
-        bundledFx,
+        bundledSkills: NativeCommandRuntime.bundledSkills(commands),
       });
       check();
       return skills;

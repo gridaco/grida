@@ -11,6 +11,14 @@ Follow the project's FX instructions. Start with `grida-fx <command> --help`
 for the installed version. For details beyond the local help, consult the
 [full FX reference for agents](https://grida.co/fx/llms.txt).
 
+## Process assets locally
+
+When the `desktop-python` skill is available, read
+`desktop-python/desktop-python` for scripting and package instructions.
+Use the matching `grida.fx` SDK for local workflows such as batch resizing.
+Write generated assets to a fresh project directory. Use `grida-fx`
+directly for hosted operations or when the Python SDK is unavailable.
+
 ## Work with examples and workflows
 
 Use an authored workflow when the user wants an editable or reusable workflow.

@@ -26,6 +26,13 @@ ask “Run the tests and fix what fails.” The composer shows the current mode.
   private app data, and the global agent configuration stay protected. Act
   commands can write to the project and temporary storage. Ordinary commands
   have no direct internet access.
+- Scripts run with Desktop's `grida-python` follow the same rules.
+  To add or remove a shared library in Act, the agent requests a separate
+  command in the `python-packages` directory (`~/.grida-python`). **Auto**
+  or **Ask for approval** reviews that command and any downloads. You may
+  see separate requests for the PyPI index and the package file. Declining
+  an install leaves the bundled libraries available. Installed libraries
+  can run code when imported by scripts in any of your Grida workspaces.
 - On Apple Silicon Macs, sandboxed commands can use Metal for offscreen
   GPU work. The same file and network limits apply during rendering.
 - Sandboxed commands can start a new repository. Ordinary commands and

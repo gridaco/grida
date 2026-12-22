@@ -6,14 +6,15 @@
     "systemInstructions": "system-instructions.md"
   },
   "package": "libnothing",
-  "sdkPackage": "@nothing-sdk/n4-editor",
-  "resourceDirectory": "n4",
-  "hostExecutable": "native/n4-host",
-  "cliExecutable": "native/n4",
-  "checkoutHostExecutable": "target/debug/n4-host",
+  "sdkPackage": "@nothing-sdk/editor",
+  "resourceDirectory": "nothing",
+  "runtimeManifest": "nothing-runtime.json",
+  "hostExecutable": "native/nothing-host",
+  "cliExecutable": "native/nothing",
+  "checkoutHostExecutable": "target/debug/nothing-host",
   "platformPackages": {
-    "darwin-arm64": "@nothing-sdk/n4-darwin-arm64",
-    "linux-x64": "@nothing-sdk/n4-linux-x64-gnu",
-    "win32-x64": "@nothing-sdk/n4-win32-x64"
+    "darwin-arm64": "@nothing-sdk/runtime-darwin-arm64",
+    "linux-x64": "@nothing-sdk/runtime-linux-x64-gnu",
+    "win32-x64": "@nothing-sdk/runtime-win32-x64"
   }
 }

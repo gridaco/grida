@@ -60,27 +60,30 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         if (!fx) throw new Error("missing FX command");
         const source = path.join(resources, "film", "native");
         await fs.mkdir(path.join(source, "lib"), { recursive: true });
-        await fs.writeFile(path.join(source, "n4"), "Film engine", {
+        await fs.writeFile(path.join(source, "nothing"), "Film engine", {
           mode: 0o755,
         });
         const files = await Promise.all(
-          ["ffmpeg", "ffprobe", "lib/libcodec.dylib", "n4-runtime.json"].map(
-            async (relativePath) => {
-              const executable = relativePath.startsWith("ff");
-              const location = path.join(source, relativePath);
-              await fs.writeFile(location, relativePath, {
-                mode: executable ? 0o755 : 0o644,
-              });
-              return {
-                ...(await NativeCommandRuntime.pinFile(location, executable)),
-                relativePath,
-                executable,
-              };
-            }
-          )
+          [
+            "ffmpeg",
+            "ffprobe",
+            "lib/libcodec.dylib",
+            "nothing-runtime.json",
+          ].map(async (relativePath) => {
+            const executable = relativePath.startsWith("ff");
+            const location = path.join(source, relativePath);
+            await fs.writeFile(location, relativePath, {
+              mode: executable ? 0o755 : 0o644,
+            });
+            return {
+              ...(await NativeCommandRuntime.pinFile(location, executable)),
+              relativePath,
+              executable,
+            };
+          })
         );
         const film = {
-          ...(await pinExecutable(path.join(source, "n4"))),
+          ...(await pinExecutable(path.join(source, "nothing"))),
           files,
         };
         const commands = [{ ...fx, bundledSkill: fx.extension }, film];
@@ -92,8 +95,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
         );
         const { bin, bundledSkills, runtimePaths } = programs!;
         expect(bundledSkills).toEqual(["desktop-fx"]);
-        expect(await fs.readdir(bin)).toEqual(["grida-fx", "n4"]);
-        const executable = await fs.realpath(path.join(bin, "n4"));
+        expect(await fs.readdir(bin)).toEqual(["grida-fx", "nothing"]);
+        const executable = await fs.realpath(path.join(bin, "nothing"));
         const runtime = path.dirname(executable);
         expect(runtimePaths).toEqual([
           bin,
@@ -127,6 +130,45 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
             commands
           )
         ).rejects.toThrow("native_command_runtime_file_changed");
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("pins projected configuration and detects changes on reuse", async () => {
+      const { root, install, resources, workspace } = await createFixture();
+      try {
+        const command = await FxExtension.command(resources);
+        if (!command) throw new Error("missing command");
+        const project = (text: string) =>
+          NativeCommandRuntime.prepare(
+            resources,
+            workspace,
+            [install],
+            [
+              {
+                ...command,
+                files: [{ relativePath: "settings", text, executable: false }],
+              },
+            ]
+          );
+        const first = await project("one");
+        const second = await project("two");
+        expect(second.bundledRuntime?.revision).not.toBe(
+          first.bundledRuntime?.revision
+        );
+        const executable = await fs.realpath(
+          path.join(first.programs!.bin, path.basename(command.path))
+        );
+        const settings = path.join(path.dirname(executable), "settings");
+        expect(await fs.readFile(settings, "utf8")).toBe("one");
+        expect((await fs.stat(settings)).mode & 0o777).toBe(0o400);
+        await fs.chmod(settings, 0o600);
+        await fs.writeFile(settings, "two");
+        await fs.chmod(settings, 0o400);
+        await expect(project("one")).rejects.toThrow(
+          "native_command_runtime_file_changed"
+        );
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }

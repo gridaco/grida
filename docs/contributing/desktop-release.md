@@ -145,23 +145,70 @@ fix and keep published installers available.
 
 ---
 
+## Verify managed Python
+
+Desktop stages standard CPython, the SDK wheels and a private uv on macOS and
+GNU Linux for arm64 and x64. Windows must omit the runtime. The build
+machine needs `python3` (3.11 or newer) to unpack verified archives.
+Run from the repository root.
+
+```sh
+python3 -I desktop/python/distribution/build.py fetch
+pnpm --dir desktop package
+bash .github/scripts/verify-desktop-commands.sh
+```
+
+On Linux, install bubblewrap and enable unprivileged user namespaces on the
+test host. Python unit tests stage and verify CPython and uv without any
+media SDK. The packaged tests check skill discovery and package management
+in a project with no media commands. Separate tests cover the combined workflow,
+including
+local FX, Plan confinement and Film on supported targets. On Apple Silicon
+with Metal, check both rendered shots. The Film smoke test also opens a
+generated cut in Videos and saves a marker. Repeat with a moved signed
+and notarized macOS app. Record archive size, app size and first-launch
+cost separately.
+
+CI builds a local wheel to check command approval, decline, cross-workspace
+reuse, ordinary write denial and uninstall without a live index. To check
+real downloads and native extensions in a disposable home, run
+`GRIDA_DESKTOP_TEST_PYPI=1 bash .github/scripts/verify-desktop-commands.sh`.
+It approves the package command, PyPI index and artifact host in the test
+session, then imports NumPy and checks a calculation from another workspace.
+Repeat with the signed macOS build. Forge verifies the interpreter can load
+external libraries and checks that uv has no entitlements.
+
+When adopting a Python build or updating either the FX or Nothing pin,
+regenerate the lock with the reviewed CPython version and standalone
+build date and uv pin. For the current combination run
+`python3 -I desktop/python/product/refresh.py 3.15.3 20261215 0.14.0`. Review the
+[URLs and hashes](https://github.com/gridaco/grida/blob/main/desktop/python/distribution/lock.json)
+for all four targets. The lock follows Desktop's SDK pins and FX's Pillow
+requirement. The builder renders the launcher using the locked Python minor version.
+Staging compares the FX wheel's native engine with the npm binary before
+omitting the duplicate and retains license notices. Forge checks the
+packaged inventory and imports before making installers. If verification
+fails, fix the artifacts or revert the runtime and its registration together.
+
 ## Verify Film packaging
 
 When first shipping Film or changing its runtime or supported targets, verify
-the published N4 editor SDK (`@nothing-sdk/n4-editor`), runtime selector
-(`libnothing`), and each platform package at the exact versions used by Desktop.
+the published Nothing editor SDK (`@nothing-sdk/editor`), runtime selector
+(`libnothing`), and each `@nothing-sdk/runtime-*` package at the exact versions used by Desktop.
 The Film extension declaration lists the supported targets. Film ships on
 Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver,
 and Windows x64 with Direct3D 12 and the
 [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
-Update the Desktop pins, lockfile, and
-exact-version `minimumReleaseAgeExclude` entries together when adopting an N4
-release.
+Update the Desktop pins, lockfile, and exact-version
+`minimumReleaseAgeExclude` entries together for each Nothing release.
 [Film extension declaration](https://github.com/gridaco/grida/blob/main/extensions/desktop-film/extension.json)
 
 For a local candidate, run `pnpm make --arch=arm64` on Apple Silicon or
 `pnpm make --arch=x64` on native Windows or Linux x64 from `desktop/`. Forge
 verifies the staged Film runtime and its native dependencies outside `app.asar`.
+Check `nothing/native/` under the app’s resources for `nothing-runtime.json`,
+`nothing-host`, `nothing`, `ffmpeg`, `ffprobe`, and `ffmpeg-nothing-export`.
+Windows adds `.exe` to the executable names.
 On Windows x64 and Apple Silicon, the package workflow checks playback,
 scrubbing, and marker placement after reopening from Recents. Pressing **M**
 over an empty V2 above a trimmed V1 shot should save a marker on V1 at the
@@ -170,15 +217,15 @@ Install the signed and notarized macOS candidate on a clean Mac and try the
 Linux package on a supported distribution. Open **Videos**, play and scrub a
 film with audio, and verify a saved edit after reopening from Recents.
 Check that **Videos** is unavailable on targets outside the declaration.
-For runtimes that ship `n4`, verify that `n4` and `grida-fx` resolve in the
-agent's workspace shell on macOS and Linux. Run `n4 inspect` and `n4 check`
-on a film under the default permissions. With GPU access, run `n4 render`
+On macOS and Linux, verify that `nothing` and `grida-fx` resolve in the agent's
+workspace shell. Run `nothing inspect` and `nothing check` on a film under
+the default permissions. With GPU access, run `nothing render`
 from Film Chat on a frame that uses media and inspect the result. On an
 Apple Silicon Mac with Metal, this should work under the default permissions.
 [Packaged Film Chat checks](https://github.com/gridaco/grida/blob/main/desktop/src/main/film-command.packaged.test.ts)
 
-Packaged builds use the published artifacts. `GRIDA_N4_CHECKOUT` is available
-for source launches.
+Packaged builds use the published artifacts. Only source launches honor
+`GRIDA_NOTHING_CHECKOUT` and `NOTHING_HOST_BIN`.
 [Local video development](./desktop-video.md)
 
 ## What lives where

@@ -9,7 +9,9 @@ import type {
   NativeApprovalReviewFailure,
 } from "@grida/desktop-bridge";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { requirePrivateDirectory } from "./native-agent-hooks";
 import type { NativeHookLaunchProfile } from "./native-agent-hooks";
 import type { NativeCommandProfile } from "./native-agent-command-profile";
 import { NativeAgentFingerprint } from "./native-agent-fingerprint";
@@ -83,6 +85,7 @@ export type NativeApprovalReview = ApprovalBasis &
 type ScopedAccess = Readonly<{
   commandEscalation?: boolean;
   project: { id: string; path: string };
+  commandDirectories?: readonly { id: string; path: string }[];
   protectedPaths: readonly string[];
   workspaceId: string;
 }>;
@@ -231,23 +234,55 @@ export class NativeAgentPermissions {
           launchProtectedPaths.includes(workspace.generatedOutputRoot)))
     )
       throw invalidProfile();
+    const { reviewDirectories = [], ...wireCommand } = command ?? {};
+    const commandDirectories = [];
+    for (const request of reviewDirectories) {
+      // A shared store must never inherit ordinary project write access.
+      if (
+        within(primary.path, request.path) ||
+        within(request.path, primary.path)
+      )
+        throw invalidProfile();
+      if (!workspace.allowScopedAccess) continue;
+      const selected = await captureCommandDirectory(
+        request,
+        [...directories, ...commandDirectories],
+        protectedPaths
+      );
+      if (selected) commandDirectories.push(selected);
+    }
     const scopedAccess =
       command && workspace.allowScopedAccess
-        ? { workspaceId: workspace.id, project: primary, protectedPaths }
+        ? {
+            workspaceId: workspace.id,
+            project: primary,
+            protectedPaths,
+            ...(commandDirectories.length && { commandDirectories }),
+          }
         : undefined;
     const data = JSON.stringify({
       version: 1,
       workspace: workspace.id,
       revision: command ? "default-v1" : "ask-me-v1",
       primary: primary.id,
-      directories,
+      directories: [
+        ...directories,
+        ...commandDirectories.map((directory) => ({
+          ...directory,
+          commandReadWrite: "ask",
+        })),
+      ],
       protectedPaths: launchProtectedPaths,
       ...(workspace.generatedOutputRoot && {
         generatedOutputRoot: workspace.generatedOutputRoot,
       }),
       ...(command ? { allowFullAccess: true } : {}),
       ...(hooks ? { hooks: hooks.hooks } : {}),
-      ...(command ? { command } : hooks ? { command: hooks.command } : {}),
+      ...(command
+        ? { command: wireCommand }
+        : hooks
+          ? { command: hooks.command }
+          : {}),
     });
     if (Buffer.byteLength(data) > 64 * 1024) throw invalidProfile();
     return {
@@ -376,6 +411,42 @@ export class NativeAgentPermissions {
       sessionRevision: receipt.sessionRevision,
       journalPosition: receipt.journalPosition,
     };
+  }
+}
+
+// Private command destinations grant no file-tool or implicit project access.
+async function captureCommandDirectory(
+  { id, name, path: root }: Directory,
+  directories: readonly Directory[],
+  protectedPaths: readonly string[]
+) {
+  // Full access appends one more directory to the native limit of 32.
+  if (directories.length >= 31) return;
+  try {
+    if (
+      path.dirname(root) !== (await fs.realpath(os.homedir())) ||
+      path.normalize(root) !== root
+    )
+      return;
+    const overlaps = (other: string) =>
+      within(root, other) || within(other, root);
+    if (
+      directories.some(
+        (d) => d.id === id || d.name === name || overlaps(d.path)
+      ) ||
+      protectedPaths.some(overlaps)
+    )
+      return;
+    await fs
+      .mkdir(root, { mode: 0o700 })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    await requirePrivateDirectory(root);
+    return await captureDirectory({ id, name, path: root });
+  } catch {
+    // Optional storage can be unavailable while the command still works.
+    return;
   }
 }
 
@@ -511,8 +582,9 @@ function readReview(
   if (effect.kind === "command" || effect.kind === "escalated_command") {
     if (
       !scoped ||
-      directory !== scoped.project.id ||
-      root !== scoped.project.path ||
+      ![scoped.project, ...(scoped.commandDirectories ?? [])].some(
+        (target) => target.id === directory && target.path === root
+      ) ||
       !boundedText(effect.command, MAX_COMMAND_BYTES) ||
       !boundedText(effect.cwd, MAX_PATH_BYTES) ||
       !within(root, effect.cwd) ||

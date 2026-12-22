@@ -9,7 +9,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import libnothing from "libnothing/package.json" with { type: "json" };
+import { resolveRuntime } from "libnothing/runtime";
 import { afterEach, expect, test, vi } from "vitest";
+import desktopPackage from "./package.json" with { type: "json" };
 import {
   filmEditorAliases,
   filmExtension,
@@ -24,6 +27,13 @@ import {
 import { FilmCommand } from "./src/main/film-command";
 
 afterEach(() => vi.unstubAllEnvs());
+
+test("Desktop pins the Nothing editor and runtime to the same release", () => {
+  expect(desktopPackage.devDependencies).toMatchObject({
+    [filmExtension.sdkPackage]: libnothing.version,
+    [filmExtension.package]: libnothing.version,
+  });
+});
 
 test.each([
   ["2.9", "2.35", false],
@@ -41,7 +51,28 @@ test.each([
 );
 
 test.skipIf(!supportsFilm(process.platform, process.arch))(
+  "source launches use the host selected by libnothing by default",
+  async () => {
+    vi.stubEnv("GRIDA_NOTHING_CHECKOUT", undefined);
+    vi.stubEnv("NOTHING_HOST_BIN", undefined);
+    const installed = resolveRuntime();
+    const runtime = await resolveFilmHost({
+      isPackaged: false,
+      resourcesPath: "",
+    });
+    expect(runtime?.executable).toBe(installed.executable);
+    expect((await FilmCommand.resolve(runtime))?.path).toBe(
+      process.platform === "win32"
+        ? undefined
+        : path.join(installed.directory, "nothing")
+    );
+  }
+);
+
+test.skipIf(!supportsFilm(process.platform, process.arch))(
   "the staged Film runtime starts on its native target",
+  // Staging and cleanup surround two native probes with 5s deadlines each.
+  { timeout: 20_000 },
   async () => {
     const resourcesPath = await mkdtemp(path.join(tmpdir(), "grida-film-"));
     try {
@@ -64,12 +95,18 @@ test.skipIf(
   try {
     const packagePath = path.join(resources, filmExtension.resourceDirectory);
     const directory = path.join(packagePath, "native");
-    const declared = ["n4-host", "n4", "ffmpeg", "ffprobe", "lib/libsample.so"];
+    const declared = [
+      "nothing-host",
+      "nothing",
+      "ffmpeg",
+      "ffprobe",
+      "lib/libsample.so",
+    ];
     await mkdir(path.join(directory, "lib"), { recursive: true });
     for (const file of declared)
       await writeFile(path.join(directory, file), file, { mode: 0o700 });
     await writeFile(
-      path.join(directory, "n4-runtime.json"),
+      path.join(directory, "nothing-runtime.json"),
       JSON.stringify({ minimumGlibc: "2.35", mpeg4Export: false })
     );
     const closure = path.join(packagePath, "native-closure.json");
@@ -82,17 +119,17 @@ test.skipIf(
       isPackaged: true,
       resourcesPath: resources,
     });
-    await writeClosure(declared.filter((file) => file !== "n4"));
+    await writeClosure(declared.filter((file) => file !== "nothing"));
     expect(await FilmCommand.resolve(runtime)).toBeUndefined();
 
     await writeClosure(declared);
     const command = await FilmCommand.resolve(runtime);
-    expect(command?.path).toBe(path.join(directory, "n4"));
+    expect(command?.path).toBe(path.join(directory, "nothing"));
     expect(command?.bundledSkill).toBeUndefined();
     expect(
       command?.files?.map((file) => [file.relativePath, file.executable])
     ).toEqual([
-      ["n4-runtime.json", false],
+      ["nothing-runtime.json", false],
       ["ffmpeg", true],
       ["ffprobe", true],
       ["lib/libsample.so", false],
@@ -121,11 +158,72 @@ test.skipIf(
   }
 });
 
-test("an explicit N4 host requires a source checkout during development", async () => {
-  vi.stubEnv("GRIDA_N4_CHECKOUT", undefined);
-  vi.stubEnv("N4_HOST_BIN", "/n4-host");
+test.skipIf(!supportsFilm(process.platform, process.arch))(
+  "a runtime checkout supplies the debug host and every editor import",
+  async () => {
+    const root = await realpath(
+      await mkdtemp(path.join(tmpdir(), "grida-film-"))
+    );
+    try {
+      const workspace = path.join(root, "runtime");
+      const sdk = path.join(workspace, "web", "editor-kit");
+      const host = path.join(
+        workspace,
+        "target",
+        "debug",
+        process.platform === "win32" ? "nothing-host.exe" : "nothing-host"
+      );
+      await mkdir(path.dirname(host), { recursive: true });
+      await writeFile(host, "", { mode: 0o700 });
+      await mkdir(sdk, { recursive: true });
+      const exports: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const entry of [
+        "client",
+        "electron-main",
+        "electron-preload",
+        "media",
+        "media.css",
+        "preview",
+        "timeline",
+        "timeline.css",
+        "types",
+        "viewer",
+      ]) {
+        const file = entry.endsWith(".css") ? entry : `${entry}.ts`;
+        await writeFile(path.join(sdk, file), "");
+        exports[`./${entry}`] = `./${file}`;
+        expected[`@nothing-sdk/editor/${entry}`] = path.join(sdk, file);
+      }
+      await writeFile(
+        path.join(sdk, "package.json"),
+        JSON.stringify({ exports })
+      );
+      vi.stubEnv("GRIDA_NOTHING_CHECKOUT", workspace);
+      vi.stubEnv("NOTHING_HOST_BIN", undefined);
+      await expect(filmEditorAliases("development")).resolves.toEqual(expected);
+      await expect(
+        resolveFilmHost({ isPackaged: false, resourcesPath: root })
+      ).resolves.toEqual({
+        executable: host,
+        exportAvailable: true,
+        checkout: true,
+      });
+      await rm(path.join(sdk, "media.ts"));
+      await expect(filmEditorAliases("development")).rejects.toThrow(
+        /export .\/media is missing/
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test("an explicit Nothing host requires a source checkout during development", async () => {
+  vi.stubEnv("GRIDA_NOTHING_CHECKOUT", undefined);
+  vi.stubEnv("NOTHING_HOST_BIN", "/nothing-host");
   await expect(filmEditorAliases("development")).rejects.toThrow(
-    /N4_HOST_BIN requires GRIDA_N4_CHECKOUT/
+    /NOTHING_HOST_BIN requires GRIDA_NOTHING_CHECKOUT/
   );
 });
 
@@ -137,12 +235,12 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
       const host = path.join(
         checkout,
         "custom-profile",
-        process.platform === "win32" ? "n4-host.exe" : "n4-host"
+        process.platform === "win32" ? "nothing-host.exe" : "nothing-host"
       );
       await mkdir(path.dirname(host), { recursive: true });
       await writeFile(host, "", { mode: 0o700 });
-      vi.stubEnv("GRIDA_N4_CHECKOUT", checkout);
-      vi.stubEnv("N4_HOST_BIN", host);
+      vi.stubEnv("GRIDA_NOTHING_CHECKOUT", checkout);
+      vi.stubEnv("NOTHING_HOST_BIN", host);
       const runtime = await resolveFilmHost({
         isPackaged: false,
         resourcesPath: checkout,
@@ -152,15 +250,15 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
         exportAvailable: true,
         checkout: true,
       });
-      const cli = path.join(path.dirname(host), "n4");
+      const cli = path.join(path.dirname(host), "nothing");
       expect(await FilmCommand.resolve(runtime)).toBeUndefined();
       await writeFile(cli, "", { mode: 0o700 });
       expect((await FilmCommand.resolve(runtime))?.path).toBe(
         process.platform === "win32" ? undefined : await realpath(cli)
       );
-      vi.stubEnv("N4_HOST_BIN", "relative");
+      vi.stubEnv("NOTHING_HOST_BIN", "relative");
       await expect(filmEditorAliases("development")).rejects.toThrow(
-        /N4_HOST_BIN must be an absolute path/
+        /NOTHING_HOST_BIN must be an absolute path/
       );
     } finally {
       await rm(checkout, { recursive: true, force: true });
@@ -169,10 +267,12 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
 );
 
 test("the production SDK build ignores the source checkout override", async () => {
-  vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
-  vi.stubEnv("N4_HOST_BIN", "relative-host");
+  vi.stubEnv("GRIDA_NOTHING_CHECKOUT", "relative-checkout");
+  vi.stubEnv("NOTHING_HOST_BIN", "relative-host");
   await expect(filmEditorAliases("production")).resolves.toEqual({});
-  await expect(filmEditorAliases("development")).rejects.toThrow(/N4 checkout/);
+  await expect(filmEditorAliases("development")).rejects.toThrow(
+    /Nothing (runtime workspace|checkout override is unavailable)/
+  );
 });
 
 test.skipIf(!supportsFilm(process.platform, process.arch))(
@@ -183,17 +283,19 @@ test.skipIf(!supportsFilm(process.platform, process.arch))(
       const host = path.join(
         resourcesPath,
         filmExtension.resourceDirectory,
-        process.platform === "win32" ? "native/n4-host.exe" : "native/n4-host"
+        process.platform === "win32"
+          ? "native/nothing-host.exe"
+          : "native/nothing-host"
       );
       await mkdir(path.dirname(host), { recursive: true });
       await writeFile(host, "", { mode: 0o700 });
       for (const mpeg4Export of [false, true]) {
         await writeFile(
-          path.join(path.dirname(host), "n4-runtime.json"),
+          path.join(path.dirname(host), "nothing-runtime.json"),
           JSON.stringify({ minimumGlibc: "2.35", mpeg4Export })
         );
-        vi.stubEnv("GRIDA_N4_CHECKOUT", "relative-checkout");
-        vi.stubEnv("N4_HOST_BIN", "relative-host");
+        vi.stubEnv("GRIDA_NOTHING_CHECKOUT", "relative-checkout");
+        vi.stubEnv("NOTHING_HOST_BIN", "relative-host");
         await expect(
           resolveFilmHost({ isPackaged: true, resourcesPath })
         ).resolves.toEqual({ executable: host, exportAvailable: mpeg4Export });

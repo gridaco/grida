@@ -1,0 +1,11 @@
+fx: workflow/v1
+id: resize
+title: Resize product images
+inputs:
+  photo: { type: file, kind: image }
+steps:
+  resize:
+    uses: fx/image.resize@1
+    with: { image: "${{ inputs.photo }}", longest_side: 32 }
+outputs:
+  photo: ${{ steps.resize.outputs.image }}

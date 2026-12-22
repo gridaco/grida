@@ -17,6 +17,7 @@ const editorExports = [
   "types",
   "timeline",
   "timeline.css",
+  "media",
   "media.css",
 ];
 
@@ -37,7 +38,8 @@ export function filmCliExecutable(platform) {
 }
 
 export function filmRuntimeFiles(records) {
-  if (!Array.isArray(records)) throw new Error("Invalid N4 runtime closure");
+  if (!Array.isArray(records))
+    throw new Error("Invalid Nothing runtime closure");
   /** @type {Set<string>} */
   const files = new Set();
   for (const record of records) {
@@ -47,7 +49,7 @@ export function filmRuntimeFiles(records) {
       !/^native\/(?:lib\/)?[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(file) ||
       files.has(file)
     )
-      throw new Error("Invalid N4 runtime closure path");
+      throw new Error("Invalid Nothing runtime closure path");
     files.add(file);
   }
   return [...files];
@@ -84,7 +86,7 @@ export function resolveFilmPackage(platform, arch) {
     carrier.optionalDependencies?.[name] !== version
   )
     throw new Error(
-      "The installed N4 selector differs from Desktop's runtime pin"
+      "The installed Nothing selector differs from Desktop's runtime pin"
     );
 
   const manifestPath = createRequire(carrierPath).resolve(
@@ -93,7 +95,7 @@ export function resolveFilmPackage(platform, arch) {
   const manifest = require(manifestPath);
   if (manifest.name !== name || manifest.version !== version)
     throw new Error(
-      "The installed N4 platform package differs from Desktop's runtime pin"
+      "The installed Nothing platform package differs from Desktop's runtime pin"
     );
   return { directory: path.dirname(manifestPath), version };
 }
@@ -108,24 +110,27 @@ async function executable(file) {
 async function publishedFilmExecutable(file) {
   await executable(file);
   const { minimumGlibc, mpeg4Export } = JSON.parse(
-    await readFile(path.join(path.dirname(file), "n4-runtime.json"), "utf8")
+    await readFile(
+      path.join(path.dirname(file), filmExtension.runtimeManifest),
+      "utf8"
+    )
   );
   if (process.platform === "linux") {
     const installedGlibc =
       process.report.getReport().header.glibcVersionRuntime;
     if (!supportsFilmGlibc(installedGlibc, minimumGlibc))
       throw new Error(
-        `The published N4 runtime requires glibc ${minimumGlibc}`
+        `The published Nothing runtime requires glibc ${minimumGlibc}`
       );
   }
   return { executable: file, exportAvailable: mpeg4Export === true };
 }
 
 function filmCheckoutOverride() {
-  const checkout = process.env.GRIDA_N4_CHECKOUT;
-  if (!checkout && process.env.N4_HOST_BIN !== undefined)
+  const checkout = process.env.GRIDA_NOTHING_CHECKOUT;
+  if (!checkout && process.env.NOTHING_HOST_BIN !== undefined)
     throw new Error(
-      "N4_HOST_BIN requires GRIDA_N4_CHECKOUT for local Desktop launches"
+      "NOTHING_HOST_BIN requires GRIDA_NOTHING_CHECKOUT for local Desktop launches"
     );
   return checkout;
 }
@@ -133,19 +138,23 @@ function filmCheckoutOverride() {
 async function resolveFilmCheckout(checkout) {
   if (!supportsFilm(process.platform, process.arch))
     throw new Error(
-      `The N4 checkout override is unavailable on ${process.platform}-${process.arch}`
+      `The Nothing checkout override is unavailable on ${process.platform}-${process.arch}`
     );
   if (!path.isAbsolute(checkout))
-    throw new Error("GRIDA_N4_CHECKOUT must be an absolute N4 checkout path");
+    throw new Error(
+      "GRIDA_NOTHING_CHECKOUT must be an absolute path to the Nothing runtime workspace"
+    );
 
-  const hostOverride = process.env.N4_HOST_BIN;
+  const hostOverride = process.env.NOTHING_HOST_BIN;
   if (hostOverride !== undefined && !path.isAbsolute(hostOverride))
     throw new Error(
-      "N4_HOST_BIN must be an absolute path to the N4 executable"
+      "NOTHING_HOST_BIN must be an absolute path to the Nothing host executable"
     );
 
   const root = await realpath(checkout).catch((cause) => {
-    throw new Error(`N4 checkout is unavailable at ${checkout}.`, { cause });
+    throw new Error(`Nothing checkout is unavailable at ${checkout}.`, {
+      cause,
+    });
   });
   const hostPath =
     hostOverride ??
@@ -157,9 +166,9 @@ async function resolveFilmCheckout(checkout) {
     const buildHelp =
       hostOverride === undefined
         ? "Run just host-native in that checkout."
-        : "Set N4_HOST_BIN to the executable printed by just host-bin.";
+        : "Set NOTHING_HOST_BIN to the executable printed by just host-bin.";
     throw new Error(
-      `N4 executable is unavailable at ${hostPath}. ${buildHelp}`,
+      `Nothing host executable is unavailable at ${hostPath}. ${buildHelp}`,
       {
         cause,
       }
@@ -186,12 +195,12 @@ export async function filmEditorAliases(mode) {
       const target = manifest.exports?.[`./${entry}`];
       if (typeof target !== "string" || !target.startsWith("./"))
         throw new Error(
-          `The local N4 SDK at ${sdk} does not export ./${entry}`
+          `The local Nothing editor SDK at ${sdk} does not export ./${entry}`
         );
       const file = path.resolve(sdk, target);
       if (!(await stat(file).catch(() => undefined))?.isFile())
         throw new Error(
-          `The local N4 SDK export ./${entry} is missing its file at ${file}`
+          `The local Nothing editor SDK export ./${entry} is missing its file at ${file}`
         );
       return [`${filmExtension.sdkPackage}/${entry}`, file];
     })

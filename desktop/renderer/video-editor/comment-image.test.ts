@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { captureCommentImage } from "./comment-image";
 
-vi.mock("@nothing-sdk/n4-editor/preview", () => ({
+vi.mock("@nothing-sdk/editor/preview", () => ({
   imageData: (picture: unknown) => picture,
 }));
 
