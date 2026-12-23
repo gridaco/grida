@@ -1,4 +1,4 @@
-export { catalog, catalog as default } from "./grida/catalog";
+export { catalog, catalog as default } from "./compat/catalog";
 export {
   AGENT_DEFAULT_TIER,
   TIER_MODEL_IDS,

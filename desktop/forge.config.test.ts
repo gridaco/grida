@@ -384,6 +384,16 @@ describe("Desktop native agent package", () => {
         fs.unlinkSync(path.join(renderer, unservableChunk));
       }
       writeRendererFile(manifestPath, originalManifest);
+      for (const schema of ["model-facts", "agents"]) {
+        writeRendererFile(
+          "assets/lazy.js",
+          `const raw = {"$schema":"https://grida.co/schemas/ai-${schema}-v2.json"};`
+        );
+        expect(() => verifyRendererBundle(renderer)).toThrow(
+          "Models V2 data in renderer chunk"
+        );
+      }
+      writeRendererFile("assets/lazy.js", "void 0;");
       const lazyChunk = path.join(renderer, "assets/lazy.js");
       fs.renameSync(lazyChunk, `${lazyChunk}.missing`);
       await pack();

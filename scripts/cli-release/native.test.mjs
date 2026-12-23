@@ -649,6 +649,27 @@ test(
     const out = path.join(scratch, "candidate");
     const report = await prepareHostFixture(binary, out);
     await assert.rejects(
+      exec(
+        process.execPath,
+        [
+          path.join(root, "scripts/cli-release/native.mjs"),
+          "--verify",
+          "--out",
+          out,
+        ],
+        {
+          env: {
+            ...process.env,
+            GRIDA_MODELS_RELEASE: JSON.stringify({
+              ...report.models,
+              sha256: "0".repeat(64),
+            }),
+          },
+        }
+      ),
+      /Unexpected Models release/
+    );
+    await assert.rejects(
       verifyInstalledMatrix(out, report),
       /cannot be released/
     );
@@ -670,6 +691,8 @@ test(
     assert(proof.checks.includes("fx_dispatch"));
     const reportFile = path.join(out, "native-candidate.json");
     for (const changed of [
+      { ...report, models: undefined },
+      { ...report, models: { ...report.models, tag: "v3.20260101.0" } },
       { ...report, binaries: report.binaries.slice(1) },
       {
         ...report,

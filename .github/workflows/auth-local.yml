@@ -4,6 +4,10 @@ name: Local OAuth proof
 on:
   workflow_call:
     inputs:
+      models_release:
+        description: Exact Models record selected by the release workflow.
+        type: string
+        default: ""
       native_candidate_artifact:
         description: Exact native archives already built by the release matrix.
         type: string
@@ -19,6 +23,9 @@ on:
       - "crates/grida-cli/**"
       - "crates/grida-auth/**"
       - "crates/grida-ai/**"
+      - ".github/workflows/models.yml"
+      - ".github/actions/setup-models/action.yml"
+      - "scripts/ai-catalogue/**"
       - "packages/grida-cli/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -72,6 +79,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: local-oauth-${{ github.workflow }}-${{ github.ref }}
@@ -132,7 +140,12 @@ jobs:
           GRIDA_AUTH_KEYRING_SMOKE: "1"
         run: pnpm --filter @grida/auth exec vitest run src/keyring.test.ts
       # Synthetic profiles are temporary; do not upload credential artifacts.
+  models:
+    if: inputs.models_release == ''
+    uses: ./.github/workflows/models.yml
   auth:
+    needs: models
+    if: ${{ !cancelled() && (inputs.models_release != '' || needs.models.result == 'success') }}
     # Keep the browser fixture on an OS supported by the pinned Playwright.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -144,6 +157,9 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

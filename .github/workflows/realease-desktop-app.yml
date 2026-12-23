@@ -1,5 +1,6 @@
 permissions:
   contents: read
+  actions: read
 
 name: Publish Desktop App
 
@@ -12,6 +13,11 @@ concurrency:
 on:
   workflow_dispatch:
     inputs:
+      models_run_id:
+        description: Reuse the Models release from a previous release run ID.
+        type: string
+        required: false
+        default: ""
       prerelease:
         description: "Publish as prerelease (autoupdate skips prereleases by default)"
         required: false
@@ -30,9 +36,15 @@ jobs:
           echo "::error::Desktop releases must be dispatched from main"
           exit 1
 
+  models:
+    needs: guard
+    uses: ./.github/workflows/models.yml
+    with:
+      models_run_id: ${{ inputs.models_run_id }}
+
   build:
     name: Build (${{ matrix.os.name }})
-    needs: guard
+    needs: models
     environment: release
     strategy:
       fail-fast: false
@@ -80,6 +92,10 @@ jobs:
         run: |
           echo "::error::macOS release builds require signing and notarization credentials"
           exit 1
+
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ needs.models.outputs.release }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -173,6 +189,13 @@ jobs:
         timeout-minutes: 6
         run: bash ../.github/scripts/verify-desktop-commands.sh
 
+      - name: Record the Models release shipped by this target
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          python scripts/ai-catalogue/setup.py --check
+          cp .cache/grida-models/release.json desktop/out/make/models-release.json
+
       - name: Upload distributables
         uses: actions/upload-artifact@v4
         with:
@@ -184,7 +207,7 @@ jobs:
 
   release:
     name: Assemble draft release
-    needs: build
+    needs: [models, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -211,6 +234,7 @@ jobs:
 
       - name: Assemble verified draft release
         env:
+          GRIDA_MODELS_RELEASE: ${{ needs.models.outputs.release }}
           DESKTOP_RELEASE_ASSETS_DIR: ${{ runner.temp }}/desktop-release
           DESKTOP_RELEASE_PRERELEASE: ${{ inputs.prerelease }}
           GITHUB_TOKEN: ${{ github.token }}

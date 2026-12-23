@@ -186,7 +186,12 @@ export namespace DesktopMediaTool {
     ) {
       return { tool, initialModelId: modelValue };
     }
-    if (tool.id === "video-generator" && !modelValue)
+    // The playground needs to distinguish an explicit choice from the product
+    // recommendation until the installed host reports its current routes.
+    if (
+      !modelValue &&
+      (tool.id === "image-generator" || tool.id === "video-generator")
+    )
       return { tool, initialModelId: null };
     if (tool.modelIds.length === 0) {
       return { tool, initialModelId: null };

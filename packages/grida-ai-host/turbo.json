@@ -1,0 +1,39 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ],
+      "outputs": ["dist/**", "src/protocol/generated/**"]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ]
+    },
+    "generate": {
+      "cache": false
+    }
+  }
+}

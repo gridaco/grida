@@ -27,6 +27,7 @@ import { NativeDesktopProfile } from "./native-desktop-profile";
 import { RetainedServiceSandbox } from "./retained-service-sandbox";
 import { ProviderEndpointConsent } from "./provider-endpoint-consent";
 import { MediaTransport } from "@grida/ai-host/media-transport";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { NativeOpenAiModels } from "./native-openai-models";
 import { FxByokImage } from "./fx-byok-image";
 import { FxImageCall } from "./fx-image-call";
@@ -54,7 +55,7 @@ type SidecarProfile = Pick<
   | "temp"
   | "userData"
   | "userHome"
->;
+> & { readonly catalogue: () => ModelCatalogueSnapshot };
 
 const STARTUP_TIMEOUT_MS = 15_000;
 const BACKOFF_INITIAL_MS = 250;
@@ -475,6 +476,7 @@ export class ServicesSidecarSupervisor {
           resourcesPath: this.profile.resourcesPath,
           directory: imageDirectory,
           providerHome: this.profile.providerHome,
+          catalogue: this.profile.catalogue,
           network: () =>
             ProviderNetworkHost.nativeProviderNetwork(
               this.networkAuthority,

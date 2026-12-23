@@ -42,13 +42,13 @@ the media default model, and selects the existing automatic provider policy.
 The SDK resolves compatibility and executes the selected provider. The host
 reads reference files and persists returned bytes to media storage.
 
-Product presets and native compatibility data come from `@grida/ai/catalogue`, which joins Grida membership,
-legacy status, tiers, request presets and optional recommendations to the neutral
-`@grida/ai-models` facts. Desktop foreground chat can refresh the public V2
-catalogue at runtime. Its subscription picker also requires the signed-in
-account to offer the selector. Desktop BYOK image and video read the same
-verified V2 cache through a read-only mount. Their model list and submission
-use the same adapter policy.
+The host and SDK build from the same [prepared Models V2 release](../../data/ai/README.md#installing-the-catalogue).
+`@grida/ai/catalogue` combines those facts with Grida membership, legacy
+status, tiers, request presets and recommendations. Desktop Main checks
+for newer releases at startup and hourly. The foreground chat subscription
+picker also requires the signed-in account to offer the selector. Desktop
+BYOK image and video read the same verified V2 cache through a read-only
+mount. Their model list and submission use the same adapter policy.
 Media routes share the host's separate bounded GG discovery store; hosted
 music also uses current GG operation contracts.
 Sound effects, speech and typed native 3D adapters retain their bundled inputs. The optional image default

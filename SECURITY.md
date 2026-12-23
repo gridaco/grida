@@ -308,9 +308,13 @@ or filesystem authority.
 
 The retained image route can delegate an eligible operation over private
 stdio. [Desktop Main](desktop/src/main/fx-byok-image.ts) checks the
-exact model, options and selected key before admission. Main uses the staged
-FX engine for planning and recovery and sends the approved provider request
-through its existing authorized Chromium transport. The FX process receives
+options and selected key, then verifies the canonical model and exact
+provider binding against its current Models V2 snapshot at dispatch.
+For an existing operation, [receipt recovery](desktop/src/main/fx-image-call.ts)
+checks the original request and funding authority offline before any new
+catalogue lookup. A recovery request cannot start a new operation.
+Main uses the staged FX engine for planning and recovery and sends the approved
+provider request through its authorized Chromium transport. The FX process receives
 no provider key. Main protects the run directory from the sidecar and
 restricted agent commands. The sidecar keeps custody of Tools Recents and
 falls back only when Main declines before dispatch.
@@ -3605,7 +3609,7 @@ platform credential store is a separate hardening step.
   `providers/{chatgpt-credentials,chatgpt}.ts`, and `src/index.ts` — safe
   vocabulary, OAuth lifecycle, captured native transport, and public type
   projection.
-- The [Models V2 store](packages/grida-ai/src/catalogue/store.ts) verifies the
+- The [Models V2 store](packages/grida-ai-host/src/model-catalogue.ts) verifies the
   public assets. [Catalog resolution](packages/grida-ai/src/catalogue/chat-models.ts)
   joins eligible model facts to a supplied connection offer.
   [Product defaults and historical IDs](data/ai/chatgpt-subscription.json)

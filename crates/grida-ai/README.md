@@ -47,9 +47,18 @@ records. The adapter uses the supplied idempotency key and original job ID
 throughout polling and result collection. Recovery reads use the public job
 route and artifact downloads remain credential-free.
 
-Normal Cargo builds require neither Node nor schema generation. See
-[data/README.md](data/README.md) for generated asset ownership and
-[tests/fixtures/README.md](tests/fixtures/README.md) for the shared provider contracts.
+Run `python3 scripts/ai-catalogue/setup.py` from the repository root to prepare
+the [Models release](../../data/ai/README.md). Cargo verifies and embeds the
+cached model data offline. The
+[installed operation reader](src/catalogue/installed.rs) combines the
+installed Models V2 release with the
+[frozen SDK identities](../../data/ai/compat/installed-v1.json),
+[Grida presets](../../data/ai/presets.json) and
+[native input contracts](../../data/ai/native-inputs.json). It builds the
+inventory once on first use. Each caller gets a copy for its own Gateway
+overlay. Public model additions alone cannot expand native admission.
+The TypeScript SDK and Rust CLI must agree on every installed descriptor
+and its position in the list. See the [shared provider contracts](tests/fixtures/README.md).
 
 ```sh
 cargo test -p grida-ai

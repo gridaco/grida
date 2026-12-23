@@ -3,11 +3,20 @@ name: Verify native CLI delivery
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      models_release:
+        description: Exact Models record selected by the release workflow.
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  models:
+    if: inputs.models_release == ''
+    uses: ./.github/workflows/models.yml
   matrix:
     runs-on: ubuntu-22.04
     outputs:
@@ -22,7 +31,10 @@ jobs:
       - id: targets
         run: echo "value=$(node scripts/cli-release/native.mjs --matrix | tr -d '\n')" >> "$GITHUB_OUTPUT"
   build:
-    needs: matrix
+    needs: [matrix, models]
+    if: >-
+      !cancelled() && needs.matrix.result == 'success' &&
+      (inputs.models_release != '' || needs.models.result == 'success')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
@@ -32,6 +44,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -50,13 +65,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   candidate:
-    needs: build
+    needs: [build, models]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (inputs.models_release != '' || needs.models.result == 'success')
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -70,11 +91,15 @@ jobs:
           cargo fetch --locked
           cargo install cargo-about --version 0.8.2 --locked
           node scripts/cli-release/native-notices.mjs --check
-      - name: Test packaging and prepare the exact bundled candidate
+      - name: Test packaging
         env:
           GRIDA_NATIVE_TEST_BINARY: ${{ runner.temp }}/grida-native-artifacts/x86_64-unknown-linux-gnu/grida
         run: |
           node --test scripts/cli-release/native.test.mjs scripts/cli-release/native-release.test.mjs
+      - name: Prepare the exact bundled candidate
+        env:
+          GRIDA_MODELS_RELEASE: ${{ inputs.models_release || needs.models.outputs.release }}
+        run: |
           node scripts/cli-release/native.mjs --artifacts "$RUNNER_TEMP/grida-native-artifacts" --out "$RUNNER_TEMP/grida-native-candidate"
           node scripts/cli-release/native.mjs --verify --out "$RUNNER_TEMP/grida-native-candidate"
           node scripts/cli-release/native-proof.mjs --out "$RUNNER_TEMP/grida-native-candidate"
@@ -90,6 +115,9 @@ jobs:
           retention-days: 7
   installed:
     needs: [matrix, candidate]
+    if: >-
+      !cancelled() && needs.matrix.result == 'success' &&
+      needs.candidate.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}

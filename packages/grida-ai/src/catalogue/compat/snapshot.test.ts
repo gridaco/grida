@@ -1,4 +1,4 @@
-import { catalog as models, TIER_MODEL_IDS } from "../../grida";
+import { catalog as models, TIER_MODEL_IDS } from "../grida";
 
 const snapshot = models.snapshot;
 

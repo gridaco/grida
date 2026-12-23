@@ -17,7 +17,10 @@ import {
 } from "./gg";
 import { liveGgMediaDeps, type GgTokenSource } from "./gg-session";
 import { ProviderHttp } from "./http";
-import { catalogViewOnMiss, type ModelCatalogStore } from "./model-catalog";
+import {
+  catalogViewOnMiss,
+  type ModelCatalogStore,
+} from "./catalogue/compat/model-catalog";
 import { byokProvidersFor, OPENAI_PROJECT_PROVIDER_ID } from "./provider-ids";
 import {
   GGDiscoveryStore,

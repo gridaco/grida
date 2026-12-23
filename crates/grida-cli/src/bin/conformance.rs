@@ -123,6 +123,13 @@ fn main() -> ExitCode {
     if !args.is_empty() {
         let value = match args.as_slice() {
             [mode] if mode == "--topics" => topics(),
+            [mode] if mode == "--operations" => {
+                let catalog = grida_ai::Catalog::bundled();
+                let Ok(operations) = catalog.list(&grida_ai::Filter::default()) else {
+                    return ExitCode::FAILURE;
+                };
+                Value::Array(operations)
+            }
             [mode, argv @ ..] if mode == "--validate-example" => {
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()

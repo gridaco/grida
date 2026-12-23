@@ -4,42 +4,43 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
         "$TURBO_ROOT$/data/ai/**",
-        "$TURBO_ROOT$/scripts/ai-catalogue/**",
-        "$TURBO_ROOT$/.oxfmtrc.jsonc"
-      ]
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs"
+      ],
+      "outputs": ["dist/**", "src/catalogue/generated/**"]
     },
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
         "$TURBO_ROOT$/data/ai/**",
-        "$TURBO_ROOT$/scripts/ai-catalogue/**",
-        "$TURBO_ROOT$/.oxfmtrc.jsonc"
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
         "$TURBO_ROOT$/data/ai/**",
-        "$TURBO_ROOT$/scripts/ai-catalogue/**",
-        "$TURBO_ROOT$/.oxfmtrc.jsonc"
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs"
       ]
     },
     "test:package": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
         "$TURBO_ROOT$/data/ai/**",
-        "$TURBO_ROOT$/scripts/ai-catalogue/**",
-        "$TURBO_ROOT$/.oxfmtrc.jsonc"
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs"
       ],
       "dependsOn": ["^build"]
     },
     "check:generated": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/grida-models/release.json",
         "$TURBO_ROOT$/data/ai/**",
-        "$TURBO_ROOT$/scripts/ai-catalogue/**",
-        "$TURBO_ROOT$/crates/grida-ai/data/**"
+        "$TURBO_ROOT$/scripts/ai-catalogue/**/*.mjs"
       ],
       "dependsOn": ["build"]
     },
