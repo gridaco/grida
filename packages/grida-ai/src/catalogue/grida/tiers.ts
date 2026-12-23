@@ -12,7 +12,7 @@
  * @module
  */
 
-import type { models } from "../models";
+import type { models } from "../compat/models";
 
 /**
  * Model tier — capability bracket.

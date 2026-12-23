@@ -154,6 +154,7 @@ async function buildDesktopRenderer(mode: "development" | "production") {
 const config: ForgeConfig = {
   packagerConfig: {
     extraResource: [
+      path.join(__dirname, "../packages/grida-ai/dist/LICENSE.models"),
       // .grida file preview icon for macOS
       "mac/dotgrida.icns",
     ],

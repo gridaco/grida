@@ -119,6 +119,10 @@ export async function generateNotices(check = false) {
       if (!texts.has(normalized)) texts.set(normalized, new Set());
       texts.get(normalized).add(label);
     };
+    include(
+      await readFile(path.join(root, "data/ai/models/v2/LICENSE"), "utf8"),
+      "Grida Models V2 — https://github.com/gridaco/models"
+    );
     for (const license of recognized)
       include(license.text, `${license.id}: ${license.crates.join(", ")}`);
     for (const extra of supplemental)

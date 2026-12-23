@@ -188,6 +188,15 @@ compatible protocol. Custom destinations can use an explicitly selected
 environment key. Each dispatch revalidates the captured credential and sends
 it only in the approved provider header.
 
+Direct launches use the [bundled Models V2 release](../../data/ai/models/v2)
+offline. For OpenRouter PNG input, use the exact active model ID with the
+stored OpenRouter key on its reviewed endpoint. For Responses, use the
+exact OpenAI wire ID (for example, `gpt-6.1-sol`). Both the model and its
+provider binding must support PNG input and tool calls. A custom Responses
+endpoint can accept PNGs but does not inherit the OpenAI context window.
+Supervised launches use the supplied selector and image permission. A
+supplied model capacity takes precedence over the bundled context window.
+
 Remote HTTPS uses supported host proxy settings and verifies the endpoint
 with platform TLS trust. The client reads proxy configuration at startup.
 Set `HTTPS_PROXY` and `NO_PROXY` for an explicit route or exclusion. The native

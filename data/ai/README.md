@@ -1,13 +1,13 @@
 # AI client configuration
 
 Model facts are maintained in the public [`gridaco/models`](https://github.com/gridaco/models)
-catalogue. The exact `@grida/ai-models` dependency in `packages/grida-ai/package.json`
-supplies the bundled seed. Desktop checks for newer V2 releases at runtime for its
+catalogue. The [upstream manifest](./models/v2/manifest.json) pins the offline
+release shared by TypeScript and the native agent. Desktop checks for newer V2 releases at runtime for its
 ChatGPT subscription, OpenRouter and Vercel foreground chat choices and for BYOK
 image and video. Effective GG offerings, prices and operation
 contracts come from [GG discovery](https://gateway.grida.ai/v1/models).
 
-This directory contains only Grida-owned choices and executable native contracts:
+Grida owns the product choices and executable contracts alongside the release.
 
 | Source | Responsibility |
 | --- | --- |
@@ -39,12 +39,32 @@ otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
   effects use specific ElevenLabs inputs. The fal 3D endpoints, Tripo
   generation and rigging variants each have dedicated request handling.
   Removal and upscale tools have separate feature-specific inputs.
-- [Installed V1 identities](../../scripts/ai-catalogue/installed-v1.json)
+- [Installed V1 identities](../../scripts/ai-catalogue/compat/installed-v1.json)
   freeze the previous SDK keys, legacy ordering flags and staged image
   reasons for the schema-1 endpoint and native operation inventory.
   Do not append new releases here. The generator resolves these IDs against
   the pinned public facts and fails if a historical ID disappears. Review the
   compatibility impact before changing the pin in that case.
+
+## Importing a release
+
+Choose an exact published V2 version. Only the maintainer import uses the
+network. For example, to reproduce the initial shared release, run
+
+```sh
+node scripts/ai-catalogue/release.mjs 2.20261219.0
+```
+
+The command checks the requested version, manifest format, asset lengths and
+SHA-256 hashes, model and agent documents and fallback Codex version before
+writing. Keep the original `manifest.json`, `models.json`, `agents.json` and
+`LICENSE` together under `models/v2/`. The upstream manifest also describes
+unconsumed files such as logos. The licence comes from the same release
+and has no entry in the manifest. Review its diff along with the public facts,
+provider bindings, excluded and retired routes, prices and subscription changes.
+Follow the [subscription checklist](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
+when changing discovery. For a licence change regenerate the CLI notices with
+`node scripts/cli-release/native-notices.mjs`.
 
 ## Generated compatibility data
 
@@ -71,17 +91,19 @@ node scripts/ai-catalogue/generate.mjs --bundle --check
 Generated TypeScript retains the SDK literal IDs. Desktop reads newer public
 facts through the [V2 catalogue store](../../packages/grida-ai/src/catalogue/README.md).
 The Rust `operations.json` asset contains only implemented native operation
-descriptors. GG runtime discovery is separate. Updating the public dependency requires reviewing the
-model facts diff, regenerating and testing its consumers. Ordinary GG catalogue
+descriptors from the explicit schema-1 seed. GG runtime discovery is separate.
+After import, run the generator, build and verify both SDK and native consumers. Ordinary GG catalogue
 updates do not require changing product defaults or native adapters.
 
 The generator projects `tiers.nano` into the native agent master's
 `data/economy-model.txt`. Desktop and the master use the same product choice
 when resolving a hosted composer prediction on the chat's connection.
 
-The generator also projects context windows for exact OpenAI model bindings used
-by the native Responses profile. The host uses them only for the canonical
-OpenAI route.
+The [native host](../../crates/grida-agent/src/model_catalogue/mod.rs) reads
+the pinned text facts directly on first use. Cargo builds require neither Node
+nor a catalogue download. Responses context limits apply to exact wire IDs on
+the canonical OpenAI route. PNG eligibility applies to exact compatible
+Responses selectors even on custom hosts.
 
 The `openai-codex` entries in the public `agents.json` map subscription selectors
 to canonical text models in the same release's `models.json`. Desktop intersects
@@ -91,7 +113,7 @@ The generator produces the host's bundled selectors for compatibility. The nativ
 mapping for historical captures stays frozen so its stored execution identity can
 be checked after public releases change.
 
-For direct native OpenRouter launches, the generator derives PNG support from
+For direct native OpenRouter launches, the host derives PNG support from
 the exact public binding and model. Both must support tools and image input,
 and the model must accept PNG. Supervised launches use the capability captured
 from the current binding. Both paths require the canonical OpenRouter route

@@ -1,12 +1,9 @@
-// Public facts come from the installed released Models package. Only product choices and native adapter schemas are authored here.
 // GRIDA-SEC-008 — project the offline subscription seed from the same Models release as the public facts.
-import { parseModelCatalogue } from "../../packages/grida-ai/src/catalogue/public-models.mts";
-import {
-  projectChatGptSubscription,
-  projectFacts,
-  openRouterPngModels,
-} from "./projection.mjs";
-import { installedDefinitions, validatePolicy } from "./presets.mjs";
+import { readRelease } from "./release.mjs";
+import { projectChatGptSubscription } from "./subscription.mjs";
+import { installedDefinitions } from "./compat/definitions.mjs";
+import { projectFacts } from "./compat/projection.mjs";
+import { validatePolicy } from "./presets.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,14 +21,7 @@ const root = path.resolve(
 );
 const home = path.join(root, "packages/grida-ai");
 const catalogue = path.join(home, "src/catalogue");
-const modelsRequire = createRequire(path.join(home, "package.json"));
-const publicModels = modelsRequire("@grida/ai-models/models.json");
-const publicAgents = modelsRequire("@grida/ai-models/agents.json");
-const release = modelsRequire("@grida/ai-models/package.json").version;
-const pin = JSON.parse(fs.readFileSync(path.join(home, "package.json"), "utf8"))
-  .dependencies["@grida/ai-models"];
-if (release !== pin)
-  throw Error(`Expected installed Models ${pin}, found ${release}`);
+const { release, publicModels, snapshot } = readRelease();
 const authored = path.join(root, "data/ai");
 const check = process.argv.includes("--check");
 const bundle = process.argv.includes("--bundle");
@@ -70,11 +60,6 @@ const profile = JSON.parse(
 );
 validatePolicy(presets, profile);
 const service = { ...presets, definitions: installedDefinitions(presets) };
-const snapshot = parseModelCatalogue(release, publicModels, publicAgents);
-if (!snapshot.codexClientVersion)
-  throw Error(
-    "The bundled Models release must include a valid Codex client version"
-  );
 const subscription = projectChatGptSubscription(snapshot, profile);
 writeGenerated(
   path.join(root, "crates/grida-agent-master/data/economy-model.txt"),
@@ -87,7 +72,6 @@ const data = {
   ),
   facts: projectFacts(publicModels, service),
 };
-write(path.join(catalogue, "model-catalogue.generated.json"), json(snapshot));
 const subscriptionProtocol = path.join(
   root,
   "packages/grida-ai-host/src/protocol/chatgpt.ts"
@@ -170,8 +154,8 @@ const consumers = {
   },
 };
 for (const file of [
-  "models.ts",
-  "grida/catalog.ts",
+  "compat/models.ts",
+  "compat/catalog.ts",
   "grida/preferences.ts",
   "grida/tiers.ts",
 ]) {
@@ -212,11 +196,16 @@ for (const file of [
   );
 }
 if (bundle) {
-  const { models } = require(path.join(home, "dist/catalogue/index.cjs"));
+  const { models, catalog, bundledModelCatalogue } = require(
+    path.join(home, "dist/catalogue/index.cjs")
+  );
   const { MediaOperations } = require(
     path.join(root, "packages/grida-ai/dist/index.cjs")
   );
-  const operations = new MediaOperations();
+  // Native admission is the frozen installed inventory even if SDK defaults change.
+  const operations = new MediaOperations({ snapshot: catalog.snapshot.seed() });
+  if (JSON.stringify(bundledModelCatalogue()) !== JSON.stringify(snapshot))
+    throw Error("Rebuild @grida/ai before bundling: Models V2 seed");
   const values = {
     operations: [...operations.list(), ...operations.rigging.list()],
   };
@@ -229,66 +218,6 @@ if (bundle) {
   }
   for (const [name, value] of Object.entries(values))
     write(path.join(root, "crates/grida-ai/data", name + ".json"), json(value));
-  const responseWindows = new Map();
-  for (const model of Object.values(publicModels["text.catalog"])) {
-    const binding = model.providers?.openai;
-    const window = model.context_window;
-    if (
-      model.reference_provider !== "openai" ||
-      binding?.provider !== "openai" ||
-      !binding.id ||
-      !Number.isSafeInteger(window) ||
-      window <= 0
-    )
-      continue;
-    if (responseWindows.has(binding.id))
-      throw Error(`Duplicate OpenAI context binding: ${binding.id}`);
-    responseWindows.set(binding.id, window);
-  }
-  write(
-    path.join(root, "crates/grida-agent/data/responses-context-windows.json"),
-    json({
-      models_release: release,
-      windows: Object.fromEntries([...responseWindows].sort()),
-    })
-  );
-  // Exact OpenAI bindings whose model and binding facts both declare PNG
-  // input and tool calls. The host offers images on a Responses connection
-  // for these exact ids, whatever its endpoint; any other model id,
-  // including a provider-prefixed one, stays text-only.
-  const responsesPng = new Set();
-  for (const model of Object.values(publicModels["text.catalog"])) {
-    const binding = model.providers?.openai;
-    if (
-      model.reference_provider !== "openai" ||
-      binding?.provider !== "openai" ||
-      !binding.id ||
-      model.tool_call !== true ||
-      !model.image_input_mimes?.includes("image/png") ||
-      binding.capabilities?.image_input !== true ||
-      binding.capabilities?.tools !== true
-    )
-      continue;
-    if (responsesPng.has(binding.id))
-      throw Error(`Duplicate OpenAI PNG binding: ${binding.id}`);
-    responsesPng.add(binding.id);
-  }
-  if (responsesPng.size === 0)
-    throw Error("No OpenAI Responses model takes PNG input");
-  write(
-    path.join(root, "crates/grida-agent/data/responses-png-models.json"),
-    json({ models_release: release, models: [...responsesPng].sort() })
-  );
-  const openRouterPng = openRouterPngModels(
-    publicModels,
-    presets.excluded_text_ids
-  );
-  if (openRouterPng.length === 0)
-    throw Error("No compatible OpenRouter model takes PNG input");
-  write(
-    path.join(root, "crates/grida-agent/data/openrouter-png-models.json"),
-    json({ models_release: release, models: openRouterPng })
-  );
   write(
     path.join(root, "packages/grida-ai/schemas/operations.generated.json"),
     json(values.operations)

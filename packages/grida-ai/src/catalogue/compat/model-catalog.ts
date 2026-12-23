@@ -9,7 +9,7 @@
  * GGDiscoveryStore separately reads current anonymous GG offerings and contracts.
  * This store is memory-only and never touches credentials or persisted state.
  */
-import { catalog as models } from "./catalogue/grida";
+import { catalog as models } from "./catalog";
 
 /** Published catalogue path on the Grida base URL. */
 export const CATALOG_PATH = "/api/v1/models/catalog";

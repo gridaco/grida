@@ -11,13 +11,13 @@ description: >
 
 ## Choose the owner first
 
-| Subject                                                                                   | Canonical owner                                                                                                                                                                     |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model identities, labels, releases, labs, provider bindings, capabilities, regular prices | Public [`gridaco/models`](https://github.com/gridaco/models), used at runtime by Desktop chat and BYOK image and video. The exact `@grida/ai-models` pin supplies the bundled seed. |
-| Currently served GG models, effective capabilities, prices and operation schemas          | [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints), [operation schemas](https://gateway.grida.ai/schemas/operations.json).         |
-| Defaults, tiers, explicit chat exclusions, media request settings and feature subsets     | `data/ai/presets.json`.                                                                                                                                                             |
-| Executable native/BYOK inputs and adapters                                                | `data/ai/native-inputs.json`, `packages/grida-ai/src/`, `crates/grida-ai/src/`.                                                                                                     |
-| Library model/dimensions/normalization storage invariant                                  | `presets.json` → `library_embedding`; coordinate existing vectors before changing it.                                                                                               |
+| Subject                                                                                   | Canonical owner                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model identities, labels, releases, labs, provider bindings, capabilities, regular prices | Public [`gridaco/models`](https://github.com/gridaco/models), used at runtime by Desktop chat and BYOK image and video. The upstream `data/ai/models/v2/manifest.json` pins the bundled seed. |
+| Currently served GG models, effective capabilities, prices and operation schemas          | [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints), [operation schemas](https://gateway.grida.ai/schemas/operations.json).                   |
+| Defaults, tiers, explicit chat exclusions, media request settings and feature subsets     | `data/ai/presets.json`.                                                                                                                                                                       |
+| Executable native/BYOK inputs and adapters                                                | `data/ai/native-inputs.json`, `packages/grida-ai/src/`, `crates/grida-ai/src/`.                                                                                                               |
+| Library model/dimensions/normalization storage invariant                                  | `presets.json` → `library_embedding`; coordinate existing vectors before changing it.                                                                                                         |
 
 Do not recreate an authored factual catalogue or GG allowlist in Grida. A public
 Models binding is a fact, not installed adapter support or GG availability.
@@ -40,11 +40,11 @@ project. See the [subscription provider runbook](../../../packages/grida-ai-host
 
 Desktop BYOK image and video use `VisualModels` over the same V2 snapshot.
 Settings, pickers, and execution share adapter eligibility. The frozen
-`scripts/ai-catalogue/installed-v1.json` keeps previous SDK IDs and flags
+`scripts/ai-catalogue/compat/installed-v1.json` keeps previous SDK IDs and flags
 for schema 1 and native operations. Do not add new models to that fixture.
 New compatible V2 bindings need no preset entry. Use `excluded_text_ids` for
 deliberate project-key, OpenRouter and Vercel exclusions. The direct native
-OpenRouter PNG projection checks exact binding capabilities and exclusions.
+OpenRouter PNG reader checks exact binding capabilities and exclusions.
 Supervised launches carry the current binding's image permission.
 [Catalogue ownership](../../../packages/grida-ai/src/catalogue/README.md#models-v2-in-desktop)
 
@@ -69,10 +69,11 @@ for every ChatGPT Subscription selector or Codex client release, including patch
   that uses its result. Record both versions and outcomes. Defer the version
   change if live verification fails or cannot run.
 
-## Updating the public dependency or product presets
+## Updating the public seed or product presets
 
 Read [`data/ai/README.md`](../../../data/ai/README.md) and inspect the full old/new
-released Models diff before repinning. Review lower/removed/zero prices, billing
+released Models diff before repinning. Import the reviewed release with
+`node scripts/ai-catalogue/release.mjs <exact-version>`. Review lower/removed/zero prices, billing
 units, provider IDs, capabilities and retirements against regular-price evidence.
 Do not copy promotional rates or infer price equivalence across providers.
 Source corrections belong in the public Models project, not local overrides.
@@ -93,6 +94,7 @@ node scripts/ai-catalogue/generate.mjs --bundle --check
 pnpm --filter @grida/ai test
 pnpm --filter @grida/ai typecheck
 cargo test -p grida-ai --locked
+cargo test -p grida-agent --locked --lib model_catalogue
 ```
 
 The generator validates both product and subscription schemas. Preserve the

@@ -28,7 +28,7 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(path.join(repository, "package.json"));
 const guard = fileURLToPath(new URL("./network.cjs", import.meta.url));
 const forbidden =
-  /^(?:@grida\/(?!ai$|ai-models$)|@app\/|@agentclientprotocol\/|grida$|electron$|next$|react(?:-dom)?$|hono$|@hono\/|drizzle-orm$)/;
+  /^(?:@grida\/(?!ai$)|@app\/|@agentclientprotocol\/|grida$|electron$|next$|react(?:-dom)?$|hono$|@hono\/|drizzle-orm$)/;
 const names = ["grida-ai"];
 const reportPath = path.join(repository, ".cache/ai-local/result.json");
 
@@ -75,6 +75,7 @@ async function sourceHashes() {
   for (const name of names) {
     const root = path.join(repository, "packages", name);
     for (const filename of [
+      ...(await files(path.join(repository, "data/ai/models/v2"))),
       path.join(root, "package.json"),
       path.join(root, "tsdown.config.mts"),
       path.join(root, "tsconfig.json"),
@@ -265,6 +266,8 @@ async function main() {
         name: manifest.name,
         version: manifest.version,
         integrity: metadata.integrity,
+        bytes: metadata.size,
+        unpackedBytes: metadata.unpackedSize,
       });
     }
 
@@ -408,6 +411,15 @@ async function main() {
           );
           if (specifier.startsWith(".")) {
             const relative = path.relative(source, filename);
+            // Only the seed reader may import the reviewed public JSON inputs.
+            // Packed code and declarations must still be self-contained.
+            if (
+              relative === path.join("src", "catalogue", "bundled-models.ts") &&
+              /^\.\.\/\.\.\/\.\.\/\.\.\/data\/ai\/models\/v2\/(?:manifest|models|agents)\.json$/.test(
+                specifier
+              )
+            )
+              continue;
             if (!relative.startsWith(".."))
               assert(
                 !path
@@ -474,8 +486,13 @@ async function main() {
 import { ImageClient, VideoClient, MusicClient, SoundEffectClient, TextToSpeechClient, ThreeDClient, ProviderHttp, GridaGatewaySessionStore, ModelCatalogStore, MediaOperations } from "@grida/ai";
 import { byokProvidersFor } from "@grida/ai/providers";
 import { models } from "@grida/ai/catalogue";
-import { catalog } from "@grida/ai/catalogue";
+import { catalog, bundledModelCatalogue, VisualModels } from "@grida/ai/catalogue";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+const seed: ModelCatalogueSnapshot = bundledModelCatalogue();
+const runtime_catalogue: VisualModels.Read = async () => seed;
 declare const http: ProviderHttp;
+new ImageClient({ http, keys: { get: () => null }, runtime_catalogue });
+new VideoClient({ http, keys: { get: () => null }, runtime_catalogue });
 const snapshot: catalog.snapshot.Snapshot = catalog.snapshot.seed();
 const parsed: catalog.snapshot.Snapshot | null = catalog.snapshot.parse(snapshot);
 const view: catalog.snapshot.View = catalog.snapshot.view(snapshot);

@@ -9,7 +9,7 @@ discovery; this bundle is not the GG model inventory.
 The projection consumes:
 
 - Canonical model facts: the pinned public `@grida/ai-models` release.
-- Frozen SDK image and video identities from `scripts/ai-catalogue/installed-v1.json`.
+- Frozen SDK image and video identities from `scripts/ai-catalogue/compat/installed-v1.json`.
 - Request defaults, overrides and specialized feature subsets from `data/ai/presets.json`.
 - Implemented native input contracts: `data/ai/native-inputs.json`.
 - Operation projection: `packages/grida-ai/src/media-operations.ts` and

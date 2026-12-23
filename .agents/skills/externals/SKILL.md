@@ -37,7 +37,8 @@ host on macOS and Linux. Packaged builds use the npm pins.
 [Desktop manifest](../../../desktop/package.json) · [Lockfile](../../../desktop/pnpm-lock.yaml) · [pnpm settings](../../../desktop/pnpm-workspace.yaml) · [Film release verification](../../../docs/contributing/desktop-release.md#verify-film-packaging)
 
 **Grida Models** publishes the public model facts. When updating the bundled
-seed, change the exact `@grida/ai-models` pin, the root lockfile, and generated
+seed, import the exact release with `node scripts/ai-catalogue/release.mjs <exact-version>`.
+Commit the upstream manifest, assets, licence and generated compatibility
 projections together. [Models source](https://github.com/gridaco/models) ·
 [Seed update procedure](../../../data/ai/README.md)
 

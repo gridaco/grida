@@ -32,7 +32,10 @@ The public consumer runs once using ESM imports and once using CJS `require`.
 Both root and `/providers` exports must work; private media implementations and Grida
 agent, daemon, auth, account, CLI, Desktop and framework packages are unavailable.
 The `/catalogue` entry must load in ESM and CommonJS. It provides native adapter
-facts, product presets and the schema-1 compatibility codec. Current GG offerings
+facts, product presets, the schema-1 compatibility codec and the offline V2
+seed. Only the bundled reader may import the three public JSON documents
+from `data/ai/models/v2/` at build time. The packed SDK works without a
+checkout or a separately installed Models package. Current GG offerings
 come from anonymous discovery, never a bundled provider binding.
 Synthetic transports exercise OpenRouter, Vercel AI Gateway, fal and scoped GG image
 generation and video submit/poll/result chains, input capability discovery, credential-free result downloads,

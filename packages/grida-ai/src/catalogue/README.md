@@ -3,10 +3,11 @@
 `@grida/ai/catalogue` contains the lookup types and projections used by Grida's
 installed adapters and product defaults. It is not the public GG model inventory.
 
-- The exact published `@grida/ai-models` dependency supplies the bundled seed.
+- The [Models V2 manifest](../../../../data/ai/models/v2/manifest.json) pins the bundled seed.
+  `bundledModelCatalogue()` parses the same documents with the same neutral reader as a refresh.
 - `data/ai/presets.json` owns recommendations, explicit exclusions, media
   request defaults, specialized feature subsets and Library storage choices.
-- [Installed V1 identities](../../../../scripts/ai-catalogue/installed-v1.json)
+- [Installed V1 identities](../../../../scripts/ai-catalogue/compat/installed-v1.json)
   preserve the finite SDK and native operation contracts. Desktop uses the
   full public seed and newer V2 releases independently of these IDs.
 - `scripts/ai-catalogue/generate.mjs` produces the checked-in, immutable client
@@ -56,6 +57,21 @@ the snapshot. Failed or incomplete updates leave the previous snapshot usable.
 A first launch without network access uses the bundled seed. Setting
 `GRIDA_AGENT_DISABLE_MODELS_FETCH=1` disables public catalogue checks and
 keeps the validated local snapshot available.
+
+Desktop defaults follow prompt-capable visual routes. An explicit choice stays
+selected if its binding retires. A host with discovery returning no choices
+has no native fallback. The older bridge uses the installed inventory.
+Main rechecks the retained OpenRouter image binding before dispatch. An
+accepted call instead needs its original receipt and matching authority,
+even after the route changes. Recovery cannot submit another generation.
+
+## Installed compatibility
+
+The [compatibility directory](./compat) owns the installed SDK projections,
+schema-1 reader and store. `MediaOperations()` and image and video clients
+without a runtime reader share this inventory. Hosts with a verified V2 view
+pass `runtime_catalogue` explicitly. Native operation generation always uses
+`catalog.snapshot.seed()`, independently of the SDK constructor default.
 
 The `catalog.snapshot.legacy()` schema-1 entry is retained for older installed
 clients. It omits bindings whose opaque SKU pricing or missing coarse estimate

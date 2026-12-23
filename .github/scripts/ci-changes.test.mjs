@@ -37,7 +37,18 @@ for (const [name, paths, expected] of [
   ["AI SDK source", ["packages/grida-ai/src/index.ts"], ["conformance"]],
   ["shared auth source", ["packages/grida-auth/src/index.ts"], ["conformance"]],
   ["SDK dependencies", ["packages/grida-auth/package.json"], ["conformance"]],
-  ["model catalogue", ["data/ai/presets.json"], ["conformance"]],
+  ...[
+    "presets.json",
+    "models/v2/manifest.json",
+    "models/v2/models.json",
+    "models/v2/agents.json",
+    "models/v2/LICENSE",
+  ].map((file) => [
+    "shared Models input " + file,
+    ["data/ai/" + file],
+    ["rust", "conformance", "native", "docs"],
+  ]),
+  ["SDK inputs", ["data/ai/native-inputs.json"], ["conformance"]],
   [
     "Cargo dependencies",
     ["Cargo.lock"],

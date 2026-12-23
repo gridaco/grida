@@ -38,7 +38,7 @@ if (process.env.GRIDA_AI_PROOF_CONSUMER === "1") {
   const root = process.cwd();
   const loaded = new Set();
   const forbidden =
-    /^(?:@grida\/(?!ai(?:\/|$)|ai-models(?:\/|$))|@app\/|@agentclientprotocol\/|grida(?:\/|$)|electron(?:\/|$)|next(?:\/|$)|react(?:-dom)?(?:\/|$)|hono(?:\/|$)|@hono\/|drizzle-orm(?:\/|$))/;
+    /^(?:@grida\/(?!ai(?:\/|$))|@app\/|@agentclientprotocol\/|grida(?:\/|$)|electron(?:\/|$)|next(?:\/|$)|react(?:-dom)?(?:\/|$)|hono(?:\/|$)|@hono\/|drizzle-orm(?:\/|$))/;
   registerHooks({
     resolve(specifier, context, next) {
       if (forbidden.test(specifier)) {

@@ -1,4 +1,4 @@
-The pinned public `@grida/ai-models` release seeds the catalogue. Desktop
+The [pinned Models V2 release](../../data/ai/README.md) seeds the catalogue. Desktop
 refreshes foreground chat and BYOK image and video facts from the latest
 compatible V2 release.
 `@grida/ai/catalogue` owns only the client compatibility projection and Grida
@@ -166,7 +166,11 @@ callers dispatch to the existing typed clients, including the exact 3D model uni
 
 Use `@grida/ai/model-catalogue` to parse exact-release Models V2 documents.
 `parseModelCatalogue(version, models, agents)` returns an immutable view of text, image, and video
-model facts, provider bindings and agent selectors. See the
+model facts, provider bindings and agent selectors. `bundledModelCatalogue()`
+from `@grida/ai/catalogue` returns the offline view. Pass an asynchronous
+`runtime_catalogue` reader to `ImageClient` and `VideoClient` to use V2.
+Omitting that reader preserves the installed `MediaOperations()` inventory.
+See the
 [catalogue reference](./src/catalogue/README.md#models-v2-in-desktop)
 for the host store and Grida chat integration.
 

@@ -46,6 +46,8 @@ export function classify(paths) {
     };
     if (
       cargo.test(file) ||
+      file.startsWith("data/ai/models/v2/") ||
+      file === "data/ai/presets.json" ||
       /^(extensions|skills)\//.test(file) ||
       file === "desktop/src/main/desktop-workbench-tools.json"
     )
