@@ -124,6 +124,14 @@ describe("ServicesSidecarChannel.parse", () => {
 
   it("requires the current panel provider and a verified key binding", () => {
     const frame = frames.find((frame) => frame.type === "image.generate")!;
+    const recovery = { ...frame, image: { ...frame.image, bindingId: null } };
+    expect(ServicesSidecarChannel.parse(recovery)).toEqual(recovery);
+    expect(() =>
+      ServicesSidecarChannel.parse({
+        ...frame,
+        image: { ...frame.image, bindingId: "" },
+      })
+    ).toThrow("image.bindingId");
     const { credential: _credential, ...unwitnessed } = frame.image;
     expect(() =>
       ServicesSidecarChannel.parse({ ...frame, image: unwitnessed })

@@ -199,20 +199,17 @@ export function DesktopImagePlayground({
     visual_models: visual?.image,
   };
   useEffect(() => providerStore.connect(), [providerStore]);
-  const [modelId, setModelId] = useState(
-    () =>
-      initialModelId ??
-      MediaModelAvailability.select(
-        models.image.listed_models(),
-        initialModelId,
-        models.image.default_id
-      )?.id ??
-      ""
+  const [selectedModelId, setModelId] = useState(initialModelId);
+  const { modelId, listed } = MediaModelAvailability.visualPicker(
+    "image",
+    selectedModelId,
+    visual?.image,
+    ggModels
   );
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [requestedSize, setSize] = useState<SizeOption>(AUTO_SIZE);
-  const card = models.image.models[modelId];
+  const card = visual ? undefined : models.image.models[modelId];
   const visualChoice = visual?.image.find(({ id }) => id === modelId);
   const settings = visual ? visualChoice?.options : card;
   const [transparent, setTransparent] = useState(false);
@@ -236,15 +233,16 @@ export function DesktopImagePlayground({
     true,
     modelId
   );
-  const [quality, setQuality] = useState<string>(
-    () => settings?.quality?.default ?? "auto"
-  );
+  const [requestedQuality, setQuality] = useState<string>();
+  const quality = requestedQuality ?? settings?.quality?.default ?? "auto";
   const active = tiles.find((t) => t.id === activeId && t.status === "done");
 
   const remove = (id: string) =>
     setTiles((prev) => prev.filter((t) => t.id !== id));
 
   const onSubmit = (message: PromptInputMessage) => {
+    if (!modelId || !access.available)
+      throw new Error(access.reason ?? "Select an available image model.");
     void runGenerate(message.text);
   };
 
@@ -260,15 +258,13 @@ export function DesktopImagePlayground({
       modelId,
       visual?.image
     );
-    if (
-      !MediaModelAvailability.image(
-        card,
-        { ...refreshed, gg_models: ggModels },
-        transparent,
-        modelId
-      ).available
-    )
-      return;
+    const refreshedAccess = MediaModelAvailability.image(
+      card,
+      refreshed,
+      transparent,
+      modelId
+    );
+    if (!refreshedAccess.available) return;
     const submittedSize = sizeOptionsFor(
       settings,
       visualChoice,
@@ -408,19 +404,17 @@ export function DesktopImagePlayground({
                 />
                 <ImageModelPicker
                   value={modelId}
+                  listed={listed}
                   providers={providers}
                   onValueChange={(next) => {
+                    // Radix can emit an empty value while async options mount.
+                    if (!next) return;
                     // Reset model-scoped options — a size/quality the new model
                     // doesn't expose would otherwise be sent and rejected.
                     setModelId(next);
                     setSize(AUTO_SIZE);
                     setTransparent(false);
-                    setQuality(
-                      (visual
-                        ? visual.image.find(({ id }) => id === next)?.options
-                        : models.image.models[next]
-                      )?.quality?.default ?? "auto"
-                    );
+                    setQuality(undefined);
                   }}
                 />
               </PromptInputTools>

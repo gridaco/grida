@@ -101,10 +101,10 @@ describe("DesktopMediaTool", () => {
     );
   });
 
-  it("uses the image default only when no model was chosen", () => {
+  it("leaves automatic image selection to visual discovery", () => {
     expect(
       DesktopMediaTool.resolveSelection("image-generator", null).initialModelId
-    ).toBe("openai/gpt-image-2.5-flare");
+    ).toBeNull();
     expect(
       DesktopMediaTool.resolveSelection("image-generator", "unknown-model")
         .initialModelId
@@ -122,7 +122,7 @@ describe("DesktopMediaTool", () => {
     ).toBe("openai/gpt-image-2");
   });
 
-  it("requires a video choice and preserves other native defaults", () => {
+  it("leaves automatic video selection to visual discovery and preserves other native defaults", () => {
     expect(
       DesktopMediaTool.resolveSelection("video-generator", null).initialModelId
     ).toBeNull();

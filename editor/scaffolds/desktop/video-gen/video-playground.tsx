@@ -128,8 +128,7 @@ type Tile = {
  * floating prompt composer. Each submit prepends a shimmering cell that fills in
  * with a playable clip when the video resolves. Generation runs in the agent
  * sidecar against the user's connected provider key; the key never reaches this
- * renderer (GRIDA-SEC-004). v1 is text-to-video (served by a connected
- * Vercel AI Gateway key for every listed model).
+ * renderer (GRIDA-SEC-004).
  */
 export function DesktopVideoPlayground({
   initialModelId,
@@ -146,19 +145,13 @@ export function DesktopVideoPlayground({
   const visual = useVisualModels();
   const { state: providerState, refresh: refreshProviders } =
     useVideoProviders();
-  const [selectedModelId, setModelId] = useState(initialModelId ?? "");
-  // Released binaries without discovery retain their former native default.
-  // An empty current snapshot on newer binaries never enables a hosted model.
-  const modelId =
-    current === null
-      ? selectedModelId ||
-        (MediaModelAvailability.select(
-          models.video.listed_models(),
-          undefined,
-          models.video.default_id
-        )?.id ??
-          "")
-      : selectedModelId;
+  const [selectedModelId, setModelId] = useState(initialModelId);
+  const { modelId, listed } = MediaModelAvailability.visualPicker(
+    "video",
+    selectedModelId,
+    visual?.video,
+    current
+  );
   const visualProviders = { ...providerState, visual_models: visual?.video };
   const access = MediaModelAvailability.video(
     modelId,
@@ -199,11 +192,12 @@ export function DesktopVideoPlayground({
     let id: string | undefined;
     try {
       onGenerationBusyChange?.(true);
-      const refreshed = await refreshProviders(modelId);
-      const refreshedAccess = MediaModelAvailability.video(modelId, current, {
-        ...refreshed,
-        visual_models: visual?.video,
-      });
+      const refreshed = await refreshProviders(modelId, current, visual?.video);
+      const refreshedAccess = MediaModelAvailability.video(
+        modelId,
+        current,
+        refreshed
+      );
       if (!refreshedAccess.available)
         throw new Error(
           refreshedAccess.reason ?? "This video model is unavailable."
@@ -327,10 +321,13 @@ export function DesktopVideoPlayground({
                 />
                 <VideoModelPicker
                   value={modelId}
+                  listed={listed}
                   current={current}
                   providers={visualProviders}
                   disabled={busy}
                   onValueChange={(next) => {
+                    // Radix can emit an empty value while async options mount.
+                    if (!next) return;
                     // Model-scoped options don't carry over — a stale aspect
                     // ratio / duration the new model doesn't offer would fail.
                     setModelId(next);

@@ -1,6 +1,8 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — FX uses the selected key through Main's admitted egress.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ImageClient, ProviderHttp } from "@grida/ai";
+import { VisualModels } from "@grida/ai/catalogue";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
 import { ProviderCredentialStore } from "@grida/auth/providers";
 import { FxImageCall } from "./fx-image-call";
 import { imageFundingSalt } from "./native-image-routes";
@@ -9,12 +11,14 @@ import type { NativeProviderNetwork } from "./native-provider-egress";
 const PANEL_MODEL = "openai/gpt-image-2.5-sunburst";
 const OPENROUTER_IMAGES = "https://openrouter.ai/api/v1/images";
 const MAX_RESPONSE_BYTES = 96 * 1024 * 1024;
+const UNAVAILABLE = { kind: "refused", code: "provider_unavailable" } as const;
 
 export namespace FxByokImage {
   export async function open(options: {
     readonly resourcesPath: string;
     readonly directory: string;
     readonly providerHome: string;
+    readonly catalogue: () => ModelCatalogueSnapshot;
     readonly network: () => Promise<NativeProviderNetwork>;
   }) {
     const { resourcesPath, directory, providerHome } = options;
@@ -37,7 +41,6 @@ export namespace FxByokImage {
         if (
           provider !== "openrouter" ||
           modelId !== PANEL_MODEL ||
-          bindingId !== modelId ||
           quality !== "max" ||
           (size !== undefined && size !== "1024x1024") ||
           (background !== undefined && background !== "auto") ||
@@ -50,12 +53,35 @@ export namespace FxByokImage {
         const key = await store.read(provider);
         const wireKey = key?.trim();
         if (!key || !wireKey || !matchesCredential(credential, wireKey))
-          return { kind: "refused", code: "provider_unavailable" } as const;
+          return UNAVAILABLE;
+        // Status only needs the original installation and credential authority.
+        const fundingId = createHmac("sha256", salt)
+          .update(wireKey)
+          .digest("hex");
+        if (!quote) return { fundingId };
+
+        const current = () => {
+          const selected = VisualModels.image(
+            options.catalogue(),
+            modelId,
+            provider,
+            false,
+            background
+          );
+          return (
+            selected?.model_id === modelId && selected.binding_id === bindingId
+          );
+        };
+        if (!current()) return UNAVAILABLE;
+        // The built-in FX forecast covers only the canonical provider ID.
+        if (bindingId !== modelId) return;
         const route = `${modelId}@${provider}` as const;
         const forecast = await quote({ route, prompt, size, background });
+        if (!current()) return UNAVAILABLE;
         if (!forecast) return;
 
         const network = await options.network();
+        let refused = false;
         const http = new ProviderHttp({
           request: async (input, init) => {
             const outgoing = new Request(input, init);
@@ -71,12 +97,17 @@ export namespace FxByokImage {
             let pending: Promise<Response | null> | undefined;
             const admitted = await store.admit(provider, key, () => {
               if (outgoing.signal.aborted) return false;
+              // The catalogue can refresh during FX preparation. Check again
+              // inside the credential lock, immediately before sending.
+              if (!current()) return false;
               const send = network.prepare(outgoing.url, outgoing.headers);
               if (!send) return false;
               pending = send(body, outgoing.signal);
               void pending.catch(() => {});
               return true;
             });
+            if (!admitted && !pending && !outgoing.signal.aborted)
+              refused = true;
             const response = admitted && pending ? await pending : null;
             if (!response) throw new Error("native_image_provider_unavailable");
             return boundedResponse(response);
@@ -90,20 +121,24 @@ export namespace FxByokImage {
             get: async (id) => (id === provider ? wireKey : null),
           },
           http,
-        }).resolve({ model_id: modelId, provider });
-        if (image.binding_id !== bindingId) return;
-        // Bind the original local operation to the selected credential in this installation.
-        const fundingId = createHmac("sha256", salt)
-          .update(wireKey)
-          .digest("hex");
+          runtime_catalogue: async () => options.catalogue(),
+        })
+          .resolve({ model_id: modelId, provider, background })
+          .catch((error) => {
+            if (error instanceof ImageClient.Failure) return null;
+            throw error;
+          });
+        if (image?.model_id !== modelId || image.binding_id !== bindingId)
+          return UNAVAILABLE;
         return {
           fundingId,
+          refused: () => refused,
           adapter: {
             version: 1,
             forecast,
             ...(size && { features: ["exact_size"] as const }),
             check: (signal) =>
-              !signal.aborted && store.admit(provider, key, () => true),
+              !signal.aborted && store.admit(provider, key, current),
             async send(call) {
               if (
                 !call.networkAllowed ||
@@ -134,6 +169,11 @@ export namespace FxByokImage {
                   },
                 };
               } catch {
+                if (refused)
+                  return {
+                    outcome: "refused",
+                    reason: "Selected image provider unavailable",
+                  };
                 return {
                   outcome: "failed",
                   reason: "Image submission could not be confirmed",
