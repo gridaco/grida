@@ -1,0 +1,33 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ],
+      "outputs": ["dist/**", "src/protocol/generated/**"]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/data/ai/**",
+        "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
+      ]
+    },
+    "generate": {
+      "cache": false
+    }
+  }
+}

@@ -38,8 +38,8 @@ host on macOS and Linux. Packaged builds use the npm pins.
 
 **Grida Models** publishes the public model facts. When updating the bundled
 seed, import the exact release with `node scripts/ai-catalogue/release.mjs <exact-version>`.
-Commit the upstream manifest, assets, licence and generated compatibility
-projections together. [Models source](https://github.com/gridaco/models) ·
+Commit the upstream manifest, assets and licence together. Package-local
+compatibility modules are disposable build outputs. [Models source](https://github.com/gridaco/models) ·
 [Seed update procedure](../../../data/ai/README.md)
 
 Desktop refreshes supported foreground chat and BYOK image and video from

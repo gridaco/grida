@@ -7,7 +7,32 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { finishReport } from "./proof.mjs";
+import { assertRelativeImport, finishReport } from "./proof.mjs";
+
+test("only reviewed SDK readers can import shared data", () => {
+  const root = path.resolve("grida-ai");
+  const check = (file, specifier) =>
+    assertRelativeImport(root, path.join(root, file), specifier);
+  const native = "../../../data/ai/native-inputs.json";
+  for (const kind of ["media", "tripo", "rigging"])
+    check(`src/${kind}-inputs.ts`, native);
+  const seed = "src/catalogue/bundled-models.ts";
+  for (const file of ["manifest", "models", "agents"])
+    check(seed, `../../../../data/ai/models/v2/${file}.json`);
+  check("src/catalogue/compat/catalog.ts", "../generated/installed");
+  check("dist/catalogue/index.d.mts", "../facts.mjs");
+  for (const [file, specifier] of [
+    ["src/media-inputs.ts", "../../../data/ai/presets.json"],
+    ["src/unrelated.ts", native],
+    [seed, "../../../../data/ai/native-inputs.json"],
+    [
+      "src/catalogue/generated/installed.ts",
+      "../../../../../data/ai/models/v2/models.json",
+    ],
+    ["dist/media-inputs.d.cts", native],
+  ])
+    assert.throws(() => check(file, specifier), /escapes the SDK package/);
+});
 
 test("AI proof removes owned files before writing its successful report", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "grida-ai-report-"));

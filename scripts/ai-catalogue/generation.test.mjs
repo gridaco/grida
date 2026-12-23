@@ -333,28 +333,20 @@ test("the V2 core keeps foreign agent and provider selectors while native projec
   assert.equal(snapshot.text[id].bindings.openai.wireModel, bindings.openai.id);
 });
 
-test("public release, product presets and generated native input copies cannot drift silently", (t) => {
+test("clean builds derive only package-local modules and detect stale or invalid inputs", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "grida-ai-generation-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   for (const name of [
-    ".oxfmtrc.jsonc",
     "data/ai",
     "scripts/ai-catalogue",
-    "packages/grida-ai/src/catalogue",
-    "packages/grida-ai/schemas/inputs.generated.json",
-    "packages/grida-ai-host/src/protocol/chatgpt.ts",
-    "crates/grida-agent-master/data/economy-model.txt",
+    "packages/grida-ai/src/catalogue/public-models.mts",
+    "packages/grida-ai/src/catalogue/chat-model-identifier.mts",
   ]) {
     const target = join(fixture, name);
     mkdirSync(dirname(target), { recursive: true });
     cpSync(join(root, name), target, { recursive: true });
   }
   mkdirSync(join(fixture, "node_modules"));
-  symlinkSync(
-    join(root, "node_modules/oxfmt"),
-    join(fixture, "node_modules/oxfmt"),
-    process.platform === "win32" ? "junction" : "dir"
-  );
   symlinkSync(
     join(root, "node_modules/ajv"),
     join(fixture, "node_modules/ajv"),
@@ -385,7 +377,26 @@ test("public release, product presets and generated native input copies cannot d
         };
       });
   }
-  succeeds(run("--check"));
+  // No generated modules, dist, handwritten client files or Rust tree exist here.
+  const sdk = "packages/grida-ai/src/catalogue/generated/installed.ts";
+  const host = "packages/grida-ai-host/src/protocol/generated/subscription.ts";
+  for (const [output, options] of [
+    [sdk, []],
+    [host, ["--host"]],
+  ]) {
+    const missing = run(...options, "--check");
+    assert.ok(missing.stderr.includes(output), missing.stderr);
+    succeeds(run(...options));
+    const file = join(fixture, output);
+    const clean = readFileSync(file, "utf8");
+    writeFileSync(file, "stale");
+    const stale = run(...options, "--check");
+    assert.ok(stale.stderr.includes(output), stale.stderr);
+    assert.equal(readFileSync(file, "utf8"), "stale");
+    succeeds(run(...options));
+    succeeds(run(...options, "--check"));
+    assert.equal(readFileSync(file, "utf8"), clean);
+  }
   for (const asset of ["models.json", "agents.json"]) {
     const target = join(fixture, "data/ai/models/v2", asset);
     const original = readFileSync(target);
@@ -395,55 +406,20 @@ test("public release, product presets and generated native input copies cannot d
     }
     writeFileSync(target, original);
   }
-  const projections = [
-    "packages/grida-ai/schemas/inputs.generated.json",
-    "packages/grida-ai-host/src/protocol/chatgpt.ts",
-    "crates/grida-agent-master/data/economy-model.txt",
-    ...[
-      "compat/models.ts",
-      "compat/catalog.ts",
-      "grida/preferences.ts",
-      "grida/tiers.ts",
-    ].map((name) => `packages/grida-ai/src/catalogue/${name}`),
-  ].map((name) => join(fixture, name));
-  const crlf = projections.map((name) => {
-    const text = readFileSync(name, "utf8").replace(/\r?\n/g, "\r\n");
-    writeFileSync(name, text);
-    return text;
-  });
-  succeeds(run("--check"));
-  assert.deepEqual(
-    projections.map((name) => readFileSync(name, "utf8")),
-    crlf
-  );
-  for (const [name, edit, stale] of [
+  for (const [name, edit, output] of [
     [
       "data/ai/presets.json",
       (data) => {
         data.tiers.nano = data.tiers.mini;
       },
-      "economy-model.txt",
+      sdk,
     ],
     [
       "data/ai/models/v2/models.json",
       (data) => {
         data["text.catalog"][presets.tiers.nano].label = "Changed public label";
       },
-      "compat/models.ts",
-    ],
-    [
-      "data/ai/presets.json",
-      (data) => {
-        data.preferences.text.default_id = data.tiers.pro;
-      },
-      "preferences.ts",
-    ],
-    [
-      "data/ai/native-inputs.json",
-      (data) => {
-        data.image.properties.n.maximum = 15;
-      },
-      "inputs.generated.json",
+      sdk,
     ],
     [
       "data/ai/chatgpt-subscription.json",
@@ -452,7 +428,7 @@ test("public release, product presets and generated native input copies cannot d
           publicAgents.agents["openai-codex"].models
         )[0].canonical_model_id;
       },
-      "chatgpt.ts",
+      host,
     ],
     [
       "data/ai/models/v2/agents.json",
@@ -462,27 +438,16 @@ test("public release, product presets and generated native input copies cannot d
         entries["changed-wire-binding"] = entries[key];
         delete entries[key];
       },
-      "chatgpt.ts",
+      host,
     ],
   ]) {
     update(name, edit);
-    const result = run("--check");
+    const options = output === sdk ? [] : ["--host"];
+    const result = run(...options, "--check");
     assert.equal(result.status, 1, result.error?.message || result.stderr);
-    assert.ok(result.stderr.includes(stale), result.stderr);
-    succeeds(run());
-    succeeds(run("--check"));
-  }
-  for (const name of ["packages/grida-ai-host/src/protocol/chatgpt.ts"]) {
-    const target = join(fixture, name);
-    writeFileSync(
-      target,
-      readFileSync(target, "utf8").replace("gpt-6.1-sol", "stale-model")
-    );
-    const result = run("--check");
-    assert.equal(result.status, 1, result.error?.message || result.stderr);
-    assert.ok(result.stderr.includes(name), result.stderr);
-    succeeds(run());
-    succeeds(run("--check"));
+    assert.ok(result.stderr.includes(output), result.stderr);
+    succeeds(run(...options));
+    succeeds(run(...options, "--check"));
   }
   // Live catalogues can omit the version, but a packaged client must have a fallback.
   update("data/ai/models/v2/agents.json", (data) => {

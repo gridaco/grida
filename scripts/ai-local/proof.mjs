@@ -75,7 +75,12 @@ async function sourceHashes() {
   for (const name of names) {
     const root = path.join(repository, "packages", name);
     for (const filename of [
-      ...(await files(path.join(repository, "data/ai/models/v2"))),
+      ...(await files(path.join(repository, "data/ai"))).filter(
+        (file) => file.endsWith(".json") || path.basename(file) === "LICENSE"
+      ),
+      ...(await files(path.join(repository, "scripts/ai-catalogue"))).filter(
+        (file) => !file.endsWith(".test.mjs")
+      ),
       path.join(root, "package.json"),
       path.join(root, "tsdown.config.mts"),
       path.join(root, "tsconfig.json"),
@@ -87,6 +92,38 @@ async function sourceHashes() {
     }
   }
   return result;
+}
+
+// Only the input readers may reach outside the package. Generated modules and
+// packed declarations must use package-local paths for every relative import.
+export function assertRelativeImport(root, filename, specifier) {
+  const reader = path.relative(root, filename).split(path.sep).join("/");
+  if (
+    reader === "src/catalogue/bundled-models.ts" &&
+    [
+      "../../../../data/ai/models/v2/manifest.json",
+      "../../../../data/ai/models/v2/models.json",
+      "../../../../data/ai/models/v2/agents.json",
+    ].includes(specifier)
+  )
+    return;
+  if (
+    specifier === "../../../data/ai/native-inputs.json" &&
+    [
+      "src/media-inputs.ts",
+      "src/tripo-inputs.ts",
+      "src/rigging-inputs.ts",
+    ].includes(reader)
+  )
+    return;
+  const target = path.relative(
+    root,
+    path.resolve(path.dirname(filename), specifier)
+  );
+  assert(
+    !target.startsWith("..") && !path.isAbsolute(target),
+    "Import escapes the SDK package"
+  );
 }
 
 async function installed(name, source) {
@@ -177,7 +214,21 @@ async function main() {
       pathToFileURL(require.resolve("typescript")).href
     );
     const packed = new Map();
+    // This proof invokes tsdown directly. Prepare the same ignored TypeScript
+    // inputs as a normal SDK build before hashing and auditing the source tree.
+    report.phase = "generate SDK catalogue";
+    await run(
+      ["--require", guard, "scripts/ai-catalogue/generate.mjs"],
+      repository
+    );
     const snapshots = await sourceHashes();
+    assert(
+      Object.hasOwn(
+        snapshots,
+        path.normalize("packages/grida-ai/src/catalogue/generated/installed.ts")
+      ),
+      "Missing generated SDK compatibility module"
+    );
     const userConfig = path.join(owned, "npm-user-config");
     const globalConfig = path.join(owned, "npm-global-config");
     await writeFile(userConfig, "", { mode: 0o600 });
@@ -384,11 +435,10 @@ async function main() {
       const packageName = JSON.parse(
         await readFile(path.join(source, "package.json"), "utf8")
       ).name;
+      const installedPackage = path.join(runtime, "node_modules", packageName);
       const candidates = [
         ...(await files(path.join(source, "src"))),
-        ...(await files(
-          path.join(runtime, "node_modules", packageName, "dist")
-        )),
+        ...(await files(path.join(installedPackage, "dist"))),
       ];
       for (const filename of candidates) {
         if (
@@ -410,26 +460,10 @@ async function main() {
             "Host import in source/declarations"
           );
           if (specifier.startsWith(".")) {
-            const relative = path.relative(source, filename);
-            // Only the seed reader may import the reviewed public JSON inputs.
-            // Packed code and declarations must still be self-contained.
-            if (
-              relative === path.join("src", "catalogue", "bundled-models.ts") &&
-              /^\.\.\/\.\.\/\.\.\/\.\.\/data\/ai\/models\/v2\/(?:manifest|models|agents)\.json$/.test(
-                specifier
-              )
-            )
-              continue;
-            if (!relative.startsWith(".."))
-              assert(
-                !path
-                  .relative(
-                    source,
-                    path.resolve(path.dirname(filename), specifier)
-                  )
-                  .startsWith(".."),
-                "Source escapes the SDK package"
-              );
+            const root = filename.startsWith(source + path.sep)
+              ? source
+              : installedPackage;
+            assertRelativeImport(root, filename, specifier);
           }
         }
         audited++;
@@ -488,6 +522,12 @@ import { byokProvidersFor } from "@grida/ai/providers";
 import { models } from "@grida/ai/catalogue";
 import { catalog, bundledModelCatalogue, VisualModels } from "@grida/ai/catalogue";
 import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+type InstalledImageId = keyof typeof catalog.definitions.image.members;
+const installedImage: InstalledImageId = "openai/gpt-image-2";
+// @ts-expect-error Installed membership stays finite while client IDs remain open.
+const unknownImage: InstalledImageId = "fixture/future-image";
+const futureImage: models.image.ImageModelId = "fixture/future-image";
+const futureVideo: models.video.VideoModelId = "fixture/future-video";
 const seed: ModelCatalogueSnapshot = bundledModelCatalogue();
 const runtime_catalogue: VisualModels.Read = async () => seed;
 declare const http: ProviderHttp;

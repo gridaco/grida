@@ -131,13 +131,13 @@ There are three different questions, with different owners:
 | What can GG serve now, with which contract and price?                 | Anonymous [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints) and [operation schemas](https://gateway.grida.ai/schemas/operations.json). |
 | What does Grida recommend and what can this installed client execute? | `data/ai/presets.json` plus implemented native/BYOK and GG interface adapters.                                                                                                           |
 
-`@grida/ai/catalogue` joins a generated compatibility projection of the external
-facts with Grida's product presets. It owns lookup helpers, tier choices and the
-retained schema-1 codec; it does not author independent model facts or declare
-current GG availability. [The data guide](https://github.com/gridaco/grida/blob/main/data/ai/README.md) describes
-generation and native snapshots. Ordinary GG additions using an implemented
-interface are data updates; new input transports or output representations still
-require client code.
+`@grida/ai/catalogue` combines public facts with Grida's presets and frozen
+installed IDs. Package builds derive the literal types used by the SDK and
+subscription clients. The native CLI reads the same inputs directly. The
+[shared data guide](https://github.com/gridaco/grida/blob/main/data/ai/README.md)
+describes the offline release and cross-language contract checks. Ordinary
+GG additions using an implemented interface are data updates. New input
+transports or output representations still require client code.
 
 **Current GG discovery.** TypeScript consumers and the native CLI read public GG
 metadata without credentials. The inventory is intersected with supported client

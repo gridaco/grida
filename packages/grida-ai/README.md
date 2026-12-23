@@ -115,15 +115,11 @@ before execution.
 
 Field contracts are authored in repository-root
 [`data/ai/native-inputs.json`](https://github.com/gridaco/grida/blob/main/data/ai/native-inputs.json).
-Generation produces `schemas/inputs.generated.json` for the TypeScript native
-parser. Rust consumes the generated `crates/grida-ai/data/operations.json`
-asset, which embeds installed adapter contracts; it has no separate input or
-model-facts bundle. The package bundles its local schema copy
-into `dist`; it never imports repository data at runtime. Builds and typechecks
-reject stale generated source. `schemas/operations.generated.json`
-is the derived discovery projection; edit the input contracts or canonical model
-facts instead. Semantic checks such as portable GLB validation remain explicit
-implementations in each language, checked by shared migration vectors.
+The SDK imports those contracts directly at build time. The native reader
+assembles operations from the same schemas, installed IDs, presets and
+Models release. CLI conformance compares the full ordered descriptors with
+the explicitly selected SDK compatibility inventory. Shared test cases check
+semantic rules such as portable GLB validation in both languages.
 
 The input schema uses JSON Schema 2020-12 plus the following `x-grida-*` rules.
 **`parseInput` is normative**: a general JSON Schema validator alone does not

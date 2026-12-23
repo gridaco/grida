@@ -22,6 +22,7 @@ on:
       - "packages/grida-daemon/**"
       - "packages/grida-auth/**"
       - "data/ai/**"
+      - "scripts/ai-catalogue/**"
       - "packages/grida-desktop-bridge/**"
       - "packages/grida-home/**"
       - "packages/ui/**"

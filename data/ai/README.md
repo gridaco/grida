@@ -39,7 +39,7 @@ otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
   effects use specific ElevenLabs inputs. The fal 3D endpoints, Tripo
   generation and rigging variants each have dedicated request handling.
   Removal and upscale tools have separate feature-specific inputs.
-- [Installed V1 identities](../../scripts/ai-catalogue/compat/installed-v1.json)
+- [Installed V1 identities](./compat/installed-v1.json)
   freeze the previous SDK keys, legacy ordering flags and staged image
   reasons for the schema-1 endpoint and native operation inventory.
   Do not append new releases here. The generator resolves these IDs against
@@ -66,7 +66,7 @@ Follow the [subscription checklist](../../packages/grida-ai-host/docs/chatgpt-su
 when changing discovery. For a licence change regenerate the CLI notices with
 `node scripts/cli-release/native-notices.mjs`.
 
-## Generated compatibility data
+## Installed compatibility
 
 The generator projects only the fields and binding shapes implemented by
 this client. Unqualified route inputs are omitted. Exact provider SKU rate tables remain
@@ -79,25 +79,26 @@ of these client estimates authorizes or settles hosted spending.
 Library's model ID, configured dimensions and normalization remain product
 storage contracts. Updating a public model record cannot silently change them.
 
-From the repository root:
+Builds, tests and typechecks create the SDK and subscription literals in
+ignored package directories. These small projections preserve the literal
+types that installed clients use. Commit the reviewed release and authored
+policy changes. No command rewrites tracked TypeScript or schema files.
+
+Run the following checks from the repository root after a change.
 
 ```sh
-node scripts/ai-catalogue/generate.mjs
-pnpm --filter @grida/ai build
-node scripts/ai-catalogue/generate.mjs --bundle
-node scripts/ai-catalogue/generate.mjs --bundle --check
+pnpm turbo build --filter=@grida/ai --filter=@grida/ai-host
+pnpm --filter @grida/ai check:generated
+cargo build --locked -p grida-cli --features conformance --bin grida-conformance
+node scripts/cli-contracts/catalogue-media.mjs --check --native "$PWD/target/debug/grida-conformance"
 ```
 
-Generated TypeScript retains the SDK literal IDs. Desktop reads newer public
-facts through the [V2 catalogue store](../../packages/grida-ai/src/catalogue/README.md).
-The Rust `operations.json` asset contains only implemented native operation
-descriptors from the explicit schema-1 seed. GG runtime discovery is separate.
-After import, run the generator, build and verify both SDK and native consumers. Ordinary GG catalogue
-updates do not require changing product defaults or native adapters.
-
-The generator projects `tiers.nano` into the native agent master's
-`data/economy-model.txt`. Desktop and the master use the same product choice
-when resolving a hosted composer prediction on the chat's connection.
+The SDK and [native media adapter](../../crates/grida-ai/src/catalogue/installed.rs)
+consume the same native input schemas, public facts, presets and installed
+IDs. The conformance check compares every ordered operation, including
+rigging, with the SDK's explicit schema-1 inventory. Gateway discovery remains
+independent. The native master reads `tiers.nano` directly from the presets for
+hosted composer prediction. Local prediction uses the foreground model.
 
 The [native host](../../crates/grida-agent/src/model_catalogue/mod.rs) reads
 the pinned text facts directly on first use. Cargo builds require neither Node

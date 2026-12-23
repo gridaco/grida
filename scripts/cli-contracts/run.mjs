@@ -35,7 +35,7 @@ if (values.list) {
   for (const check of selectedChecks) {
     try {
       console.log(`CHECK ${check.id}: ${check.description}`);
-      runCheck(check);
+      runCheck(check, binaries);
       passed++;
     } catch (error) {
       failed++;

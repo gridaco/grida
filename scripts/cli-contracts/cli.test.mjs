@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertResult, validateCases } from "./cli.mjs";
-import { assertOperationVectors } from "./catalogue-vectors.mjs";
+import {
+  assertNativeOperations,
+  assertOperationVectors,
+} from "./catalogue-vectors.mjs";
 import { assertCheck } from "./checks.mjs";
 import { assertInstalledStderr, startInstalledCommand } from "./installed.mjs";
 
@@ -202,6 +205,33 @@ test("integration checks reject empty, skipped, or false-positive test runs", ()
     assertCheck({ assertion: "json_proof" }, '{"passed":false}')
   );
   assertCheck({ assertion: "node_tests" }, "# tests 1\n# fail 0\n# skipped 0");
+});
+
+test("native operation parity includes order, rigging and complete descriptors", () => {
+  const image = {
+    kind: "image",
+    binding_id: "exact-provider-id",
+    input_schema: { type: "object", properties: { n: { maximum: 1 } } },
+  };
+  const rigging = { feature: "rig-check", output: { type: "json" } };
+  const descriptors = [image, rigging];
+  assertNativeOperations(descriptors, structuredClone(descriptors));
+  for (const changed of [
+    [image],
+    [rigging, image],
+    [{ ...image, binding_id: "different" }, rigging],
+    [{ ...image, input_schema: { type: "object" } }, rigging],
+    [image, { ...rigging, output: { type: "file" } }],
+  ]) {
+    assert.throws(
+      () => assertNativeOperations(descriptors, changed),
+      /Native operation/
+    );
+  }
+  assert.throws(
+    () => assertNativeOperations([], []),
+    /No installed operations/
+  );
 });
 
 test("every advertised operation requires success, input refusal, failure and cancellation vectors", () => {

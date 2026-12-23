@@ -48,6 +48,8 @@ export function classify(paths) {
       cargo.test(file) ||
       file.startsWith("data/ai/models/v2/") ||
       file === "data/ai/presets.json" ||
+      file === "data/ai/native-inputs.json" ||
+      file === "data/ai/compat/installed-v1.json" ||
       /^(extensions|skills)\//.test(file) ||
       file === "desktop/src/main/desktop-workbench-tools.json"
     )

@@ -40,7 +40,7 @@ project. See the [subscription provider runbook](../../../packages/grida-ai-host
 
 Desktop BYOK image and video use `VisualModels` over the same V2 snapshot.
 Settings, pickers, and execution share adapter eligibility. The frozen
-`scripts/ai-catalogue/compat/installed-v1.json` keeps previous SDK IDs and flags
+`data/ai/compat/installed-v1.json` keeps previous SDK IDs and flags
 for schema 1 and native operations. Do not add new models to that fixture.
 New compatible V2 bindings need no preset entry. Use `excluded_text_ids` for
 deliberate project-key, OpenRouter and Vercel exclusions. The direct native
@@ -87,22 +87,20 @@ remain separate feature contracts; no need to advertise them as general GG model
 Run from the repository root:
 
 ```sh
-node scripts/ai-catalogue/generate.mjs
-pnpm --filter @grida/ai build
-node scripts/ai-catalogue/generate.mjs --bundle
-node scripts/ai-catalogue/generate.mjs --bundle --check
-pnpm --filter @grida/ai test
-pnpm --filter @grida/ai typecheck
+pnpm turbo build --filter=@grida/ai --filter=@grida/ai-host
+pnpm --filter @grida/ai check:generated
+pnpm --filter @grida/ai --filter @grida/ai-host test
+pnpm --filter @grida/ai --filter @grida/ai-host typecheck
 cargo test -p grida-ai --locked
 cargo test -p grida-agent --locked --lib model_catalogue
 ```
 
 The generator validates both product and subscription schemas. Preserve the
 Library storage tuple, typed feature subsets and historical subscription IDs.
-Commit the pin, presets/native-contract changes and generated projections together.
-Never hand-edit marked `generated:*` literals or package/crate JSON projections.
-Use the CLI contract gate for native protocol changes; review intentional fixture
-changes rather than regenerating a baseline to hide drift. Run editor typecheck
+Commit only the reviewed release and authored policy or contract changes.
+Package scripts rebuild ignored literal modules. Rust reads the shared data
+directly. Verify [native descriptor parity](../../../data/ai/README.md#installed-compatibility)
+and review intentional fixture changes in the CLI contract gate. Run editor typecheck
 when touching its consumers.
 
 ## Discovery, execution and recovery

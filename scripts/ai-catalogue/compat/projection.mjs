@@ -189,6 +189,42 @@ function perMillion(rate) {
   return value;
 }
 
+// Authoring uses snake_case. The existing TS API and schema-1 wire format keep
+// their published field names; only these named text-card fields are projected.
+// Model/provider dictionary keys and JSON Schema vocabulary are never renamed.
+function publishedFields(record, names) {
+  for (const [authored, published] of Object.entries(names))
+    if (Object.hasOwn(record, published))
+      throw Error(
+        "Author catalogue field as " + authored + ", not " + published
+      );
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [names[key] ?? key, value])
+  );
+}
+function textCard(card) {
+  const result = publishedFields(card, {
+    image_input_mimes: "imageInputMimes",
+    context_window: "contextWindow",
+    output_limit: "outputLimit",
+    reasoning_providers: "reasoningProviders",
+  });
+  if (result.cost) {
+    result.cost = publishedFields(result.cost, {
+      cache_read: "cacheRead",
+      cache_write: "cacheWrite",
+      long_context: "longContext",
+    });
+    if (result.cost.longContext)
+      result.cost.longContext = publishedFields(result.cost.longContext, {
+        input_tokens_above: "inputTokensAbove",
+        input_multiplier: "inputMultiplier",
+        output_multiplier: "outputMultiplier",
+      });
+  }
+  return result;
+}
+
 function textCost(card) {
   if (card.cost) return card.cost;
   // The installed text adapter supports these provider meters. An absent native
@@ -342,7 +378,7 @@ export function projectFacts(source, presets) {
           card.dimensions = presets.library_embedding.dimensions;
           card.normalized = presets.library_embedding.normalized;
         }
-        return [id, card];
+        return [id, family === "text.catalog" ? textCard(card) : card];
       })
     );
   }

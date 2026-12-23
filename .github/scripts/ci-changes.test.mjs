@@ -39,6 +39,8 @@ for (const [name, paths, expected] of [
   ["SDK dependencies", ["packages/grida-auth/package.json"], ["conformance"]],
   ...[
     "presets.json",
+    "native-inputs.json",
+    "compat/installed-v1.json",
     "models/v2/manifest.json",
     "models/v2/models.json",
     "models/v2/agents.json",
@@ -48,7 +50,6 @@ for (const [name, paths, expected] of [
     ["data/ai/" + file],
     ["rust", "conformance", "native", "docs"],
   ]),
-  ["SDK inputs", ["data/ai/native-inputs.json"], ["conformance"]],
   [
     "Cargo dependencies",
     ["Cargo.lock"],

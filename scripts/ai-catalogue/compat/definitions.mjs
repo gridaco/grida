@@ -1,4 +1,4 @@
-import installed from "./installed-v1.json" with { type: "json" };
+import installed from "../../../data/ai/compat/installed-v1.json" with { type: "json" };
 
 function definition(ids, project) {
   return { members: Object.fromEntries(ids.map((id) => [id, project(id)])) };

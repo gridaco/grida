@@ -15,9 +15,11 @@ The package command runs cleanup/runtime-tool regressions followed by the full
 proof. The existing package-test CI runs it on pull requests and main. The proof
 can also be invoked directly with `node scripts/ai-local/proof.mjs`.
 
-The runner builds current [`@grida/ai`](../../packages/grida-ai/README.md), including
-its catalogue projection from the pinned public Models package, into a private
-temporary directory. It runs actual `npm pack` with lifecycle scripts disabled,
+The runner generates the SDK compatibility modules from the pinned Models V2
+release and Grida presets before hashing and auditing the source tree. This
+includes the ignored TypeScript files in `src/catalogue/generated/`. It builds
+[`@grida/ai`](../../packages/grida-ai/README.md) into a private temporary
+directory and runs `npm pack` with lifecycle scripts disabled,
 offline mode, empty npm configuration, and a constructed environment. It then
 inflates each archive with Node's built-in gzip decoder, capped at 64 MiB per
 uncompressed tar. The fixed tar executable lists and extracts that private plain
@@ -34,7 +36,8 @@ agent, daemon, auth, account, CLI, Desktop and framework packages are unavailabl
 The `/catalogue` entry must load in ESM and CommonJS. It provides native adapter
 facts, product presets, the schema-1 compatibility codec and the offline V2
 seed. Only the bundled reader may import the three public JSON documents
-from `data/ai/models/v2/` at build time. The packed SDK works without a
+from `data/ai/models/v2/` at build time. The media, rigging and Tripo input
+readers share `data/ai/native-inputs.json`. The packed SDK works without a
 checkout or a separately installed Models package. Current GG offerings
 come from anonymous discovery, never a bundled provider binding.
 Synthetic transports exercise OpenRouter, Vercel AI Gateway, fal and scoped GG image

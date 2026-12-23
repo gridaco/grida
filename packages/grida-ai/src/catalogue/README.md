@@ -7,11 +7,12 @@ installed adapters and product defaults. It is not the public GG model inventory
   `bundledModelCatalogue()` parses the same documents with the same neutral reader as a refresh.
 - `data/ai/presets.json` owns recommendations, explicit exclusions, media
   request defaults, specialized feature subsets and Library storage choices.
-- [Installed V1 identities](../../../../scripts/ai-catalogue/compat/installed-v1.json)
+- [Installed V1 identities](../../../../data/ai/compat/installed-v1.json)
   preserve the finite SDK and native operation contracts. Desktop uses the
   full public seed and newer V2 releases independently of these IDs.
-- `scripts/ai-catalogue/generate.mjs` produces the checked-in, immutable client
-  projection. Do not edit the marked generated literals.
+- Package scripts derive `generated/installed.ts` from those inputs to preserve
+  literal SDK types. The host builds its own subscription constants. Both
+  modules are ignored by Git and can be discarded before a build.
 - GG discovery and operation schemas describe current hosted offerings. A Models
   binding or a product recommendation never grants execution support.
 - Native adapters keep explicit input/output handling. A new transport or result
@@ -70,8 +71,9 @@ even after the route changes. Recovery cannot submit another generation.
 The [compatibility directory](./compat) owns the installed SDK projections,
 schema-1 reader and store. `MediaOperations()` and image and video clients
 without a runtime reader share this inventory. Hosts with a verified V2 view
-pass `runtime_catalogue` explicitly. Native operation generation always uses
-`catalog.snapshot.seed()`, independently of the SDK constructor default.
+pass `runtime_catalogue` explicitly. The native reader uses the same frozen
+IDs and authored contracts. Conformance checks the complete descriptor list
+against `catalog.snapshot.seed()` independently of the SDK constructor default.
 
 The `catalog.snapshot.legacy()` schema-1 entry is retained for older installed
 clients. It omits bindings whose opaque SKU pricing or missing coarse estimate
