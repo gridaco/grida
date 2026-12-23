@@ -36,15 +36,13 @@ different build of `nothing-host` there. Chat looks for `nothing` beside the
 host on macOS and Linux. Packaged builds use the npm pins.
 [Desktop manifest](../../../desktop/package.json) · [Lockfile](../../../desktop/pnpm-lock.yaml) · [pnpm settings](../../../desktop/pnpm-workspace.yaml) · [Film release verification](../../../docs/contributing/desktop-release.md#verify-film-packaging)
 
-**Grida Models** publishes the public model facts. When updating the bundled
-seed, pin the exact `@grida/ai-models` build dependency in the
-[SDK manifest](../../../packages/grida-ai/package.json) and update the root
-pnpm lockfile. Rust embeds the same installed package. Keep the upstream
-assets out of Git. Package-local
-compatibility modules are disposable build outputs. [Models source](https://github.com/gridaco/models) ·
-[Seed update procedure](../../../data/ai/README.md)
+**[Grida Models](https://github.com/gridaco/models)** publishes public model
+facts. Fresh builds resolve the latest stable release for the
+[configured major](../../../data/ai/models.version). Rust and TypeScript embed
+the same verified JSON. Keep the cache and generated modules out of Git.
+Follow the [setup guide](../../../data/ai/README.md#installing-the-catalogue)
+to refresh a checkout or replay the exact tag and archive digest.
 
-Desktop refreshes supported foreground chat and BYOK image and video from
-compatible Models V2 releases after installation. The exact pin keeps builds
-reproducible and supplies the first-launch fallback. Changes to installed
-adapters or the discovery bridge follow the [Desktop release runbook](../../../docs/contributing/desktop-release.md#verify-compatibility).
+Desktop refreshes compatible foreground chat and BYOK image and video bindings
+after installation. Changes to installed adapters or the discovery bridge
+follow the [Desktop release runbook](../../../docs/contributing/desktop-release.md#verify-compatibility).

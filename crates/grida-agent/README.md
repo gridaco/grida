@@ -74,8 +74,9 @@ accepted configuration. Tool descriptions stay beside their schemas. The
 
 ## Run locally
 
-Install the [Models package](../../data/ai/README.md#installing-the-catalogue)
-before the first `cargo build -p grida-agent --locked`. Use an absolute workspace
+Run `python3 scripts/ai-catalogue/setup.py` from the repository root to prepare
+the [Models release](../../data/ai/README.md) before the first
+`cargo build -p grida-agent --locked`. Use an absolute workspace
 directory and a dedicated state directory. The host creates missing state
 directories with private permissions where the platform supports them.
 The state directory contains the session database `agent.sqlite` and has one

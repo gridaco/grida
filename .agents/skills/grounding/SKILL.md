@@ -39,12 +39,11 @@ then trust:
 - **DB schema** → `supabase/migrations/` (applied, immutable);
   `supabase/schemas/*.sql` is a readable projection that can lag — use
   the **database** skill.
-- **AI model facts** → the pinned public `@grida/ai-models` release;
-  **current hosted offerings and operation schemas** → GG discovery.
-  Grida authors only `data/ai/presets.json` product choices and
-  `data/ai/native-inputs.json` implemented native/BYOK inputs. Marked
-  TypeScript literals and Rust assets are generated consumers. Follow
-  [`ai-models`](../ai-models/SKILL.md) for ownership and regeneration.
+- **AI model facts** → [public Models releases](https://github.com/gridaco/models/releases).
+  **Current hosted offerings and operation schemas** → GG discovery.
+  [Grida policy](../../../data/ai/README.md) owns defaults, adapter inputs
+  and installed compatibility. Follow [`ai-models`](../ai-models/SKILL.md)
+  for ownership and release checks.
 - **Directory contract** → the nearest `AGENTS.md`/`README.md`.
 - **"I remember API X…"** → re-read current code; a memory is a claim
   about a _past_ state, verify before acting.

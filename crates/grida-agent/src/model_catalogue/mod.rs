@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
 
-// A malformed pin must fail the catalogue tests. At runtime it cannot grant
+// A malformed release must fail the catalogue tests. At runtime it cannot grant
 // an image capability or raise a context ceiling.
 static BUNDLED: LazyLock<serde_json::Result<Catalogue>> = LazyLock::new(|| {
     Catalogue::read(
-        include_bytes!("../../../../packages/grida-ai/node_modules/@grida/ai-models/models.json"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/models.json")),
         include_bytes!("../../../../data/ai/presets.json"),
     )
 });

@@ -7,8 +7,7 @@ import path from "node:path";
 export const groups = ["rust", "conformance", "native", "docs", "tooling"];
 const all = () => Object.fromEntries(groups.map((group) => [group, true]));
 
-// Keep these rules with the input inventory in ci-changes.md. Rust embeds the
-// exact Models release pinned by the AI SDK, independently of SDK source edits.
+// Keep these rules with the input inventory in ci-changes.md.
 const cargo =
   /^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo\/.*|crates\/.*)$/;
 const sdk = /^packages\/grida-(ai|auth|account|home)\//;
@@ -46,7 +45,9 @@ export function classify(paths) {
     };
     if (
       cargo.test(file) ||
-      file === "packages/grida-ai/package.json" ||
+      file.startsWith("scripts/ai-catalogue/") ||
+      file === "data/ai/models.version" ||
+      file === "data/ai/chatgpt-subscription.json" ||
       file === "data/ai/presets.json" ||
       file === "data/ai/native-inputs.json" ||
       file === "data/ai/compat/installed-v1.json" ||

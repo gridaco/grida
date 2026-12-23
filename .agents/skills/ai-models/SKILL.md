@@ -1,8 +1,8 @@
 ---
 name: ai-models
 description: >
-  Update Grida product model presets, native adapter compatibility and the pinned
-  public Models dependency; distinguish canonical facts from live GG offerings.
+  Update Grida product model presets, native adapter compatibility and the public
+  Models release. Distinguish canonical facts from live GG offerings.
   Use for model selection, ChatGPT subscription updates, client catalogue
   updates and model-discovery drift.
 ---
@@ -11,13 +11,13 @@ description: >
 
 ## Choose the owner first
 
-| Subject                                                                                   | Canonical owner                                                                                                                                                                                         |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model identities, labels, releases, labs, provider bindings, capabilities, regular prices | Public [`gridaco/models`](https://github.com/gridaco/models), used at runtime by Desktop chat and BYOK image and video. `packages/grida-ai/package.json` pins the published `@grida/ai-models` package. |
-| Currently served GG models, effective capabilities, prices and operation schemas          | [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints), [operation schemas](https://gateway.grida.ai/schemas/operations.json).                             |
-| Defaults, tiers, explicit chat exclusions, media request settings and feature subsets     | `data/ai/presets.json`.                                                                                                                                                                                 |
-| Executable native/BYOK inputs and adapters                                                | `data/ai/native-inputs.json`, `packages/grida-ai/src/`, `crates/grida-ai/src/`.                                                                                                                         |
-| Library model/dimensions/normalization storage invariant                                  | `presets.json` → `library_embedding`; coordinate existing vectors before changing it.                                                                                                                   |
+| Subject                                                                                   | Canonical owner                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model identities, labels, releases, labs, provider bindings, capabilities, regular prices | Public [`gridaco/models`](https://github.com/gridaco/models), used at runtime by Desktop chat and BYOK image and video. Fresh builds resolve the stable major in [models.version](../../../data/ai/models.version). |
+| Currently served GG models, effective capabilities, prices and operation schemas          | [GG models](https://gateway.grida.ai/v1/models), [endpoints](https://gateway.grida.ai/v1/endpoints), [operation schemas](https://gateway.grida.ai/schemas/operations.json).                                         |
+| Defaults, tiers, explicit chat exclusions, media request settings and feature subsets     | `data/ai/presets.json`.                                                                                                                                                                                             |
+| Executable native/BYOK inputs and adapters                                                | `data/ai/native-inputs.json`, `packages/grida-ai/src/`, `crates/grida-ai/src/`.                                                                                                                                     |
+| Library model/dimensions/normalization storage invariant                                  | `presets.json` → `library_embedding`; coordinate existing vectors before changing it.                                                                                                                               |
 
 Do not recreate an authored factual catalogue or GG allowlist in Grida. A public
 Models binding is a fact, not installed adapter support or GG availability.
@@ -60,8 +60,7 @@ for every ChatGPT Subscription selector or Codex client release, including patch
 - Check that the bundled snapshot supplies a valid version. Exercise cache
   restore, absent or malformed metadata, late responses and account changes.
   Preserve explicit selections and queued bindings across refreshes.
-- Before publishing a Codex version change in Models, merging its Grida
-  seed or introducing a new legacy mapping value, [stage the candidate](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#stage-the-candidate)
+- Before publishing a Codex version change in Models or introducing a new legacy mapping value, [stage the candidate](../../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#stage-the-candidate)
   and verify it on an authorized account. A rollback to a previously verified
   mapping can proceed immediately. Compare Home and workspace choices.
   For the default and each new selector,
@@ -71,9 +70,10 @@ for every ChatGPT Subscription selector or Codex client release, including patch
 
 ## Updating the public seed or product presets
 
-Read [`data/ai/README.md`](../../../data/ai/README.md) and inspect the full old/new
-released Models diff before repinning. Update the exact SDK build dependency with
-`pnpm --filter @grida/ai add -DE @grida/ai-models@<exact-version>`.
+Read [`data/ai/README.md`](../../../data/ai/README.md). Fresh builds select
+the newest stable Models V2 release. Use `pnpm run models:setup --refresh`
+to refresh an existing checkout, then rebuild. Compare the full upstream
+diff when reviewing a release. Keep the record and JSON out of Git.
 Review lower/removed/zero prices, billing
 units, provider IDs, capabilities and retirements against regular-price evidence.
 Do not copy promotional rates or infer price equivalence across providers.

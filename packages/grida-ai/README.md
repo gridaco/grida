@@ -1,9 +1,7 @@
-The [pinned Models V2 release](../../data/ai/README.md) seeds the catalogue. Desktop
-refreshes foreground chat and BYOK image and video facts from the latest
-compatible V2 release.
-`@grida/ai/catalogue` owns only the client compatibility projection and Grida
-product presets; it is not the live GG offering list. See
-[`data/ai`](../../data/ai/README.md) for ownership and generation.
+The SDK bundles the [Models V2 release](../../data/ai/README.md#installing-the-catalogue)
+prepared for the build. Desktop can refresh foreground chat and BYOK image
+and video facts independently. `@grida/ai/catalogue` owns client compatibility
+and Grida product presets. GG discovery supplies the live hosted offerings.
 
 # @grida/ai
 
@@ -35,9 +33,9 @@ producer tests; there are no reserved executors or empty future subpaths.
 The configured [`@grida/ai-host`](../grida-ai-host), its prompts/tools/skills, chat storage, workspace
 policy, HTTP routes, application defaults, and external-agent runtimes belong to
 their hosts. This package must not import their source, types, manifests, or test
-setup. The pinned public `@grida/ai-models` release supplies canonical facts; its explicit
-`@grida/ai/catalogue` entry supplies this SDK's existing bundled service
-catalogue and schema-1 defaults. The SDK retains those Grida defaults and does
+setup. Public Models releases supply canonical facts. The SDK's
+`@grida/ai/catalogue` entry supplies the bundled service catalogue and
+schema-1 defaults. The SDK retains those Grida defaults and does
 not promise service-policy neutrality. A result contains bytes
 and a media type, never a host persistence receipt, workspace path, or `MediaItem`.
 
@@ -290,8 +288,8 @@ The frozen descriptor includes `input: "text" | "image" | "text-or-image"` from
 the selected catalogue binding. `image: true` selects a start-frame operation;
 its generation requires an authorized HTTPS `image_url`, or bounded image bytes
 where that exact operation's input schema declares `image`. A text selection rejects
-image inputs. Capability facts are owned by the pinned public `@grida/ai-models` release; absent facts in old
-snapshots use only exact canonical/provider/binding matches to bundled facts.
+image inputs. Models supplies capability facts. Old snapshots can fill gaps
+only from exact canonical/provider/binding matches in the bundled facts.
 Changed, removed, or explicitly unknown bindings do not inherit capabilities.
 GG follows the selected current JSON video operation, including HTTPS start-frame
 inputs when declared; it does not inherit Vercel eligibility. The current fal
@@ -757,8 +755,8 @@ must use public exports; source aliases are not a substitute for that proof.
 `TripoClient` supports H3.1, P1, and P2 Preview with either a Tripo BYOK key
 (`provider: "tripo"`) or Grida credits (`provider: "gg"`).
 Resolution and discovery use Grida's explicit bundled model-generation service
-membership from `@grida/ai/catalogue`; neutral facts come from the pinned public Models release through the
-`models` projection in the same entry. Schema-1 text/image/video refreshes do not replace this family.
+membership from `@grida/ai/catalogue`. Its `models` projection supplies the
+facts from the bundled release. Schema-1 text/image/video refreshes do not replace this family.
 The `three-d` discovery kind names the output family; `feature: "model-generation"`
 names the operation, `model_id` names the model, and `variant` selects its input.
 Rigging has its own feature contract below; remeshing is not enabled.

@@ -13,7 +13,8 @@
     "generate": "turbo run generate",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
-    "prepare": "lefthook install --force",
+    "models:setup": "node scripts/ai-catalogue/setup.mjs",
+    "prepare": "lefthook install --force && node scripts/ai-catalogue/setup.mjs --install",
     "publish-packages": "node scripts/publish-packages.mjs",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck"

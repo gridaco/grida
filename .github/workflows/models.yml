@@ -1,0 +1,77 @@
+name: Select Models release
+
+on:
+  workflow_call:
+    inputs:
+      models_run_id:
+        description: Previous release workflow run in this repository to replay.
+        type: string
+        default: ""
+    outputs:
+      release:
+        value: ${{ jobs.select.outputs.release }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release: ${{ steps.record.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Require a release run from this repository's main branch
+        if: github.run_attempt == '1' && inputs.models_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.models_run_id }}
+        run: |
+          if [[ ! "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a numeric release run ID"
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              (.event == "push" or .event == "workflow_dispatch") and
+              (.path == ".github/workflows/cli-release.yml" or
+               .path == ".github/workflows/realease-desktop-app.yml")' > /dev/null
+      # Never float on a rerun. A missing or expired record fails the build.
+      - name: Restore the exact choice for a linked build or retry
+        if: github.run_attempt != '1' || inputs.models_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: grida-models-release
+          path: ${{ runner.temp }}/models
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_attempt != '1' && github.run_id || inputs.models_run_id }}
+      - name: Replay the verified release
+        if: github.run_attempt != '1' || inputs.models_run_id != ''
+        run: python3 scripts/ai-catalogue/setup.py --release-file "$RUNNER_TEMP/models/release.json"
+      - name: Resolve the latest compatible stable Models release once
+        if: github.run_attempt == '1' && inputs.models_run_id == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ai-catalogue/setup.py --refresh
+      - id: record
+        run: |
+          python3 scripts/ai-catalogue/setup.py --check --validate-sdk
+          file=.cache/grida-models/release.json
+          echo "release=$(jq -ce . "$file")" >> "$GITHUB_OUTPUT"
+      - name: Retain the exact release for linked builds and retries
+        if: github.run_attempt == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grida-models-release
+          path: .cache/grida-models/release.json
+          include-hidden-files: true
+          if-no-files-found: error

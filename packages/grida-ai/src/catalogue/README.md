@@ -3,16 +3,20 @@
 `@grida/ai/catalogue` contains the lookup types and projections used by Grida's
 installed adapters and product defaults. It is not the public GG model inventory.
 
-- The [SDK manifest](../../package.json) pins the published `@grida/ai-models` build dependency.
-  `bundledModelCatalogue()` parses the same documents with the same neutral reader as a refresh.
+- A fresh local `pnpm install` [prepares one Models V2 release](../../../../data/ai/README.md#installing-the-catalogue)
+  for the SDK and native builds. Later builds reuse that release. Run
+  `pnpm run models:setup --refresh` from the repository root to update it.
+  `bundledModelCatalogue()` parses the embedded documents with the same
+  reader used for Desktop refreshes.
 - `data/ai/presets.json` owns recommendations, explicit exclusions, media
   request defaults, specialized feature subsets and Library storage choices.
 - [Installed V1 identities](../../../../data/ai/compat/installed-v1.json)
   preserve the finite SDK and native operation contracts. Desktop uses the
   full public seed and newer V2 releases independently of these IDs.
-- Package scripts derive `generated/installed.ts` from those inputs to preserve
-  literal SDK types. The host builds its own subscription constants. Both
-  modules are ignored by Git and can be discarded before a build.
+- Package scripts derive `generated/installed.ts` to preserve literal SDK
+  types. `generated/seed.ts` imports the original release JSON directly from
+  the cache directory named by the ZIP digest. The host builds its own
+  subscription constants. Git ignores all three generated modules.
 - GG discovery and operation schemas describe current hosted offerings. A Models
   binding or a product recommendation never grants execution support.
 - Native adapters keep explicit input/output handling. A new transport or result

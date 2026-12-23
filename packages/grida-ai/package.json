@@ -79,7 +79,6 @@
     "ai": "7.0.185"
   },
   "devDependencies": {
-    "@grida/ai-models": "2.20261219.0",
     "tsdown": "^0.22.1",
     "typescript": "^6",
     "vitest": "^4"

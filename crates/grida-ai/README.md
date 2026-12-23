@@ -47,8 +47,9 @@ records. The adapter uses the supplied idempotency key and original job ID
 throughout polling and result collection. Recovery reads use the public job
 route and artifact downloads remain credential-free.
 
-After [installing Models](../../data/ai/README.md#installing-the-catalogue),
-Cargo builds require neither Node nor schema generation. The
+Run `python3 scripts/ai-catalogue/setup.py` from the repository root to prepare
+the [Models release](../../data/ai/README.md). Cargo verifies and embeds the
+cached model data offline. The
 [installed operation reader](src/catalogue/installed.rs) combines the
 installed Models V2 release with the
 [frozen SDK identities](../../data/ai/compat/installed-v1.json),

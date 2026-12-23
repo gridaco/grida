@@ -1,5 +1,6 @@
 permissions:
   contents: read
+  actions: read
 
 name: Verify Desktop Package
 
@@ -47,6 +48,8 @@ on:
       - "editor/public/brands/figma/symbol-outline.svg"
       - "editor/public/onboarding/*.webp"
       - "editor/public/dummy/video/mp4/mp4-30s-5mb.mp4"
+      - ".github/workflows/models.yml"
+      - ".github/actions/setup-models/action.yml"
       - ".github/actions/setup-desktop-python/action.yml"
       - ".github/scripts/verify-desktop-commands.sh"
       - ".github/workflows/realease-desktop-app.yml"
@@ -54,7 +57,10 @@ on:
   workflow_dispatch:
 
 jobs:
+  models:
+    uses: ./.github/workflows/models.yml
   verify:
+    needs: models
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +85,10 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ needs.models.outputs.release }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

@@ -7,22 +7,36 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      models_release:
+        description: Exact Models record selected by the release workflow.
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: machine-api-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  models:
+    if: inputs.models_release == ''
+    uses: ./.github/workflows/models.yml
   api:
+    needs: models
+    if: ${{ !cancelled() && (inputs.models_release != '' || needs.models.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

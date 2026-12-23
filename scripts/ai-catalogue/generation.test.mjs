@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -24,7 +25,7 @@ import { projectFacts } from "./compat/projection.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const driver = "scripts/ai-catalogue/generate.mjs";
-const { release, publicModels, publicAgents } = readRelease();
+const { directory, release, publicModels, publicAgents } = readRelease();
 const presets = JSON.parse(
   readFileSync(join(root, "data/ai/presets.json"), "utf8")
 );
@@ -336,13 +337,12 @@ test("the V2 core keeps foreign agent and provider selectors while native projec
 test("clean builds derive only package-local modules and detect stale or invalid inputs", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "grida-ai-generation-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
-  const models = "packages/grida-ai/node_modules/@grida/ai-models";
+  const cache = ".cache/grida-models";
+  const record = `${cache}/release.json`;
+  const models = `${cache}/${basename(directory)}`;
   for (const name of [
     "data/ai",
-    "packages/grida-ai/package.json",
-    ...["package.json", "manifest.json", "models.json", "agents.json"].map(
-      (name) => `${models}/${name}`
-    ),
+    models,
     "scripts/ai-catalogue",
     "packages/grida-ai/src/catalogue/public-models.mts",
     "packages/grida-ai/src/catalogue/chat-model-identifier.mts",
@@ -384,7 +384,37 @@ test("clean builds derive only package-local modules and detect stale or invalid
   }
   // No generated modules, dist, handwritten client files or Rust tree exist here.
   const sdk = "packages/grida-ai/src/catalogue/generated/installed.ts";
+  const seed = "packages/grida-ai/src/catalogue/generated/seed.ts";
   const host = "packages/grida-ai-host/src/protocol/generated/subscription.ts";
+  const validate = () => run("--validate", join(fixture, models));
+  succeeds(validate());
+  assert.match(run("--check").stderr, /scripts\/ai-catalogue\/setup.py/);
+  for (const [name, edit, message] of [
+    [
+      "data/ai/compat/installed-v1.json",
+      (policy) => policy.text.push("fixture/missing"),
+      /Unknown public model/,
+    ],
+    [
+      "data/ai/presets.json",
+      (policy) => {
+        policy.preferences["desktop_chat.image"].default_id = "fixture/missing";
+      },
+      /Unknown Desktop image default/,
+    ],
+    [
+      "data/ai/chatgpt-subscription.json",
+      (policy) => policy.retired_model_ids.push(policy.default_model_id),
+      /Invalid ChatGPT subscription default or retired ID/,
+    ],
+  ]) {
+    update(name, edit);
+    assert.match(validate().stderr, message);
+    cpSync(join(root, name), join(fixture, name));
+  }
+  for (const output of [sdk, seed, host, record])
+    assert(!existsSync(join(fixture, output)));
+  cpSync(join(root, record), join(fixture, record));
   for (const [output, options] of [
     [sdk, []],
     [host, ["--host"]],
@@ -402,17 +432,33 @@ test("clean builds derive only package-local modules and detect stale or invalid
     succeeds(run(...options, "--check"));
     assert.equal(readFileSync(file, "utf8"), clean);
   }
-  // A valid release left from an older install must not silently satisfy a new pin.
-  update("packages/grida-ai/package.json", (sdk) => {
-    sdk.devDependencies["@grida/ai-models"] = "2.20990101.0";
+  const imports = readFileSync(join(fixture, seed), "utf8");
+  for (const name of ["manifest", "models", "agents"])
+    assert(imports.includes(`"../../../../../${models}/${name}.json"`));
+  assert(imports.length < 1024);
+  writeFileSync(
+    join(fixture, seed),
+    imports.replace(basename(directory), "stale")
+  );
+  assert(run("--check").stderr.includes(seed));
+  succeeds(run());
+  // An old snapshot must never satisfy a different selection.
+  update(record, (selection) => {
+    selection.tag = "v2.20990101.0";
   });
   assert.match(
     run("--check").stderr,
     /Invalid Models V2 manifest or release version/
   );
-  update("packages/grida-ai/package.json", (sdk) => {
-    sdk.devDependencies["@grida/ai-models"] = release;
+  update(record, (selection) => {
+    selection.sha256 = "../another-release";
   });
+  assert.match(run("--check").stderr, /Invalid Models release record/);
+  cpSync(join(root, record), join(fixture, record));
+  const licence = join(fixture, models, "LICENSE");
+  writeFileSync(licence, "");
+  assert.match(validate().stderr, /Missing Models licence/);
+  cpSync(join(directory, "LICENSE"), licence);
   for (const asset of ["models.json", "agents.json"]) {
     const target = join(fixture, models, asset);
     const original = readFileSync(target);

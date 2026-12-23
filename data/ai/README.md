@@ -1,10 +1,11 @@
 # AI client configuration
 
-Model facts are maintained in the public [`gridaco/models`](https://github.com/gridaco/models)
-catalogue. The SDK [pins `@grida/ai-models`](../../packages/grida-ai/package.json)
-as a build dependency shared by TypeScript and Rust. Desktop checks for newer V2 releases at runtime for its
-ChatGPT subscription, OpenRouter and Vercel foreground chat choices and for BYOK
-image and video. Effective GG offerings, prices and operation
+Grida tracks the [Models major version](./models.version) published by
+[`gridaco/models`](https://github.com/gridaco/models). TypeScript and Rust
+build from the same verified release. The standalone CLI and TUI keep those
+embedded facts. Desktop checks for newer V2 releases at startup and hourly
+for foreground chat and BYOK image and video. Offline, Desktop uses its latest
+verified snapshot or the bundled release. GG offerings, prices and operation
 contracts come from [GG discovery](https://gateway.grida.ai/v1/models).
 
 Grida owns the product choices and executable contracts alongside the release.
@@ -21,8 +22,8 @@ Grida owns the product choices and executable contracts alongside the release.
 ## Adding a model
 
 For an existing interface, publish the facts in Models or enable the operation
-in GG. No Grida membership edit is needed. The bundled V2 seed contains the
-pinned release. Live chat and BYOK image and video eligibility come from the
+in GG. No Grida membership edit is needed. The next fresh build picks up
+the new stable V2 release. Live chat and BYOK image and video eligibility come from the
 current snapshot and installed adapters. Subscription and project connections
 also check their account offers. Use `excluded_text_ids` only to withhold an
 otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
@@ -43,25 +44,47 @@ otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
   freeze the previous SDK keys, legacy ordering flags and staged image
   reasons for the schema-1 endpoint and native operation inventory.
   Do not append new releases here. The generator resolves these IDs against
-  the pinned public facts and fails if a historical ID disappears. Review the
-  compatibility impact before changing the pin in that case.
+  the selected public facts and fails if a historical ID disappears. Review
+  compatibility before accepting a release that removes one.
 
 ## Installing the catalogue
 
-`pnpm install` installs the published data package. For a native-only checkout,
-install the SDK dependencies once from the repository root and after pin changes.
+Run `pnpm install` from the repository root with Python 3 available. On a fresh
+local checkout, the install hook selects the newest stable V2 GitHub release.
+Later installs and incremental builds reuse the selection. If you skipped
+install scripts, run `pnpm run models:setup` before building.
+
+For a native-only checkout, run the Python helper directly. It uses the
+standard library and needs no Node.js or pnpm. Use `python` on Windows.
 
 ```sh
-pnpm --filter @grida/ai install --frozen-lockfile --ignore-scripts
+python3 scripts/ai-catalogue/setup.py
 ```
 
-Rust embeds `models.json` from the installed package. The SDK bundles that same
-file with `manifest.json` and `agents.json`. Both work offline after installation.
-The SDK build checks the installed version, manifest, asset lengths, SHA-256
-hashes and fallback Codex version.
+Setup checks the release ZIP against GitHub's SHA-256 and verifies the manifest,
+asset lengths and hashes. It stores the original JSON and licence under
+`.cache/grida-models/<sha256>/` and records the tag and ZIP digest in
+`.cache/grida-models/release.json`. The pnpm command also checks SDK compatibility,
+product defaults and subscription identities before activating a release.
+Failed checks leave the previous selection in place.
 
-To update the seed, run `pnpm --filter @grida/ai add -DE @grida/ai-models@<exact-version>`.
-Commit the SDK manifest and lockfile. Keep the upstream data out of Git.
+Rust embeds `models.json`. The SDK bundles the same file with `manifest.json`
+and `agents.json`. Compilation uses the local cache. Keep it out of Git.
+Compatible releases need no npm dependency or lockfile update.
+
+### Refresh or replay a release
+
+The Python helper accepts the same options as the pnpm command.
+
+| Task                                                | Command                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------ |
+| Verify the active snapshot offline                  | `pnpm run models:setup --check`                              |
+| Select the newest stable V2 release                 | `pnpm run models:setup --refresh`                            |
+| Select a specific published tag                     | `pnpm run models:setup --tag v2.20261223.0`                  |
+| Reproduce a build from its saved tag and ZIP digest | `pnpm run models:setup --release-file /path/to/release.json` |
+
+Save a copy of `release.json` before switching releases. Replay downloads the
+exact archive if the matching digest is absent locally. Rebuild after switching.
 Review the [published changes](https://github.com/gridaco/models/releases)
 for provider bindings, exclusions and retirements, prices and subscription changes.
 Follow the [subscription checklist](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
@@ -102,7 +125,7 @@ independent. The native master reads `tiers.nano` directly from the presets for
 hosted composer prediction. Local prediction uses the foreground model.
 
 The [native host](../../crates/grida-agent/src/model_catalogue/mod.rs) reads
-the pinned text facts directly on first use. Cargo builds require neither Node
+the embedded text facts directly on first use. Cargo builds require neither Node
 nor a catalogue download. Responses context limits apply to exact wire IDs on
 the canonical OpenAI route. PNG eligibility applies to exact compatible
 Responses selectors even on custom hosts.

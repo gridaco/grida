@@ -1,6 +1,4 @@
-import manifest from "@grida/ai-models/manifest.json";
-import models from "@grida/ai-models/models.json";
-import agents from "@grida/ai-models/agents.json";
+import { manifest, models, agents } from "./generated/seed";
 import {
   parseModelCatalogue,
   type ModelCatalogueSnapshot,

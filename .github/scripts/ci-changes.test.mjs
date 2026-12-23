@@ -35,30 +35,23 @@ for (const [name, paths, expected] of [
     ["conformance", "docs", "tooling"],
   ],
   ["AI SDK source", ["packages/grida-ai/src/index.ts"], ["conformance"]],
-  [
-    "Models release pin",
-    ["packages/grida-ai/package.json"],
-    ["rust", "conformance", "native", "docs"],
-  ],
-  [
-    "Models release update with lockfile",
-    ["packages/grida-ai/package.json", "pnpm-lock.yaml"],
-    groups,
-  ],
-  [
-    "Rust Models setup",
-    [".github/actions/setup-rust-models/action.yml"],
-    groups,
-  ],
+  ["AI SDK manifest", ["packages/grida-ai/package.json"], ["conformance"]],
+  ["Models setup action", [".github/actions/setup-models/action.yml"], groups],
   ["shared auth source", ["packages/grida-auth/src/index.ts"], ["conformance"]],
   ["SDK dependencies", ["packages/grida-auth/package.json"], ["conformance"]],
-  ...["presets.json", "native-inputs.json", "compat/installed-v1.json"].map(
-    (file) => [
-      "shared Models input " + file,
-      ["data/ai/" + file],
-      ["rust", "conformance", "native", "docs"],
-    ]
-  ),
+  ...[
+    "scripts/ai-catalogue/setup.py",
+    "scripts/ai-catalogue/models.rs",
+    "data/ai/models.version",
+    "data/ai/chatgpt-subscription.json",
+    "data/ai/presets.json",
+    "data/ai/native-inputs.json",
+    "data/ai/compat/installed-v1.json",
+  ].map((file) => [
+    "shared Models input " + file,
+    [file],
+    ["rust", "conformance", "native", "docs"],
+  ]),
   [
     "Cargo dependencies",
     ["Cargo.lock"],
@@ -489,7 +482,8 @@ test("auth infrastructure retains cross-product checks; Machine API remains unco
     [".npmrc", true],
     [".cargo/config.toml", true],
     ["crates/grida-ai/src/lib.rs", true],
-    ["packages/grida-ai/package.json", true],
+    ["data/ai/models.version", true],
+    ["scripts/ai-catalogue/setup.py", true],
   ]) {
     assert.equal(
       patterns.some((pattern) => path.matchesGlob(file, pattern)),
@@ -525,33 +519,85 @@ test("all general package CI Turbo tasks exclude the Cargo-backed CLI", () => {
   );
 });
 
-test("standalone Rust builds and license checks install the pinned Models input", () => {
-  const read = (file) => readFileSync(path.join(root, file), "utf8");
-  const action = ".github/actions/setup-rust-models";
-  assert.match(
-    read(`${action}/action.yml`),
-    /run: pnpm --filter @grida\/ai install --frozen-lockfile --ignore-scripts$/m
-  );
+const workflow = (name) =>
+  readFileSync(path.join(root, ".github/workflows", name), "utf8");
+function jobBody(source, job) {
+  const body = source.split(`\n  ${job}:\n`)[1]?.split(/^  \S/m)[0];
+  assert(body, `Missing job ${job}`);
+  return body;
+}
+
+test("Models selection happens once and targets use only the exact record before building", () => {
+  const action = ".github/actions/setup-models";
+  const setup = readFileSync(path.join(root, action, "action.yml"), "utf8");
+  assert.match(setup, /setup\.py --release-file /);
+  assert.doesNotMatch(setup, /--refresh|pnpm|setup-node|GITHUB_TOKEN/);
   for (const [file, consumers] of [
-    ["rust.yml", { check: "cargo clippy" }],
+    ["rust.yml", { check: "cargo clippy", conformance: "pnpm install" }],
     [
       "cli-native.yml",
       { build: "native-build.mjs", candidate: "native-notices.mjs" },
     ],
+    ["test.yml", { test: "pnpm install" }],
+    ["cli-docs.yml", { docs: "pnpm install" }],
+    ["auth-local.yml", { auth: "pnpm install" }],
+    ["api.yml", { api: "pnpm install" }],
+    ["verify-desktop-package.yml", { verify: "pnpm install" }],
+    ["realease-desktop-app.yml", { build: "pnpm install" }],
   ]) {
-    const workflow = read(`.github/workflows/${file}`);
-    const setup = `uses: ./${action}`;
-    // Matrix discovery, installed proofs and full workspace installs skip it.
-    assert.equal(
-      workflow.split(setup).length - 1,
-      Object.keys(consumers).length
-    );
-    for (const [job, command] of Object.entries(consumers)) {
-      const steps = workflow.split(`\n  ${job}:\n`)[1]?.split(/^  \S/m)[0];
-      assert(steps?.includes(setup), `${file} ${job} must install Models`);
-      assert(steps.indexOf(setup) < steps.indexOf(command), command);
-      assert.doesNotMatch(steps, /pnpm install/);
+    const source = workflow(file);
+    const select = jobBody(source, "models");
+    assert.match(select, /uses: \.\/\.github\/workflows\/models\.yml/);
+    assert.doesNotMatch(source, /--refresh/);
+    if (source.includes("workflow_call:")) {
+      assert.match(select, /inputs\.models_release == ''/);
     }
+    for (const [job, command] of Object.entries(consumers)) {
+      const body = jobBody(source, job);
+      const prepare = body.indexOf(`uses: ./${action}`);
+      assert(prepare >= 0 && prepare < body.indexOf(command), `${file} ${job}`);
+      assert.match(body, /release: .*needs\.models\.outputs\.release/);
+      if (source.includes("workflow_call:")) {
+        assert.match(
+          body,
+          /inputs\.models_release \|\| needs\.models\.outputs\.release/
+        );
+      }
+      if (command !== "pnpm install") assert.doesNotMatch(body, /pnpm/);
+    }
+  }
+});
+
+test("linked and retried releases reuse the selected Models archive through assembly", () => {
+  const select = workflow("models.yml");
+  assert.match(
+    select,
+    /github\.run_attempt == '1' && inputs\.models_run_id == ''[\s\S]+setup\.py --refresh/
+  );
+  assert.match(
+    select,
+    /github\.run_attempt != '1' && github\.run_id \|\| inputs\.models_run_id/
+  );
+  assert.match(select, /setup\.py --check --validate-sdk/);
+  assert.match(select, /path: \.cache\/grida-models\/release\.json/);
+  const cli = workflow("cli-release.yml");
+  for (const job of ["package", "conformance", "docs", "auth", "api"]) {
+    assert.match(
+      jobBody(cli, job),
+      /models_release: .*needs\.models\.outputs\.release/
+    );
+  }
+  const desktop = workflow("realease-desktop-app.yml");
+  assert.match(jobBody(desktop, "build"), /out\/make\/models-release\.json/);
+  for (const job of [
+    jobBody(workflow("cli-native.yml"), "candidate"),
+    jobBody(cli, "publish"),
+    jobBody(desktop, "release"),
+  ]) {
+    assert.match(
+      job,
+      /GRIDA_MODELS_RELEASE: .*needs\.models\.outputs\.release/
+    );
   }
 });
 
@@ -611,12 +657,16 @@ test("workflow gates use selection, run even after failure, and default reusable
       /force_full: \$\{\{ inputs\.force_full == true \|\| github\.event_name == 'workflow_dispatch' \}\}/
     );
     for (const [group, job] of Object.entries(jobs)) {
-      assert.match(
-        workflow,
-        new RegExp(
-          `\\n  ${job}:\\n    needs: changes\\n    if: needs\\.changes\\.outputs\\.${group} == 'true'`
-        )
-      );
+      const body = jobBody(workflow, job);
+      assert.match(body, /needs: (?:changes|\[changes, models\])\n    if: /);
+      assert(body.includes(`needs.changes.outputs.${group} == 'true'`));
+      if (body.includes("needs: [changes, models]")) {
+        assert(
+          jobBody(workflow, "models").includes(
+            `needs.changes.outputs.${group} == 'true'`
+          )
+        );
+      }
     }
     const verifier = workflow.slice(workflow.indexOf("\n  verify:"));
     assert.match(verifier, /\n    if: always\(\)/);

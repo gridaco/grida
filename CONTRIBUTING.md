@@ -33,8 +33,10 @@ brew install just
 brew install typos-cli
 ```
 
-From the repository root, install dependencies, build the shared packages, and
-start the editor:
+Install Python 3 as `python3` (`python` on Windows). On a fresh checkout,
+`pnpm install` prepares the latest stable [Models V2 release](data/ai/README.md#installing-the-catalogue)
+from GitHub. Later installs reuse the verified local copy. Run the following
+commands from the repository root to build the shared packages and start the editor.
 
 ```bash
 pnpm install
@@ -155,10 +157,10 @@ Rust through rustup; commands use the toolchain pinned in `rust-toolchain.toml`.
 The `grida` npm package bundles all eight supported native executables and
 launches the one matching the user's platform.
 
-The CLI and agent embed the [Models catalogue](data/ai/README.md#installing-the-catalogue)
-installed by `pnpm install`. For a Rust-only checkout, run
-`pnpm --filter @grida/ai install --frozen-lockfile --ignore-scripts` once
-and after the Models version changes. Cargo then builds without running Node.
+The CLI and agent embed the same Models release as the SDK. For a Rust-only
+checkout, run `python3 scripts/ai-catalogue/setup.py` once before Cargo.
+Use [refresh or replay](data/ai/README.md#refresh-or-replay-a-release) to
+switch releases. Cargo needs no Node.js or catalogue download.
 
 ```sh
 cargo build --workspace --locked

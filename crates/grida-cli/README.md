@@ -43,8 +43,9 @@ access to saved chats through their running owner.
 The CLI invokes `grida-ai` through its typed media transport boundary and
 `grida-auth` through its account transport boundary. Those crates do not import
 CLI process or terminal state. Rust and TypeScript read the same
-[installed Models release](../../data/ai/README.md#installing-the-catalogue)
-and adapter inputs. Explicit BYOK list/inspect uses the
+[prepared Models release](../../data/ai/README.md#installing-the-catalogue)
+and adapter inputs. The standalone CLI and TUI keep their embedded Models
+facts. Desktop refreshes its own snapshot. Explicit BYOK list/inspect uses the
 installed offline adapter inventory. GG list/inspect and generation refresh the
 public GG offering and operation schemas, then show only executable native
 interfaces. An unfiltered model list joins those two inventories. A discovery
@@ -134,6 +135,11 @@ cargo test --locked -p grida-cli --test agent_chat
 ```
 
 ## Build and verify
+
+On a fresh checkout, run `python3 scripts/ai-catalogue/setup.py` from the
+repository root before Cargo. A normal local `pnpm install` already prepares
+the same cache. To [refresh or replay a release](../../data/ai/README.md#refresh-or-replay-a-release),
+pass the corresponding option to the Python helper and rebuild.
 
 ```sh
 cargo run --locked -p grida-cli --bin grida -- --help

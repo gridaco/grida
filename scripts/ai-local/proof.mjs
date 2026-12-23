@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
+import { modelsDirectory, releaseRecord } from "../ai-catalogue/release.mjs";
 import { npmCli } from "../npm.mjs";
 
 const execute = promisify(execFile);
@@ -75,13 +76,11 @@ async function sourceHashes() {
   const result = {};
   for (const name of names) {
     const root = path.join(repository, "packages", name);
-    const models = await installed("@grida/ai-models", root);
-    for (const file of ["package.json", "LICENSE", ...modelAssets]) {
-      result[`@grida/ai-models/${file}`] = createHash("sha256")
-        .update(await readFile(path.join(models, file)))
-        .digest("hex");
-    }
+    const models = modelsDirectory();
     for (const filename of [
+      releaseRecord,
+      ...["LICENSE", ...modelAssets].map((name) => path.join(models, name)),
+      path.join(repository, "data/ai/models.version"),
       ...(await files(path.join(repository, "data/ai"))).filter(
         (file) => file.endsWith(".json") || path.basename(file) === "LICENSE"
       ),
@@ -101,21 +100,25 @@ async function sourceHashes() {
   return result;
 }
 
-// The seed reader is the sole build-time consumer of Models. Neither packed
-// code nor declarations may require the upstream package at runtime.
-export function assertSdkImport(root, filename, specifier) {
+// Only the generated seed can reference the selected cache. Packed code and
+// declarations must work without a checkout or upstream package.
+export function assertSdkImport(root, filename, specifier, models) {
   const reader = path.relative(root, filename).split(path.sep).join("/");
-  if (
-    reader === "src/catalogue/bundled-models.ts" &&
-    modelAssets.some((file) => specifier === `@grida/ai-models/${file}`)
-  )
-    return;
+  if (reader === "src/catalogue/generated/seed.ts") {
+    const prefix = path
+      .relative(path.dirname(filename), models)
+      .split(path.sep)
+      .join("/");
+    if (modelAssets.some((file) => specifier === `${prefix}/${file}`)) return;
+  }
   if (!specifier.startsWith(".")) {
     const dependency = specifier.startsWith("@")
       ? specifier.split("/").slice(0, 2).join("/")
       : specifier.split("/")[0];
     assert(
-      !isBuiltin(specifier) && !forbidden.test(dependency),
+      !path.isAbsolute(specifier) &&
+        !isBuiltin(specifier) &&
+        !forbidden.test(dependency),
       `Forbidden SDK import: ${specifier}`
     );
     return;
@@ -235,13 +238,14 @@ async function main() {
       repository
     );
     const snapshots = await sourceHashes();
-    assert(
-      Object.hasOwn(
-        snapshots,
-        path.normalize("packages/grida-ai/src/catalogue/generated/installed.ts")
-      ),
-      "Missing generated SDK compatibility module"
-    );
+    for (const file of ["installed.ts", "seed.ts"])
+      assert(
+        Object.hasOwn(
+          snapshots,
+          path.join("packages/grida-ai/src/catalogue/generated", file)
+        ),
+        `Missing generated SDK module: ${file}`
+      );
     const userConfig = path.join(owned, "npm-user-config");
     const globalConfig = path.join(owned, "npm-global-config");
     await writeFile(userConfig, "", { mode: 0o600 });
@@ -254,6 +258,10 @@ async function main() {
       await mkdir(staging, { recursive: true, mode: 0o700 });
       const manifest = JSON.parse(
         await readFile(path.join(source, "package.json"), "utf8")
+      );
+      assert(
+        !Object.hasOwn(manifest.devDependencies ?? {}, "@grida/ai-models"),
+        "Build the SDK from the prepared Models release"
       );
       await cp(
         path.join(source, "package.json"),
@@ -450,7 +458,7 @@ async function main() {
         await readFile(path.join(source, "package.json"), "utf8")
       ).name;
       const installedPackage = path.join(runtime, "node_modules", packageName);
-      const models = await installed("@grida/ai-models", source);
+      const models = modelsDirectory();
       assert.deepEqual(
         await readFile(path.join(installedPackage, "dist", "LICENSE.models")),
         await readFile(path.join(models, "LICENSE")),
@@ -476,7 +484,7 @@ async function main() {
           true,
           true
         ).importedFiles) {
-          assertSdkImport(root, filename, imported.fileName);
+          assertSdkImport(root, filename, imported.fileName, models);
         }
         if (runtimeFile) auditedRuntime++;
         else audited++;

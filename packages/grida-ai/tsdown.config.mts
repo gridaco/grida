@@ -1,10 +1,6 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { defineConfig } from "tsdown";
-
-const models = dirname(
-  createRequire(import.meta.url).resolve("@grida/ai-models/package.json")
-);
+import { modelsDirectory } from "../../scripts/ai-catalogue/release.mjs";
 
 export default defineConfig({
   entry: [
@@ -20,10 +16,10 @@ export default defineConfig({
   platform: "neutral",
   fixedExtension: true,
   deps: {
-    alwaysBundle: ["@grida/ai-models/*.json"],
-    onlyBundle: ["@grida/ai-models"],
     neverBundle: ["@ai-sdk/gateway", "@ai-sdk/provider", "ai"],
   },
-  copy: [{ from: join(models, "LICENSE"), rename: "LICENSE.models" }],
+  copy: [
+    { from: join(modelsDirectory(), "LICENSE"), rename: "LICENSE.models" },
+  ],
   dts: true,
 });

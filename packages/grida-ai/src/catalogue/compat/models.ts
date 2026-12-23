@@ -136,7 +136,7 @@ export namespace models {
   // ── models.text ───────────────────────────────────────────────────
   //
   // Text-model spec catalogue. Single source of truth for per-model
-  // metadata projected from the pinned public Models release.
+  // metadata projected from the bundled Models release.
   // Client adapter selection and product presets remain separate.
 
   export namespace text {

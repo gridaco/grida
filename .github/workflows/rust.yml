@@ -3,6 +3,10 @@ name: Rust
 on:
   workflow_call:
     inputs:
+      models_release:
+        description: Exact Models record selected by the release workflow.
+        type: string
+        default: ""
       force_full:
         description: Reusable callers (including releases) verify every input by default.
         type: boolean
@@ -14,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: rust-${{ github.workflow }}-${{ github.ref }}
@@ -24,9 +29,15 @@ jobs:
     uses: ./.github/workflows/ci-changes.yml
     with:
       force_full: ${{ inputs.force_full == true || github.event_name == 'workflow_dispatch' }}
-  check:
+  models:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: inputs.models_release == '' && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.conformance == 'true')
+    uses: ./.github/workflows/models.yml
+  check:
+    needs: [changes, models]
+    if: >-
+      !cancelled() && needs.changes.outputs.rust == 'true' &&
+      (inputs.models_release != '' || needs.models.result == 'success')
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +48,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust-models
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain
       - name: Check formatting
@@ -46,11 +59,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --all-features --locked
-      - name: Set up Python for native package-client tests
+      - name: Set up Node for native package-client tests
         if: runner.os != 'Windows'
-        uses: actions/setup-python@v7
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
+          node-version-file: .nvmrc
       - name: Native sandbox and agent commands
         if: runner.os != 'Windows'
         shell: bash
@@ -94,8 +107,10 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
   conformance:
-    needs: changes
-    if: needs.changes.outputs.conformance == 'true'
+    needs: [changes, models]
+    if: >-
+      !cancelled() && needs.changes.outputs.conformance == 'true' &&
+      (inputs.models_release != '' || needs.models.result == 'success')
     strategy:
       fail-fast: false
       matrix:
@@ -109,6 +124,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-models
+        with:
+          release: ${{ inputs.models_release || needs.models.outputs.release }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
