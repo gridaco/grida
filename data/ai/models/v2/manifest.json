@@ -1,0 +1,119 @@
+{
+  "name": "grida-models",
+  "version": "v2.20261219.0",
+  "schema_version": 2,
+  "commit": "c5f9ba9ea6872d3a2555d381cc2efcdbaea2fc78",
+  "created": "2026-12-19T06:16:09Z",
+  "source": "https://github.com/gridaco/models/tree/c5f9ba9ea6872d3a2555d381cc2efcdbaea2fc78/catalogue",
+  "digest": "sha256:b68d4fdbd9843e002727798d9c79539f1a87cbd2cb2ef7b038023618824e62b1",
+  "counts": {
+    "cards": 126,
+    "labs": 18
+  },
+  "files": {
+    "PROVENANCE.md": {
+      "sha256": "144ef38f7d2c9cbcfef5ebe23ca21feee5ca81315369b48c711e336238bede0b",
+      "bytes": 145494
+    },
+    "README.md": {
+      "sha256": "2e8faa73f3acd693b18ba4ab7cf0db636435f6d6f18d245418ff6d859082952b",
+      "bytes": 40716
+    },
+    "SCHEMA_CHANGELOG.md": {
+      "sha256": "a6be306f447f76a225f35676e12793cf8d1643ae7f0885bf7870a938cd71e10e",
+      "bytes": 8201
+    },
+    "agents.json": {
+      "sha256": "12cce9e12c636a5a25f4b043988515d8e9da1f6a18e9a5d01b1c8eb0baf7ca4d",
+      "bytes": 9399
+    },
+    "labs.json": {
+      "sha256": "b3267fae072fb4b6083f464117a9d5109b5b1237211b8541ecb083b86fd26c53",
+      "bytes": 6334
+    },
+    "logos/alibaba.svg": {
+      "sha256": "f8744bedbc783bd97f0c6c76a4825d3b8e404ca805aaadf52f0996eb49280c91",
+      "bytes": 3026
+    },
+    "logos/anthropic.svg": {
+      "sha256": "d55918884053460f24c958fca3fba8d10b48fdd86e73ba3cd1237713bc0a03bb",
+      "bytes": 350
+    },
+    "logos/black-forest-labs.svg": {
+      "sha256": "441ccf70c7312b62746a0cb4767bd489cb193b90cbded2ec40a57e77e9aa817c",
+      "bytes": 542
+    },
+    "logos/bria.png": {
+      "sha256": "4aab4827f8ef484ab0149a267109951af9b35a6e5d7ddacfc52a0cb2bf07aec6",
+      "bytes": 26259
+    },
+    "logos/bytedance.png": {
+      "sha256": "edfcd80db6ad4a4303bd301161376fa14805208c69c72cf92a2aa50f72be9e5e",
+      "bytes": 2097
+    },
+    "logos/elevenlabs.svg": {
+      "sha256": "84041b5ee800dd3cf5a4f731cda268bdaf5804577c2eba0f60e3aebd18edefb9",
+      "bytes": 209
+    },
+    "logos/fal.svg": {
+      "sha256": "3a55f7b82a9fd3854e1ff2b938ee6e411499a00373aaf96e3bb02d2780911145",
+      "bytes": 3135
+    },
+    "logos/google.png": {
+      "sha256": "94992566be27c819368e035b4a6b95accdd48310c4530e43670d99cd57a97de8",
+      "bytes": 13232
+    },
+    "logos/meta.svg": {
+      "sha256": "9c354dc7d40f7862df2dfb34df05ae08c3e956d55a450379803d6cac6878a63e",
+      "bytes": 8912
+    },
+    "logos/microsoft.svg": {
+      "sha256": "929f48f88c8ca7f3f5d294be47ec4caf51acc28ac25340c19a903125d7ecd84a",
+      "bytes": 343
+    },
+    "logos/minimax.webp": {
+      "sha256": "7459aaaecb55eeb47c9a754ecc4c982a469d73f783084adc044d538cb4e593c5",
+      "bytes": 7122
+    },
+    "logos/openai.svg": {
+      "sha256": "75c1e9fffa5e8c437bec1d67197a73992bca45d166c6ff23215185dea8fae92a",
+      "bytes": 2415
+    },
+    "logos/recraft-ai.svg": {
+      "sha256": "4bf006566627dcb0df4c7acb4638343e015494acca100c81bd792248f20ece96",
+      "bytes": 634
+    },
+    "logos/reve.svg": {
+      "sha256": "7787fd438504f55517bc8ba78b5b28035ac6aad1c84bcb6f47d9012de447b35f",
+      "bytes": 1939
+    },
+    "logos/tencent.png": {
+      "sha256": "5f2c7ae33573b9d313298578c503c1772dea6571860dbfd483641b13164de173",
+      "bytes": 45583
+    },
+    "logos/tripo.svg": {
+      "sha256": "a177c486a7946697e16b5fd084f125677d0cf4f8ea9f5996c8d1cd9ff9c7d7cb",
+      "bytes": 4341
+    },
+    "logos/xai.svg": {
+      "sha256": "4e28e531bd4c90294b6362cc015d9e488593e30df6ec8a5c342b419dbed10268",
+      "bytes": 330
+    },
+    "models.json": {
+      "sha256": "d3b95de9ffaa2ced692135c8bcdd2f6406a613c9739e4cd7d4304fafe9b21060",
+      "bytes": 1661015
+    },
+    "schemas/agents.schema.json": {
+      "sha256": "7aadea2c8f0b4fb51954b9522eb4752980a21a3fe814798b045518cb71a13c7b",
+      "bytes": 3556
+    },
+    "schemas/labs.schema.json": {
+      "sha256": "a720f50f9ee5c3ddd2fccf50e38ddecec686896b768a52cc987df52668171f07",
+      "bytes": 2469
+    },
+    "schemas/models.schema.json": {
+      "sha256": "40cffd6b255feb9401b2f7b386e536404c06f7ddfc9b01ac265ec271f4d84162",
+      "bytes": 42993
+    }
+  }
+}

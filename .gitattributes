@@ -3,3 +3,6 @@
 /Cargo.lock text eol=lf
 /LICENSE text eol=lf
 /packages/grida-cli/** text=auto eol=lf
+
+# Models verifies the exact upstream bytes, including line endings.
+/data/ai/models/v2/** -text

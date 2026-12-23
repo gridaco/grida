@@ -1,0 +1,194 @@
+{
+  "$schema": "https://grida.co/schemas/ai-agents-v2.json",
+  "agents": {
+    "anthropic-claude-code": {
+      "label": "Claude Code (Claude plan)",
+      "source_url": "https://code.claude.com/docs/en/authentication",
+      "models": {
+        "claude-fable-5": {
+          "canonical_model_id": "anthropic/claude-fable-5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-fable-5-1": {
+          "canonical_model_id": "anthropic/claude-fable-5.1",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-fable-5-2": {
+          "canonical_model_id": "anthropic/claude-fable-5.2",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-haiku-5-5": {
+          "canonical_model_id": "anthropic/claude-haiku-5.5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-opus-4-8": {
+          "canonical_model_id": "anthropic/claude-opus-4.8",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-opus-5": {
+          "canonical_model_id": "anthropic/claude-opus-5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-opus-5-5": {
+          "canonical_model_id": "anthropic/claude-opus-5.5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-sonnet-5": {
+          "canonical_model_id": "anthropic/claude-sonnet-5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        },
+        "claude-sonnet-5-5": {
+          "canonical_model_id": "anthropic/claude-sonnet-5.5",
+          "source_url": "https://support.claude.com/en/articles/11940350-claude-code-model-configuration"
+        }
+      }
+    },
+    "openai-codex": {
+      "label": "OpenAI Codex (ChatGPT plan)",
+      "source_url": "https://learn.chatgpt.com/docs/auth#openai-authentication",
+      "client_version": {
+        "version": "0.177.4",
+        "source_url": "https://github.com/openai/codex/releases/tag/rust-v0.177.4"
+      },
+      "models": {
+        "gpt-5.6-luna": {
+          "canonical_model_id": "openai/gpt-5.6-luna",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1494-L1633",
+          "minimal_client_version": "0.144.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1619-L1630"
+            }
+          }
+        },
+        "gpt-5.6-sol": {
+          "canonical_model_id": "openai/gpt-5.6-sol",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1212-L1351",
+          "minimal_client_version": "0.144.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1337-L1348"
+            }
+          }
+        },
+        "gpt-5.6-terra": {
+          "canonical_model_id": "openai/gpt-5.6-terra",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1353-L1492",
+          "minimal_client_version": "0.144.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1478-L1489"
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "canonical_model_id": "openai/gpt-6-astra",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L349-L520",
+          "minimal_client_version": "0.153.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L506-L517"
+            },
+            "ultrafast": {
+              "service_tier": "ultrafast",
+              "source_url": "https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode"
+            }
+          }
+        },
+        "gpt-6-luna": {
+          "canonical_model_id": "openai/gpt-6-luna",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1045-L1210",
+          "minimal_client_version": "0.155.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1196-L1207"
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "canonical_model_id": "openai/gpt-6-sol",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L874-L1043",
+          "minimal_client_version": "0.155.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L1029-L1040"
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "canonical_model_id": "openai/gpt-6.1-sol",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L522-L696",
+          "minimal_client_version": "0.153.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L681-L692"
+            },
+            "ultrafast": {
+              "service_tier": "ultrafast",
+              "source_url": "https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode"
+            }
+          }
+        },
+        "gpt-6.1-terra": {
+          "canonical_model_id": "openai/gpt-6.1-terra",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L698-L872",
+          "minimal_client_version": "0.153.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L856-L868"
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "canonical_model_id": "openai/gpt-6.2-astra",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L184-L347",
+          "minimal_client_version": "0.166.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L333-L344"
+            },
+            "ultrafast": {
+              "service_tier": "ultrafast",
+              "source_url": "https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode"
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "canonical_model_id": "openai/gpt-6.2-sol",
+          "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L4-L182",
+          "minimal_client_version": "0.166.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/models-manager/models.json#L168-L179"
+            },
+            "ultrafast": {
+              "service_tier": "ultrafast",
+              "source_url": "https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode"
+            }
+          }
+        },
+        "gpt-6.3-astra": {
+          "canonical_model_id": "openai/gpt-6.3-astra",
+          "source_url": "https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json#L3-L177",
+          "minimal_client_version": "0.177.0",
+          "service_tiers": {
+            "fast": {
+              "service_tier": "priority",
+              "source_url": "https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json#L168-L175"
+            }
+          }
+        }
+      }
+    }
+  }
+}
